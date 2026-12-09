@@ -279,6 +279,33 @@ pub(crate) async fn save_terminal_report(
     thread: &crate::Thread,
     message: any_agent::thread::inbox::ThreadMessage,
 ) -> Result<()> {
+    save_terminal_report_with_finish(store, thread, message, None).await
+}
+
+pub(crate) async fn save_terminal_report_with_finish(
+    store: &StudioStore,
+    thread: &crate::Thread,
+    message: any_agent::thread::inbox::ThreadMessage,
+    finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+) -> Result<()> {
+    let (sink, terminal, handed) = stage_terminal_report(store, thread, message, finish).await?;
+    let sequence = terminal.effect.sequence;
+    sink.admit(&thread.id, terminal)?;
+    sink.0.channel.accept_prepared(None, handed)?;
+    sink.0
+        .channel
+        .await_handoff_durable(&thread.id, sequence)
+        .await?;
+    sink.0.channel.stop_and_join().await
+}
+
+/// Freeze a real writer batch without admitting its prepared handoff yet.
+pub(in crate::studio) async fn stage_terminal_report(
+    store: &StudioStore,
+    thread: &crate::Thread,
+    message: any_agent::thread::inbox::ThreadMessage,
+    finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+) -> Result<(ThreadStorageSink, Arc<HistoryExport>, Arc<PreparedEffect>)> {
     let saved = saved_current(store, thread).await?;
     // This is a new History producer incarnation. Its handoff sequence starts at one;
     // an independent Current revision cannot seed History admission or durability.
@@ -320,14 +347,9 @@ pub(crate) async fn save_terminal_report(
         projection.prepare_committed(thread.into(), &terminal.effect, &terminal.state)?;
     let mut handed = (*prepared).clone();
     handed.parent_report = Some(Arc::new(message));
+    handed.parent_finish = finish;
     let handed = Arc::new(handed);
-    sink.admit(&thread.id, terminal)?;
-    sink.0.channel.accept_prepared(None, handed)?;
-    sink.0
-        .channel
-        .await_handoff_durable(&thread.id, sequence)
-        .await?;
-    sink.0.channel.stop_and_join().await
+    Ok((sink, terminal, handed))
 }
 
 pub(crate) fn visible_input_ticket(

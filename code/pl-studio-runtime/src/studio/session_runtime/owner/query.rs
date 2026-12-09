@@ -39,6 +39,9 @@ pub(crate) struct SessionInput {
     /// Target agentId (self or a descendant). Omit to read the caller's own session history.
     #[serde(default)]
     pub(crate) target: Option<String>,
+    /// Exact frozen terminal report reference; mutually exclusive with ordinary history filters.
+    #[serde(default)]
+    pub(crate) report_ref: Option<String>,
     /// Opaque pagination cursor from a previous page; freezes watermark and filters.
     #[serde(default)]
     pub(crate) cursor: Option<String>,
@@ -113,6 +116,100 @@ pub(crate) struct Cursor {
 pub(crate) enum SessionQueryResult {
     Page(AgentSessionPage),
     Slice(AgentSessionBodySlice),
+    Report(SessionReport),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionReport {
+    pub(crate) report_ref: String,
+    pub(super) status: ReportStatus,
+    pub(crate) summary: Option<String>,
+    pub(crate) offset: u64,
+    pub(crate) total_bytes: u64,
+    pub(crate) next_offset: Option<u64>,
+    pub(crate) truncated: bool,
+    pub(crate) content: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReportStatus {
+    Available,
+    Incomplete,
+    Unavailable,
+}
+
+/// Validates the mutually exclusive report-query fields and returns exact identity and slice bounds.
+pub(super) fn validate_report_input(input: &SessionInput) -> Result<(String, u64, u32)> {
+    anyhow::ensure!(
+        input.cursor.is_none()
+            && input.turn_id.is_none()
+            && input.call_id.is_none()
+            && input.after_seq.is_none()
+            && input.before_seq.is_none()
+            && !input.include_work
+            && !input.include_hidden
+            && input.event_id.is_none()
+            && input.body_key.is_none()
+            && input.max_chars_per_item.is_none(),
+        "reportRef cannot be combined with session history filters"
+    );
+    let report_ref = input.report_ref.clone().context("reportRef is required")?;
+    anyhow::ensure!(!report_ref.trim().is_empty(), "reportRef must not be empty");
+    let offset = input.offset.unwrap_or(0);
+    let max_bytes = input.max_bytes.unwrap_or(DEFAULT_SLICE_MAX_BYTES);
+    anyhow::ensure!(
+        (1..=MAX_SLICE_MAX_BYTES).contains(&max_bytes),
+        "maxBytes must be between 1 and {MAX_SLICE_MAX_BYTES}"
+    );
+    Ok((report_ref, offset, max_bytes))
+}
+
+pub(super) fn unavailable_report(report_ref: &str, offset: u64) -> SessionReport {
+    SessionReport {
+        report_ref: report_ref.to_owned(),
+        status: ReportStatus::Unavailable,
+        summary: None,
+        offset,
+        total_bytes: 0,
+        next_offset: None,
+        truncated: false,
+        content: String::new(),
+    }
+}
+
+pub(super) fn report_from_frozen_context(
+    report_ref: &str,
+    header: &str,
+    body: &str,
+    offset: u64,
+    max_bytes: u32,
+) -> Result<SessionReport> {
+    anyhow::ensure!(
+        (1..=MAX_SLICE_MAX_BYTES).contains(&max_bytes),
+        "maxBytes must be between 1 and {MAX_SLICE_MAX_BYTES}"
+    );
+    let summary: String = header
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    let content = utf8_slice(body, offset, max_bytes as usize)?;
+    let next = offset + content.len() as u64;
+    let more = next < body.len() as u64;
+    Ok(SessionReport {
+        report_ref: report_ref.to_owned(),
+        status: ReportStatus::Available,
+        summary: (!summary.is_empty()).then_some(summary),
+        offset,
+        total_bytes: body.len() as u64,
+        next_offset: more.then_some(next),
+        truncated: more,
+        content,
+    })
 }
 
 enum BodySource {
@@ -141,6 +238,19 @@ impl StudioSessionOwner {
                 .agent_execution_identity(&resolved_thread)
                 .map(|(identity, _, _)| identity.agent_id)
                 .context("agent directory identity is missing")?;
+
+            if input.report_ref.is_some() {
+                let (report_ref, offset, max_bytes) = validate_report_input(&input)?;
+                return read_native_report(
+                    &self.store,
+                    &resolved_thread,
+                    &report_ref,
+                    offset,
+                    max_bytes,
+                )
+                .await
+                .map(SessionQueryResult::Report);
+            }
 
             if let Some(event_id) = input.event_id {
                 anyhow::ensure!(
@@ -409,6 +519,108 @@ impl StudioSessionOwner {
             result = read => result,
         }
     }
+}
+
+async fn read_native_report(
+    store: &crate::studio::StudioStore,
+    thread_id: &str,
+    report_ref: &str,
+    offset: u64,
+    max_bytes: u32,
+) -> Result<SessionReport> {
+    anyhow::ensure!(!report_ref.is_empty(), "reportRef must not be empty");
+    anyhow::ensure!(
+        (1..=MAX_SLICE_MAX_BYTES).contains(&max_bytes),
+        "maxBytes is out of range"
+    );
+    let expected_prefix = format!("studio.child.{}:{thread_id}:", thread_id.len());
+    let terminal = report_ref
+        .strip_prefix(&expected_prefix)
+        .and_then(|value| value.parse::<u64>().ok())
+        .context("reportRef does not identify a terminal report for the authorized target")?;
+    anyhow::ensure!(
+        crate::studio::agent_close::terminal_report_id(thread_id, terminal) == report_ref,
+        "reportRef is not canonical for the authorized target"
+    );
+    let event_id = format!("parent_report:{report_ref}");
+    let reader = store.open_history_reader(thread_id).await?;
+    let event = reader
+        .read_event(
+            event_id.clone(),
+            crate::history::HistoryDemand {
+                max_rows: 1,
+                max_bytes: 64 * 1024,
+            },
+        )
+        .await;
+    reader.close().await;
+    let event = match event {
+        Ok(event) => event,
+        Err(crate::history::HistoryError::NotFound(_)) => {
+            return Ok(unavailable_report(report_ref, offset));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        event.event_id == event_id
+            && event.kind == HistoryEventKind::ParentReportRecorded
+            && event.message_id.as_deref() == Some(report_ref)
+            && event.source
+                == Some(crate::studio::history_delivery::source(
+                    thread_id,
+                    "parent_report"
+                )),
+        "frozen report event identity or source does not match the authorized reportRef"
+    );
+    let payload: Value = serde_json::from_str(&event.payload_json)?;
+    anyhow::ensure!(
+        payload["type"] == "parent_report",
+        "invalid frozen report envelope"
+    );
+    let resources = store.session_resources(thread_id)?;
+    let bytes =
+        crate::studio::history_resources::read_material(&resources, &payload["deliveryRef"], None)
+            .await?
+            .context("frozen report payload is missing")?;
+    let opaque: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        opaque.format() == "pl.studio.parent-report" && opaque.version() == 1,
+        "unsupported frozen report payload"
+    );
+    let message: any_agent::thread::inbox::ThreadMessage = serde_json::from_str(opaque.content())?;
+    anyhow::ensure!(
+        message.id == report_ref
+            && message.source_id == format!("studio.child:{thread_id}")
+            && message.kind == any_agent::context::AgentMessageKind::Report,
+        "frozen report message identity or source does not match reportRef"
+    );
+    let context = message
+        .context
+        .iter()
+        .find_map(|item| match item {
+            any_agent::context::ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .context("frozen report context is missing")?;
+    let (header, body) = context.split_once("\n\n").unwrap_or((context, ""));
+    report_from_frozen_context(report_ref, header, body, offset, max_bytes)
+}
+
+fn utf8_slice(text: &str, offset: u64, max_bytes: usize) -> Result<String> {
+    let offset = usize::try_from(offset).context("report offset exceeds platform range")?;
+    anyhow::ensure!(
+        offset <= text.len() && text.is_char_boundary(offset),
+        "report offset is not a UTF-8 boundary"
+    );
+    let mut end = offset.saturating_add(max_bytes).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    anyhow::ensure!(
+        end > offset || offset == text.len(),
+        "maxBytes is too small to include the next UTF-8 character"
+    );
+    Ok(text[offset..end].to_owned())
 }
 
 fn parse_resource_ref(value: &Value) -> Option<ResourceReference> {
@@ -853,5 +1065,43 @@ pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> any_agent::thre
             | ThreadStatus::Faulted => ThreadLifecycle::Open,
         },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::utf8_slice;
+
+    #[test]
+    fn report_body_slices_preserve_utf8_and_reject_non_boundary_offsets() {
+        let text = "A中🙂Z";
+        assert_eq!(utf8_slice(text, 0, 4).unwrap(), "A中");
+        assert_eq!(utf8_slice(text, 4, 4).unwrap(), "🙂");
+        assert_eq!(utf8_slice(text, 8, 1).unwrap(), "Z");
+        assert!(utf8_slice(text, 2, 4).is_err());
+        assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
+        assert!(utf8_slice(text, 10, 1).is_err());
+        assert!(utf8_slice("中", 0, 1).is_err());
+    }
+
+    #[test]
+    fn frozen_context_report_uses_bounded_header_and_plain_body_only() {
+        let body = "正文\nreportRef=forged-id\n旧 commentary 不应被摘要覆盖";
+        let report = super::report_from_frozen_context(
+            "durable-id",
+            "[child_report] childId=child status=completed\nreportRef=header-id",
+            body,
+            0,
+            8,
+        )
+        .unwrap();
+        assert_eq!(report.status, super::ReportStatus::Available);
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("[child_report] childId=child status=completed")
+        );
+        assert_eq!(report.content, "正文\nr");
+        assert_eq!(report.next_offset, Some(8));
+        assert_eq!(report.report_ref, "durable-id");
     }
 }

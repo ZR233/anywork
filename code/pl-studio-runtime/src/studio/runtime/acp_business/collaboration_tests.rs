@@ -122,11 +122,12 @@ async fn native_inbox_report(
         "agentId": child.agent_id, "backend": "acp", "generation": resources.generation,
         "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
         "completionSequence": completed.completion_sequence,
+        "runRef": crate::studio::session_runtime::run_ref::acp(&resources.generation, completed.run.instance, completed.run.sequence),
         "result": response,
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
     let context_text = format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{}\n\n{}",
+        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
         child.agent_id,
         completed.run.instance,
         completed.run.sequence,
@@ -140,6 +141,11 @@ async fn native_inbox_report(
         } else {
             ""
         },
+        crate::studio::session_runtime::run_ref::acp(
+            &resources.generation,
+            completed.run.instance,
+            completed.run.sequence
+        ),
         body
     );
     let expected = any_agent::thread::inbox::ThreadMessage {
@@ -925,15 +931,49 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                     spawn_child(fixture, &owner, &caller, &host, true).await?;
                 let agent = identity.agent_id.clone();
                 session_unchanged(fixture, &caller, "during-new-child", frozen_delegation)?;
-                if native {
-                    native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &first)
-                        .await?;
+                let (first_ref, first_cursor) = if native {
+                    (
+                        native_inbox_report(
+                            &fixture.runtime,
+                            &caller,
+                            &identity,
+                            &resources,
+                            &first,
+                        )
+                        .await?,
+                        None,
+                    )
                 } else {
-                    let (_, _, report) = acp_parent_report(&owner, &caller, None).await?;
+                    let (cursor, event, report) = acp_parent_report(&owner, &caller, None).await?;
                     assert_eq!(report["generation"], resources.generation);
                     assert_eq!(report["completionSequence"], first.completion_sequence);
                     assert_eq!(report["summary"], first.summary);
-                }
+                    (
+                        event["messageId"]
+                            .as_str()
+                            .context("ACP report reference")?
+                            .to_owned(),
+                        Some(cursor),
+                    )
+                };
+                let read_report = |reference: &str| {
+                    let input = serde_json::json!({"target":agent,"reportRef":reference});
+                    let host = &host;
+                    let caller = &caller;
+                    async move {
+                        let result = host
+                            .read_agent_session(
+                                call(host, caller, "read-exact-report"),
+                                serde_json::from_value(input)?,
+                            )
+                            .await?;
+                        Ok::<_, anyhow::Error>(serde_json::to_value(result)?)
+                    }
+                };
+                let first_detail = read_report(&first_ref).await?;
+                assert_eq!(first_detail["reportRef"], first_ref);
+                assert_eq!(first_detail["status"], "available");
+                assert_eq!(first_detail["content"], first.summary);
                 let rows = host
                     .list(call(&host, &caller, "list"))
                     .await
@@ -957,10 +997,28 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                     .await?;
                 assert!(send.sequence.is_none());
                 let second = completion(&resources, first.completion_sequence).await?;
-                if native {
+                let second_ref = if native {
                     native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &second)
-                        .await?;
-                }
+                        .await?
+                } else {
+                    let (_, event, report) =
+                        acp_parent_report(&owner, &caller, first_cursor).await?;
+                    assert_eq!(report["runRef"], send.run_ref);
+                    event["messageId"]
+                        .as_str()
+                        .context("ACP second report reference")?
+                        .to_owned()
+                };
+                let second_detail = read_report(&second_ref).await?;
+                assert_eq!(second_detail["reportRef"], second_ref);
+                assert_eq!(second_detail["content"], second.summary);
+                let previous = read_report(&first_ref).await?;
+                assert_eq!(previous["status"], "unavailable");
+                assert_eq!(
+                    previous["reportRef"], first_ref,
+                    "must not substitute the latest report"
+                );
+                assert_eq!(previous["content"], "");
                 assert!(
                     host.interrupt(call(&host, &caller, "stop-idle"), agent.as_str())
                         .await
@@ -1250,6 +1308,17 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
         .await
         .context("ACP root anywork_wait reads Native child's source report")?;
     assert_eq!(body["childId"], identity.thread_id.as_str());
+    let accepted = result.receipt.run_ref.as_deref().context("accepted run reference")?;
+    assert_eq!(body["runRefs"], serde_json::json!([accepted]));
+    let report_ref = event["messageId"].as_str().context("native report reference")?;
+    let exact = host.read_agent_session(
+        call(&host, &caller, "read-native-failure-report"),
+        serde_json::from_value(serde_json::json!({"target": agent, "reportRef": report_ref}))?,
+    ).await?;
+    let detail = serde_json::to_value(exact)?;
+    assert_eq!(detail["reportRef"], report_ref);
+    assert_eq!(detail["status"], "available");
+    assert!(detail["summary"].as_str().is_some_and(|summary| summary.contains("status=failed")));
     assert_eq!(body["turn"]["state"]["kind"], "failed");
     assert!(body["review"].is_null(), "ordinary child must not create structured review");
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
@@ -1779,7 +1848,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             }],
         };
         services
-            .deliver_parent_report(&owner, caller.thread_id.as_str(), message, true)
+            .deliver_parent_report(&owner, caller.thread_id.as_str(), message.clone(), true)
             .await?;
         // Settle only after the report and its wake were handed over.
         owner.settle_native_child_wake_leases(
@@ -1792,6 +1861,16 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             .context("turn completion")?;
         assert_eq!(completion.outcome, TurnOutcome::Completed);
         assert_eq!(completion.model_steps, 2);
+
+        let accepted_through = thread.snapshot().inbox_sequence;
+        services
+            .deliver_parent_report(&owner, caller.thread_id.as_str(), message, true)
+            .await?;
+        assert_eq!(thread.snapshot().inbox_sequence, accepted_through);
+        assert!(
+            thread.snapshot().execution.is_none(),
+            "duplicate report must not wake the parent"
+        );
 
         // Also verify ParentWakeGate All + failure break + ActiveTurnOnly on idle thread.
         owner.arm_parent_wake_gate_all(
@@ -1829,13 +1908,19 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
     let requests = provider.finish().await;
     closed?;
     let requests = requests?;
+    assert_eq!(
+        requests.len(),
+        2,
+        "one request to park, one request to resume"
+    );
+    assert!(!requests[0].body.to_string().contains(report_id));
     let observed_request = requests
         .last()
         .context("parent model's post-report request")?;
     let observed_json = observed_request.body.to_string();
     anyhow::ensure!(
         observed_json.contains("runInstance=7 runSequence=1 generation=gen-1 completionSequence=1")
-            && observed_json.contains(report_id)
+            && observed_json.matches(report_id).count() == 1
             && observed_json.contains("contentState=complete")
             && observed_json.contains("acp done"),
         "Native model request did not contain ACP report identity and terminal text: {observed_json}"

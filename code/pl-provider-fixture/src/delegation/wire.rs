@@ -414,6 +414,7 @@ pub(crate) struct Spawn {
     pub(super) model: Route,
     pub message_accepted: bool,
     pub message_sequence: Option<u64>,
+    pub run_ref: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -427,6 +428,7 @@ pub(crate) struct Report {
     pub input_id: Option<String>,
     pub message: String,
     report_ref: String,
+    pub run_refs: Vec<String>,
     has_pending_work: bool,
     pub review: Option<super::review_wire::CompactReview>,
 }
@@ -576,12 +578,16 @@ fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
     let input_id = field("inputId=").map(str::to_owned);
     let state = parse_report_status(status)?;
     let mut report_ref = None;
+    let mut run_refs = Vec::new();
     let mut reviewed_version = None;
     let mut history = None;
     let mut has_pending_work = false;
     for line in lines {
         if let Some(value) = line.strip_prefix("reportRef=") {
             report_ref = Some(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("runRef=") {
+            ensure!(!value.is_empty(), "empty report run reference");
+            run_refs.push(value.to_owned());
         } else if let Some(value) = line.strip_prefix("reviewedVersion=") {
             reviewed_version = Some(value.to_owned());
         } else if let Some(value) = line.strip_prefix("history: ") {
@@ -639,6 +645,7 @@ fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
         input_id,
         message,
         report_ref,
+        run_refs,
         has_pending_work,
         review,
     })
@@ -840,6 +847,7 @@ pub(super) struct Sent {
     pub target: String,
     pub message_id: String,
     pub sequence: u64,
+    pub run_ref: String,
 }
 
 /// Minimal typed consumer of layered `read_agent_session`, not a private history reader.

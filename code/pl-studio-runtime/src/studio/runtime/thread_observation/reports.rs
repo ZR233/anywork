@@ -18,6 +18,8 @@ struct TurnReport<'a> {
     turn: Cow<'a, TurnRecord>,
     turn_id: &'a str,
     input_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    run_refs: Vec<String>,
     message: String,
     messages: Vec<MessageIdentity<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -303,6 +305,9 @@ fn format_report_context(report: &TurnReport<'_>, report_ref: &str, body: Option
     }
     let _ = writeln!(text, " status={}", format_turn_status(&report.turn.state));
     let _ = writeln!(text, "reportRef={report_ref}");
+    for run_ref in &report.run_refs {
+        let _ = writeln!(text, "runRef={run_ref}");
+    }
     if let Some(version) = report
         .review
         .as_ref()
@@ -391,6 +396,7 @@ fn report<'a>(
         turn: turn_summary,
         turn_id: &turn.turn_id,
         input_id: turn.input_id.as_deref(),
+        run_refs: native_run_refs(thread, snapshot, turn),
         message,
         messages,
         last_tool,
@@ -416,6 +422,49 @@ fn report<'a>(
             .collect(),
         review: None,
     })
+}
+
+/// Use records owned by this Turn, not the cumulative inbox consumption watermark.
+/// An early failure can still own the trigger before the first request receives it.
+fn native_run_refs(thread: &Thread, snapshot: &ThreadSnapshot, turn: &TurnRecord) -> Vec<String> {
+    use any_agent::context::{AgentMessageKind, ContextSource};
+
+    let Some(parent) = &thread.parent_thread_id else {
+        return Vec::new();
+    };
+    let parent_source = format!("agent:{parent}");
+    let mut sequences = snapshot
+        .context
+        .records
+        .iter()
+        .filter(|record| record.turn_id.as_deref() == Some(turn.turn_id.as_str()))
+        .filter(|record| {
+            matches!(
+                &record.source,
+                ContextSource::AgentMessage {
+                    source_id,
+                    purpose: AgentMessageKind::Task | AgentMessageKind::Report,
+                } if source_id == &parent_source
+            )
+        })
+        .filter_map(|record| record.id.strip_prefix("inbox:")?.parse::<u64>().ok())
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(sequence) = trigger_message_sequence(turn)
+        && snapshot.inbox.iter().any(|record| {
+            record.sequence == sequence
+                && record.message.source_id == parent_source
+                && matches!(
+                    record.message.kind,
+                    AgentMessageKind::Task | AgentMessageKind::Report
+                )
+        })
+    {
+        sequences.insert(sequence);
+    }
+    sequences
+        .into_iter()
+        .map(|sequence| crate::studio::session_runtime::run_ref::native(&thread.id, sequence))
+        .collect()
 }
 
 fn summarize_turn(turn: &TurnRecord) -> Cow<'_, TurnRecord> {
