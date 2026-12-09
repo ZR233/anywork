@@ -315,6 +315,19 @@ pub enum ConfigRuntimeError {
         "bundled Agent product resources are invalid; startup must stop without data recovery: {0:#}"
     )]
     BundledAgentCatalog(#[source] anyhow::Error),
+    #[cfg_attr(
+        feature = "config-document-migration",
+        error(
+            "configuration needs startup maintenance; restart Studio to perform it; original files preserved: {0}"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "config-document-migration"),
+        error(
+            "configuration needs startup maintenance; use a full build with configuration migration enabled; original files preserved: {0}"
+        )
+    )]
+    MaintenanceRequired(#[source] anyhow::Error),
     #[error("configuration migration failed: {0}")]
     Migration(#[source] anyhow::Error),
     #[error("work mode configuration requires repair; original files preserved: {0:#}")]
@@ -337,7 +350,9 @@ impl From<ConfigRuntimeError> for PureError {
             ConfigRuntimeError::ModelDiscoveryUnsupported => {
                 PureError::ConfigError("model discovery is unsupported".into())
             }
-            ConfigRuntimeError::ProfileConflict(_) => PureError::ConfigError(error.to_string()),
+            ConfigRuntimeError::ProfileConflict(_) | ConfigRuntimeError::MaintenanceRequired(_) => {
+                PureError::ConfigError(error.to_string())
+            }
             ConfigRuntimeError::Core(error) => error,
             ConfigRuntimeError::Migration(error) => match error.downcast::<PureError>() {
                 Ok(error) => error,
@@ -357,26 +372,42 @@ impl From<ConfigRuntimeError> for PureError {
 }
 
 impl ConfigRuntime {
-    /// 从磁盘加载并校验初始 desired config。
-    pub fn initialize(store: ConfigStore) -> ConfigRuntimeResult<Self> {
-        Self::initialize_with_native_check(store, NativeProfileCheck::OnScan)
+    /// Test fixture entry: read current configuration documents without startup schema maintenance.
+    #[cfg(test)]
+    pub(crate) fn initialize_current_for_test(store: ConfigStore) -> ConfigRuntimeResult<Self> {
+        Self::initialize_with_native_check(
+            store,
+            NativeProfileCheck::OnScan,
+            ConfigStore::load_current_for_initialization,
+        )
     }
 
-    pub(crate) fn initialize_for_acp(store: ConfigStore) -> ConfigRuntimeResult<Self> {
-        Self::initialize_with_native_check(store, NativeProfileCheck::OnDispatch)
+    /// Only Studio startup, while holding the existing instance lock, may write
+    /// historical configuration resources or resume a schema migration journal.
+    pub(crate) fn initialize_for_startup(
+        store: ConfigStore,
+        defer_native_profile_check: bool,
+    ) -> ConfigRuntimeResult<Self> {
+        let native_check = if defer_native_profile_check {
+            NativeProfileCheck::OnDispatch
+        } else {
+            NativeProfileCheck::OnScan
+        };
+        Self::initialize_with_native_check(store, native_check, ConfigStore::load_for_startup)
     }
 
     fn initialize_with_native_check(
         store: ConfigStore,
         native_check: NativeProfileCheck,
+        load: fn(&ConfigStore) -> ConfigRuntimeResult<StudioConfig>,
     ) -> ConfigRuntimeResult<Self> {
         crate::agent::catalog::validate_startup_entries()
             .map_err(|error| ConfigRuntimeError::BundledAgentCatalog(anyhow::Error::new(error)))?;
-        let desired = store.load_for_startup()?;
+        let desired = load(&store)?;
+        let user_profiles = super::AgentProfileCatalog::load_validated(store.paths())?;
         let observations = model_catalog::reconcile(store.paths(), &desired, &BTreeMap::new(), 1)?;
         let config = effective_runtime_config(&desired, &observations)?;
         config.validate_declarations()?;
-        let user_profiles = super::AgentProfileCatalog::load_validated(store.paths())?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
         let acp = super::AcpDefinitionsResource::new(store.paths());
         let acp_snapshot = acp.read();
@@ -790,7 +821,7 @@ impl ConfigRuntime {
             .map_err(|_| config_runtime_poisoned())?;
         let before = self.snapshot_for_commit()?;
         ensure_revision(expected_revision, before.snapshot.revision)?;
-        let desired = self.store.load_or_default()?;
+        let desired = self.store.load_current_for_initialization()?;
         let next_observations = model_catalog::reconcile(
             self.store.paths(),
             &desired,
@@ -1375,7 +1406,10 @@ mod tests {
             std::fs::write(directory.path().join(folder).join(file), "broken resource")?;
         }
         let config = StudioConfig::default_config()?;
-        let runtime = ConfigRuntime::initialize(ConfigStore::transient(paths.clone(), config))?;
+        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::transient(
+            paths.clone(),
+            config,
+        ))?;
         assert!(!runtime.uses_user_configuration());
         assert!(runtime.read_acp_definitions().definitions.is_empty());
         let profiles = runtime.agent_profiles_snapshot()?;
@@ -1406,7 +1440,8 @@ mod tests {
     fn runtime() -> (tempfile::TempDir, ConfigRuntime) {
         let directory = tempfile::tempdir().expect("isolated config directory");
         let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
-        let runtime = ConfigRuntime::initialize(store).expect("default config initializes");
+        let runtime =
+            ConfigRuntime::initialize_current_for_test(store).expect("default config initializes");
         (directory, runtime)
     }
 
@@ -1456,14 +1491,16 @@ mod tests {
             })
         };
         save("native-configured")?;
-        let desktop = ConfigRuntime::initialize(ConfigStore::new(paths.clone()))?;
+        let desktop = ConfigRuntime::initialize_current_for_test(ConfigStore::new(paths.clone()))?;
         assert!(has_diagnostic(
             &desktop.agent_profiles_snapshot()?,
             "native-configured"
         ));
 
-        let acp =
-            ConfigRuntime::initialize_for_acp(ConfigStore::new(paths.clone()).require_existing())?;
+        let acp = ConfigRuntime::initialize_for_startup(
+            ConfigStore::new(paths.clone()).require_existing(),
+            true,
+        )?;
         let startup = acp.agent_profiles_snapshot()?;
         assert!(!has_diagnostic(&startup, "native-configured"));
         save("native-reloaded")?;

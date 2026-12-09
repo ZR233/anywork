@@ -48,8 +48,9 @@ pub(super) fn prepare_for_startup(
     resources::prepare(paths, credentials, original, write)
 }
 
-const JOURNAL_DIR_NAME: &str = "schema-migration";
-const JOURNAL_FILE_NAME: &str = "journal.json";
+use super::store::{
+    SCHEMA_MIGRATION_DIR as JOURNAL_DIR_NAME, SCHEMA_MIGRATION_JOURNAL as JOURNAL_FILE_NAME,
+};
 const ORIGINAL_DIR_NAME: &str = "original";
 const CANDIDATE_DIR_NAME: &str = "candidate";
 

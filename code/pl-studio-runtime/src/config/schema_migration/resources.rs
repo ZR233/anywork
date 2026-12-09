@@ -614,7 +614,18 @@ workspace_mode = "directory"
         assert_eq!(journal.resources[0].target_version, 3);
         assert_eq!(journal.unchanged_main_hash, Some(digest(&main_before)));
         assert_eq!(fs::read(paths.config_file()).unwrap(), main_before);
-        let recovered = resume(paths, &credentials, &journal_bytes).unwrap();
+        let error = store.load().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("pending configuration migration journal")
+        );
+        assert!(matches!(
+            crate::config::AgentProfileCatalog::load_validated(paths),
+            Err(crate::config::ConfigRuntimeError::MaintenanceRequired(_))
+        ));
+        assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes);
+        let recovered = store.load_for_startup().unwrap();
         assert_eq!(recovered.schema_version, STUDIO_CONFIG_SCHEMA_VERSION);
         assert_eq!(fs::read(&profile_path).unwrap(), candidate);
         assert_eq!(fs::read(paths.config_file()).unwrap(), main_before);
@@ -675,7 +686,8 @@ workspace_mode = "directory"
             let account = config.models.accounts.values().next().unwrap().clone();
             config.models.accounts.insert(account_id.clone(), account);
             store.save(&config).unwrap();
-            let runtime = crate::config::ConfigRuntime::initialize(store.clone()).unwrap();
+            let runtime =
+                crate::config::ConfigRuntime::initialize_current_for_test(store.clone()).unwrap();
             let mut profile = load_profile(Path::new("saved.toml"), IMPORT)
                 .unwrap()
                 .document
@@ -748,8 +760,9 @@ workspace_mode = "directory"
             let main_bytes = fs::read(paths.config_file()).unwrap();
             drop(runtime);
 
-            let restarted = crate::config::ConfigRuntime::initialize(store.clone())
-                .expect("a current unavailable Profile does not block app startup");
+            let restarted =
+                crate::config::ConfigRuntime::initialize_current_for_test(store.clone())
+                    .expect("a current unavailable Profile does not block app startup");
             assert_unavailable(&restarted);
             assert_eq!(fs::read(paths.config_file()).unwrap(), main_bytes);
             assert_eq!(fs::read(&profile_path).unwrap(), profile_bytes);

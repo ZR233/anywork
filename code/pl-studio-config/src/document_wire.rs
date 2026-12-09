@@ -8,193 +8,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Frozen authentication wire introduced by main schema 28.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AuthenticationMethod {
-    ApiKey,
-    ChatGpt,
-}
-
-/// Frozen authentication metadata introduced by main schema 30.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatGptAccountInfo30 {
-    pub issuer: String,
-    pub subject: String,
-    pub client_id: String,
-    pub email: Option<String>,
-    pub plan_usage_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex: Option<CodexAccountInfo30>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CodexAccountInfo30 {
-    pub account_id: String,
-    pub plan_type: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StandaloneWebSearchDialect {
-    OpenAiSearchApi,
-
-    DeepSeekToolsApi,
-    DeepSeekAnthropicMessages,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebSearchServiceCapabilities {
-    #[serde(default)]
-    pub hosted_responses: bool,
-    #[serde(default)]
-    pub hosted_dialect: HostedWebSearchDialect,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standalone: Option<StandaloneWebSearchDialect>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImageGenerationDialect {
-    OpenAiImages,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImageGenerationCapabilities {
-    pub dialect: ImageGenerationDialect,
-
-    pub model_prefixes: Vec<String>,
-
-    pub preferred_models: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProtocolServiceCapabilities {
-    #[serde(default)]
-    pub files: FileUploadCapability,
-    #[serde(default)]
-    pub remote_compaction: bool,
-    #[serde(default)]
-    pub web_search: WebSearchServiceCapabilities,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_generation: Option<ImageGenerationCapabilities>,
-    #[serde(default)]
-    pub prompt_cache: PromptCacheServiceCapabilities,
-    #[serde(default)]
-    pub responses_tools: ResponsesHostedToolCapabilities,
-    #[serde(default, rename = "historyInstructionRole")]
-    pub history_instruction_role: HistoryInstructionRole,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FileUploadCapability {
-    #[default]
-    None,
-    DeepSeek,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResponsesHostedToolCapabilities {
-    #[serde(default)]
-    pub programmatic_tool_calling: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptCacheDialect {
-    #[default]
-    None,
-    ImplicitPrefix,
-    OpenAiPromptCacheKey,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PromptCacheServiceCapabilities {
-    #[serde(default)]
-    pub dialect: PromptCacheDialect,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HistoryInstructionRole {
-    #[default]
-    None,
-    System,
-    Developer,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtocolKind {
-    OpenAi,
-    DeepSeek,
-    Zhipu,
-    MiMo,
-    Xai,
-    Gemini,
-    #[serde(rename = "minimax")]
-    MiniMax,
-    #[default]
-    OpenAiCompatible,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConnectionMode {
-    WebSocket,
-    #[default]
-    Http,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolWirePolicy {
-    NativeCustomTools,
-    #[default]
-    FunctionFallback,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApplyPatchToolType {
-    Freeform,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostedWebSearchDialect {
-    #[default]
-    OpenAiResponses,
-    DeepSeekResponses,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WebSearchContextSize {
-    Low,
-    Medium,
-    High,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum BillingKind {
-    Metered,
-    Subscription,
-
-    NoCharge,
-    #[default]
-    Unknown,
-}
-
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationSettings {
@@ -374,7 +187,7 @@ impl Default for InstructionsConfig {
 }
 
 fn default_project_doc_max_bytes() -> usize {
-    crate::config::DEFAULT_PROJECT_DOC_MAX_BYTES
+    crate::DEFAULT_PROJECT_DOC_MAX_BYTES
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -485,15 +298,6 @@ pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     value == &T::default()
 }
 
-/// Schema 34 model document. Values introduced by the provider stay inside the Codex base.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelDeclaration34 {
-    pub base: serde_json::Map<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
-    pub extra: serde_json::Map<String, serde_json::Value>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
@@ -510,64 +314,6 @@ pub struct Models<A> {
     pub accounts: BTreeMap<String, A>,
     #[serde(default)]
     pub routes: BTreeMap<String, Route>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-#[serde(bound(deserialize = "M: Deserialize<'de>"))]
-pub enum Catalog<M> {
-    Bundled {
-        catalog: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        additional_models: Vec<M>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        connection_overrides: BTreeMap<String, ConnectionMode>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        auto_compact_overrides: BTreeMap<String, u64>,
-    },
-    Explicit {
-        models: Vec<M>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        connection_overrides: BTreeMap<String, ConnectionMode>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        auto_compact_overrides: BTreeMap<String, u64>,
-    },
-}
-
-impl<M> Catalog<M> {
-    pub fn map<N>(self, convert: impl Fn(M) -> N) -> Catalog<N> {
-        match self {
-            Self::Bundled {
-                catalog,
-                additional_models,
-                connection_overrides,
-                auto_compact_overrides,
-            } => Catalog::Bundled {
-                catalog,
-                additional_models: additional_models.into_iter().map(convert).collect(),
-                connection_overrides,
-                auto_compact_overrides,
-            },
-            Self::Explicit {
-                models,
-                connection_overrides,
-                auto_compact_overrides,
-            } => Catalog::Explicit {
-                models: models.into_iter().map(convert).collect(),
-                connection_overrides,
-                auto_compact_overrides,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Capabilities {
-    PresetDefaults,
-    #[default]
-    TemplateDefaults,
-    Explicit(ProtocolServiceCapabilities),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -594,48 +340,6 @@ pub struct MainWire<A> {
     pub ui: StudioUiConfig,
 }
 
-/// Shared unchanged account fields; each format still declares its own version-specific fields.
-macro_rules! account {
-    ($(#[$attribute:meta])* $visibility:vis $name:ident, $($extras:tt)*) => {
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[serde(bound(deserialize = "M: Deserialize<'de>"))]
-        $(#[$attribute])*
-        $visibility struct $name<M> {
-            #[serde(default)]
-            pub protocol: $crate::config::document_wire::ProtocolKind,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub template: Option<String>,
-            pub name: String,
-            pub base_url: String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub bearer_token: Option<String>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub bearer_token_env: Option<String>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub http_headers: Option<BTreeMap<String, String>>,
-            #[serde(default)]
-            pub tool_wire_policy: $crate::config::document_wire::ToolWirePolicy,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub apply_patch_tool_type: Option<$crate::config::document_wire::ApplyPatchToolType>,
-            #[serde(default)]
-            pub capabilities: $crate::config::document_wire::Capabilities,
-            pub catalog: $crate::config::document_wire::Catalog<M>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub billing_kind: Option<$crate::config::document_wire::BillingKind>,
-            $($extras)*
-        }
-    };
-}
-
-account!(pub Account,
-    pub authentication: AuthenticationMethod,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chatgpt_account: Option<ChatGptAccountInfo30>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub model_enabled_overrides: BTreeMap<String, bool>,
-);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileNativeWire {
@@ -652,4 +356,12 @@ pub struct ProfileRouteWire {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebSearchContextSize {
+    Low,
+    Medium,
+    High,
 }

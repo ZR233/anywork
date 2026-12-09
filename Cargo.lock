@@ -4460,6 +4460,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-studio-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pl-model",
+ "pl-studio-protocol",
+ "semver",
+ "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.1+spec-1.1.0",
+ "version-migrate",
+]
+
+[[package]]
 name = "pl-studio-connectors"
 version = "0.1.0"
 dependencies = [
@@ -4513,10 +4527,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "pl-model",
+ "pl-studio-config",
  "pl-studio-connectors",
  "pl-studio-protocol",
  "pl-tool",
- "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -4603,6 +4617,7 @@ dependencies = [
  "pl-protocol",
  "pl-provider-fixture",
  "pl-remote-helper",
+ "pl-studio-config",
  "pl-studio-connectors",
  "pl-studio-mcp",
  "pl-studio-migration",

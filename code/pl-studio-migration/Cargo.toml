@@ -8,13 +8,17 @@ publish = false
 [lib]
 doctest = false
 
+[features]
+default = ["config-document-migration"]
+config-document-migration = []
+
 [dependencies]
 anyhow = { workspace = true }
 pl-model = { workspace = true }
+pl-studio-config = { workspace = true }
 pl-studio-connectors = { workspace = true }
 pl-studio-protocol = { workspace = true }
 pl-tool = { workspace = true }
-semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

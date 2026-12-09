@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{ConfigRuntime, ConfigStore};
 use crate::studio::runtime_lock::{RuntimeLock, RuntimeLockOwner};
 use crate::studio::runtime_options::ResolvedRuntimeOptions;
-use crate::studio::startup::{StartupBackup, input_error};
+use crate::studio::startup::{PendingStartupRecovery, StartupBackup, input_error};
 use crate::{StudioStartupError, StudioStartupErrorKind, StudioStartupStage, StudioStore};
 
 use super::super::StudioRuntime;
@@ -131,23 +131,37 @@ impl StudioRuntime {
             }
         };
         let home = resolved.paths.home().to_owned();
-        let policy = resolved.startup_policy;
-        let mut backup = tokio::task::spawn_blocking(move || match policy {
-            crate::StudioStartupPolicy::Strict => {
+        // StartupBackup operates on the whole home, including configuration. A build
+        // without configuration maintenance must neither resume nor begin that reset.
+        let interactive_recovery = resolved.startup_policy
+            == crate::StudioStartupPolicy::InteractiveRecovery
+            && cfg!(feature = "config-document-migration");
+        #[cfg(not(feature = "config-document-migration"))]
+        if matches!(
+            resolved.configuration,
+            crate::StudioConfigurationSource::User
+        ) {
+            let paths = resolved.paths.config_paths();
+            tokio::task::spawn_blocking(move || ConfigStore::check_current_startup(paths))
+                .await
+                .map_err(|error| internal("prepare_configuration", error))?
+                .map_err(|error| {
+                    StudioStartupError::input("prepare_configuration", input_error(error))
+                })?;
+        }
+        let mut backup = tokio::task::spawn_blocking(move || {
+            if !interactive_recovery {
                 if StartupBackup::recovery_required(&home)
                     .map_err(|error| environment("inspect_recovery", error))?
                 {
                     return Err(StudioStartupError::new(
                         "inspect_recovery",
                         StudioStartupErrorKind::RecoveryRequired,
-                        anyhow::anyhow!(
-                            "recoveryRequired: unfinished startup recovery; original materials preserved"
-                        ),
+                        PendingStartupRecovery,
                     ));
                 }
                 Ok(None)
-            }
-            crate::StudioStartupPolicy::InteractiveRecovery => {
+            } else {
                 StartupBackup::resume(&home).map_err(|error| environment("resume_backup", error))
             }
         })
@@ -204,8 +218,7 @@ impl StudioRuntime {
                         error.kind,
                         StudioStartupErrorKind::PersistentData | StudioStartupErrorKind::Migration
                     ) && backup.is_none()
-                        && resolved.startup_policy
-                            == crate::StudioStartupPolicy::InteractiveRecovery =>
+                        && interactive_recovery =>
                 {
                     check_cancelled(&cancellation)?;
                     observer(StudioStartupStage::BackingUp);
@@ -266,12 +279,10 @@ impl StudioRuntime {
             async {
                 let _timing = crate::startup_timing::Stage::new("prepare_configuration");
                 tokio::task::spawn_blocking(move || {
-                    let runtime = match purpose {
-                        StartupPurpose::AcpCli => {
-                            ConfigRuntime::initialize_for_acp(config_store.clone())
-                        }
-                        StartupPurpose::Standard => ConfigRuntime::initialize(config_store.clone()),
-                    }?;
+                    let runtime = ConfigRuntime::initialize_for_startup(
+                        config_store.clone(),
+                        purpose == StartupPurpose::AcpCli,
+                    )?;
                     if recovering {
                         config_store.save(runtime.read()?.canonical_config())?;
                     }

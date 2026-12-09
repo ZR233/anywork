@@ -1,16 +1,26 @@
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
+#[cfg(feature = "config-document-migration")]
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+#[cfg(feature = "config-document-migration")]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "config-document-migration")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{PureError, Result};
 
+type ConfigResult<T> = std::result::Result<T, super::ConfigRuntimeError>;
+
 use super::credential::{CredentialStore, MemoryCredentialStore, SystemCredentialStore};
 use super::current_document::MainDocumentExt as _;
-#[cfg(test)]
+#[cfg(all(test, feature = "config-document-migration"))]
 use super::current_document::ProfileDocumentExt as _;
 use super::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, StudioConfig};
+
+pub(super) const SCHEMA_MIGRATION_DIR: &str = "schema-migration";
+pub(super) const SCHEMA_MIGRATION_JOURNAL: &str = "journal.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPaths {
@@ -212,24 +222,86 @@ impl ConfigStore {
 
     pub fn load_or_default(&self) -> Result<StudioConfig> {
         self.load_current(!self.require_existing)
+            .map_err(Into::into)
     }
 
-    /// Ordinary reads share credential recovery, strict decoding and binding observation.
-    /// Startup has a separate coordinator because interrupted migrations must finish first.
-    fn load_current(&self, allow_missing: bool) -> Result<StudioConfig> {
+    /// Credential-commit recovery is part of the current format. A schema migration
+    /// journal is a different operation and must not be resumed by ordinary readers.
+    fn load_current(&self, allow_missing: bool) -> ConfigResult<StudioConfig> {
         if let Some(config) = &self.transient {
             return Ok((**config).clone());
         }
-        self.recover_credentials()?;
-        let mut config = if allow_missing && self.config_absent()? {
-            StudioConfig::default_config()?
-        } else {
-            let content = fs::read_to_string(self.paths.config_file())
-                .map_err(|error| self.config_path_error(error.into()))?;
-            parse_current_config(&content).map_err(|error| self.config_path_error(error))?
+        Self::check_schema_journal(&self.paths)?;
+        self.recover_current_credentials(|| self.read_current_main(true).map(|_| ()))?;
+        let mut config = match self.read_current_main(allow_missing)? {
+            Some(config) => config,
+            None => StudioConfig::default_config()?,
         };
         self.hydrate_credentials(&mut config)?;
         Ok(config)
+    }
+
+    fn read_current_main(&self, allow_missing: bool) -> ConfigResult<Option<StudioConfig>> {
+        if allow_missing && self.config_absent()? {
+            return Ok(None);
+        }
+        let path = self.paths.config_file();
+        let content = fs::read_to_string(path).map_err(|source| {
+            if self.require_existing {
+                super::ConfigRuntimeError::RequiredConfiguration { source }
+            } else {
+                self.config_path_error(source.into()).into()
+            }
+        })?;
+        let config = super::current_document::decode_main(path, &content)
+            .map_err(super::current_document::read_error)?
+            .into_config()
+            .map_err(|error| {
+                super::ConfigRuntimeError::Migration(
+                    pl_studio_config::toml_schema::migration_error(
+                        path,
+                        "studio-config",
+                        Some(super::STUDIO_CONFIG_SCHEMA_VERSION),
+                        super::STUDIO_CONFIG_SCHEMA_VERSION,
+                        "validate",
+                        error,
+                    ),
+                )
+            })?;
+        Ok(Some(config))
+    }
+
+    pub(super) fn check_schema_journal(paths: &ConfigPaths) -> ConfigResult<()> {
+        let journal = paths
+            .config_dir()
+            .join(SCHEMA_MIGRATION_DIR)
+            .join(SCHEMA_MIGRATION_JOURNAL);
+        match fs::symlink_metadata(&journal) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(PureError::from(error).into()),
+            Ok(_) => Err(super::ConfigRuntimeError::MaintenanceRequired(
+                anyhow::anyhow!(
+                    "pending configuration migration journal at {}",
+                    journal.display()
+                ),
+            )),
+        }
+    }
+
+    /// Without the maintainer, check before layout initialization or interactive
+    /// backup/reset. This reads persisted documents but does not open the keyring,
+    /// recover a credential transaction, create defaults, or change any files.
+    #[cfg(not(feature = "config-document-migration"))]
+    pub(crate) fn check_current_startup(paths: ConfigPaths) -> ConfigResult<()> {
+        let store = Self::new(paths);
+        Self::check_schema_journal(store.paths())?;
+        store.read_current_main(true)?;
+        super::AgentProfileCatalog::load_validated(store.paths())?;
+        Ok(())
+    }
+
+    pub(super) fn load_current_for_initialization(&self) -> ConfigResult<StudioConfig> {
+        self.load_current(!self.require_existing)
     }
 
     /// 启动期读取并校验配置。
@@ -237,9 +309,8 @@ impl ConfigStore {
     /// 只有 `config.toml` 缺失时才采用内存默认配置。其余任何未知/未来版本、不可解析、
     /// 当前 schema 校验失败或含内联凭据的输入都保留原字节并返回错误，不重写文件、
     /// 也不替换为默认配置；已知旧版本走数据保全式迁移路径。
-    pub(crate) fn load_for_startup(
-        &self,
-    ) -> std::result::Result<StudioConfig, super::ConfigRuntimeError> {
+    #[cfg(feature = "config-document-migration")]
+    pub(crate) fn load_for_startup(&self) -> ConfigResult<StudioConfig> {
         if let Some(config) = &self.transient {
             return Ok((**config).clone());
         }
@@ -278,6 +349,19 @@ impl ConfigStore {
         Ok(config)
     }
 
+    #[cfg(not(feature = "config-document-migration"))]
+    pub(crate) fn load_for_startup(&self) -> ConfigResult<StudioConfig> {
+        if self.transient.is_none() {
+            // Check Profiles before deriving a default configuration or seeding Host MCP.
+            super::AgentProfileCatalog::load_validated(&self.paths)?;
+        }
+        let config = self.load_current_for_initialization()?;
+        if self.transient.is_none() && !self.require_existing && self.config_absent()? {
+            super::mcp_resource::ensure_default_host_builtins_if_fresh(&self.paths)?;
+        }
+        Ok(config)
+    }
+
     /// 为配置文件错误附上 `config.toml` 路径以便定位。保持 `Io` 类别不变，只消化
     /// `PureError` 文本，不引入任何配置内容、token 或凭据。
     fn config_path_error(&self, error: PureError) -> PureError {
@@ -298,7 +382,7 @@ impl ConfigStore {
     }
 
     pub fn load(&self) -> Result<StudioConfig> {
-        self.load_current(false)
+        self.load_current(false).map_err(Into::into)
     }
 
     /// Saves against the binding last observed by this store. Existing unobserved files
@@ -428,6 +512,7 @@ pub(super) fn parse_current_config(content: &str) -> Result<StudioConfig> {
         .map_err(|error| PureError::ConfigError(error.to_string()))
 }
 
+#[cfg(feature = "config-document-migration")]
 pub(super) fn write_config_backup(
     config_path: &Path,
     content: &[u8],
@@ -440,6 +525,7 @@ pub(super) fn write_config_backup(
     write_config_backup_at(config_path, content, kind, stamp)
 }
 
+#[cfg(feature = "config-document-migration")]
 fn write_config_backup_at(
     config_path: &Path,
     content: &[u8],
@@ -470,6 +556,7 @@ fn write_config_backup_at(
     ))
 }
 
+#[cfg(feature = "config-document-migration")]
 fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u32) -> PathBuf {
     let file_name = config_path
         .file_name()
@@ -712,6 +799,62 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_read_distinguishes_historical_future_and_pending_schema() -> anyhow::Result<()> {
+        let (_directory, store) = isolated_store();
+        let config = StudioConfig::default_config()?;
+        store.save(&config)?;
+        assert_eq!(store.load()?, config);
+        let path = store.paths().config_file();
+        let mut document = read_table(path);
+        for (version, requires_maintenance) in [(33, false), (34, true), (35, true), (37, false)] {
+            document["schema_version"] = version.into();
+            write_table(path, &document);
+            let original = fs::read(path)?;
+            let error = store.load_current_for_initialization().unwrap_err();
+            let mapped = crate::studio_error_from_anyhow(error.into());
+            let direct = store.load_or_default().unwrap_err().to_string();
+            if requires_maintenance {
+                if cfg!(feature = "config-document-migration") {
+                    assert!(
+                        direct.contains("restart Studio") && !direct.contains("full build"),
+                        "{direct}"
+                    );
+                    assert!(
+                        mapped.message.contains("重启 Studio")
+                            && !mapped.message.contains("完整构建"),
+                        "{mapped}"
+                    );
+                } else {
+                    assert!(direct.contains("use a full build"), "{direct}");
+                    assert!(mapped.message.contains("完整构建"), "{mapped}");
+                }
+            } else {
+                assert!(direct.contains("TOML schema operation failed"), "{direct}");
+                assert!(mapped.message.contains("配置迁移失败"), "{mapped}");
+                assert!(!direct.contains("needs startup maintenance"), "{direct}");
+            }
+            assert_eq!(fs::read(path)?, original);
+            assert!(migrated_backups(path).is_empty());
+        }
+
+        document["schema_version"] = super::super::STUDIO_CONFIG_SCHEMA_VERSION.into();
+        write_table(path, &document);
+        let journal_dir = store.paths().config_dir().join(SCHEMA_MIGRATION_DIR);
+        fs::create_dir(&journal_dir)?;
+        let journal = journal_dir.join(SCHEMA_MIGRATION_JOURNAL);
+        fs::write(&journal, b"pending journal")?;
+        let error = store.load_or_default().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("pending configuration migration journal"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&journal)?, b"pending journal");
+        Ok(())
+    }
+
+    #[test]
     fn invalid_current_config_preserves_the_original_without_a_migration_backup() {
         let (_directory, store) = isolated_store();
         let config = StudioConfig::default_config().unwrap();
@@ -764,6 +907,7 @@ mod tests {
     }
 
     /// 34→当前 schema：前进版本并迁移 schema 1 Profile，Native 账号、路由、搜索设置与用户 Profile 原样保留。
+    #[cfg(feature = "config-document-migration")]
     #[test]
     fn schema_34_upgrades_with_native_profiles_and_preserves_config() {
         let (_directory, store) = isolated_store();
@@ -831,6 +975,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "config-document-migration")]
     #[test]
     fn schema_35_upgrades_explicit_subscription_without_inventing_inclusion() {
         let (_directory, store) = isolated_store();

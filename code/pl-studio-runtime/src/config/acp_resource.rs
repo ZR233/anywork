@@ -427,9 +427,10 @@ mod tests {
     fn queries_are_pure_and_only_explicit_reload_reads_user_directory() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
-        let runtime =
-            ConfigRuntime::initialize(ConfigStore::new(ConfigPaths::from_config_dir(&home)))
-                .unwrap();
+        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
+            ConfigPaths::from_config_dir(&home),
+        ))
+        .unwrap();
         let mut changes = runtime.subscribe_acp_definitions();
         let initial = runtime.read_acp_definitions();
         assert!(initial.definitions.is_empty());
@@ -466,9 +467,10 @@ mod tests {
     #[test]
     fn document_cas_connection_identity_and_frozen_admission_are_independent() {
         let temp = tempfile::tempdir().unwrap();
-        let runtime =
-            ConfigRuntime::initialize(ConfigStore::new(ConfigPaths::from_config_dir(temp.path())))
-                .unwrap();
+        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
+            ConfigPaths::from_config_dir(temp.path()),
+        ))
+        .unwrap();
         let first = command("stable");
         let saved = runtime.save_acp_definition(&first, None).unwrap();
         let entry = saved.acp.definitions["stable"].clone();
@@ -599,7 +601,9 @@ mod tests {
             fs::write(&b_path, b.encode().unwrap()).unwrap();
             let diagnostic_path = paths.acp_dir().join("repair-later.toml");
             fs::write(&diagnostic_path, "invalid TOML [").unwrap();
-            let runtime = ConfigRuntime::initialize(ConfigStore::new(paths.clone())).unwrap();
+            let runtime =
+                ConfigRuntime::initialize_current_for_test(ConfigStore::new(paths.clone()))
+                    .unwrap();
             let original = runtime.read_acp_definitions();
             let b_entry = original.definitions["b"].clone();
             assert_eq!(original.diagnostics.len(), 1);

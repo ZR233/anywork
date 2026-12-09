@@ -9,7 +9,7 @@ use pl_studio_connectors::platforms::feishu::{
 use pl_studio_protocol::BotModelRoute;
 use serde::{Deserialize, Serialize};
 
-use crate::config::bot_credentials::BotCredentialRef;
+use pl_studio_config::bot_credentials::BotCredentialRef;
 
 pub mod schema;
 
@@ -623,7 +623,7 @@ updated_at = 200
         let mut original = parse_config(V2_FIXTURE).unwrap();
         original.schema_version = 3;
         original.selected_ref = Some(BotCredentialRef {
-            kind: crate::config::bot_credentials::BotCredentialRefKind::System,
+            kind: pl_studio_config::bot_credentials::BotCredentialRefKind::System,
             version: "credential-original".into(),
         });
         original.model_route = Some(pl_studio_protocol::BotModelRoute {

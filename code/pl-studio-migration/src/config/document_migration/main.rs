@@ -5,10 +5,12 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
+use super::account::Account;
 use super::billing;
-use crate::config::current_document::{MainDocument, VERSION_KEY, main_schema_version};
-use crate::config::document_wire::{self as shared, Account, MainWire};
+use super::wire::ModelDeclaration34;
 use crate::toml_schema::{self, LoadedDocument};
+use pl_studio_config::current_document::{MainDocument, VERSION_KEY, main_schema_version};
+use pl_studio_config::document_wire::MainWire;
 
 const ENTITY: &str = "studio-config";
 
@@ -21,17 +23,9 @@ macro_rules! version {
     };
 }
 
-version!(
-    MainV34,
-    "34.0.0",
-    MainWire<Account<shared::ModelDeclaration34>>
-);
+version!(MainV34, "34.0.0", MainWire<Account<ModelDeclaration34>>);
 
-version!(
-    MainV35,
-    "35.0.0",
-    MainWire<Account<shared::ModelDeclaration34>>
-);
+version!(MainV35, "35.0.0", MainWire<Account<ModelDeclaration34>>);
 
 impl MigratesTo<MainV35> for MainV34 {
     fn migrate(self) -> MainV35 {
@@ -130,7 +124,10 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
             migrated: false,
         });
     }
-    if !source.is_some_and(|source| (34..target).contains(&source)) {
+    if !source.is_some_and(|source| {
+        (pl_studio_config::current_document::main::FIRST_MAINTAINED_SCHEMA..target)
+            .contains(&source)
+    }) {
         return Err(toml_schema::migration_error(
             path,
             ENTITY,

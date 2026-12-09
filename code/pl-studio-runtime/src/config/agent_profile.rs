@@ -63,6 +63,7 @@ impl AgentProfileCatalog {
         if !paths.reads_user_configuration() {
             return Ok(profiles);
         }
+        super::ConfigStore::check_schema_journal(paths)?;
         let entries = match fs::read_dir(paths.agents_dir()) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(profiles),
@@ -231,6 +232,15 @@ impl AgentProfileCatalog {
             return catalog;
         }
         let agents_dir = paths.agents_dir();
+        if let Err(error) = super::ConfigStore::check_schema_journal(paths) {
+            let message = error.to_string();
+            catalog.directory_error = Some(message.clone());
+            catalog.diagnostics.push(AgentProfileDiagnostic {
+                path: agents_dir,
+                message,
+            });
+            return catalog;
+        }
         let entries = match fs::read_dir(&agents_dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog,
@@ -372,7 +382,11 @@ pub(super) fn save_profile(
     validate_user_agent_profile_id(profile_id)?;
     let path = paths.agents_dir().join(format!("{profile_id}.toml"));
     let existing = match read_user_profile(&path) {
-        Err(ConfigRuntimeError::Migration(_)) if matches!(save, ProfileSave::OfflineRepair) => None,
+        Err(ConfigRuntimeError::Migration(_) | ConfigRuntimeError::MaintenanceRequired(_))
+            if matches!(save, ProfileSave::OfflineRepair) =>
+        {
+            None
+        }
         result => result?,
     };
     if let ProfileSave::Checked(expected) = save
@@ -557,7 +571,7 @@ fn read_user_profile(path: &Path) -> ResultWithConfig<Option<CurrentUserProfile>
         }
     };
     let schema_error = |source, stage, error| {
-        ConfigRuntimeError::Migration(crate::toml_schema::migration_error(
+        ConfigRuntimeError::Migration(pl_studio_config::toml_schema::migration_error(
             path,
             "agent-profile",
             source,
@@ -569,7 +583,7 @@ fn read_user_profile(path: &Path) -> ResultWithConfig<Option<CurrentUserProfile>
     let text = std::str::from_utf8(&bytes)
         .map_err(|error| schema_error(None, "UTF-8", anyhow::Error::new(error)))?;
     let document = super::current_document::decode_profile(path, text)
-        .map_err(ConfigRuntimeError::Migration)?;
+        .map_err(super::current_document::read_error)?;
     let profile = document
         .into_profile()
         .map_err(|error| schema_error(Some(3), "validate", error))?;

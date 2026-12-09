@@ -45,6 +45,7 @@ members = [
     "code/pl-remote-helper",
     "code/pl-acp-install",
     "code/pl-studio-connectors",
+    "code/pl-studio-config",
     "code/pl-studio-migration",
     "code/pl-studio-protocol",
     "code/pl-studio-runtime",
@@ -203,7 +204,8 @@ pl-tool-media-support = { path = "code/tools/support/media" }
 pl-remote-helper = { path = "code/pl-remote-helper" }
 pl-acp-install = { path = "code/pl-acp-install" }
 pl-studio-connectors = { path = "code/pl-studio-connectors" }
-pl-studio-migration = { path = "code/pl-studio-migration" }
+pl-studio-config = { path = "code/pl-studio-config" }
+pl-studio-migration = { path = "code/pl-studio-migration", default-features = false }
 pl-studio-run-export = { path = "code/pl-studio-run-export" }
 pl-studio-protocol = { path = "code/pl-studio-protocol" }
 pl-studio-runtime = { path = "code/pl-studio-runtime" }

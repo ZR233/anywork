@@ -504,6 +504,7 @@ impl ConfigStore {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "config-document-migration"))]
     pub(super) fn recover_credentials(&self) -> Result<()> {
         if !self.paths().reads_user_configuration() {
             return Ok(());
@@ -522,6 +523,32 @@ impl ConfigStore {
         replace: &impl Fn(&Path, &[u8]) -> Result<()>,
         cleanup_io: &CleanupIo<'_>,
     ) -> Result<()> {
+        self.recover_credentials_checked(replace, cleanup_io, || Ok(()))
+            .map_err(Into::into)
+    }
+
+    /// Ordinary reads must only replay current-format credentials. The exclusive
+    /// startup maintainer can also recover an older credential transaction before
+    /// converting its main document.
+    pub(super) fn recover_current_credentials(
+        &self,
+        admit: impl Fn() -> std::result::Result<(), super::ConfigRuntimeError>,
+    ) -> std::result::Result<(), super::ConfigRuntimeError> {
+        self.recover_credentials_checked(&atomic, &CleanupIo::platform(), admit)
+            .map_err(|error| match error {
+                super::ConfigRuntimeError::Core(_) => {
+                    super::ConfigRuntimeError::Migration(recovery_required().into())
+                }
+                error => error,
+            })
+    }
+
+    fn recover_credentials_checked(
+        &self,
+        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
+        cleanup_io: &CleanupIo<'_>,
+        admit: impl Fn() -> std::result::Result<(), super::ConfigRuntimeError>,
+    ) -> std::result::Result<(), super::ConfigRuntimeError> {
         let home = self.paths().config_dir();
         crate::studio::startup::validate_credential_recovery(home)
             .map_err(|_| recovery_required())?;
@@ -533,11 +560,11 @@ impl ConfigStore {
                 if crate::studio::startup::storage_layout::incomplete_operation(&layout)
                     .map_err(|_| recovery_required())?
                 {
-                    return Err(recovery_required());
+                    return Err(recovery_required().into());
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(recovery_required()),
+            Err(_) => return Err(recovery_required().into()),
         }
         for relative in [
             "v2/credential-transactions",
@@ -555,18 +582,18 @@ impl ConfigStore {
                             .next()
                             .is_some()
                     {
-                        return Err(recovery_required());
+                        return Err(recovery_required().into());
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(recovery_required()),
+                Err(_) => return Err(recovery_required().into()),
             }
         }
         let root = self.transaction_root();
         let directories = match fs::read_dir(&root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(recovery_required()),
+            Err(_) => return Err(recovery_required().into()),
         };
         for directory in directories {
             let directory = directory.map_err(|_| recovery_required())?;
@@ -574,35 +601,47 @@ impl ConfigStore {
             if name.starts_with(".staging-") {
                 continue;
             } // No canonical alias was touched before publication.
-            if uuid::Uuid::parse_str(&name).is_err() || !directory.file_type()?.is_dir() {
-                return Err(recovery_required());
+            if uuid::Uuid::parse_str(&name).is_err()
+                || !directory.file_type().map_err(PureError::from)?.is_dir()
+            {
+                return Err(recovery_required().into());
             }
             let bytes = file_bytes(&directory.path().join("journal.json"))?;
             let Some(bytes) = bytes else {
-                if fs::read_dir(directory.path())?.next().is_none() {
+                if fs::read_dir(directory.path())
+                    .map_err(PureError::from)?
+                    .next()
+                    .is_none()
+                {
                     continue;
                 }
-                return Err(recovery_required());
+                return Err(recovery_required().into());
             };
             let journal: Journal =
                 serde_json::from_slice(&bytes).map_err(|_| recovery_required())?;
             if journal.schema_version != 1
                 || journal.transaction_id != name
-                || journal.owner != self.paths().config_dir().canonicalize()?
+                || journal.owner
+                    != self
+                        .paths()
+                        .config_dir()
+                        .canonicalize()
+                        .map_err(PureError::from)?
                 || journal.entries.is_empty()
             {
-                return Err(recovery_required());
+                return Err(recovery_required().into());
             }
             let mut seen = BTreeSet::new();
             for entry in &journal.entries {
                 if entry.digest != digest(entry.account_id.as_bytes())
                     || !seen.insert(&entry.account_id)
                 {
-                    return Err(recovery_required());
+                    return Err(recovery_required().into());
                 }
             }
             let _locks =
                 self.lock_accounts(journal.entries.iter().map(|entry| entry.account_id.clone()))?;
+            admit()?;
             match journal.phase {
                 Phase::Prepared => self.rollback(&journal, replace)?,
                 Phase::Staged | Phase::Committed | Phase::RolledBack => {
@@ -1398,6 +1437,7 @@ mod tests {
         assert_eq!(current(&fixture).registration_id, "R0");
     }
 
+    #[cfg(feature = "config-document-migration")]
     #[test]
     fn prepared_transaction_recovers_before_schema_migration() {
         let fixture = fixture_with_owner_root(true);
@@ -1429,6 +1469,15 @@ mod tests {
             fs::read(fixture.a.transaction_dir(&journal).join("original.toml")).unwrap(),
             original
         );
+        let error = fixture.a.load().unwrap_err();
+        assert!(error.to_string().contains("restart Studio to perform it"));
+        assert_eq!(
+            fs::read(fixture.a.paths().config_file()).unwrap(),
+            candidate
+        );
+        assert!(fixture.a.pending_path(ID).unwrap().exists());
+        assert!(fixture.a.transaction_dir(&journal).exists());
+
         let loaded = fixture.a.load_for_startup().unwrap();
         assert_eq!(
             loaded.schema_version,

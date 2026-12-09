@@ -164,10 +164,32 @@ fn worktree_error(error: &crate::agent::worktree::WorktreeError) -> StudioError 
 }
 
 fn startup_error(startup: &crate::StudioStartupError, error: &anyhow::Error) -> StudioError {
-    if let Some(ConfigRuntimeError::ModeDefinitions(cause)) = error
+    let config_error = error
         .chain()
-        .find_map(|cause| cause.downcast_ref::<ConfigRuntimeError>())
+        .find_map(|cause| cause.downcast_ref::<ConfigRuntimeError>());
+    if let Some(error @ ConfigRuntimeError::MaintenanceRequired(_)) = config_error {
+        return config_runtime_error(error).with_details(
+            serde_json::json!({"startupStep": startup.step, "startupKind": "RecoveryRequired"}),
+        );
+    }
+    if error
+        .chain()
+        .any(|cause| cause.is::<crate::studio::startup::PendingStartupRecovery>())
     {
+        return StudioError::new(
+            StudioErrorCode::Unavailable,
+            if cfg!(feature = "config-document-migration") {
+                "上次启动恢复尚未完成。请使用支持交互恢复的宿主继续，原始材料已保留。"
+            } else {
+                "上次启动恢复尚未完成。请换用完整构建，并在支持交互恢复的宿主中继续，原始材料已保留。"
+            },
+            false,
+        )
+        .with_details(
+            serde_json::json!({"startupStep": startup.step, "startupKind": "RecoveryRequired"}),
+        );
+    }
+    if let Some(ConfigRuntimeError::ModeDefinitions(cause)) = config_error {
         return StudioError::new(
             StudioErrorCode::InvalidArgument,
             format!("工作模式配置加载失败，原文件已保留：{cause:#}"),
@@ -304,6 +326,15 @@ fn config_runtime_error(error: &ConfigRuntimeError) -> StudioError {
         ConfigRuntimeError::ModeDefinitions(error) => StudioError::new(
             StudioErrorCode::InvalidArgument,
             format!("工作模式配置无效，原文件已保留：{error:#}"),
+            false,
+        ),
+        ConfigRuntimeError::MaintenanceRequired(_) => StudioError::new(
+            StudioErrorCode::InvalidArgument,
+            if cfg!(feature = "config-document-migration") {
+                "配置需要启动维护。请重启 Studio 以完成维护，原文件已保留。"
+            } else {
+                "配置需要启动维护。请换用支持配置迁移的完整构建，原文件已保留。"
+            },
             false,
         ),
         ConfigRuntimeError::Migration(_) => StudioError::new(

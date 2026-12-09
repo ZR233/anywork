@@ -17,8 +17,8 @@ use super::{
     BOT_CONFIG_ENTITY, BOT_CONFIG_SCHEMA_VERSION, BOT_CONFIG_VERSION_KEY, BotConfigFile,
     BotPlatformConfig, FeishuBotConfig,
 };
-use crate::config::bot_credentials::{BotCredentialRef, BotCredentialRefKind};
 use crate::toml_schema;
+use pl_studio_config::bot_credentials::{BotCredentialRef, BotCredentialRefKind};
 
 pub(super) fn current_version() -> Result<u32> {
     toml_schema::integer_version(BotConfigV5::VERSION)
