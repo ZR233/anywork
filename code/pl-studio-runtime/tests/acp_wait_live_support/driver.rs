@@ -640,7 +640,9 @@ impl Driver {
         let assertion = evaluate(scenario, project, &outcome, record);
         record.assertion = assertion.status;
         record.assertion_detail = assertion.detail;
-        if record.assertion != "pass" && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
+        if !matches!(record.assertion.as_str(), "pass" | "unsupported")
+            && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
+        {
             let has_v1 = final_facts
                 .iter()
                 .any(|v| v["kind"] == "acp_wait_fact" && v["version"] == 1);
@@ -706,7 +708,8 @@ impl Driver {
                 record.assertion = "unknown".to_string();
             }
         }
-        if matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
+        if record.assertion != "unsupported"
+            && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
             && trace.version == Some(3)
             && !final_facts
                 .iter()
