@@ -2175,8 +2175,7 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     assert!((completed.tokens_per_second.unwrap() - 40.0).abs() < 1e-9);
     let samples = fixture.store.calls().recent_performance_samples(10).await?;
     assert_eq!(
-        crate::studio::thread_projection::usage_status(samples[0].usage_status),
-        completed.usage_status,
+        samples[0].usage_status, completed.usage_status,
         "the terminal keeps the writer's own usage status"
     );
     assert_eq!(samples[0].session_id.as_deref(), Some("session-a"));

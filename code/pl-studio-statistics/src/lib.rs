@@ -10,6 +10,7 @@ mod agent;
 mod feed;
 mod input;
 mod models;
+mod performance;
 mod reducer;
 mod snapshot;
 
@@ -30,6 +31,9 @@ pub use models::{
     MetricAvailability, ModelMatchState, StudioModelPerformanceEffortSummary,
     StudioModelPerformanceSample, StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
     UsageReportStatus,
+};
+pub use performance::{
+    PerformanceSampleRow, PerformanceSummaryRow, performance_sample, summary_snapshots,
 };
 pub use pl_model_types::model::{
     CostAssessment, CostBreakdown, CostEvidence, CostKind, CostUnknownReason, CostValue, Currency,

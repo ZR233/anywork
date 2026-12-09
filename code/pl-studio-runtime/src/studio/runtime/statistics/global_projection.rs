@@ -8,13 +8,12 @@ use crate::studio::runtime::latest_observation::LatestObservation;
 use pl_lifecycle::CancellationToken;
 use std::sync::{Arc, Mutex};
 
-use crate::{InferenceModelObservation, ModelMatchState};
 use pl_studio_statistics::{
-    StatisticsFeed, StatisticsPublisher, StudioModelPerformanceEffortSummary,
-    StudioModelPerformanceSample, StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
+    StatisticsFeed, StatisticsPublisher, StudioModelPerformanceSample,
+    StudioModelPerformanceSnapshot, StudioModelPerformanceSummary, performance_sample,
+    summary_snapshots,
 };
 
-use crate::studio::storage::calls::{PerformanceSampleRow, PerformanceSummaryRow};
 use crate::studio::{StudioStore, unix_seconds};
 
 const PROJECTION_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -209,7 +208,7 @@ impl GlobalStatisticsProjection {
             performance: Some(PerformanceMaterial {
                 summaries: summary_snapshots(&read.summary),
                 native_summaries: summary_snapshots(&read.native_summary),
-                history: read.history.iter().map(history_sample).collect(),
+                history: read.history.iter().map(performance_sample).collect(),
             }),
             version,
         })
@@ -329,207 +328,13 @@ impl GlobalStatisticsProjection {
     }
 }
 
-/// 把 (account_id, model_id, effort, requested_service_tier) 分组折叠为唯一顶层汇总。
-///
-/// 同一账号模型在不同推理强度下的样本先在该组内累加得到顶层指标，再以
-/// `effort_breakdowns` 提供推理强度与请求档位的交叉细分。调用库已按这些键稳定排序，
-/// 沿相邻身份折叠即可；显示名保留有序输入中首个非空值，不参与身份。
-fn summary_snapshots(rows: &[PerformanceSummaryRow]) -> Vec<StudioModelPerformanceSummary> {
-    let mut groups: Vec<StudioModelPerformanceSummary> = Vec::new();
-    for row in rows {
-        if groups.last().is_none_or(|summary| {
-            summary.account_id != row.account_id || summary.model_id != row.model_id
-        }) {
-            groups.push(StudioModelPerformanceSummary {
-                account_id: row.account_id.clone(),
-                account_display_name: row.account_display_name.clone(),
-                model_id: row.model_id.clone(),
-                sample_count: 0,
-                completion_tokens: 0,
-                total_ttft_millis: 0,
-                ttft_sample_count: 0,
-                total_response_millis: 0,
-                tokens_per_second: 0.0,
-                average_ttft_millis: None,
-                average_response_millis: 0.0,
-                effort_breakdowns: Vec::new(),
-            });
-        }
-        let summary = groups
-            .last_mut()
-            .expect("group created for the current row");
-        if summary.account_display_name.is_empty() && !row.account_display_name.is_empty() {
-            summary.account_display_name = row.account_display_name.clone();
-        }
-        summary.sample_count = summary.sample_count.saturating_add(row.sample_count);
-        summary.completion_tokens = summary
-            .completion_tokens
-            .saturating_add(row.completion_tokens);
-        summary.total_ttft_millis = summary
-            .total_ttft_millis
-            .saturating_add(row.total_ttft_millis);
-        summary.ttft_sample_count = summary
-            .ttft_sample_count
-            .saturating_add(row.ttft_sample_count);
-        summary.total_response_millis = summary
-            .total_response_millis
-            .saturating_add(row.total_response_millis);
-        summary
-            .effort_breakdowns
-            .push(StudioModelPerformanceEffortSummary {
-                effort: row.effort.clone(),
-                requested_service_tier: row.requested_service_tier.clone(),
-                sample_count: row.sample_count,
-                completion_tokens: row.completion_tokens,
-                total_ttft_millis: row.total_ttft_millis,
-                ttft_sample_count: row.ttft_sample_count,
-                total_response_millis: row.total_response_millis,
-                tokens_per_second: throughput(row.completion_tokens, row.total_response_millis),
-                average_ttft_millis: average_ttft(row.total_ttft_millis, row.ttft_sample_count),
-                average_response_millis: row.total_response_millis as f64 / row.sample_count as f64,
-            });
-    }
-    groups
-        .into_iter()
-        .map(|mut summary| {
-            let samples = summary.sample_count as f64;
-            summary.tokens_per_second =
-                throughput(summary.completion_tokens, summary.total_response_millis);
-            summary.average_ttft_millis =
-                average_ttft(summary.total_ttft_millis, summary.ttft_sample_count);
-            summary.average_response_millis = summary.total_response_millis as f64 / samples;
-            summary
-        })
-        .collect()
-}
-
-fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
-    let observation = row
-        .model_id
-        .as_ref()
-        .map(|model_id| InferenceModelObservation {
-            configured_model: model_id.clone(),
-            sent_model: row.sent_model.clone(),
-            reported_model: row.reported_model.clone(),
-            reported_service_tier: None,
-        });
-    StudioModelPerformanceSample {
-        thread_id: row.thread_id.clone(),
-        call_id: row.call_id.clone(),
-        agent: row
-            .session_id
-            .as_ref()
-            .zip(row.agent_id.as_ref())
-            .and_then(|(session, agent)| {
-                Some(pl_studio_statistics::AgentKey {
-                    session_id: pl_protocol::SessionId::new(session.as_str()).ok()?,
-                    agent_id: pl_protocol::AgentId::new(agent.as_str()).ok()?,
-                })
-            }),
-        purpose: row.purpose.clone(),
-        source: row.source,
-        evidence: row.evidence,
-        unit: row.unit,
-        call_count: row.call_count,
-        usage: row.usage,
-        first_output_source: row.first_output_source,
-        usage_status: crate::studio::thread_projection::usage_status(row.usage_status),
-        ttft_availability: ttft_availability(row),
-        throughput_availability: throughput_availability(row),
-        completed_at: row.completed_at,
-        account_id: row.account_id.clone(),
-        account_display_name: row.account_display_name.clone(),
-        model_id: row.model_id.clone(),
-        sent_model: observation.as_ref().map(|value| value.sent_model.clone()),
-        reported_model: if row.source == pl_studio_statistics::Source::AgYLog {
-            row.reported_model.clone()
-        } else {
-            observation
-                .as_ref()
-                .and_then(|value| value.reported_model.clone())
-        },
-        model_match_state: observation
-            .as_ref()
-            .map_or(ModelMatchState::LegacyUnknown, |value| {
-                ModelMatchState::from_observation(
-                    &value.sent_model,
-                    value.reported_model.as_deref(),
-                )
-            }),
-        effort: row.effort.clone(),
-        requested_service_tier: row.requested_service_tier.clone(),
-        completion_tokens: row.completion_tokens,
-        ttft_millis: row.ttft_millis,
-        decode_millis: row.decode_millis,
-        total_response_millis: row.response_millis,
-        tokens_per_second: row
-            .completion_tokens
-            .zip(row.response_millis)
-            .filter(|_| row.has_throughput_sample)
-            .map(|(tokens, millis)| throughput(tokens, millis)),
-    }
-}
-
-fn ttft_availability(row: &PerformanceSampleRow) -> crate::MetricAvailability {
-    use crate::{FirstOutputSource, MetricAvailability as Availability};
-    if row.source == pl_studio_statistics::Source::AcpTextEstimate {
-        return Availability::NotCollected;
-    }
-    match (row.ttft_millis, row.decode_millis, row.response_millis) {
-        (Some(ttft), Some(decode), Some(response))
-            if ttft <= response && decode == response - ttft =>
-        {
-            Availability::Available
-        }
-        (None, None, _) if row.first_output_source == FirstOutputSource::LegacyUnknown => {
-            Availability::LegacyUnknown
-        }
-        (None, None, None) => Availability::NotCollected,
-        (None, None, Some(_)) => Availability::NoVisibleOutput,
-        _ => Availability::InvalidTiming,
-    }
-}
-
-fn throughput_availability(row: &PerformanceSampleRow) -> crate::MetricAvailability {
-    use crate::MetricAvailability as Availability;
-    use any_agent::usage::UsageStatus;
-    if row.usage_status == UsageStatus::LegacyUnknown {
-        return Availability::LegacyUnknown;
-    }
-    if row.usage_status == UsageStatus::Invalid {
-        return Availability::InvalidUsage;
-    }
-    match row.completion_tokens {
-        None => return Availability::MissingOutput,
-        Some(0) => return Availability::ZeroOutput,
-        Some(_) => {}
-    }
-    if row.response_millis.is_none() {
-        return Availability::NotCollected;
-    }
-    if row.has_throughput_sample {
-        Availability::Available
-    } else {
-        Availability::InvalidTiming
-    }
-}
-
-/// 平均首字延迟只用真正测得首字的样本；没有此类样本时保持未知。
-fn average_ttft(total_ttft_millis: u64, ttft_sample_count: u64) -> Option<f64> {
-    (ttft_sample_count > 0).then(|| total_ttft_millis as f64 / ttft_sample_count as f64)
-}
-
-/// 含首字等待的输出吞吐：成对加权 output / 总响应耗时，不平均各次速率。
-fn throughput(completion_tokens: u64, response_millis: u64) -> f64 {
-    completion_tokens as f64 * 1_000.0 / response_millis as f64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::InferenceBillingRecord;
     use crate::studio::storage::calls::{CallRetention, CallStatus};
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
+    use pl_studio_statistics::PerformanceSummaryRow;
 
     fn summary_row(account: &str, model: &str, effort: Option<&str>) -> PerformanceSummaryRow {
         PerformanceSummaryRow {
@@ -544,52 +349,6 @@ mod tests {
             ttft_sample_count: 1,
             total_response_millis: 100,
         }
-    }
-
-    #[test]
-    fn sorted_summary_groups_preserve_identity_order_and_weighted_metrics() {
-        let mut unknown_effort = summary_row("account-a", "model-a", None);
-        unknown_effort.account_display_name.clear();
-        let mut high = summary_row("account-a", "model-a", Some("high"));
-        high.completion_tokens = 4;
-        high.total_response_millis = 900;
-        high.ttft_sample_count = 0;
-        let rows = [
-            unknown_effort,
-            high,
-            summary_row("account-a", "model-b", Some("low")),
-            summary_row("account-b", "model-a", None),
-        ];
-        let summaries = summary_snapshots(&rows);
-        assert_eq!(
-            summaries
-                .iter()
-                .map(|row| (row.account_id.as_str(), row.model_id.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("account-a", "model-a"),
-                ("account-a", "model-b"),
-                ("account-b", "model-a")
-            ]
-        );
-        let first = &summaries[0];
-        assert_eq!(first.account_display_name, "Shared label");
-        assert_eq!(first.sample_count, 2);
-        assert_eq!(first.completion_tokens, 24);
-        assert_eq!(first.tokens_per_second, 24.0);
-        assert_eq!(first.average_response_millis, 500.0);
-        assert_eq!(first.ttft_sample_count, 1);
-        assert_eq!(first.average_ttft_millis, Some(0.0));
-        assert_eq!(
-            first
-                .effort_breakdowns
-                .iter()
-                .map(|row| row.effort.as_deref())
-                .collect::<Vec<_>>(),
-            [None, Some("high")]
-        );
-        assert_eq!(first.effort_breakdowns[1].average_ttft_millis, None);
-        assert!(summary_snapshots(&[]).is_empty());
     }
 
     #[tokio::test]
@@ -699,7 +458,7 @@ mod tests {
                 "{tier:?}"
             );
         }
-        let history: Vec<_> = material.history.iter().map(history_sample).collect();
+        let history: Vec<_> = material.history.iter().map(performance_sample).collect();
         assert_eq!(history.len(), 9);
         for (index, (tier, _, _)) in cases.iter().enumerate() {
             let sample = history

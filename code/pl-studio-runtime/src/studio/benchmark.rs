@@ -17,12 +17,12 @@ use sha2::{Digest, Sha256};
 
 use super::runtime::GlobalStatisticsProjection;
 use super::storage::calls::{
-    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, PerformanceSampleRow,
-    SessionCostRollup,
+    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, SessionCostRollup,
 };
 use super::storage::thread_writer::benchmark::WriterFixture;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 use super::{StudioDirectoryState, StudioStore};
+use pl_studio_statistics::PerformanceSampleRow;
 
 mod storage_io;
 
