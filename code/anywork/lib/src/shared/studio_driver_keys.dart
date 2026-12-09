@@ -225,6 +225,7 @@ abstract final class StudioDriverKeys {
   static const agentInfoRefreshButton = ValueKey<String>(
     'agent-info-refresh-button',
   );
+  static const agentInfoStopButton = ValueKey<String>('agent-info-stop-button');
   static const agentInfoUserContextSection = ValueKey<String>(
     'agent-info-user-context-section',
   );
