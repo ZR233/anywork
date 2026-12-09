@@ -1,5 +1,5 @@
 
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, subprocess, sys, threading, time
 import urllib.request
 root = pathlib.Path(os.environ['ACP_FIXTURE_ROOT'])
 pid = os.getpid()
@@ -21,9 +21,11 @@ def format_config(current):
     return [{'id':'format','name':'Output format','type':'select',
         'currentValue':current,'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
 
+emit_lock = threading.Lock()
 def emit(value):
-    sys.stdout.write(json.dumps(value) + '\n')
-    sys.stdout.flush()
+    with emit_lock:
+        sys.stdout.write(json.dumps(value) + '\n')
+        sys.stdout.flush()
 def update(sid, text):
     emit({'jsonrpc':'2.0','method':'session/update','params':{
         'sessionId':sid,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}})
@@ -284,6 +286,21 @@ for line in sys.stdin:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
         prompt_mode = (root / 'mode').read_text()
+        if prompt_mode == 'mixed-report-join':
+            text = ' '.join(part.get('text', '') for part in msg['params']['prompt'])
+            marker = next(name for name in ('join-acp-0', 'join-acp-2', 'join-acp-4') if name in text)
+            def gated_report(sid, rid, marker):
+                deadline = time.monotonic() + 30
+                while not (root / marker).exists():
+                    if time.monotonic() >= deadline:
+                        emit({'jsonrpc':'2.0','id':rid,'error':{
+                            'code':-32603,'message':f'fixture release missing: {marker}'}})
+                        return
+                    time.sleep(0.01)
+                update(sid, 'actual answer')
+                emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':'end_turn'}})
+            threading.Thread(target=gated_report, args=(sid, rid, marker), daemon=True).start()
+            continue
         if prompt_mode == 'mcp-http-program':
             try:
                 task_id = run_mcp_program(mcp_http_sessions[sid])

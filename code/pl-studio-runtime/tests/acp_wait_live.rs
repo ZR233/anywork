@@ -135,8 +135,7 @@ by the deterministic peer and the counts measure protocol traffic, not model ste
         );
     } else {
         notes.push(
-            "a real backend exposes no host MCP call counter through the public API; wait, task \
-and discover counts stay unknown and no model step count is claimed"
+            "Host MCP counts come from the available directed trace. Missing evidence remains unknown; tool call counts are not model step counts."
                 .to_string(),
         );
     }

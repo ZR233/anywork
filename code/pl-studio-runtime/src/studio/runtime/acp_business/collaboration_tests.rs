@@ -2296,3 +2296,209 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
     .await;
     close_fixture(&fixture, result).await
 }
+
+#[tokio::test]
+async fn acp_parent_joins_five_real_mixed_child_reports() -> Result<()> {
+    use any_agent::thread::observe::{
+        JoinCondition, ObservationReason, ObserveRequest, ObserveTarget,
+    };
+    use pl_model::config::{AccountConfig, AccountId};
+    use pl_model::model::ModelDefinition;
+    use pl_provider_fixture::{FixtureServer, Protocol, ReplyStage, Step};
+
+    for condition in [JoinCondition::All, JoinCondition::Any] {
+        let fixture = Fixture::new("mixed-report-join").await?;
+        let stages = [ReplyStage::new(), ReplyStage::new()];
+        let provider = FixtureServer::start(
+            stages.iter().enumerate().map(|(index, stage)| {
+                Step::prompt(
+                    Protocol::Chat,
+                    format!("join-native-{}", index * 2 + 1),
+                    index,
+                    stage.gated(
+                        vec![serde_json::json!({
+                            "id":format!("join-response-{index}"),"model":"mixed-native-model",
+                            "choices":[{"index":0,"delta":{"role":"assistant","content":"Native done."},"finish_reason":null}],
+                        })],
+                        vec![serde_json::json!({
+                            "id":format!("join-response-{index}"),"model":"mixed-native-model",
+                            "choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                            "usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16},
+                        })],
+                    ),
+                )
+            }).collect(),
+        ).await?;
+        let scenario = async {
+            save_profile(&fixture)?;
+            let account = AccountId::new("join-native-fixture")?;
+            let current = fixture.runtime.config_runtime.read()?;
+            fixture
+                .runtime
+                .config_runtime
+                .update(current.revision, |config| {
+                    let mut config = config.clone();
+                    config.models.accounts.insert(
+                        account.clone(),
+                        AccountConfig::from_explicit_models(
+                            pl_model::protocol::providers::openai::compatible_endpoint(
+                                "Join Native fixture",
+                                provider.base_url(),
+                            ),
+                            vec![ModelDefinition::compatible("mixed-native-model")],
+                        ),
+                    );
+                    Ok(config)
+                })?;
+            fixture.runtime.save_user_agent_profile(
+                "join-save-native-child".into(),
+                None,
+                "join-native-child",
+                &crate::config::UserAgentProfile {
+                    enabled: true,
+                    display_name: "Join Native child".into(),
+                    description: "Ordinary Native task".into(),
+                    when_to_use: "Join reports fixture".into(),
+                    workspace_mode: crate::AgentWorkspaceMode::Directory,
+                    binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                        route: Some(crate::NewThreadModelRoute {
+                            account_id: account.to_string(),
+                            model_id: "mixed-native-model".into(),
+                            effort: None,
+                        }),
+                        system_instructions: Some("Complete the requested task.".into()),
+                    }),
+                },
+            )?;
+            change_delegation_defaults(&fixture)?;
+            let (owner, caller, host) = host(&fixture, false).await?;
+            let resources = owner
+                .resident_acp(caller.thread_id.as_str())?
+                .context("ACP root")?;
+            let core = resources.program_owner.get().context("ACP program owner")?;
+            let mut targets = Vec::with_capacity(5);
+            for index in 0..5 {
+                let request = if index % 2 == 0 {
+                    serde_json::json!({
+                        "profileId":"acp-child","taskSummary":"ACP report",
+                        "message":format!("join-acp-{index}"),
+                    })
+                } else {
+                    serde_json::json!({
+                        "profileId":"join-native-child","taskSummary":"Native report",
+                        "message":format!("join-native-{index}"),
+                        "modelSelection":{"accountId":account,"modelId":"mixed-native-model"},
+                    })
+                };
+                let operation = format!("join-spawn-{index}");
+                let spawned = host
+                    .spawn(
+                        call(&host, &caller, &operation),
+                        serde_json::from_value(request)?,
+                    )
+                    .await?;
+                assert!(
+                    spawned.receipt.message_accepted,
+                    "{:?}",
+                    spawned.message_error
+                );
+                assert_eq!(spawned.receipt.model.is_some(), index % 2 != 0);
+                targets.push(ObserveTarget::WakeKey(
+                    spawned.receipt.run_ref.context("accepted run")?,
+                ));
+                if index % 2 != 0 {
+                    tokio::time::timeout(Duration::from_secs(10), stages[index / 2].wait_reached())
+                        .await?;
+                }
+            }
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let mut cursor = None;
+            let mut delivered = std::collections::HashSet::new();
+            for index in 0..5 {
+                if index % 2 == 0 {
+                    std::fs::write(fixture.home.path().join(format!("join-acp-{index}")), "")?;
+                } else {
+                    stages[index / 2].release();
+                }
+                let all = condition == JoinCondition::All;
+                // Before the final ALL target, use a short observation deadline to inspect the
+                // published settlements without consuming the accumulated normal reports.
+                let observing = if all { &targets[..] } else { &targets[index..] };
+                let observation = tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let deadline = (all && index < 4)
+                            .then(|| tokio::time::Instant::now() + Duration::from_millis(30));
+                        let outcome = core
+                            .observe_join(
+                                ObserveRequest::new(condition)
+                                    .with_targets(observing.to_vec())
+                                    .with_cursor(cursor.clone())
+                                    .with_deadline(deadline),
+                                cancel.clone(),
+                            )
+                            .await?;
+                        if !all || index == 4 {
+                            break Ok::<_, anyhow::Error>(outcome);
+                        }
+                        assert_eq!(outcome.reason, ObservationReason::Deadline);
+                        assert!(outcome.batch.events.is_empty());
+                        assert!(!outcome.satisfied);
+                        if outcome.settled.len() == index + 1 {
+                            break Ok(outcome);
+                        }
+                    }
+                })
+                .await??;
+                if all && index < 4 {
+                    continue;
+                }
+                assert_eq!(observation.reason, ObservationReason::Condition);
+                assert_eq!(observation.batch.events.len(), if all { 5 } else { 1 });
+                assert_eq!(observation.settled.len(), if all { 5 } else { 1 });
+                for (target, settlement) in observing.iter().zip(&observation.settled) {
+                    assert_eq!(&settlement.target, target);
+                    assert_eq!(
+                        settlement.status,
+                        any_agent::thread::task::TaskStatus::Succeeded
+                    );
+                    let reference = settlement
+                        .reference
+                        .as_deref()
+                        .context("frozen report ref")?;
+                    assert!(
+                        observation
+                            .batch
+                            .events
+                            .iter()
+                            .any(|event| event["messageId"] == reference)
+                    );
+                    assert!(delivered.insert(reference.to_owned()));
+                }
+                cursor = Some(observation.batch.cursor);
+            }
+            assert_eq!(delivered.len(), 5);
+            let after_ack = core
+                .observe_join(
+                    ObserveRequest::new(JoinCondition::All)
+                        .with_targets(targets)
+                        .with_cursor(cursor),
+                    cancel,
+                )
+                .await?;
+            assert!(after_ack.batch.events.is_empty());
+            Ok(())
+        };
+        let result = std::panic::AssertUnwindSafe(scenario).catch_unwind().await;
+        for index in [0, 2, 4] {
+            std::fs::write(fixture.home.path().join(format!("join-acp-{index}")), "")?;
+        }
+        for stage in stages {
+            stage.release();
+        }
+        let closed = close_fixture(&fixture, result).await;
+        let requests = provider.finish().await;
+        closed?;
+        assert_eq!(requests?.len(), 2);
+    }
+    Ok(())
+}
