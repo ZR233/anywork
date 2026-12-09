@@ -84,7 +84,9 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
             (attachment) => attachment.modality == AttachmentModalityView.image,
           )
           .length;
-      if (imageCount > 1) return l10n.timelineImagesViewed(imageCount);
+      return imageCount == 0
+          ? l10n.timelineViewImageRead
+          : l10n.timelineImagesViewed(imageCount);
     }
     return super.rowLabel(l10n, item, target, acceptance: acceptance);
   }

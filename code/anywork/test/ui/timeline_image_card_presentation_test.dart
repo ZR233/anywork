@@ -255,7 +255,8 @@ void main() {
           ),
         ),
       );
-      expect(find.textContaining('已读取图片 chart.png'), findsOneWidget);
+      expect(find.text('已读取图片'), findsOneWidget);
+      expect(find.textContaining('chart.png'), findsNothing);
       expect(find.text('这张图片无法显示'), findsOneWidget);
       expect(find.byType(TimelineImageConnector), findsNothing);
 
