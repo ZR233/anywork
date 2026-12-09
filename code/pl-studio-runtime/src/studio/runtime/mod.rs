@@ -62,7 +62,6 @@ mod residency;
 pub(in crate::studio) mod run_export;
 mod session_draft;
 mod session_entry;
-pub(crate) mod thread_directory_observation;
 use latest_observation::{LatestObservation, validate_scope};
 pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,

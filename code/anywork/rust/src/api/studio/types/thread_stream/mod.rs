@@ -18,35 +18,6 @@ pub mod item;
 
 pub use item::*;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct BridgeThreadSnapshot {
-    pub schema_version: u32,
-    pub revision: u64,
-    pub thread: BridgeThread,
-    pub business_refs: BridgeThreadBusinessRefs,
-    pub active_turn: Option<BridgeTurn>,
-    pub interactions: Vec<BridgeInteractionRequest>,
-    pub model_route: Option<BridgeThreadModelRouteSnapshot>,
-    pub runtime: Option<BridgeThreadRuntimeSnapshot>,
-    /// 当前执行活动的权威小摘要；`None` 表示当前没有活动。
-    pub activity: Option<BridgeThreadActivity>,
-    /// Thread 存储状态；`None` 表示没有可报告的存储事实（不是“健康”）。
-    pub storage: Option<BridgeThreadStorageState>,
-    pub runtime_availability: BridgeThreadRuntimeAvailability,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeThreadBusinessRefs {
-    pub plan: Option<BridgeCurrentPlanHead>,
-    pub interactions: Option<BridgeCurrentCollectionRef>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BridgeThreadRuntimeAvailability {
-    Active,
-    Inactive,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeThread {

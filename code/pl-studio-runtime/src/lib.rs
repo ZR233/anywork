@@ -215,9 +215,6 @@ pub mod observation {
     pub use crate::studio::runtime::latest_observation::{
         LatestObservation, LatestObservationFrame, ObservationStamp,
     };
-    pub use crate::studio::runtime::thread_directory_observation::{
-        ThreadDirectoryFrame, ThreadDirectoryObservation,
-    };
     pub use crate::{
         SessionCostsFrame, SessionCostsSnapshot, TokenSpeedObservation,
         TypedSessionCostsObservation,

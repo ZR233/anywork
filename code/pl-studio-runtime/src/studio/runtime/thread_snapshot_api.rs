@@ -16,7 +16,6 @@ impl StudioRuntime {
             schema_version: crate::THREAD_SCHEMA_VERSION,
             revision: meta.revision,
             thread,
-            business_refs: crate::ThreadBusinessRefs::empty(),
             active_turn: meta.active_turn,
             interactions: meta.interactions,
             model_route: meta.model_route,
