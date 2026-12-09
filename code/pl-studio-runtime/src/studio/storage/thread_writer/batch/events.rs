@@ -431,7 +431,7 @@ pub(super) async fn prepare_effect_events(
                         &resources, task, delivery,
                     )?)?;
                 }
-                crate::studio::runtime::chat_item::publish_event_resources(
+                pl_studio_storage::history::publish_event_resources(
                     &resources,
                     event.tool_name.as_deref().unwrap_or_default(),
                     &mut payload,

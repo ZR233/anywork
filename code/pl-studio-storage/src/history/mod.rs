@@ -4,6 +4,7 @@ mod db;
 pub mod event;
 pub mod maintenance;
 mod reader;
+mod resource_payload;
 mod run_capture;
 mod schema;
 mod store;
@@ -24,6 +25,7 @@ pub use event::{
 pub use reader::{
     HistoryReader, HistorySessionWindowFilter, HistorySessionWindowItem, HistorySessionWindowPage,
 };
+pub use resource_payload::publish_event_resources;
 pub use run_capture::{RunHistoryLease, capture_lifecycle};
 pub use store::{HistoryStore, HistoryStoreShare};
 pub use types::*;

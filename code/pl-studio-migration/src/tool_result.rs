@@ -1,17 +1,20 @@
 //! Frozen pre-ToolResult encoding. Only the storage upgrade paths call this decoder.
 
+#[cfg(feature = "history-migration")]
+use any_agent::thread::ToolDelivery;
 use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
-    thread::{ToolDelivery, ToolDeliveryTarget, current::ThreadCurrentState, inbox::ThreadMessage},
+    thread::{ToolDeliveryTarget, current::ThreadCurrentState, inbox::ThreadMessage},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 
-pub(super) const MODEL_ATTACHMENT_FORMAT: &str = "pl.model.attachment";
-pub(super) const LEGACY_PAYLOAD_FIELD: &str = "legacyPayload";
+const MODEL_ATTACHMENT_FORMAT: &str = "pl.model.attachment";
+const LEGACY_PAYLOAD_FIELD: &str = "legacyPayload";
 
 /// Converts only the two known producer artifacts. The archived query page has a different
 /// contract from today's author data, so retain its complete original envelope.
+#[cfg(feature = "history-migration")]
 pub(crate) fn upgrade_artifacts(tool_id: &str, encoded: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut parts: Vec<Value> = serde_json::from_slice(encoded)?;
     let mut changed = false;
@@ -74,6 +77,7 @@ fn file_display_details(payload: &OpaquePayload) -> Result<Value> {
     Ok(details)
 }
 
+#[cfg(feature = "history-migration")]
 pub(crate) fn decode_delivery(encoded: &[u8]) -> Result<ToolDelivery> {
     let mut value: Value = serde_json::from_slice(encoded)?;
     upgrade_delivery(&mut value)?;
@@ -123,7 +127,7 @@ fn upgrade_delivery(delivery: &mut Value) -> Result<()> {
 
 /// The old inbox copied the entire result payload into the notification. Verify its association
 /// with the delivery before changing it to the Core's reference to that same original.
-pub(crate) fn upgrade_pending_tool_messages(state: &mut ThreadCurrentState) -> Result<()> {
+pub fn upgrade_pending_tool_messages(state: &mut ThreadCurrentState) -> Result<()> {
     for delivery in state.deliveries.iter() {
         let ToolDeliveryTarget::Inbox { message_id } = &delivery.target else {
             continue;
@@ -196,7 +200,7 @@ pub(crate) fn upgrade_pending_tool_messages(state: &mut ThreadCurrentState) -> R
 
 /// Schema 24 verified the identities of pending input/inbox bytes before external migration.
 /// The old hash included the serialized variant tags, so recompute it with that old media tag.
-pub(crate) fn restore_opaque_for_digest(content: &mut [ContextContent]) {
+fn restore_opaque_for_digest(content: &mut [ContextContent]) {
     for item in content {
         if let ContextContent::Media { payload } = item
             && payload.format() == MODEL_ATTACHMENT_FORMAT
@@ -208,7 +212,7 @@ pub(crate) fn restore_opaque_for_digest(content: &mut [ContextContent]) {
     }
 }
 
-pub(super) fn legacy_details(tool_id: &str, payload: OpaquePayload) -> Result<Value> {
+fn legacy_details(tool_id: &str, payload: OpaquePayload) -> Result<Value> {
     use pl_tool::{file_display, image, image_card};
     let mut details = match (tool_id, payload.format(), payload.content().is_empty()) {
         (file_display::TOOL_SHOW_FILES, file_display::FILE_DISPLAY_FORMAT, false) => {
@@ -266,7 +270,7 @@ fn legacy_command_details(payload: &OpaquePayload) -> Result<Value> {
     Ok(details)
 }
 
-pub(crate) fn upgrade_record(record: &mut Value) -> Result<()> {
+fn upgrade_record(record: &mut Value) -> Result<()> {
     ensure!(
         record.get("toolData").is_none(),
         "old context record has toolData"
@@ -277,7 +281,7 @@ pub(crate) fn upgrade_record(record: &mut Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn upgrade_state(root: &mut Value) -> Result<()> {
+pub fn upgrade_state(root: &mut Value) -> Result<()> {
     let state = root
         .get_mut("state")
         .and_then(Value::as_object_mut)

@@ -77,6 +77,10 @@ async fn load_saved_current(
     store: &StudioStore,
     thread: &crate::Thread,
 ) -> Result<Option<ThreadCurrent>> {
+    #[cfg(not(feature = "history-migration"))]
+    store
+        .require_history_migration_available(&thread.workspace_id, &thread.id)
+        .await?;
     let session = store.session_paths(&thread.workspace_id, &thread.id)?;
     store
         .thread_persistence()

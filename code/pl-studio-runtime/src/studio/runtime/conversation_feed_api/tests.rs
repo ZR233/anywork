@@ -129,9 +129,10 @@ impl ColdConversation {
         let current_path = paths.current_file();
         let current = ThreadCurrent::from_json(&tokio::fs::read(&current_path).await?, &thread_id)?;
         let history_path = paths.history_database();
-        assert!(
-            !crate::history::requires_history_upgrade(&history_path, &thread_id, paths.root())
-                .await?
+        assert_eq!(
+            pl_studio_migration::history::inspect_history(&history_path, &thread_id, paths.root())
+                .await?,
+            pl_studio_migration::history::HistoryMaintenance::Current
         );
         Ok(Self {
             _temporary: temporary,

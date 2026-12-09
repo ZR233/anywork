@@ -76,7 +76,7 @@ impl StudioStore {
             "ACP file display payload hash mismatch"
         );
         let mut document: serde_json::Value = serde_json::from_str(&current.payload_json)?;
-        crate::resource_migration::rewrite_tree(&mut document, &root)?;
+        pl_studio_migration::resource::rewrite_tree(&mut document, &root)?;
         let receipt: FileDisplayReceipt = serde_json::from_value(document)?;
         validate_file_display_receipt(&receipt)?;
         let mut backup: studio_object::ActiveModel = current.clone().into();

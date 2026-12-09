@@ -398,11 +398,38 @@ async fn stored_bodies(db: &impl ConnectionTrait, event_id: &str) -> Result<Vec<
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::read_material;
     use super::*;
-    use crate::history::{HistoryBusinessRowHead, HistoryDemand, HistoryLimits, HistoryStore};
-    use crate::{ProviderFailureKind, TurnState};
+    use pl_studio_protocol::{ProviderFailureKind, prelude::TurnState};
+    use pl_studio_storage::history::{
+        HistoryBusinessRowHead, HistoryDemand, HistoryLimits, HistoryStore,
+    };
+    use pl_studio_storage::{
+        history::{HistoryReader, HistoryTurnHead},
+        resource_store::FileResourceStore,
+    };
     use serde_json::json;
     use sha2::Digest;
+
+    async fn read_converted_turn(
+        reader: &HistoryReader,
+        resources: &FileResourceStore,
+        head: HistoryTurnHead,
+    ) -> Result<pl_studio_protocol::prelude::Turn> {
+        let event = reader
+            .read_event(
+                head.detail_event_id.expect("Turn detail"),
+                HistoryDemand::default(),
+            )
+            .await?;
+        assert_eq!(event.payload_schema, "anywork.turn/1");
+        assert_eq!(event.turn_id.as_deref(), Some(head.turn_id.as_str()));
+        let event: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+        let detail = read_material(resources, &event["content"]["turn_detail"], None)
+            .await?
+            .expect("Turn material");
+        Ok(serde_json::from_slice(&detail)?)
+    }
 
     fn legacy_failed_turn(thread_id: &str, kind: &str) -> serde_json::Value {
         json!({
@@ -416,102 +443,6 @@ mod tests {
                 }
             }}
         })
-    }
-
-    #[tokio::test]
-    async fn product_conversation_open_prepares_history_from_6_52() -> anyhow::Result<()> {
-        use crate::history::upgrade::schema;
-        use crate::runtime_test_support::Environment;
-        use crate::studio::paths::StudioPaths;
-
-        let mut env = Environment::new(vec![], vec![]).await?;
-        let result = async {
-            let thread = env
-                .runtime
-                .create_thread(&env.project.id, "legacy history")
-                .await?;
-            let paths = StudioPaths::from_home(env.home.clone())
-                .session_paths(&thread.workspace_id, &thread.id)?;
-            env.runtime.shutdown_runtime().await?;
-            let path = paths.history_database();
-            std::fs::remove_file(&path)?;
-            let db = schema::connect(&path, false, true).await?;
-            initialize_legacy_history(&db, &thread.id).await?;
-            db.execute_unprepared("PRAGMA user_version=1").await?;
-            let original_database_id = database_id(&db).await?;
-            let turn = legacy_failed_turn(&thread.id, "capacity").to_string();
-            let detail = json!({
-                "head": {
-                    "turnId": "turn-old", "state": "failed",
-                    "contextDisposition": "active", "updatedAt": 20000, "detailEventId": "detail"
-                },
-                "bodies": [{"key": "turn_detail", "role": "canonical_payload",
-                            "byteLength": turn.len(), "inlineText": turn}]
-            })
-            .to_string();
-            insert_event(
-                &db,
-                1,
-                "detail",
-                Some(("turn", "turn:turn-old")),
-                &detail,
-                "anywork.turn/1",
-            )
-            .await?;
-            db.close().await?;
-            let current = std::fs::read(paths.current_file())?;
-            let backups = paths
-                .root()
-                .join(crate::history::upgrade::BACKUP_ROOT_SCHEMA27);
-            env.restart().await?;
-
-            let Err(error) = env.runtime.open_conversation_feed(&thread.id, 16).await else {
-                panic!("read-only open accepted a revision 1 history");
-            };
-            assert!(
-                format!("{error:#}")
-                    .contains("history schema 27 requires explicit maintenance to reach schema 29")
-            );
-            assert!(!backups.exists());
-
-            for _ in 0..2 {
-                let feed = env
-                    .runtime
-                    .open_conversation_feed_with_maintenance(&thread.id, 16)
-                    .await?;
-                let meta = feed.session_meta_snapshot();
-                feed.close().await;
-                assert!(!meta.execution_present);
-                let turn = meta.last_turn.expect("saved turn after migration");
-                assert_eq!(turn.id, "turn-old");
-                let mut expected = legacy_failed_turn(&thread.id, "capacity");
-                let failure = &mut expected["state"]["data"]["failure"];
-                failure["providerKind"] = json!("unknown");
-                failure["retry"] =
-                    json!({"kind": "retryable", "retryAfterMs": u64::MAX.to_string()});
-                assert_eq!(turn, serde_json::from_value::<crate::Turn>(expected)?);
-            }
-            let db = schema::connect(&path, true, false).await?;
-            schema::require_current(&db, &thread.id).await?;
-            assert_eq!(database_id(&db).await?, original_database_id);
-            db.close().await?;
-            let operations = std::fs::read_dir(backups)?.collect::<std::io::Result<Vec<_>>>()?;
-            assert_eq!(operations.len(), 1);
-            let backup = schema::connect(
-                &operations[0].path().join("history.v27.sqlite"),
-                true,
-                false,
-            )
-            .await?;
-            assert_eq!(revision(&backup).await?, 1);
-            assert_eq!(payload_json(&backup, "detail").await?, detail);
-            backup.close().await?;
-            assert_eq!(std::fs::read(paths.current_file())?, current);
-            assert!(env.root_provider.recorded().is_empty());
-            Ok(())
-        }
-        .await;
-        env.finish(result).await
     }
 
     #[tokio::test]
@@ -595,7 +526,7 @@ mod tests {
             .turns_page(None, None, HistoryDemand::default())
             .await?;
         assert_eq!(turns.entries.len(), 2);
-        let original_chunked: crate::Turn = {
+        let original_chunked: pl_studio_protocol::prelude::Turn = {
             let mut expected: serde_json::Value = serde_json::from_str(&original)?;
             let failure = &mut expected["state"]["data"]["failure"];
             failure["retry"]["retryAfterMs"] = json!("18446744073709551615");
@@ -607,7 +538,7 @@ mod tests {
             let HistoryBusinessRowHead::Turn(head) = entry.head else {
                 panic!("expected a Turn row")
             };
-            let turn = crate::studio::runtime::history_turn(
+            let turn = read_converted_turn(
                 &reader,
                 &pl_studio_storage::resource_store::FileResourceStore::new(
                     directory.path().join("resources"),
@@ -624,7 +555,7 @@ mod tests {
         let receipt = reader
             .read_event("receipt".into(), HistoryDemand::default())
             .await?;
-        let receipt = crate::history::decode_event_envelope(&receipt)?;
+        let receipt = pl_studio_storage::history::decode_event_envelope(&receipt)?;
         let receipt_retry = &receipt.data["outcome"]["data"]["failure"]["retry"];
         assert_eq!(
             receipt_retry["retryAfterMs"].as_str(),
@@ -649,7 +580,7 @@ mod tests {
         let unrelated = reader
             .read_event("unrelated".into(), HistoryDemand::default())
             .await?;
-        let payload = crate::history::decode_event_envelope(&unrelated)?;
+        let payload = pl_studio_storage::history::decode_event_envelope(&unrelated)?;
         assert_eq!(payload.item_type, "raw");
         assert_eq!(
             payload.data,
@@ -662,13 +593,9 @@ mod tests {
         let resources = pl_studio_storage::resource_store::FileResourceStore::new(
             directory.path().join("resources"),
         );
-        let migrated = crate::studio::history_resources::read_material(
-            &resources,
-            &manifest["content"]["turn_detail"],
-            None,
-        )
-        .await?
-        .expect("migrated Turn detail");
+        let migrated = read_material(&resources, &manifest["content"]["turn_detail"], None)
+            .await?
+            .expect("migrated Turn detail");
         let chunked_turn: serde_json::Value = serde_json::from_slice(&migrated)?;
         let chunked_failure = &chunked_turn["state"]["data"]["failure"];
         assert_eq!(
@@ -689,7 +616,7 @@ mod tests {
         assert_ne!(reference.id(), original_reference.id());
         assert_eq!(original_reference.byte_len(), original.len() as u64);
         assert_eq!(
-            crate::studio::history_resources::read_material(
+            read_material(
                 &resources,
                 &manifest["content"]["turn_detail.original"],
                 None,
@@ -742,48 +669,8 @@ mod tests {
     }
 
     async fn initialize_legacy_history(db: &DatabaseConnection, thread: &str) -> Result<()> {
-        let ddl = super::super::schema::CURRENT_SCHEMA_SQL
-            .replace("CHECK(schema_version = 29)", "CHECK(schema_version = 27)");
-        db.execute_unprepared(&ddl).await?;
-        db.execute_unprepared(
-            "CREATE TABLE seaql_migrations(version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
-             CREATE TABLE history_bodies (
-                 body_id TEXT PRIMARY KEY NOT NULL,
-                 owner_event_id TEXT NOT NULL REFERENCES history_events(event_id) DEFERRABLE INITIALLY DEFERRED,
-                 ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
-                 body_key TEXT NOT NULL,
-                 role TEXT NOT NULL,
-                 byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
-                 media_type TEXT,
-                 digest BLOB NOT NULL CHECK(length(digest) = 32),
-                 UNIQUE(owner_event_id, ordinal),
-                 UNIQUE(owner_event_id, body_key)
-             ) WITHOUT ROWID;
-             CREATE TABLE history_body_chunks (
-                 body_id TEXT NOT NULL REFERENCES history_bodies(body_id),
-                 chunk_no INTEGER NOT NULL CHECK(chunk_no >= 0),
-                 data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 65536),
-                 PRIMARY KEY(body_id, chunk_no)
-             ) WITHOUT ROWID;
-             CREATE TRIGGER history_bodies_no_update BEFORE UPDATE ON history_bodies BEGIN
-                 SELECT RAISE(ABORT, 'history bodies are immutable');
-             END;
-             CREATE TRIGGER history_bodies_no_delete BEFORE DELETE ON history_bodies BEGIN
-                 SELECT RAISE(ABORT, 'history bodies are immutable');
-             END;
-             CREATE TRIGGER history_body_chunks_no_update BEFORE UPDATE ON history_body_chunks BEGIN
-                 SELECT RAISE(ABORT, 'history body chunks are immutable');
-             END;
-             CREATE TRIGGER history_body_chunks_no_delete BEFORE DELETE ON history_body_chunks BEGIN
-                 SELECT RAISE(ABORT, 'history body chunks are immutable');
-             END;",
-        )
-        .await?;
-        db.execute_raw(statement(
-            "INSERT INTO seaql_migrations(version, applied_at) VALUES(?, 1)",
-            vec![super::super::schema::MIGRATION_V27.into()],
-        ))
-        .await?;
+        db.execute_unprepared(include_str!("../fixtures/schema27.sql"))
+            .await?;
         db.execute_raw(statement(
             "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,27,?,?)",
             vec![format!("fixture-{thread}").into(), thread.into()],
@@ -838,7 +725,7 @@ mod tests {
             BACKUP_ROOT_SCHEMA27, SCHEMA27_BACKUP_NAME, UpgradeFiles, upgrade_history,
             upgrade_history_with_files,
         };
-        use crate::history::upgrade::schema;
+        use crate::history::schema;
         use std::io;
 
         fn move_with_target_conflict(
@@ -949,7 +836,7 @@ mod tests {
         let HistoryBusinessRowHead::Turn(head) = &turns.entries[0].head else {
             panic!("expected a Turn row")
         };
-        let turn = crate::studio::runtime::history_turn(
+        let turn = read_converted_turn(
             &reader,
             &pl_studio_storage::resource_store::FileResourceStore::new(
                 directory.path().join("resources"),
@@ -981,7 +868,7 @@ mod tests {
 
     async fn schema26_turn_migration_rejects_chunks(corruption: &str) -> Result<()> {
         use super::super::{BACKUP_ROOT_SCHEMA27, PENDING_REPORT_FILE, upgrade_history};
-        use crate::history::upgrade::schema;
+        use crate::history::schema;
 
         const THREAD: &str = "schema26-invalid-turn-chunks";
         let directory = tempfile::tempdir()?;
@@ -1214,15 +1101,13 @@ mod tests {
             directory.path().join("resources"),
         );
         assert_eq!(
-            crate::studio::history_resources::read_material(&resources, &usage["accounting"], None)
-                .await?,
+            read_material(&resources, &usage["accounting"], None).await?,
             Some(b"{}".to_vec())
         );
         let tool: serde_json::Value = serde_json::from_str(&payload_json(&db, "tool-1").await?)?;
-        let original =
-            crate::studio::history_resources::read_material(&resources, &tool["receiptRef"], None)
-                .await?
-                .expect("converted tool receipt");
+        let original = read_material(&resources, &tool["receiptRef"], None)
+            .await?
+            .expect("converted tool receipt");
         let receipt: serde_json::Value = serde_json::from_slice(&original)?;
         assert_eq!(receipt["task"]["callId"], "legacy-call");
         assert_eq!(tool["type"], "tool");
@@ -1280,7 +1165,7 @@ mod tests {
 
     #[tokio::test]
     async fn schema27_corrupt_body_digest_rolls_back_rewrites_and_keeps_backup() -> Result<()> {
-        use super::super::{schema, v27_to_v29};
+        use super::super::schema;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
         let thread_id = "corrupt-v27";
@@ -1337,7 +1222,7 @@ mod tests {
             .expect_err("append-only trigger was lost on rollback");
         assert!(update.to_string().contains("append-only"));
         db.close().await?;
-        let backup_dir = directory.path().join(v27_to_v29::BACKUP_ROOT);
+        let backup_dir = directory.path().join(crate::history::BACKUP_ROOT_V27);
         let operation = std::fs::read_dir(&backup_dir)?
             .next()
             .expect("backup operation")?;

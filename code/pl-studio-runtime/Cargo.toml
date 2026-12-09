@@ -8,7 +8,9 @@ license.workspace = true
 doctest = false
 
 [features]
-default = ["config-document-migration"]
+default = ["config-document-migration", "history-migration"]
+# Gates old History decoding and journal recovery, not current History or other data domains.
+history-migration = ["pl-studio-migration/history-migration"]
 # Gates startup maintenance of config.toml and Agent Profile TOML, not other storage domains.
 config-document-migration = ["pl-studio-migration/config-document-migration"]
 live-tests = []

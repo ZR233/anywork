@@ -15,7 +15,7 @@ fn legacy_key(id: &str) -> Option<&str> {
         .filter(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-pub(crate) fn materialize(root: &Path, key: &str, len: u64) -> Result<String> {
+pub fn materialize(root: &Path, key: &str, len: u64) -> Result<String> {
     ensure!(
         key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "invalid legacy resource key"
@@ -26,7 +26,7 @@ pub(crate) fn materialize(root: &Path, key: &str, len: u64) -> Result<String> {
     Ok(format!("{RESOURCE_ID_PREFIX}{uuid}"))
 }
 
-pub(crate) fn publish(source: &Path, root: &Path, key: &str, len: u64) -> Result<()> {
+fn publish(source: &Path, root: &Path, key: &str, len: u64) -> Result<()> {
     let destination = root.join(key);
     pl_studio_storage::resource_store::ensure_no_links(&destination)?;
     match std::fs::symlink_metadata(&destination) {
@@ -70,7 +70,7 @@ pub(crate) fn publish(source: &Path, root: &Path, key: &str, len: u64) -> Result
 
 /// Rewrites producer-owned structured references, not arbitrary text posing as an ID.
 /// JSON-string envelopes are opened only for known resource-bearing producers.
-pub(crate) fn rewrite_tree(value: &mut Value, root: &Path) -> Result<bool> {
+pub fn rewrite_tree(value: &mut Value, root: &Path) -> Result<bool> {
     match value {
         Value::Object(fields) => {
             let old = fields.len() == 4

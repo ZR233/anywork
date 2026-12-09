@@ -935,7 +935,7 @@ mod file_display_wire_tests {
             );
             build_event_from_draft(&mut event, &atom(&item), &draft)?;
             let mut document = serde_json::from_str(&event.payload_json)?;
-            crate::studio::runtime::chat_item::publish_event_resources(
+            pl_studio_storage::history::publish_event_resources(
                 &resources,
                 "show_files",
                 &mut document,

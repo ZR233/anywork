@@ -55,7 +55,7 @@ pub(super) fn prepare_v3(
             .and_then(toml::Value::as_integer)
             .and_then(|len| u64::try_from(len).ok())
             .context("invalid legacy attachment length")?;
-        let id = crate::resource_migration::materialize(root, &digest, len)?;
+        let id = pl_studio_migration::resource::materialize(root, &digest, len)?;
         let key = pl_studio_storage::resource_store::resource_key(&id)?;
         archive_paths.insert(root.join(digest), root.join(key));
         snapshot.insert("resourceId".into(), id.into());

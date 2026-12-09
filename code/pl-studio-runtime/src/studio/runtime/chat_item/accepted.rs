@@ -435,7 +435,12 @@ mod tests {
             event.source = Some(atom.source.clone());
             super::super::build_event_from_draft(&mut event, atom, &draft)?;
             let mut document = serde_json::from_str(&event.payload_json)?;
-            super::super::publish_event_resources(&resources, "", &mut document, None)?;
+            pl_studio_storage::history::publish_event_resources(
+                &resources,
+                "",
+                &mut document,
+                None,
+            )?;
             event.payload_json = serde_json::to_string(&document)?;
             store.accept_batch(&[event]).await?;
             let event = reader

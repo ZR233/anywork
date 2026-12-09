@@ -350,6 +350,7 @@ impl ThreadPersistenceCoordinator {
     /// The caller owns the maintenance gate that prevents a new writer from being admitted while
     /// this method runs. Existing queued work must drain successfully; an unresolved writer failure
     /// is returned instead of being hidden by the upgrade's writer lease.
+    #[cfg(feature = "history-migration")]
     pub(crate) async fn retire_history_for_upgrade(&self, thread_id: &str) -> Result<()> {
         let channel = {
             self.0

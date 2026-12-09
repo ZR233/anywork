@@ -5,7 +5,7 @@ use sea_orm::{ConnectionTrait, QueryResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::history::{HistoryError, Result};
+use pl_studio_storage::history::{HistoryError, Result};
 
 pub(in crate::history) const BODY_CHUNK_BYTES: usize = 64 * 1024;
 pub(in crate::history) const INLINE_BODY_MAX_BYTES: usize = 16 * 1024;

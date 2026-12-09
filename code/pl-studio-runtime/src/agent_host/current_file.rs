@@ -17,7 +17,8 @@ use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
-use crate::studio::storage::{saved_tools, tool_result_upgrade};
+use crate::studio::storage::saved_tools;
+use pl_studio_migration::tool_result;
 use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) const CURRENT_FILE_NAME: &str = "current.json";
@@ -89,9 +90,9 @@ fn decode_current(
         return Err(current_error.into());
     }
     let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
-    crate::resource_migration::rewrite_tree(&mut old, resources)?;
+    pl_studio_migration::resource::rewrite_tree(&mut old, resources)?;
     if version == 1 {
-        tool_result_upgrade::upgrade_state(&mut old)?;
+        tool_result::upgrade_state(&mut old)?;
     }
     if version <= 2 {
         if let Some(tools) = old.pointer_mut("/state/discoveredTools") {
@@ -104,7 +105,7 @@ fn decode_current(
     old["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
     let mut current = ThreadCurrent::from_json(&serde_json::to_vec(&old)?, thread_id)?;
     if version == 1 {
-        tool_result_upgrade::upgrade_pending_tool_messages(&mut current.state)?;
+        tool_result::upgrade_pending_tool_messages(&mut current.state)?;
     }
     Ok(current)
 }

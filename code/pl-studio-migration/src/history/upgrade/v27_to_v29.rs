@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use super::{
     HistoryError, PendingReport, Result, SourceFormat, UpgradeFiles, UpgradeReport, UpgradeStatus,
-    WriterLease, classify_source, complete_pending_report, discard_rolled_back_pending_report,
+    classify_source, complete_pending_report, discard_rolled_back_pending_report,
     history_table_rows,
     legacy_bodies::{self, Body, HistoryBodyManifestEntry, HistoryEventBodyRef},
     prepare_directory,
@@ -21,11 +21,13 @@ use super::{
     publish_backup, quick_check, schema, schema26_manifest, stage_pending_report, statement,
     vacuum_backup_candidate,
 };
-use crate::history::{EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole};
-use pl_studio_storage::history::maintenance::read_legacy_event;
+use pl_studio_storage::history::maintenance::read_event_row;
+use pl_studio_storage::history::{
+    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole,
+};
 use pl_studio_storage::resource_store::{FileResourceStore, spill_oversized_json_leaves};
 
-pub(super) const BACKUP_ROOT: &str = "migration-backups/history-27-to-28";
+use crate::history::BACKUP_ROOT_V27 as BACKUP_ROOT;
 const BACKUP_NAME: &str = "history.v27.sqlite";
 const EVENT_DATA: &str = "history.event.data";
 const LINK_PREFIX: &str = "history.event.content-link:";
@@ -45,7 +47,6 @@ pub(super) async fn upgrade(
         path: &pending_path,
         backup_name: BACKUP_NAME,
     };
-    let _lease = WriterLease::acquire(path)?;
     let read = schema::connect(path, true, false).await?;
     let format = classify_source(&read).await?;
     if matches!(format, SourceFormat::Schema28 | SourceFormat::Schema29) {
@@ -205,7 +206,7 @@ async fn migrate_events(
         for row in rows {
             after = row.try_get("", "seq")?;
             let event_id: String = row.try_get("", "event_id")?;
-            let event = read_legacy_event(db, &event_id)
+            let event = read_event_row(db, &event_id)
                 .await?
                 .ok_or_else(|| integrity("Schema 27 event disappeared"))?;
             let (document, fields) =
@@ -254,7 +255,7 @@ struct LegacyField {
 async fn load_event(
     db: &impl ConnectionTrait,
     database: &str,
-    event: &crate::history::HistoryEventRecord,
+    event: &pl_studio_storage::history::HistoryEventRecord,
 ) -> Result<(Map<String, Value>, Vec<LegacyField>)> {
     let mut document: Map<String, Value> = serde_json::from_str(&event.payload_json)?;
     let mut manifest: Vec<HistoryBodyManifestEntry> = document
@@ -427,13 +428,13 @@ struct EventUpdate {
 }
 
 fn convert_event(
-    mut event: crate::history::HistoryEventRecord,
+    mut event: pl_studio_storage::history::HistoryEventRecord,
     mut document: Map<String, Value>,
     fields: Vec<LegacyField>,
     store: &FileResourceStore,
 ) -> Result<EventUpdate> {
     let mut value = Value::Object(document);
-    crate::resource_migration::rewrite_tree(&mut value, store.root())?;
+    crate::resource::rewrite_tree(&mut value, store.root())?;
     document = value
         .as_object_mut()
         .map(std::mem::take)
@@ -460,7 +461,7 @@ fn convert_event(
     );
     let mut delivery = None;
     let background_delivery =
-        event.kind == crate::history::HistoryEventKind::BackgroundDeliveryRecorded;
+        event.kind == pl_studio_storage::history::HistoryEventKind::BackgroundDeliveryRecorded;
     let mut artifacts = None;
     let mut unknown = Map::new();
     for field in fields {
@@ -498,13 +499,10 @@ fn convert_event(
                     continue;
                 }
                 let mut value: Value = serde_json::from_slice(&bytes)?;
-                crate::resource_migration::rewrite_tree(&mut value, store.root())?;
+                crate::resource::rewrite_tree(&mut value, store.root())?;
                 if let Some(tool @ ("show_files" | "get_tool_task")) = event.tool_name.as_deref()
                     && let Some(encoded) =
-                        crate::studio::storage::tool_result_upgrade::upgrade_artifacts(
-                            tool,
-                            &serde_json::to_vec(&value)?,
-                        )?
+                        crate::tool_result::upgrade_artifacts(tool, &serde_json::to_vec(&value)?)?
                 {
                     value = serde_json::from_slice(&encoded)?;
                 }
@@ -516,12 +514,10 @@ fn convert_event(
                 if background_delivery && !bytes.is_empty() =>
             {
                 let mut body = serde_json::from_slice::<Value>(&bytes)?;
-                crate::resource_migration::rewrite_tree(&mut body, store.root())?;
+                crate::resource::rewrite_tree(&mut body, store.root())?;
                 let delivery = match body {
                     old if old.pointer("/output/payload").is_some() => {
-                        crate::studio::storage::tool_result_upgrade::decode_delivery(
-                            &serde_json::to_vec(&old)?,
-                        )?
+                        crate::tool_result::decode_delivery(&serde_json::to_vec(&old)?)?
                     }
                     current => serde_json::from_value(current)?,
                 };
@@ -643,7 +639,15 @@ fn convert_event(
         {
             let envelope: EventPayloadEnvelope =
                 serde_json::from_value(Value::Object(document.clone()))?;
-            let status = crate::timeline::member_decoder::outcome_label(&envelope.meta.state);
+            let status = match envelope.meta.state {
+                pl_studio_storage::history::HistoryEntityState::Unknown => Value::from("unknown"),
+                pl_studio_storage::history::HistoryEntityState::KnownActive { .. } => {
+                    Value::from("active")
+                }
+                pl_studio_storage::history::HistoryEntityState::KnownTerminal { outcome } => {
+                    serde_json::to_value(outcome)?
+                }
+            };
             document.insert("head".into(), serde_json::json!({"status":status}));
         }
         event.payload_schema = EVENT_SCHEMA.into();
@@ -653,7 +657,7 @@ fn convert_event(
     if product {
         // Stream grants come only from the decoded command receipt. Neither
         // legacy Data nor open artifacts can name a field to promote to a grant.
-        crate::studio::runtime::chat_item::publish_event_resources(
+        pl_studio_storage::history::publish_event_resources(
             store,
             tool_name.as_deref().unwrap_or_default(),
             &mut document,
@@ -678,13 +682,11 @@ fn task_receipt(
     root: &Path,
 ) -> Result<(Vec<u8>, ToolDelivery)> {
     let mut receipt: Value = serde_json::from_slice(bytes)?;
-    let changed = crate::resource_migration::rewrite_tree(&mut receipt, root)?;
+    let changed = crate::resource::rewrite_tree(&mut receipt, root)?;
     let task: TaskRecord = serde_json::from_value(receipt["task"].clone())?;
     let call_id = call_id.ok_or_else(|| integrity("task receipt has no call identity"))?;
     let delivery: ToolDelivery = if old {
-        crate::studio::storage::tool_result_upgrade::decode_delivery(&serde_json::to_vec(
-            &receipt["delivery"],
-        )?)?
+        crate::tool_result::decode_delivery(&serde_json::to_vec(&receipt["delivery"])?)?
     } else {
         serde_json::from_value(receipt["delivery"].clone())?
     };

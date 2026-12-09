@@ -5,15 +5,15 @@ use sea_orm::{ConnectionTrait, SqliteTransactionMode, TransactionOptions, Transa
 use serde_json::Value;
 
 use super::{
-    HistoryError, PendingReport, Result, UpgradeFiles, UpgradeReport, UpgradeStatus, WriterLease,
+    HistoryError, PendingReport, Result, UpgradeFiles, UpgradeReport, UpgradeStatus,
     complete_pending_report, count_history_table_rows, discard_rolled_back_pending_report,
     prepare_directory, publish_backup, quick_check, schema, schema26_manifest,
     stage_pending_report, statement, vacuum_backup_candidate,
 };
-use crate::resource_migration;
+use crate::resource;
 use pl_studio_storage::resource_store::FileResourceStore;
 
-pub(super) const BACKUP_ROOT: &str = "migration-backups/history-28-to-29";
+use crate::history::BACKUP_ROOT_V28 as BACKUP_ROOT;
 const BACKUP_NAME: &str = "history.v28.sqlite";
 const SOURCE_TABLES: &[&str] = &["history_store_meta", "history_events", "seaql_migrations"];
 
@@ -30,7 +30,6 @@ pub(super) async fn upgrade(
         path: &pending_path,
         backup_name: BACKUP_NAME,
     };
-    let _lease = WriterLease::acquire(path)?;
     let read = schema::connect(path, true, false).await?;
     if super::classify_source(&read).await? == super::SourceFormat::Schema29 {
         let (database_id, _) = schema::require_current(&read, thread_id).await?;
@@ -180,7 +179,7 @@ fn rewrite_event(
         && !value["resource"].is_null();
     if kind == "retained_resource_recorded" || imported_resource {
         let mut proof = read_json_body(store, &value["resource"])?;
-        let proof_changed = resource_migration::rewrite_tree(&mut proof, store.root())?;
+        let proof_changed = resource::rewrite_tree(&mut proof, store.root())?;
         let envelope: any_agent::context::OpaquePayload = serde_json::from_value(proof.clone())?;
         if envelope.format() != "pl.studio.retained-tool-resource" || envelope.version() != 1 {
             return Err(integrity("invalid retained resource proof"));
@@ -212,7 +211,7 @@ fn rewrite_event(
     changed |= rewrite_body(store, &mut value, "receiptRef")?;
     // The product writer can spill the entire arguments string into this slot.
     // Only migrate that direct handle; ordinary arguments remain opaque.
-    if schema == crate::history::EVENT_SCHEMA
+    if schema == pl_studio_storage::history::EVENT_SCHEMA
         && value["type"] == "tool"
         && let Some(arguments) = value.get_mut("arguments")
         && <pl_studio_storage::resource_store::ResourceReference as serde::Deserialize>::deserialize(
@@ -220,9 +219,9 @@ fn rewrite_event(
         )
         .is_ok()
     {
-        changed |= resource_migration::rewrite_tree(arguments, store.root())?;
+        changed |= resource::rewrite_tree(arguments, store.root())?;
     }
-    changed |= resource_migration::rewrite_tree(&mut value, store.root())?;
+    changed |= resource::rewrite_tree(&mut value, store.root())?;
     Ok(if changed {
         Some(EventUpdate {
             event_id,
@@ -241,7 +240,7 @@ fn rewrite_body(store: &FileResourceStore, value: &mut Value, key: &str) -> Resu
         return Ok(false);
     };
     let mut body = read_json_body(store, reference)?;
-    if !resource_migration::rewrite_tree(&mut body, store.root())? {
+    if !resource::rewrite_tree(&mut body, store.root())? {
         return Ok(false);
     }
     *reference = write_json_body(store, &body)?;
@@ -253,7 +252,7 @@ fn read_json_body(store: &FileResourceStore, value: &Value) -> Result<Value> {
         return Ok(serde_json::from_str(text)?);
     }
     let mut value = value.clone();
-    resource_migration::rewrite_tree(&mut value, store.root())?;
+    resource::rewrite_tree(&mut value, store.root())?;
     let reference = serde_json::from_value(value)?;
     let file = store
         .open_resource_file(&reference)
@@ -276,8 +275,10 @@ fn integrity(message: &str) -> HistoryError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::{HistoryDemand, HistoryEventKind, HistoryLimits, HistoryStore};
     use any_agent::context::{OpaquePayload, ResourceReader, content_hash};
+    use pl_studio_storage::history::{
+        HistoryDemand, HistoryEventKind, HistoryLimits, HistoryStore,
+    };
     use serde_json::json;
 
     #[tokio::test]
@@ -342,7 +343,7 @@ mod tests {
             "INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,payload_schema,payload_json)
              VALUES(1,'visible','tool_completed',2,1,'anywork.event/3',?)",
             vec![json!({
-                "contract": crate::history::EVENT_SCHEMA,
+                "contract": pl_studio_storage::history::EVENT_SCHEMA,
                 "type": "tool",
                 "arguments": arguments_ref,
                 "data": {"arguments": {"nested": arguments_ref}},
@@ -361,10 +362,10 @@ mod tests {
         assert!(report.backup.is_some_and(|path| path.is_file()));
         assert_eq!(std::fs::read(root.join(key))?, b"output");
 
-        let new_id = resource_migration::materialize(&root, key, 6)?;
+        let new_id = resource::materialize(&root, key, 6)?;
         let store = FileResourceStore::new(root.clone());
         let assert_arguments =
-            async |history: &crate::history::HistoryReader| -> anyhow::Result<String> {
+            async |history: &pl_studio_storage::history::HistoryReader| -> anyhow::Result<String> {
                 let event = history
                     .read_event("visible".into(), HistoryDemand::default())
                     .await?;
@@ -395,30 +396,45 @@ mod tests {
             .timeline_resource(&new_id)
             .await?
             .expect("visible resource");
-        let retained = crate::studio::history_resources::find_retained(&history, &store, &new_id)
-            .await?
-            .expect("retained fact");
-        assert!(visible.same_material(&retained));
-        assert_ne!(visible.media_type(), retained.media_type());
-        assert_eq!(
-            store.read(retained, Default::default()).await?.as_ref(),
-            b"output"
-        );
-        let repair = crate::studio::history_resources::read_capture_repair(
-            &history,
-            &store,
-            "call",
-            any_agent::thread::cold::ProcessCaptureStream::Stdout,
-        )
-        .await?
-        .expect("capture repair");
-        assert!(visible.same_material(&repair.reference));
         let event = history
             .read_event(
                 format!("resource:run:2:4:call:{new_id}"),
                 HistoryDemand::default(),
             )
             .await?;
+        assert_eq!(event.entity_id.as_deref(), Some(new_id.as_str()));
+        assert_eq!(event.call_id.as_deref(), Some("call"));
+        let payload: Value = serde_json::from_str(&event.payload_json)?;
+        let bytes = store
+            .read(
+                serde_json::from_value(payload["resource"].clone())?,
+                Default::default(),
+            )
+            .await?;
+        let retained: OpaquePayload = serde_json::from_slice(&bytes)?;
+        assert_eq!(retained.format(), "pl.studio.retained-tool-resource");
+        assert_eq!(retained.version(), 1);
+        let retained = serde_json::from_str(retained.content())?;
+        assert!(visible.same_material(&retained));
+        assert_ne!(visible.media_type(), retained.media_type());
+        assert_eq!(
+            store.read(retained, Default::default()).await?.as_ref(),
+            b"output"
+        );
+        let bytes = store
+            .read(
+                serde_json::from_value(payload["captureRepair"].clone())?,
+                Default::default(),
+            )
+            .await?;
+        let repairs: Vec<any_agent::thread::cold::ProcessCaptureRepair> =
+            serde_json::from_slice(&bytes)?;
+        assert_eq!(repairs.len(), 1);
+        assert_eq!(
+            repairs[0].stream,
+            any_agent::thread::cold::ProcessCaptureStream::Stdout
+        );
+        assert!(visible.same_material(&repairs[0].reference));
         assert_eq!(event.kind, HistoryEventKind::RetainedResourceRecorded);
         assert!(history.timeline_resource(id).await?.is_none());
         history.close().await;

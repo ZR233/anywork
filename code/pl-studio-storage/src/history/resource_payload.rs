@@ -3,14 +3,14 @@ use any_agent::{context::ResourceReference, thread::ToolDelivery};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use pl_studio_storage::resource_store::{
+use crate::resource_store::{
     EVENT_BYTES, FileResourceStore, LEAF_BYTES, RESOURCE_ID_PREFIX, spill_oversized_json_leaves,
 };
 
 const PREVIEW_BYTES: usize = 32 * 1024;
 const TOOL_DATA_MEDIA_TYPE: &str = "application/json";
 
-pub(crate) fn publish_event_resources(
+pub fn publish_event_resources(
     resources: &FileResourceStore,
     name: &str,
     payload: &mut Value,
@@ -346,7 +346,7 @@ fn prepare_typed_metadata(
             && serde_json::to_vec(&wait["presentation"])?.len() > 32 * 1024
         {
             use crate::history::{HistoryWaitHead, HistoryWaitIntentHead};
-            use crate::{ThreadWaitIntent, ThreadWaitPresentation};
+            use pl_studio_protocol::prelude::{ThreadWaitIntent, ThreadWaitPresentation};
             let presentation: ThreadWaitPresentation =
                 serde_json::from_value(wait["presentation"].clone())?;
             let intent = match presentation.intent() {

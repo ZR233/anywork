@@ -4528,18 +4528,25 @@ dependencies = [
 name = "pl-studio-migration"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
+ "base64 0.23.1",
  "pl-model",
  "pl-studio-config",
  "pl-studio-connectors",
  "pl-studio-protocol",
+ "pl-studio-storage",
  "pl-tool",
+ "sea-orm",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "uuid",
  "version-migrate",
 ]
 

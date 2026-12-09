@@ -29,7 +29,7 @@ const QUERY: &str = "task";
 
 #[test]
 fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
-    use crate::studio::runtime::chat_item::publish_event_resources;
+    use pl_studio_storage::history::publish_event_resources;
     use pl_studio_storage::resource_store::{FileResourceStore, LEAF_BYTES, ResourceReference};
 
     let root = tempfile::tempdir()?;
@@ -70,8 +70,8 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
 
 #[tokio::test]
 async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Result<()> {
-    use crate::studio::runtime::chat_item::publish_event_resources;
     use any_agent::thread::{ToolDelivery, ToolDeliveryTarget};
+    use pl_studio_storage::history::publish_event_resources;
     use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
 
     let root = tempfile::tempdir()?;

@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use pl_studio_migration::history::{HistoryMaintenance, inspect_history};
 
+#[cfg(feature = "history-migration")]
 use super::coordinator::ThreadPersistenceCoordinator;
 
 /// Prepares saved History under the caller's exclusive history admission.
@@ -14,9 +16,10 @@ pub(in crate::studio) async fn prepare_history(
     path: &Path,
     session_dir: &Path,
     thread_id: &str,
-    coordinator: &ThreadPersistenceCoordinator,
+    #[cfg(feature = "history-migration")] coordinator: &ThreadPersistenceCoordinator,
 ) -> Result<()> {
-    if !tokio::fs::try_exists(path).await? {
+    let maintenance = inspect_history(path, thread_id, session_dir).await?;
+    if maintenance == HistoryMaintenance::Missing {
         if !tokio::fs::try_exists(
             session_dir.join(crate::agent_host::current_file::CURRENT_FILE_NAME),
         )
@@ -31,14 +34,22 @@ pub(in crate::studio) async fn prepare_history(
         return Ok(());
     }
 
-    use crate::history::HistoryMaintenance;
-    match crate::history::history_maintenance(path, thread_id, session_dir).await? {
-        HistoryMaintenance::Current => return Ok(()),
-        HistoryMaintenance::Upgrade => {
-            coordinator.retire_history_for_upgrade(thread_id).await?;
+    #[cfg(not(feature = "history-migration"))]
+    maintenance.require_no_maintenance()?;
+
+    #[cfg(feature = "history-migration")]
+    {
+        match maintenance {
+            HistoryMaintenance::Missing | HistoryMaintenance::Current => return Ok(()),
+            HistoryMaintenance::Upgrade { .. } => {
+                coordinator.retire_history_for_upgrade(thread_id).await?;
+            }
+            HistoryMaintenance::PendingReport => {}
         }
-        HistoryMaintenance::PendingReport => {}
+        pl_studio_migration::history::upgrade_history(path, thread_id, session_dir).await?;
     }
-    crate::history::upgrade_history(path, thread_id, session_dir).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

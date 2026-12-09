@@ -6,19 +6,18 @@
 
 pub(super) mod legacy_bodies;
 mod provider_failure;
-mod schema;
 pub(super) mod schema26_manifest;
 
 mod v27_to_v29;
 mod v28_to_v29;
 
-use super::{HistoryError, Result};
+use super::{
+    BACKUP_ROOT_SCHEMA27, BACKUP_ROOT_V27, HistoryError, PENDING_REPORT_FILE, Result, SourceFormat,
+    classify_source, has_pending_history_report, schema, statement,
+};
+#[cfg(test)]
+use super::{HistoryMaintenance, inspect_history, table_exists};
 use pl_studio_storage::history::maintenance::WriterLease;
-use sea_orm::{DatabaseBackend, Statement, Value};
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Sqlite, sql, values)
-}
 
 fn number(value: u64) -> Result<i64> {
     i64::try_from(value)
@@ -33,9 +32,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const BACKUP_ROOT_SCHEMA27: &str = "migration-backups/history-27-maintenance-2";
 const SCHEMA27_BACKUP_NAME: &str = "history.v27.sqlite";
-const PENDING_REPORT_FILE: &str = "pending-upgrade-report.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,13 +55,6 @@ pub enum UpgradeStatus {
     AlreadyCurrent,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum SourceFormat {
-    Schema27,
-    Schema28,
-    Schema29,
-}
-
 /// File operations used to publish validated migration artifacts.
 #[derive(Clone, Copy)]
 struct UpgradeFiles {
@@ -82,61 +72,6 @@ struct PendingReport<'a> {
     backup_name: &'static str,
 }
 
-pub(crate) enum HistoryMaintenance {
-    Current,
-    PendingReport,
-    Upgrade,
-}
-
-/// Checks format, identity and the original recovery markers while admission is held.
-pub(crate) async fn history_maintenance(
-    path: &Path,
-    thread_id: &str,
-    session_dir: &Path,
-) -> Result<HistoryMaintenance> {
-    let read = schema::connect(path, true, false).await?;
-    let required = match classify_source(&read).await? {
-        SourceFormat::Schema27 => {
-            schema::migration_identity_v27(&read, thread_id).await?;
-            true
-        }
-        SourceFormat::Schema28 => {
-            schema::migration_identity_v28(&read, thread_id).await?;
-            true
-        }
-        SourceFormat::Schema29 => {
-            schema::require_current(&read, thread_id).await?;
-            false
-        }
-    };
-    read.close().await?;
-    if required {
-        return Ok(HistoryMaintenance::Upgrade);
-    }
-    if has_pending_history_report(session_dir)? {
-        Ok(HistoryMaintenance::PendingReport)
-    } else {
-        Ok(HistoryMaintenance::Current)
-    }
-}
-
-fn has_pending_history_report(session_dir: &Path) -> Result<bool> {
-    for directory in [
-        BACKUP_ROOT_SCHEMA27,
-        v27_to_v29::BACKUP_ROOT,
-        v28_to_v29::BACKUP_ROOT,
-    ] {
-        if session_dir
-            .join(directory)
-            .join(PENDING_REPORT_FILE)
-            .try_exists()?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 #[cfg(test)]
 pub(crate) async fn requires_history_upgrade(
     path: &Path,
@@ -144,8 +79,8 @@ pub(crate) async fn requires_history_upgrade(
     session_dir: &Path,
 ) -> Result<bool> {
     Ok(matches!(
-        history_maintenance(path, thread_id, session_dir).await?,
-        HistoryMaintenance::Upgrade
+        inspect_history(path, thread_id, session_dir).await?,
+        HistoryMaintenance::Upgrade { .. }
     ))
 }
 
@@ -178,8 +113,9 @@ async fn upgrade_history_with_files(
         return Err(HistoryError::NotFound(history_path.display().to_string()));
     }
     let read = schema::connect(history_path, true, false).await?;
-    let format = classify_source(&read).await?;
-    if format == SourceFormat::Schema29 && !has_pending_history_report(session_dir)? {
+    if classify_source(&read).await? == SourceFormat::Schema29
+        && !has_pending_history_report(session_dir)?
+    {
         let (database_id, _) = schema::require_current(&read, thread_id).await?;
         read.close().await?;
         return Ok(UpgradeReport {
@@ -195,10 +131,13 @@ async fn upgrade_history_with_files(
         });
     }
     read.close().await?;
+    let _lease = WriterLease::acquire(history_path)?;
+    // Recheck after acquiring the same physical lease used by the live writer.
+    let read = schema::connect(history_path, true, false).await?;
+    let format = classify_source(&read).await?;
+    read.close().await?;
     if format == SourceFormat::Schema29 {
-        let step27_path = session_dir
-            .join(v27_to_v29::BACKUP_ROOT)
-            .join(PENDING_REPORT_FILE);
+        let step27_path = session_dir.join(BACKUP_ROOT_V27).join(PENDING_REPORT_FILE);
         if step27_path.try_exists()? {
             return v27_to_v29::upgrade(history_path, session_dir, thread_id, files).await;
         }
@@ -209,7 +148,6 @@ async fn upgrade_history_with_files(
         return v28_to_v29::upgrade(history_path, session_dir, thread_id, files).await;
     }
     // Schema 27: ensure manifest revision >= 2 before running v27 -> v29.
-    let _lease = WriterLease::acquire(history_path)?;
     let read = schema::connect(history_path, true, false).await?;
     let (database_id, _) = schema::migration_identity_v27(&read, thread_id).await?;
     let repair_needed = schema26_manifest::repair_needed(&read).await?;
@@ -244,7 +182,6 @@ async fn upgrade_history_with_files(
     } else {
         None
     };
-    drop(_lease);
     let current = v27_to_v29::upgrade(history_path, session_dir, thread_id, files).await?;
     Ok(maintenance
         .filter(|m| m.status == UpgradeStatus::Upgraded)
@@ -275,66 +212,6 @@ async fn count_history_table_rows(
         counts.insert(table.into(), db_u64(row.try_get::<i64>("", "c")?, table)?);
     }
     Ok(counts)
-}
-
-async fn classify_source(db: &DatabaseConnection) -> Result<SourceFormat> {
-    let old = table_exists(db, "history_meta").await?;
-    let new = table_exists(db, "history_store_meta").await?;
-    match (old, new) {
-        (true, false) => {
-            let row = db
-                .query_one_raw(statement(
-                    "SELECT schema_version FROM history_meta WHERE id=1",
-                    vec![],
-                ))
-                .await?
-                .ok_or_else(|| {
-                    HistoryError::Integrity("legacy history identity is missing".into())
-                })?;
-            let version: i64 = row.try_get_by_index(0)?;
-            Err(HistoryError::Integrity(format!(
-                "history schema {version} requires upgrading through an earlier release; original files preserved"
-            )))
-        }
-        (false, true) => {
-            let row = db
-                .query_one_raw(statement(
-                    "SELECT schema_version FROM history_store_meta WHERE singleton=1",
-                    vec![],
-                ))
-                .await?
-                .ok_or_else(|| {
-                    HistoryError::Integrity("history_store_meta identity is missing".into())
-                })?;
-            match row.try_get_by_index::<i64>(0)? {
-                27 => Ok(SourceFormat::Schema27),
-                28 => Ok(SourceFormat::Schema28),
-                29 => Ok(SourceFormat::Schema29),
-                other if (25..=26).contains(&other) => Err(HistoryError::Integrity(format!(
-                    "history schema {other} requires upgrading through an earlier release; original files preserved"
-                ))),
-                other => Err(HistoryError::Integrity(format!(
-                    "unsupported history schema version {other}"
-                ))),
-            }
-        }
-        (true, true) => Err(HistoryError::Integrity(
-            "database contains both legacy and current identity tables".into(),
-        )),
-        (false, false) => Err(HistoryError::Integrity(
-            "database has no recognizable history identity table".into(),
-        )),
-    }
-}
-
-async fn table_exists(db: &DatabaseConnection, table: &str) -> Result<bool> {
-    Ok(db
-        .query_one_raw(statement(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
-            vec![table.into()],
-        ))
-        .await?
-        .is_some())
 }
 
 fn db_u64(value: i64, field: &str) -> Result<u64> {
@@ -684,47 +561,157 @@ fn sync_parent(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use any_agent::context::{ResourceReader, ResourceReference};
+    use pl_studio_storage::resource_store::FileResourceStore;
+
+    pub(super) async fn read_material(
+        store: &FileResourceStore,
+        value: &serde_json::Value,
+        max: Option<usize>,
+    ) -> Result<Option<Vec<u8>>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let bytes = if let Some(text) = value.as_str() {
+            text.as_bytes().to_vec()
+        } else {
+            let reference: ResourceReference = serde_json::from_value(value.clone())?;
+            store
+                .read(reference, Default::default())
+                .await
+                .map_err(anyhow::Error::from)?
+                .to_vec()
+        };
+        assert!(max.is_none_or(|max| bytes.len() <= max));
+        Ok(Some(bytes))
+    }
 
     #[tokio::test]
     async fn current_history_read_coexists_with_its_live_history_writer() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
-        let store = crate::history::HistoryStore::open(
+        let store = pl_studio_storage::history::HistoryStore::open(
             &path,
             "live-writer",
-            crate::history::HistoryLimits::default(),
+            pl_studio_storage::history::HistoryLimits::default(),
         )
         .await?;
         let report = upgrade_history(&path, "live-writer", directory.path()).await?;
         assert_eq!(report.status, UpgradeStatus::AlreadyCurrent);
         assert_eq!(report.database_id, store.database_id());
         assert!(!directory.path().join(BACKUP_ROOT_SCHEMA27).try_exists()?);
-        assert!(
-            !directory
-                .path()
-                .join(v27_to_v29::BACKUP_ROOT)
-                .try_exists()?
-        );
+        assert!(!directory.path().join(BACKUP_ROOT_V27).try_exists()?);
         assert!(!directory.path().join("current.json").try_exists()?);
 
         let reader = store.reader();
         let page = reader
-            .timeline_page(None, None, crate::history::HistoryDemand::default())
+            .timeline_page(
+                None,
+                None,
+                pl_studio_storage::history::HistoryDemand::default(),
+            )
             .await?;
         assert!(page.entries.is_empty());
         assert!(!page.has_folded_before_oldest);
         reader.close().await;
         let accepted = store
-            .accept_batch(&[crate::history::HistoryEvent::new(
+            .accept_batch(&[pl_studio_storage::history::HistoryEvent::new(
                 "run-still-writable",
-                crate::history::HistoryEventKind::RunStarted,
-                crate::history::HistoryTimelineRole::Hidden,
+                pl_studio_storage::history::HistoryEventKind::RunStarted,
+                pl_studio_storage::history::HistoryTimelineRole::Hidden,
                 1,
             )])
             .await?;
         assert_eq!(accepted, [1]);
         store.flush().await?;
         store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resumes_report_publication_after_schema_commit_under_the_writer_lease() -> Result<()> {
+        fn fail_report_publication(source: &Path, target: &Path) -> io::Result<()> {
+            if target
+                .file_name()
+                .is_some_and(|name| name == "upgrade-report.json")
+            {
+                return Err(io::Error::other(
+                    "simulated interruption before report publication",
+                ));
+            }
+            (UpgradeFiles::DISK.move_owned_path)(source, target)
+        }
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let path = root.join("history.sqlite");
+        let db = schema::connect(&path, false, true).await?;
+        db.execute_unprepared(include_str!("fixtures/schema27.sql"))
+            .await?;
+        db.execute_unprepared(
+            "INSERT INTO history_store_meta VALUES(1,27,'db','thread'); PRAGMA user_version=2;",
+        )
+        .await?;
+        db.close().await?;
+        let original = std::fs::read(&path)?;
+
+        let lease = WriterLease::acquire(&path)?;
+        let error = upgrade_history(&path, "thread", root).await.unwrap_err();
+        assert!(error.to_string().contains("history writer lease"));
+        assert_eq!(std::fs::read(&path)?, original);
+        assert!(!root.join("migration-backups").exists());
+        drop(lease);
+
+        let error = upgrade_history_with_files(
+            &path,
+            "thread",
+            root,
+            UpgradeFiles {
+                move_owned_path: fail_report_publication,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("simulated interruption"));
+        assert_eq!(
+            inspect_history(&path, "thread", root).await?,
+            HistoryMaintenance::PendingReport
+        );
+
+        let journal = root.join(BACKUP_ROOT_V27).join(PENDING_REPORT_FILE);
+        let pending_bytes = std::fs::read(&journal)?;
+        let pending: UpgradeReport = serde_json::from_slice(&pending_bytes)?;
+        let backup = pending.backup.as_ref().unwrap();
+        let preserved = std::fs::read(backup)?;
+        let db = schema::connect(backup, true, false).await?;
+        assert_eq!(
+            schema::migration_identity_v27(&db, "thread").await?,
+            ("db".into(), 0)
+        );
+        db.close().await?;
+
+        let lease = WriterLease::acquire(&path)?;
+        let error = upgrade_history(&path, "thread", root).await.unwrap_err();
+        assert!(error.to_string().contains("history writer lease"));
+        assert_eq!(std::fs::read(&journal)?, pending_bytes);
+        drop(lease);
+
+        let resumed = upgrade_history(&path, "thread", root).await?;
+        assert_eq!(resumed.operation_id, pending.operation_id);
+        assert!(!journal.exists());
+        assert_eq!(std::fs::read(backup)?, preserved);
+        assert_eq!(
+            std::fs::read(backup.with_file_name("upgrade-report.json"))?,
+            pending_bytes
+        );
+        assert_eq!(
+            inspect_history(&path, "thread", root).await?,
+            HistoryMaintenance::Current
+        );
+        assert_eq!(
+            upgrade_history(&path, "thread", root).await?.status,
+            UpgradeStatus::AlreadyCurrent
+        );
         Ok(())
     }
 
@@ -764,12 +751,7 @@ mod tests {
             "{error}"
         );
         assert_eq!(std::fs::read(&history_path)?, before);
-        assert!(
-            !directory
-                .path()
-                .join(v27_to_v29::BACKUP_ROOT)
-                .try_exists()?
-        );
+        assert!(!directory.path().join(BACKUP_ROOT_V27).try_exists()?);
         Ok(())
     }
 }

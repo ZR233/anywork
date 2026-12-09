@@ -107,6 +107,7 @@ impl StudioStore {
             &path,
             session.root(),
             thread_id,
+            #[cfg(feature = "history-migration")]
             &self.thread_persistence,
         ))
         .await?;
@@ -126,6 +127,12 @@ impl StudioStore {
         // Its directory entry is committed only after the open succeeds.
         let session = self.session_paths(workspace_id, thread_id)?;
         if !tokio::fs::try_exists(session.history_database()).await? {
+            pl_studio_migration::history::inspect_history(
+                &session.history_database(),
+                thread_id,
+                session.root(),
+            )
+            .await?;
             if tokio::fs::try_exists(session.root().join("state.toml")).await? {
                 anyhow::bail!(
                     "legacy TOML checkpoint in {} requires upgrading through an earlier release; original files preserved",
@@ -139,26 +146,41 @@ impl StudioStore {
         Ok(true)
     }
 
+    #[cfg(not(feature = "history-migration"))]
+    pub(crate) async fn require_history_migration_available(
+        &self,
+        workspace_id: &str,
+        thread_id: &str,
+    ) -> anyhow::Result<()> {
+        let _maintenance = self.history_admission.write().await;
+        self.ensure_delete_read_allowed(thread_id).await?;
+        let session = self.session_paths(workspace_id, thread_id)?;
+        prepare_history(&session.history_database(), session.root(), thread_id).await
+    }
+
     /// Runs maintenance for a saved conversation without opening a history writer.
     pub(crate) async fn prepare_conversation_history(&self, thread_id: &str) -> anyhow::Result<()> {
         let _maintenance = self.history_admission.write().await;
         self.ensure_delete_read_allowed(thread_id).await?;
         let session = self.registered_session_paths(thread_id)?;
+        // A History-disabled build must reject before Current maintenance can write.
+        #[cfg(not(feature = "history-migration"))]
+        prepare_history(&session.history_database(), session.root(), thread_id).await?;
         // Cold metadata reads Current even when History is already current or absent.
         // Prepare it under its own writer admission before exposing the read-only feed.
         self.thread_persistence
             .upgrade_current_for_recovery(thread_id, session.root().to_path_buf())
             .await?;
-        if self.thread_persistence.shared_history(thread_id).is_some() {
-            return Ok(());
+        #[cfg(feature = "history-migration")]
+        if self.thread_persistence.shared_history(thread_id).is_none() {
+            Box::pin(prepare_history(
+                &session.history_database(),
+                session.root(),
+                thread_id,
+                &self.thread_persistence,
+            ))
+            .await?;
         }
-        Box::pin(prepare_history(
-            &session.history_database(),
-            session.root(),
-            thread_id,
-            &self.thread_persistence,
-        ))
-        .await?;
         Ok(())
     }
 
@@ -193,6 +215,9 @@ impl StudioStore {
         self.ensure_delete_read_allowed(thread_id).await?;
         let paths = self.registered_session_paths(thread_id)?;
         let path = paths.history_database();
+        // Keep missing-with-journal distinct from NotFound in cold feeds, too.
+        #[cfg(not(feature = "history-migration"))]
+        prepare_history(&path, paths.root(), thread_id).await?;
         if !tokio::fs::try_exists(&path).await? {
             return Err(crate::StudioError::new(
                 crate::StudioErrorCode::NotFound,

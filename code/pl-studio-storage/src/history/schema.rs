@@ -181,30 +181,23 @@ pub(super) async fn require_current(
     db: &DatabaseConnection,
     thread_id: &str,
 ) -> Result<(String, u64)> {
-    identity(db, thread_id, super::HISTORY_SCHEMA_VERSION, MIGRATION_V29).await
+    validate_identity(
+        db,
+        thread_id,
+        super::HISTORY_SCHEMA_VERSION,
+        MIGRATION_V29,
+        &[],
+    )
+    .await
 }
 
-pub(super) async fn migration_identity_v28(
-    db: &DatabaseConnection,
-    thread_id: &str,
-) -> Result<(String, u64)> {
-    identity(db, thread_id, 28, MIGRATION_V28).await
-}
-
-pub(super) async fn migration_identity_v27(
-    db: &DatabaseConnection,
-    thread_id: &str,
-) -> Result<(String, u64)> {
-    identity(db, thread_id, 27, MIGRATION_V27).await
-}
-
-async fn identity(
+pub(super) async fn validate_identity(
     db: &DatabaseConnection,
     thread_id: &str,
     expected: u32,
     required_migration: &str,
+    additional_tables: &[&str],
 ) -> Result<(String, u64)> {
-    let legacy = expected == 27;
     let tx = db.begin().await?;
     let row = tx
         .query_one_raw(statement(
@@ -215,7 +208,6 @@ async fn identity(
         .ok_or_else(|| HistoryError::Integrity("history identity is missing".into()))?;
     let version: i64 = row.try_get("", "schema_version")?;
     if row.try_get::<String>("", "thread_id")? == thread_id
-        && !legacy
         && version < i64::from(expected)
         && matches!(version, 25..=28)
     {
@@ -241,7 +233,7 @@ async fn identity(
         if kind == "table"
             && !["history_store_meta", "history_events", "seaql_migrations"]
                 .contains(&name.as_str())
-            && !(legacy && matches!(name.as_str(), "history_bodies" | "history_body_chunks"))
+            && !additional_tables.contains(&name.as_str())
         {
             return Err(HistoryError::Integrity(format!(
                 "unexpected table in schema {expected} history: {name}"
@@ -276,14 +268,8 @@ async fn identity(
         ));
     }
     for (kind, names) in [
-        (
-            "table",
-            if legacy {
-                &["history_events", "history_bodies", "history_body_chunks"][..]
-            } else {
-                &["history_events"][..]
-            },
-        ),
+        ("table", &["history_events"][..]),
+        ("table", additional_tables),
         (
             "trigger",
             &["history_events_no_update", "history_events_no_delete"][..],

@@ -172,7 +172,7 @@ async fn append_ssh_event(
     let result = async {
         let event = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let mut payload = serde_json::from_str(&event.payload_json)?;
-            crate::studio::runtime::chat_item::publish_event_resources(
+            pl_studio_storage::history::publish_event_resources(
                 &resources,
                 "",
                 &mut payload,

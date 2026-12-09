@@ -8,17 +8,17 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 mod history;
-#[cfg(test)]
-pub(crate) use history::prepare_product_history;
-pub(crate) use resource_payload::publish_event_resources;
-mod resource_payload;
 use crate::chat::{ChatContent, ChatContentKey, ChatKey, ContentData, ContentDescriptor};
 use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
+#[cfg(test)]
+pub(crate) use history::prepare_product_history;
 pub(crate) use history::{
     build_active_state_event, build_active_tool_event, build_connection_event,
     build_event_from_draft,
 };
+#[cfg(test)]
+use pl_studio_storage::history::publish_event_resources;
 use std::{collections::BTreeMap, sync::Arc};
 
 mod accepted;

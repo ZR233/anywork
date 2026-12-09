@@ -34,7 +34,6 @@ pub mod history;
 mod instruction;
 pub(crate) use pl_studio_protocol::prelude as protocol;
 mod repo_source_evidence;
-mod resource_migration;
 mod studio;
 pub use studio::HostAttachmentAuthorization;
 pub use studio::accounts;

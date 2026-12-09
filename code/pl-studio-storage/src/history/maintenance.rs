@@ -31,22 +31,27 @@ pub async fn require_current(
     schema::require_current(db, thread_id).await
 }
 
-pub async fn migration_identity_v28(
+/// Checks a converter-owned database against its expected identity and required tables,
+/// reusing the current owner's checks for the common append-only layout.
+pub async fn validate_identity(
     db: &sea_orm::DatabaseConnection,
     thread_id: &str,
+    version: u32,
+    required_migration: &str,
+    additional_tables: &[&str],
 ) -> Result<(String, u64)> {
-    schema::migration_identity_v28(db, thread_id).await
-}
-
-pub async fn migration_identity_v27(
-    db: &sea_orm::DatabaseConnection,
-    thread_id: &str,
-) -> Result<(String, u64)> {
-    schema::migration_identity_v27(db, thread_id).await
+    schema::validate_identity(
+        db,
+        thread_id,
+        version,
+        required_migration,
+        additional_tables,
+    )
+    .await
 }
 
 /// Reads the row header and opaque payload within the converter's transaction.
-pub async fn read_legacy_event(
+pub async fn read_event_row(
     db: &impl ConnectionTrait,
     id: &str,
 ) -> Result<Option<HistoryEventRecord>> {

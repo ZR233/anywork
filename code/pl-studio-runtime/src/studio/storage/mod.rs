@@ -5,7 +5,6 @@ pub(crate) mod saved_tools;
 pub(crate) mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;
-pub(crate) mod tool_result_upgrade;
 pub(crate) mod tool_task;
 pub(in crate::studio) mod write_behind;
 

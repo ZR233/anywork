@@ -1,8 +1,8 @@
 //! Frozen product Turn failures from before schema 26 maintenance revision 2.
 
 use super::statement;
-use crate::history::{HistoryError, HistoryTurnHead, Result};
-use crate::{Turn, TurnState};
+use pl_studio_protocol::prelude::{Turn, TurnState};
+use pl_studio_storage::history::{HistoryError, HistoryTurnHead, Result};
 use sea_orm::ConnectionTrait;
 use serde_json::Value;
 
