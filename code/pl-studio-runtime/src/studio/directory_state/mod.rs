@@ -11,7 +11,6 @@ mod snapshots_tests;
 mod thread_directory;
 
 use crate::studio::runtime::latest_observation::LatestObservation;
-use crate::studio::runtime::latest_observation::validate_scope;
 use pl_lifecycle::CancellationToken;
 use std::collections::BTreeMap;
 use std::sync::{
