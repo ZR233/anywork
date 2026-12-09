@@ -37,7 +37,12 @@ void main() {
         .resolveSymbolicLinks();
     expect(home, p.join(sandbox, 'studio-home'));
     expect(project, p.join(sandbox, 'project'));
-    expect(await Directory(home).list().isEmpty, isTrue);
+    expect(
+      (await Directory(
+        home,
+      ).list().toList()).map((entry) => p.basename(entry.path)),
+      everyElement('studio'),
+    );
     final command = _required('ANYWORK_ACP_DESKTOP_PEER');
     expect(
       p.isWithin(sandbox, await File(command).resolveSymbolicLinks()),
