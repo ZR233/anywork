@@ -14,16 +14,19 @@ pub use direct::{Api, DirectArgs};
 pub use signals::SignalListener;
 
 use anyhow::{Result, ensure};
+use pl_studio_run_export::{
+    BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, ManifestConfiguration,
+    RESULT_SCHEMA_VERSION, ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunExporter,
+    TimingReportV4, format_utc_rfc3339,
+};
 use pl_studio_runtime::history::{
     HISTORY_PROTOCOL_VERSION, HistoryBusinessRowHead, HistoryCut, HistoryDemand, HistoryReader,
     HistoryTurnState,
 };
 use pl_studio_runtime::{
-    BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, RESULT_SCHEMA_VERSION,
-    ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunExporter,
     StudioPendingPersistence, StudioRuntime, StudioShutdownOutcome, StudioShutdownReport,
     StudioStartNewThreadRequest, StudioStartupError, StudioStartupErrorKind,
-    StudioSubmitPromptOptions, TimingReportV4, format_export_utc_rfc3339,
+    StudioSubmitPromptOptions,
 };
 use pl_studio_runtime::{
     StudioPromptInput, ThreadStatus, ThreadWorkspaceMode, Turn, TurnCompletion, TurnState,
@@ -301,6 +304,26 @@ async fn execute_observed(
     };
     let exporter = match request.export.take() {
         Some(export_cfg) => {
+            let configuration = match &request.runtime.configuration {
+                pl_studio_runtime::StudioConfigurationSource::User => {
+                    let paths =
+                        pl_studio_runtime::ConfigPaths::from_config_dir(&export_cfg.studio_home);
+                    ManifestConfiguration::User {
+                        config_file: paths.config_file().to_path_buf(),
+                        agents_dir: paths.agents_dir(),
+                        acp_dir: paths.acp_dir(),
+                        modes_dir: paths.modes_dir(),
+                        mcp_host_dir: paths.mcp_host_dir(),
+                    }
+                }
+                pl_studio_runtime::StudioConfigurationSource::Transient(config) => {
+                    ManifestConfiguration::Transient {
+                        external_dirs: config.skills.external_dirs.clone(),
+                        system_enabled: config.skills.system.enabled,
+                        skills_enabled: config.skills.enabled,
+                    }
+                }
+            };
             let options = RunExportOptions {
                 output_dir: export_cfg.output_dir,
                 run_id: export_cfg.run_id,
@@ -313,20 +336,11 @@ async fn execute_observed(
                 max_model_steps: export_cfg.max_model_steps,
                 prompt_sha256: export_cfg.prompt_sha256,
                 skill_search: export_cfg.skill_search,
-                read_user_configuration: matches!(
-                    request.runtime.configuration,
-                    pl_studio_runtime::StudioConfigurationSource::User
-                ),
-                config: match &request.runtime.configuration {
-                    pl_studio_runtime::StudioConfigurationSource::User => None,
-                    pl_studio_runtime::StudioConfigurationSource::Transient(config) => {
-                        Some((**config).clone())
-                    }
-                },
+                configuration,
             };
             match RunExporter::start(options).await {
                 Ok(exp) => {
-                    request.runtime = request.runtime.with_run_export(exp.clone());
+                    request.runtime = request.runtime.with_run_export(exp.capture_port());
                     Some(exp)
                 }
                 Err(error) => {
@@ -509,7 +523,7 @@ async fn finalize_and_write_export_result(
         shutdown_wall_ms,
         export_finalize_ms: export_report.export_finalize_ms,
     };
-    let finished_at = format_export_utc_rfc3339(SystemTime::now());
+    let finished_at = format_utc_rfc3339(SystemTime::now());
     report.export = Some(export_report);
     let result_v1 = build_result_v1(
         report,
@@ -914,7 +928,7 @@ mod tests {
                     trace_complete: sealed && failure.is_none(),
                     usage_complete,
                     cost_complete: usage_complete,
-                    trace: pl_studio_runtime::TraceSummaryV4 {
+                    trace: pl_studio_run_export::TraceSummaryV4 {
                         events_path: "events.jsonl".into(),
                         events_sha256: Some("b".repeat(64)),
                         event_count: 5,

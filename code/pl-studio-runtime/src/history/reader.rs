@@ -155,7 +155,12 @@ impl HistoryReader {
     }
 
     pub async fn head(&self) -> Result<u64> {
-        self.capture_position().await.map(|(_, head)| head)
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            snapshot.tx.commit().await?;
+            Ok(snapshot.head)
+        })
+        .await
     }
 
     pub async fn timeline_page(
@@ -1313,12 +1318,16 @@ impl HistoryReader {
 
     /// RunExport needs the stored original, including the private tool receipt.
     /// This does not confer any public History or timeline resource grant.
-    pub(crate) async fn export_originals_window(
+    pub(super) async fn export_originals_window(
         &self,
-        through: u64,
+        position: &pl_studio_protocol::run_capture::CapturedHistory,
         pivot: u64,
         demand: HistoryDemand,
     ) -> Result<(u64, Vec<HistoryEventRecord>, bool)> {
+        let through = self.inner.codec.through(&position.cut)?;
+        if through != position.sequence || pivot > through {
+            return Err(HistoryError::InvalidCursor);
+        }
         self.read_events_window(
             HistoryEventsQuery::Originals {
                 scope: crate::ChatScope {

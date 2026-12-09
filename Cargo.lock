@@ -4447,6 +4447,7 @@ dependencies = [
  "libc",
  "pl-model",
  "pl-provider-fixture",
+ "pl-studio-run-export",
  "pl-studio-runtime",
  "pl-studio-update",
  "pl-tool",
@@ -4544,6 +4545,29 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pl-studio-run-export"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "futures",
+ "hex",
+ "pl-model",
+ "pl-protocol",
+ "pl-studio-protocol",
+ "pl-studio-update",
+ "pl-tool",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "uuid",
 ]
 
 [[package]]

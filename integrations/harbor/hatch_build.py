@@ -9,7 +9,7 @@ class CustomBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
         root = Path(self.root)
         packaged = root / "_anywork_run_export_schema/v4"
-        canonical = root / "../../code/pl-studio-runtime/schemas/run-export/v4"
+        canonical = root / "../../code/pl-studio-run-export/schemas/run-export/v4"
         source = packaged if packaged.is_dir() else canonical
         if not source.is_dir():
             raise FileNotFoundError("缺少原生版本 4 canonical schema")

@@ -197,14 +197,16 @@ impl StudioThreadFactory {
     pub(super) async fn open_native_export_history(
         &self,
         thread_id: &str,
-    ) -> Result<crate::history::HistoryReader, ThreadAssemblyError> {
-        Ok(self
-            .services
-            .store
+    ) -> Result<crate::history::RunHistoryLease, ThreadAssemblyError> {
+        let store = &self.services.store;
+        let history = store
             .history(thread_id)
             .await
-            .map_err(|error| resource_error("open export history", error))?
-            .reader())
+            .map_err(|error| resource_error("open export history", error))?;
+        let resources = store
+            .session_resources(thread_id)
+            .map_err(|error| resource_error("open export resources", error))?;
+        Ok(crate::history::RunHistoryLease::new(&history, resources))
     }
 
     /// Binds an account route the role has already accepted.
@@ -272,23 +274,25 @@ impl StudioThreadFactory {
     pub(super) fn enrolled_exporter(
         &self,
         root_thread_id: &str,
-    ) -> Option<&std::sync::Arc<crate::studio::runtime::run_export::RunExportCoordinator>> {
+    ) -> Option<&dyn pl_studio_protocol::run_capture::RunCapture> {
         self.services
             .run_export
-            .as_ref()
+            .as_deref()
             .filter(|exporter| exporter.is_enrolled_root(root_thread_id))
     }
 
     pub(super) async fn publish_enrolled_member(
-        exporter: &crate::studio::runtime::run_export::RunExportCoordinator,
+        exporter: &dyn pl_studio_protocol::run_capture::RunCapture,
         root_thread_id: &str,
         thread_id: &str,
-        registration: crate::studio::runtime::run_export::NewMemberRegistration,
+        registration: pl_studio_protocol::run_capture::NewMemberRegistration,
         catalog: Option<&pl_tool::skill::FrozenSkillCatalog>,
     ) {
-        Box::pin(exporter.register_member(registration)).await;
+        exporter.register_member(registration).await;
         if let Some(catalog) = catalog {
-            Box::pin(exporter.record_skills_discovered(root_thread_id, thread_id, catalog)).await;
+            exporter
+                .record_skills_discovered(root_thread_id, thread_id, catalog)
+                .await;
         }
     }
 }

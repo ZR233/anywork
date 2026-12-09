@@ -2919,3 +2919,45 @@ async fn historical_cost_report_details_keep_agent_order_across_candidate_indexe
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn run_capture_ledger_isolates_run_and_folds_committed_retry_receipts() -> Result<()> {
+    use pl_studio_protocol::run_capture::RunLedgerSource;
+
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
+    let sink = store.native_call_sink("root", "thread", Some(Arc::from("run")));
+    let other_run = store.native_call_sink("root", "thread", Some(Arc::from("other")));
+    let other_thread = store.native_call_sink("root", "other-thread", Some(Arc::from("run")));
+
+    let mut failed = native_receipt("failed", 2, 0.02)?;
+    failed.billing.attempt.as_mut().unwrap().outcome = InferenceAttemptOutcome::Failed;
+    let failed = receipt_event(failed)?;
+    sink.publish(failed.clone());
+    sink.publish(failed);
+    sink.publish(native_event("success", 3, 0.03)?);
+    other_run.publish(native_event("other-run", 100, 1.0)?);
+    other_thread.publish(native_event("other-thread", 200, 2.0)?);
+
+    store.stop_best_effort();
+    store.join_stopped_writer().await?;
+    assert!(!store.has_statistics_gap(), "{:?}", store.last_error());
+    let mut summary = any_agent::thread::UsageSummary::default();
+    let page = store.read_page("thread", "run", None, &mut summary).await?;
+    assert_eq!(page.len(), 2);
+    assert!(page.iter().any(|fact| fact.status == "failed"));
+    assert!(page.iter().any(|fact| fact.status == "committed"));
+    assert_eq!(summary.totals.completion_tokens, 5);
+    let next = store
+        .read_page(
+            "thread",
+            "run",
+            page.last().map(|fact| &fact.position),
+            &mut summary,
+        )
+        .await?;
+    assert!(next.is_empty());
+    assert_eq!(summary.totals.completion_tokens, 5);
+    store.close().await?;
+    Ok(())
+}

@@ -368,15 +368,15 @@ impl StudioThreadFactory {
         let persistence = self
             .open_native_persistence(persisted_thread.clone(), "open child chat session")
             .await?;
-        let export_history = self
-            .open_native_export_history(&persisted_thread.id)
-            .await?;
         if let Some(exporter) = self.enrolled_exporter(&persisted_thread.root_thread_id) {
+            let export_history = self
+                .open_native_export_history(&persisted_thread.id)
+                .await?;
             Self::publish_enrolled_member(
                 exporter,
                 &persisted_thread.root_thread_id,
                 &request.id,
-                crate::studio::runtime::run_export::NewMemberRegistration {
+                pl_studio_protocol::run_capture::NewMemberRegistration {
                     root_thread_id: persisted_thread.root_thread_id.clone(),
                     thread_id: request.id.clone(),
                     agent_id: child_identity.agent_id.to_string(),
@@ -386,12 +386,7 @@ impl StudioThreadFactory {
                     workspace_id: persisted_thread.workspace_id.clone(),
                     spawn_tool_call_id: Some(request.call_id.clone()),
                     initial_effect_seq: 0,
-                    history: export_history,
-                    resources: self
-                        .services
-                        .store
-                        .session_resources(&request.id)
-                        .map_err(|error| resource_error("open export resources", error))?,
+                    history: export_history.issue_window().await,
                 },
                 prepared_tools.catalog.as_deref(),
             )

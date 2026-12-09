@@ -23,7 +23,7 @@ pub(super) struct RuntimeAssemblyParts {
     pub(super) host_mcp_source: crate::host_mcp_assets::HostMcpSource,
     pub(super) ssh_config: Option<crate::SshConfigFile>,
     pub(super) skill_search: pl_tool::skill::SkillSearchOptions,
-    pub(super) run_export: Option<std::sync::Arc<super::super::run_export::RunExportCoordinator>>,
+    pub(super) run_export: Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
     pub(super) non_interactive: bool,
 }
 

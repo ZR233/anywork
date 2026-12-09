@@ -59,7 +59,6 @@ mod owner_observation_tests;
 mod prompt_runner;
 pub(crate) mod rejected_tools;
 mod residency;
-pub(in crate::studio) mod run_export;
 mod session_draft;
 mod session_entry;
 use latest_observation::{LatestObservation, validate_scope};
@@ -80,17 +79,6 @@ mod thread_snapshot_api;
 
 mod tool_refresh;
 pub use directory_observation::{ThreadMetadataObservation, ThreadsObservation};
-pub use run_export::{
-    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
-    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
-    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
-    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
-    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
-    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
-    format_utc_rfc3339 as format_export_utc_rfc3339, sha256_hex as export_sha256_hex,
-    validate_output_dir_preflight as validate_export_output_dir_preflight,
-};
 pub(crate) mod thread_observation;
 mod thread_title;
 mod updater;
@@ -312,7 +300,7 @@ struct StudioAgentFacility {
     persistence: std::sync::Arc<
         tokio::sync::Mutex<Option<crate::studio::storage::write_behind::ThreadWriteBehindWriter>>,
     >,
-    run_export: Option<std::sync::Arc<run_export::RunExportCoordinator>>,
+    run_export: Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
 
 #[derive(Clone, Default)]

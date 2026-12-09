@@ -4,31 +4,228 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{InferenceAccounting, InferenceBillingRecord, UsageReport};
+use any_agent::context::ResourceReference;
 use any_agent::thread::UsageSummary;
 use anyhow::{Context, Result, ensure};
+use pl_model::completion::InferenceBillingRecord;
 use pl_model::model::{
-    CostAssessment, CostEvidence, CostUnknownReason, CostValue, Currency, Money, UsageCosts,
-    ZeroCostReason, parse_decimal,
+    CostAssessment, CostEvidence, CostUnknownReason, CostValue, Currency, InferenceAccounting,
+    Money, UsageCosts, UsageReport, ZeroCostReason, parse_decimal,
 };
+use pl_studio_protocol::history::{
+    HistoryCut, HistoryEntityState, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
+    HistoryOriginalInfo, HistorySingleVisibility, HistoryTimelineRole,
+};
+use pl_studio_protocol::prelude::{
+    ChatAtomKind, ChatClassFilter, ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome,
+    ThreadTextChannel,
+};
+use pl_studio_protocol::run_capture::{
+    CanonicalOriginal, CanonicalResource, CaptureFuture, CapturedHistory, LedgerFact,
+    LedgerPosition, OriginalBytes, OriginalResource, OriginalsPage, RunDrain, RunHistoryWindow,
+    RunLedgerSource,
+};
+use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::sync::Mutex;
 
 use super::blob_sink::FsContentBlobSink;
 use super::manifest::{validate_output_dir_preflight, write_run_manifest};
 use super::reader::export_history_originals_window;
 use super::types::{
     ChatItemHeaderExportV4, EventBodyV4, EventSourceV4, EventV4, ExportedBlobV4, ExportedContentV4,
-    RunExportOptions, RunManifestV4, UsageCoverage, UsageMetricKey,
+    ManifestConfiguration, RunExportOptions, RunManifestV4, UsageCoverage, UsageMetricKey,
 };
 use super::usage::UsageAccumulator;
 use super::{NewMemberRegistration, RetiredThreadCut, RunExporter};
-use crate::history::{
-    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityState, HistoryEvent, HistoryEventKind,
-    HistoryEventMeta, HistoryLimits, HistoryOriginalInfo, HistorySingleVisibility, HistoryStore,
-    HistoryTimelineRole, decode_event_envelope,
-};
 
-use crate::resource_store::{FileResourceStore, spill_oversized_json_leaves};
+const EVENT_SCHEMA: &str = "anywork.event/3";
+
+/// Canonical input at the port boundary. Storage behavior is covered separately
+/// by the real History owner and the CLI against SQLite.
+struct FixtureHistory {
+    thread_id: Arc<str>,
+    signer: uuid::Uuid,
+    rows: Arc<Mutex<Vec<CanonicalOriginal>>>,
+}
+
+impl FixtureHistory {
+    fn new(thread_id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            thread_id: Arc::from(thread_id),
+            signer: uuid::Uuid::new_v4(),
+            rows: Default::default(),
+        })
+    }
+
+    fn append(&self, entries: Vec<CanonicalOriginal>) {
+        self.rows.lock().unwrap().extend(entries);
+    }
+
+    fn another_reader(&self) -> Arc<Self> {
+        Arc::new(Self {
+            thread_id: self.thread_id.clone(),
+            signer: uuid::Uuid::new_v4(),
+            rows: self.rows.clone(),
+        })
+    }
+
+    fn token(&self, sequence: u64) -> String {
+        format!("{}:{sequence}", self.signer)
+    }
+
+    fn head(&self) -> u64 {
+        self.rows
+            .lock()
+            .unwrap()
+            .last()
+            .map_or(0, |row| row.event.seq)
+    }
+
+    fn issue_window(self: &Arc<Self>) -> Arc<dyn RunHistoryWindow> {
+        let sequence = self.head();
+        Arc::new(FixtureWindow {
+            source: self.clone(),
+            position: CapturedHistory {
+                cut: HistoryCut {
+                    token: self.token(sequence),
+                },
+                sequence,
+            },
+        })
+    }
+
+    fn read_issued_position(
+        &self,
+        position: &CapturedHistory,
+        pivot: u64,
+    ) -> Result<OriginalsPage> {
+        ensure!(
+            position.cut.token == self.token(position.sequence),
+            "cut belongs to a different reader or sequence"
+        );
+        let entries = self.rows.lock().unwrap();
+        let mut rows = entries
+            .iter()
+            .filter(|row| (pivot + 1..=position.sequence).contains(&row.event.seq));
+        let records = rows.by_ref().take(128).cloned().collect();
+        Ok(OriginalsPage {
+            records,
+            has_more: rows.next().is_some(),
+        })
+    }
+}
+
+struct FixtureWindow {
+    source: Arc<FixtureHistory>,
+    position: CapturedHistory,
+}
+
+impl RunHistoryWindow for FixtureWindow {
+    fn thread_id(&self) -> &str {
+        &self.source.thread_id
+    }
+    fn position(&self) -> &CapturedHistory {
+        &self.position
+    }
+    fn head(&self) -> CaptureFuture<'_, Result<u64>> {
+        Box::pin(async { Ok(self.source.head()) })
+    }
+    fn originals(&self, pivot: u64) -> CaptureFuture<'_, Result<OriginalsPage>> {
+        Box::pin(async move { self.source.read_issued_position(&self.position, pivot) })
+    }
+}
+
+struct FixtureResource {
+    reference: ResourceReference,
+    bytes: Arc<[u8]>,
+}
+
+impl FixtureResource {
+    fn new(bytes: &[u8]) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            reference: ResourceReference::new(
+                format!("res-{}", uuid::Uuid::new_v4()),
+                bytes.len() as u64,
+                "text/plain".into(),
+            )?,
+            bytes: Arc::from(bytes),
+        }))
+    }
+}
+
+impl CanonicalResource for FixtureResource {
+    fn reference(&self) -> &ResourceReference {
+        &self.reference
+    }
+
+    fn open(&self) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>> {
+        Box::pin(async move {
+            Ok(Box::new(FixtureBytes(std::io::Cursor::new(self.bytes.clone()))) as Box<_>)
+        })
+    }
+}
+
+struct FixtureBytes(std::io::Cursor<Arc<[u8]>>);
+
+impl OriginalBytes for FixtureBytes {
+    fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> CaptureFuture<'a, Result<usize>> {
+        Box::pin(async move { Ok(std::io::Read::read(&mut self.0, buffer)?) })
+    }
+}
+
+#[derive(Default)]
+struct FixtureLedger(Vec<pl_model::runtime::ModelSubAttemptReceipt>);
+
+impl RunLedgerSource for FixtureLedger {
+    fn has_statistics_gap(&self) -> bool {
+        false
+    }
+    fn read_page<'a>(
+        &'a self,
+        _thread_id: &'a str,
+        _run_id: &'a str,
+        after: Option<&'a LedgerPosition>,
+        _summary: &'a mut UsageSummary,
+    ) -> CaptureFuture<'a, Result<Vec<LedgerFact>>> {
+        Box::pin(async move {
+            let start = match after {
+                Some(pos) => {
+                    self.0
+                        .iter()
+                        .position(|item| item.billing.inference_id == pos.inference_id)
+                        .context("unrecognized ledger cursor")?
+                        + 1
+                }
+                None => 0,
+            };
+            // One record per page exercises pagination even in small test runs.
+            Ok(self
+                .0
+                .iter()
+                .skip(start)
+                .take(1)
+                .map(|item| {
+                    let billing = item.billing.clone();
+                    let status = match billing.attempt.as_ref().unwrap().outcome {
+                        pl_model::completion::InferenceAttemptOutcome::Succeeded => "committed",
+                        pl_model::completion::InferenceAttemptOutcome::Failed => "failed",
+                        pl_model::completion::InferenceAttemptOutcome::Cancelled => "cancelled",
+                    };
+                    LedgerFact {
+                        position: LedgerPosition {
+                            recorded_at: billing.recorded_at,
+                            inference_id: billing.inference_id.clone(),
+                        },
+                        turn_id: item.turn_id.clone(),
+                        billing,
+                        status,
+                    }
+                })
+                .collect())
+        })
+    }
+}
 
 fn export_options(
     cwd: &std::path::Path,
@@ -36,7 +233,13 @@ fn export_options(
     output_dir: PathBuf,
 ) -> RunExportOptions {
     RunExportOptions {
-        read_user_configuration: true,
+        configuration: ManifestConfiguration::User {
+            config_file: studio_home.join("config.toml"),
+            agents_dir: studio_home.join("agents"),
+            acp_dir: studio_home.join("acp"),
+            modes_dir: studio_home.join("modes"),
+            mcp_host_dir: studio_home.join("mcp/host"),
+        },
         output_dir,
         run_id: uuid::Uuid::new_v4().to_string(),
         cwd: cwd.to_path_buf(),
@@ -48,7 +251,6 @@ fn export_options(
         max_model_steps: None,
         prompt_sha256: "a".repeat(64),
         skill_search: Default::default(),
-        config: None,
     }
 }
 
@@ -77,33 +279,15 @@ fn read_contents_manifest(
         .collect()
 }
 
-async fn history_checkpoint(
-    history: &crate::history::HistoryReader,
-) -> Result<super::types::CompletionCursorV4> {
-    let (cut, history_seq) = history.capture_position().await?;
-    Ok(super::types::CompletionCursorV4 { cut, history_seq })
-}
-
-fn text_original(
-    index: u64,
-    channel: crate::ThreadTextChannel,
-    text: &str,
-) -> Result<HistoryEvent> {
-    let event_id = format!("event-{index}");
+fn text_original(index: u64, channel: ThreadTextChannel, text: &str) -> Result<CanonicalOriginal> {
     let entity_id = format!("msg-{index}");
-    let input_id = format!("bot:fixture:dm:om_{index}");
-    let source = crate::ChatSourceId::InboxMessage {
-        source_id: "om".into(),
-        message_id: format!("om_{index}"),
-    };
     let turn_id = format!("turn-{index}");
-    let query_class = serde_json::to_string(&crate::ChatClassFilter::All {})?;
     let meta = HistoryEventMeta {
         entity_id: entity_id.clone(),
-        entity_kind: crate::ChatAtomKind::Text,
-        delivery: crate::ChatDeliveryKind::Foreground,
+        entity_kind: ChatAtomKind::Text,
+        delivery: ChatDeliveryKind::Foreground,
         state: HistoryEntityState::KnownTerminal {
-            outcome: crate::ChatTerminalOutcome::Completed,
+            outcome: ChatTerminalOutcome::Completed,
         },
         started_at: None,
         finished_at: None,
@@ -116,55 +300,57 @@ fn text_original(
         wait: None,
         tool: None,
     };
-    let mut event = HistoryEvent::new(
-        event_id,
-        HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        index as i64,
-    );
-    event.entity_id = Some(entity_id);
-    event.run_id = Some("fixture-runtime".into());
-    event.turn_id = Some(turn_id.clone());
-    event.source = Some(source);
-    event.message_id = Some(format!("om_{index}"));
-    event.original = Some(HistoryOriginalInfo {
-        query_class,
-        parent_id: None,
-        original_kind: crate::ChatAtomKind::Text,
+    let event = HistoryEventRecord {
+        seq: index,
+        event_id: format!("event-{index}"),
+        kind: HistoryEventKind::TextCompleted,
+        timeline_role: HistoryTimelineRole::Boundary,
+        occurred_at: Some(index as i64),
+        recorded_at: index as i64,
+        run_id: Some("fixture-runtime".into()),
+        turn_id: Some(turn_id.clone()),
+        attempt_id: None,
+        call_id: None,
+        entity_id: Some(entity_id),
+        message_id: Some(format!("om_{index}")),
         tool_name: None,
-    });
-    event.occurred_at = Some(index as i64);
-    let envelope = EventPayloadEnvelope {
-        head: None,
-        contract: EVENT_SCHEMA.into(),
-        item_type: "text".into(),
-        meta,
-        data: serde_json::json!({
-            "channel": channel,
-            "inputId": input_id,
+        source: Some(ChatSourceId::InboxMessage {
+            source_id: "om".into(),
+            message_id: format!("om_{index}"),
         }),
-        fields: serde_json::Map::from_iter([("text".into(), text.into())]),
-        receipt_ref: None,
-        source_order: None,
-        turn_id: Some(turn_id),
-        captured_at: None,
+        original: Some(HistoryOriginalInfo {
+            query_class: serde_json::to_string(&ChatClassFilter::All {})?,
+            parent_id: None,
+            original_kind: ChatAtomKind::Text,
+            tool_name: None,
+        }),
+        row_scope: None,
+        row_key: None,
+        payload_schema: EVENT_SCHEMA.into(),
+        payload_json: serde_json::to_string(&json!({
+            "contract": EVENT_SCHEMA, "type": "text", "meta": meta, "turnId": turn_id,
+            "data": { "channel": channel, "inputId": format!("bot:fixture:dm:om_{index}") },
+            "text": text,
+        }))?,
     };
-    crate::studio::runtime::chat_item::prepare_product_history(&mut event, envelope)?;
-    Ok(event)
+    Ok(CanonicalOriginal {
+        event,
+        meta,
+        resources: Vec::new(),
+    })
 }
 
 #[test]
 fn event_v4_writer_reader_is_independent_of_object_field_order() -> Result<()> {
-    let history = text_original(1, crate::ThreadTextChannel::Final, "original")?;
-    let record = history.to_record();
-    let envelope = decode_event_envelope(&record)?;
+    let history = text_original(1, ThreadTextChannel::Final, "original")?;
+    let record = history.event;
     let event = EventV4 {
         schema_version: super::types::EVENTS_SCHEMA_VERSION,
         run_id: "field-order-run".into(),
         event_seq: 1,
         body: EventBodyV4::Completion {
             header: Box::new(ChatItemHeaderExportV4::from_history(&record)),
-            atom: Box::new(envelope.meta),
+            atom: Box::new(history.meta),
             payload: ExportedBlobV4 {
                 path: "contents/payload.bin".into(),
                 byte_length: 7,
@@ -207,32 +393,27 @@ fn event_v4_writer_reader_is_independent_of_object_field_order() -> Result<()> {
 #[tokio::test]
 async fn history_export_streams_body_directories_larger_than_one_page() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let history = HistoryStore::open(
-        &temp.path().join("manifest-history.sqlite"),
-        "manifest-thread",
-        HistoryLimits::default(),
-    )
-    .await?;
-    let reader = history.reader();
-    let resources = FileResourceStore::new(temp.path().join("resources"));
-    let mut event = text_original(1, crate::ThreadTextChannel::Final, "manifest original")?;
-    let mut document: serde_json::Value = serde_json::from_str(&event.payload_json)?;
-    let reference = resources
-        .store_bytes_if_non_empty(b"x", "text/plain")?
-        .context("fixture resource")?;
+    let reader = FixtureHistory::new("paged");
+    let mut event = text_original(1, ThreadTextChannel::Final, "manifest original")?;
+    let mut document: serde_json::Value = serde_json::from_str(&event.event.payload_json)?;
+    let content = FixtureResource::new(b"x")?;
+    let reference = content.reference();
     document["content"] = serde_json::to_value(
         (0..260)
             .map(|i| (format!("part.outputText.{i}"), &reference))
             .collect::<std::collections::BTreeMap<_, _>>(),
     )?;
-    event.payload_json = serde_json::to_string(&document)?;
-    let events = [event];
-    history.accept_batch(&events).await?;
-    history.flush().await?;
-    let (cut, history_seq) = reader.capture_position().await?;
+    event.event.payload_json = serde_json::to_string(&document)?;
+    event.resources = (0..260)
+        .map(|i| OriginalResource {
+            json_pointer: format!("/content/part.outputText.{i}"),
+            content: content.clone(),
+        })
+        .collect();
+    reader.append(vec![event]);
+    let window = reader.issue_window();
     let mut sink = FsContentBlobSink::new(temp.path().join("manifest-export"));
-    let page =
-        export_history_originals_window(&reader, &resources, history_seq, 0, &mut sink).await?;
+    let page = export_history_originals_window(window.as_ref(), 0, &mut sink).await?;
     assert_eq!(page.records.len(), 1);
     assert!(!page.has_more);
     let manifest = read_contents_manifest(
@@ -243,7 +424,7 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
     assert!(
         manifest
             .iter()
-            .all(|entry| entry.resource_ref == reference && entry.byte_length == 1)
+            .all(|entry| &entry.resource_ref == reference && entry.byte_length == 1)
     );
     assert!(!manifest.iter().any(|entry| entry.json_pointer == "/text"));
     assert!(
@@ -251,7 +432,7 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
             .iter()
             .any(|entry| entry.json_pointer == "/content/part.outputText.259")
     );
-    assert!(!cut.token.is_empty());
+    assert!(!window.position().cut.token.is_empty());
     Ok(())
 }
 
@@ -365,20 +546,19 @@ fn aux_accounting_effect(
 }
 
 #[tokio::test]
-async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
-    use any_agent::thread::ApiCallEventSink;
+async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<()> {
     use pl_model::completion::InferenceAttemptOutcome;
 
     let dir = tempfile::tempdir()?;
-    let history = idempotency_fixture(dir.path()).await?;
-    let (cut, seq) = history.capture_position().await?;
+    let history = FixtureHistory::new("t-idem");
+    let final_window = history.issue_window();
     let exporter = RunExporter::start(export_options(
         dir.path(),
         dir.path().join("home"),
         dir.path().join("export"),
     ))
     .await?;
-    let coordinator = exporter.coordinator();
+    let coordinator = exporter.capture_port();
     coordinator.enroll_root("t-idem");
     coordinator
         .register_member(NewMemberRegistration {
@@ -391,28 +571,21 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
             workspace_id: "workspace".into(),
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
-            history: history.clone(),
-            resources: FileResourceStore::new(dir.path().join("resources")),
+            history: Ok(history.issue_window()),
         })
         .await;
     coordinator.record_thread_final_cut(RetiredThreadCut {
         thread_id: "t-idem".into(),
         through_effect_seq: 0,
-        history,
-        history_cut: cut,
-        history_seq: seq,
+        history: final_window,
         summary: UsageSummary::default(),
         status: Some("closed".into()),
         aborted: false,
         error: None,
     });
 
-    let calls =
-        crate::studio::storage::calls::CallsStore::open(&dir.path().join("calls.sqlite")).await?;
-    let current = calls.native_call_sink("t-idem", "t-idem", Some(Arc::from(coordinator.run_id())));
-    let other = calls.native_call_sink("t-idem", "t-idem", Some(Arc::from("another-run")));
-    let event = |id, output, outcome| -> Result<any_agent::model::ApiCallEvent> {
-        let receipt = aux_accounting_effect(
+    let receipt = |id, output, outcome| {
+        aux_accounting_effect(
             1,
             id,
             "account",
@@ -427,35 +600,40 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
                 ..Default::default()
             },
             outcome,
-        )?;
-        Ok(any_agent::model::ApiCallEvent {
-            turn_id: None,
-            attempt_id: id.into(),
-            generation: 0,
-            payload: any_agent::context::OpaquePayload::new(
-                "pl.model.sub-attempt-settlement",
-                pl_model::runtime::SETTLEMENT_VERSION,
-                serde_json::to_string(&receipt)?,
-            )?,
-        })
+        )
     };
-    let failed = event("failed", 2, InferenceAttemptOutcome::Failed)?;
-    current.publish(failed.clone());
-    current.publish(failed);
-    current.publish(event("success", 3, InferenceAttemptOutcome::Succeeded)?);
-    other.publish(event("unrelated", 100, InferenceAttemptOutcome::Succeeded)?);
-    calls.stop_best_effort();
-    calls.join_stopped_writer().await?;
-
-    let report = coordinator
-        .finalize_internal(Some(calls.clone()), true, true, Some(0), None)
+    let calls = Arc::new(FixtureLedger(vec![
+        receipt("failed", 2, InferenceAttemptOutcome::Failed)?,
+        receipt("success", 3, InferenceAttemptOutcome::Succeeded)?,
+    ]));
+    coordinator
+        .finalize_during_shutdown(
+            calls,
+            RunDrain {
+                producers_stopped: true,
+                persistence_flushed: true,
+                pending_after: Some(0),
+                deadline: None,
+            },
+        )
         .await;
+    let report = exporter.finish_report().await;
     assert!(report.trace_complete, "{:?}", report.failure);
     let usage = report.usage.context("run did not export usage")?;
     assert_eq!(usage.totals.inference_count, Some(2));
     assert_eq!(usage.totals.output_tokens, Some(5));
-    assert_eq!(usage.by_thread[0].summary.totals.completion_tokens, 5);
-    calls.close().await?;
+    let events = std::fs::read_to_string(exporter.output_dir().join("events.jsonl"))?;
+    let statuses = events
+        .lines()
+        .map(serde_json::from_str::<EventV4>)
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter_map(|event| match event.body {
+            EventBodyV4::InferenceFinished { status, .. } => Some(status),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(statuses, ["failed", "committed"]);
     Ok(())
 }
 
@@ -678,26 +856,18 @@ async fn conflicting_blobs_cannot_be_sealed() -> Result<()> {
     Ok(())
 }
 
-async fn idempotency_fixture(root: &std::path::Path) -> Result<crate::history::HistoryReader> {
-    let studio_home = root.join("home");
-    std::fs::create_dir_all(&studio_home)?;
-    std::fs::write(studio_home.join("config.toml"), "[models]\n")?;
-    let history =
-        HistoryStore::open(&root.join("h.sqlite"), "t-idem", HistoryLimits::default()).await?;
-    Ok(history.reader())
-}
-
 #[tokio::test]
 async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let history = idempotency_fixture(dir.path()).await?;
+    let history = FixtureHistory::new("t-idem");
+    let retained = Arc::downgrade(&history);
     let exporter = RunExporter::start(export_options(
         dir.path(),
         dir.path().join("home"),
         dir.path().join("export"),
     ))
     .await?;
-    let coordinator = exporter.coordinator();
+    let coordinator = exporter.capture_port();
     coordinator.enroll_root("t-idem");
     coordinator
         .register_member(NewMemberRegistration {
@@ -710,29 +880,31 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
             workspace_id: "ws-1".into(),
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
-            history,
-            resources: FileResourceStore::new(dir.path().join("resources")),
+            history: Ok(history.issue_window()),
         })
         .await;
-    assert_eq!(coordinator.shared_members.lock().unwrap().members.len(), 1);
-
+    drop(history);
+    assert!(retained.upgrade().is_some());
     coordinator.close_admission_on_producer_timeout();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let report = coordinator
-        .finalize_internal(None, false, false, Some(1), Some(deadline))
+    coordinator
+        .finalize_during_shutdown(
+            Arc::new(FixtureLedger::default()),
+            RunDrain {
+                producers_stopped: false,
+                persistence_flushed: false,
+                pending_after: Some(1),
+                deadline: Some(std::time::Instant::now() + Duration::from_secs(5)),
+            },
+        )
         .await;
+    let report = exporter.finish_report().await;
     assert!(exporter.cancellation().is_cancelled());
     assert!(!report.trace_complete);
     assert!(!report.trace.sealed);
     assert_eq!(report.failure.unwrap().code, "producerDrainIncomplete");
-    assert!(coordinator.writer_task.lock().unwrap().is_none());
     assert!(
-        coordinator
-            .shared_members
-            .lock()
-            .unwrap()
-            .members
-            .is_empty()
+        retained.upgrade().is_none(),
+        "writer stopped and dropped the session lease"
     );
     Ok(())
 }
@@ -821,14 +993,7 @@ http_headers = { "Authorization" = "Bearer secret", "X-Custom" = "val" }
 }
 
 #[tokio::test]
-async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -> Result<()> {
-    use crate::studio::storage::tool_task;
-    use any_agent::{
-        thread::{ToolDelivery, ToolDeliveryTarget, ToolOutcome, task::TaskRecord},
-        tool::ToolOutput,
-    };
-    use serde_json::json;
-
+async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let studio_home = dir.path().join("home");
     std::fs::create_dir_all(&studio_home)?;
@@ -836,21 +1001,14 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     std::fs::create_dir_all(&workspace)?;
 
     let child_thread_id = "closed-child-thread";
-    let history = HistoryStore::open(
-        &dir.path().join("closed-history.sqlite"),
-        child_thread_id,
-        HistoryLimits::default(),
-    )
-    .await?;
-    let history_reader = history.reader();
-    let resources = FileResourceStore::new(dir.path().join("closed-resources"));
+    let history_reader = FixtureHistory::new(child_thread_id);
     let exporter = RunExporter::start(export_options(
         &workspace,
         studio_home,
         dir.path().join("export"),
     ))
     .await?;
-    let coord = exporter.coordinator();
+    let coord = exporter.capture_port();
     coord.enroll_root(child_thread_id);
     coord
         .register_member(NewMemberRegistration {
@@ -863,8 +1021,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             workspace_id: "ws-closed".into(),
             spawn_tool_call_id: Some("spawn".into()),
             initial_effect_seq: 0,
-            history: history_reader.clone(),
-            resources: resources.clone(),
+            history: Ok(history_reader.issue_window()),
         })
         .await;
     let huge_text = "中".repeat(320 * 1024);
@@ -875,75 +1032,100 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         } else {
             format!("message-{idx}")
         };
-        let mut event = text_original(idx, crate::ThreadTextChannel::ParentAgent, &content)?;
-        let mut document = serde_json::from_str(&event.payload_json)?;
-        spill_oversized_json_leaves(&mut document, &resources)?;
-        event.payload_json = serde_json::to_string(&document)?;
+        let mut event = text_original(idx, ThreadTextChannel::ParentAgent, &content)?;
+        if idx == 257 {
+            let content = FixtureResource::new(content.as_bytes())?;
+            let mut document: serde_json::Value = serde_json::from_str(&event.event.payload_json)?;
+            document["text"] = serde_json::to_value(content.reference())?;
+            event.event.payload_json = serde_json::to_string(&document)?;
+            event.resources.push(OriginalResource {
+                json_pointer: "/text".into(),
+                content,
+            });
+        }
         events.push(event);
     }
-    let task: TaskRecord = serde_json::from_value(json!({
-        "id": "task:export-tool", "callId": "export-tool", "toolId": "probe",
-        "turnId": "turn-258", "revision": 2, "status": "succeeded", "startedSequence": 258
+    let expected_receipt = br#"{"body":"private original tool result"}"#;
+    let receipt_content = FixtureResource::new(expected_receipt)?;
+    let receipt = receipt_content.reference().clone();
+    let mut tool = text_original(258, ThreadTextChannel::Final, "public tool result")?;
+    tool.event.kind = HistoryEventKind::ToolCompleted;
+    tool.event.timeline_role = HistoryTimelineRole::Work;
+    tool.event.call_id = Some("export-tool".into());
+    tool.event.tool_name = Some("probe".into());
+    let original = tool.event.original.as_mut().expect("original fixture");
+    original.original_kind = ChatAtomKind::ToolCall;
+    original.tool_name = tool.event.tool_name.clone();
+    tool.meta.entity_kind = ChatAtomKind::ToolCall;
+    tool.meta.text_channel = None;
+    tool.meta.single_visibility = None;
+    tool.event.payload_json = serde_json::to_string(&json!({
+        "contract": EVENT_SCHEMA, "type": "tool", "meta": tool.meta, "receiptRef": receipt,
+        "result": "public tool result",
     }))?;
-    let delivery = ToolDelivery {
-        target: ToolDeliveryTarget::CallResult,
-        call_id: task.call_id.clone(),
-        tool_id: task.tool_id.clone(),
-        output: ToolOutput::json(json!({"body": "private original tool result"})),
-        delivered_context: Vec::new(),
-        outcome: ToolOutcome::Succeeded,
-        cancellation_cause: None,
-    };
-    let expected_receipt = tool_task::encode_receipt(&task, &delivery)?;
-    let receipt = tool_task::store_receipt(&resources, &task, &delivery)?;
-    let mut tool = text_original(258, crate::ThreadTextChannel::Final, "public tool result")?;
-    let mut envelope = decode_event_envelope(&tool.to_record())?;
-    tool.kind = HistoryEventKind::ToolCompleted;
-    tool.timeline_role = HistoryTimelineRole::Work;
-    tool.call_id = Some(task.call_id.clone());
-    tool.tool_name = Some(task.tool_id.clone());
-    let original = tool.original.as_mut().expect("original fixture");
-    original.original_kind = crate::ChatAtomKind::ToolCall;
-    original.tool_name = tool.tool_name.clone();
-    envelope.item_type = "tool".into();
-    envelope.meta.entity_kind = crate::ChatAtomKind::ToolCall;
-    envelope.meta.text_channel = None;
-    envelope.meta.single_visibility = None;
-    envelope.fields = serde_json::Map::from_iter([("result".into(), "public tool result".into())]);
-    envelope.receipt_ref = Some(receipt.clone());
-    crate::studio::runtime::chat_item::prepare_product_history(&mut tool, envelope)?;
-    let tool_event_id = tool.event_id.clone();
-    let expected_payload = tool.payload_json.clone();
+    tool.resources.push(OriginalResource {
+        json_pointer: "/receiptRef".into(),
+        content: receipt_content,
+    });
+    let tool_event_id = tool.event.event_id.clone();
+    let expected_payload = tool.event.payload_json.clone();
     events.push(tool);
-    history.accept_batch(&events).await?;
-    history.flush().await?;
-    let final_history = history_checkpoint(&history_reader).await?;
+    history_reader.append(events);
+    let final_reader = history_reader.another_reader();
+    let final_window = final_reader.issue_window();
+    assert!(
+        history_reader
+            .read_issued_position(final_window.position(), 0)
+            .is_err(),
+        "the registration reader must reject a terminal reader's cut"
+    );
+    final_reader.append(vec![text_original(
+        259,
+        ThreadTextChannel::Final,
+        "after final cut",
+    )?]);
+    assert_eq!(final_window.head().await?, 259);
+    let final_token = final_window.position().cut.clone();
     coord.record_thread_final_cut(RetiredThreadCut {
         thread_id: child_thread_id.into(),
         through_effect_seq: 0,
-        history: history_reader.clone(),
-        history_cut: final_history.cut,
-        history_seq: final_history.history_seq,
+        history: final_window,
         summary: UsageSummary::default(),
         status: Some("closed".into()),
         aborted: false,
         error: None,
     });
-    // The retained HistoryReader is the only export source here; no live Current owner exists.
-    drop(history);
     let expected_hash = hex::encode(Sha256::digest(huge_text.as_bytes()));
-    let calls =
-        crate::studio::storage::calls::CallsStore::open(&dir.path().join("calls.sqlite")).await?;
-    let report = coord
-        .finalize_internal(Some(calls.clone()), true, true, Some(0), None)
+    coord
+        .finalize_during_shutdown(
+            Arc::new(FixtureLedger::default()),
+            RunDrain {
+                producers_stopped: true,
+                persistence_flushed: true,
+                pending_after: Some(0),
+                deadline: None,
+            },
+        )
         .await;
-    calls.close().await?;
+    let report = exporter.finish_report().await;
     assert!(report.trace_complete, "{:?}", report.failure);
     let out_dir = exporter.output_dir().to_path_buf();
     let exported: Vec<EventV4> = std::fs::read_to_string(out_dir.join("events.jsonl"))?
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
+    let Some(EventBodyV4::RunSealed { members, .. }) = exported.last().map(|event| &event.body)
+    else {
+        anyhow::bail!("archive did not end with RunSealed");
+    };
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].history_cut.cut, final_token);
+    assert_eq!(members[0].history_cut.history_seq, 258);
+    assert!(
+        exported
+            .iter()
+            .all(|event| event.source.history_event_seq.is_none_or(|seq| seq <= 258))
+    );
     let completions = exported
         .iter()
         .filter_map(|event| match &event.body {
@@ -963,7 +1145,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             .filter(|(event, ..)| event.source.history_event_id.as_deref() != Some(&tool_event_id))
             .all(|(event, atom, ..)| event.source.history_event_id.is_some()
                 && event.source.history_event_seq.is_some()
-                && atom.entity_kind == crate::ChatAtomKind::Text
+                && atom.entity_kind == ChatAtomKind::Text
                 && atom.started_at.is_none()
                 && atom.finished_at.is_none())
     );
@@ -992,8 +1174,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
     assert_eq!(payload["contract"], EVENT_SCHEMA);
-    let text: crate::resource_store::ResourceReference =
-        serde_json::from_value(payload["text"].clone())?;
+    let text: ResourceReference = serde_json::from_value(payload["text"].clone())?;
     assert!(
         contents
             .iter()
@@ -1004,7 +1185,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         .find(|(event, ..)| event.source.history_event_id.as_deref() == Some(&tool_event_id))
         .context("completed tool original was not exported")?;
     assert_eq!(event.source.history_event_seq, Some(258));
-    assert_eq!(atom.entity_kind, crate::ChatAtomKind::ToolCall);
+    assert_eq!(atom.entity_kind, ChatAtomKind::ToolCall);
     let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
     assert_eq!(payload_bytes, expected_payload.as_bytes());
     let document: serde_json::Value = serde_json::from_slice(&payload_bytes)?;

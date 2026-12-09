@@ -1,6 +1,7 @@
 //! 统计服务的定向回归：Live 差分、终态提交可见性、隔离、冷查询、历史分页、准入屏障、
 //! 无观察者不读库与订阅合并。
 
+use pl_studio_protocol::run_capture::RunLedgerSource;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1748,7 +1749,12 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         fixture
             .store
             .calls()
-            .list_run_ledger(member.thread_id.as_str(), "run-late", None)
+            .read_page(
+                member.thread_id.as_str(),
+                "run-late",
+                None,
+                &mut Default::default()
+            )
             .await?
             .len(),
         0,
@@ -2852,21 +2858,36 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
     let calls = fixture.store.calls();
     assert_eq!(
         calls
-            .list_run_ledger(first.thread_id.as_str(), "run-a", None)
+            .read_page(
+                first.thread_id.as_str(),
+                "run-a",
+                None,
+                &mut Default::default()
+            )
             .await?
             .len(),
         1
     );
     assert_eq!(
         calls
-            .list_run_ledger(second.thread_id.as_str(), "run-b", None)
+            .read_page(
+                second.thread_id.as_str(),
+                "run-b",
+                None,
+                &mut Default::default()
+            )
             .await?
             .len(),
         2
     );
     assert!(
         calls
-            .list_run_ledger(first.thread_id.as_str(), "run-b", None)
+            .read_page(
+                first.thread_id.as_str(),
+                "run-b",
+                None,
+                &mut Default::default()
+            )
             .await?
             .is_empty()
     );

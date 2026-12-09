@@ -96,16 +96,6 @@ pub use studio::{
     ThreadPreparationObserver, ThreadRecord, ThreadsObservation, WorkspaceRecord,
 };
 pub use studio::{
-    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
-    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
-    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
-    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
-    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
-    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
-    export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
-};
-pub use studio::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
 };
 pub use studio::{DraftStartRequest, DraftStartState};

@@ -291,8 +291,11 @@ impl StudioThreadFactory {
         let persistence = self
             .open_native_persistence(protocol_thread, "open Thread persistence")
             .await?;
-        let export_history = self.open_native_export_history(id).await?;
         tracing::debug!(target: "thread_preparation", thread_id = id, stage = "persistence", elapsed_ms = persistence_started.elapsed().as_millis() as u64, "completed");
+        let export = match self.enrolled_exporter(&thread.root_thread_id) {
+            Some(port) => Some((port, self.open_native_export_history(id).await?)),
+            None => None,
+        };
         let model = self.bind_native_model(
             id,
             &route,
@@ -327,12 +330,12 @@ impl StudioThreadFactory {
             )
             .await?;
         }
-        if let Some(exporter) = self.enrolled_exporter(&thread.root_thread_id) {
+        if let Some((exporter, export_history)) = export {
             Self::publish_enrolled_member(
                 exporter,
                 &thread.root_thread_id,
                 id,
-                crate::studio::runtime::run_export::NewMemberRegistration {
+                pl_studio_protocol::run_capture::NewMemberRegistration {
                     root_thread_id: thread.root_thread_id.clone(),
                     thread_id: id.into(),
                     agent_id: id.into(),
@@ -342,12 +345,7 @@ impl StudioThreadFactory {
                     workspace_id: thread.workspace_id.clone(),
                     spawn_tool_call_id: None,
                     initial_effect_seq: saved.commit_sequence,
-                    history: export_history,
-                    resources: self
-                        .services
-                        .store
-                        .session_resources(id)
-                        .map_err(|error| resource_error("open export resources", error))?,
+                    history: export_history.issue_window().await,
                 },
                 prepared.catalog.as_deref(),
             )

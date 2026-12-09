@@ -51,7 +51,7 @@ impl Drop for ProjectionLease {
 }
 
 pub(super) struct LiveOwner {
-    pub(super) history_reader: crate::history::HistoryReader,
+    pub(super) export_history: Option<crate::history::RunHistoryLease>,
     pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
     terminal_transfer: Arc<
         std::sync::Mutex<Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>>,
@@ -142,8 +142,17 @@ impl LiveOwner {
             Arc::ptr_eq(&channel, &binding.channel),
             "observer has a stale History channel"
         );
+        let export_history = if projector
+            .run_export
+            .as_ref()
+            .is_some_and(|port| port.is_member(&id))
+        {
+            let resources = projector.store.session_resources(&id)?;
+            Some(crate::history::RunHistoryLease::new(&history, resources))
+        } else {
+            None
+        };
         conversation.attach_execution(&binding)?;
-        let history_reader = history.reader();
         let runtime_epoch = handle.runtime_epoch();
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
         let prepared = async {
@@ -178,7 +187,7 @@ impl LiveOwner {
                 .await?;
             let retained = ProjectionLease::claim(conversation.clone())?;
             let owner = Self {
-                history_reader,
+                export_history,
                 native_directory: state.native_directory.clone(),
                 terminal_transfer: state.terminal_transfer.clone(),
                 terminal_revocation: state.reconciliation_through.clone(),
@@ -321,25 +330,29 @@ impl LiveOwner {
                 crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
             );
         }
-        if let (Some(exporter), Some(pending)) = (&services.run_export, &self.retained.pending)
-            && (pending.mode == HandoffMode::Live
-                || exporter.should_admit_behind_effect(&self.thread.id, pending.prepared.sequence))
+        if let (Some(exporter), Some(history), Some(pending)) = (
+            &services.run_export,
+            &self.export_history,
+            &self.retained.pending,
+        ) && exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
         {
             let owner_id = self
                 .retained
                 .projection
                 .owner_id()
                 .unwrap_or(&self.thread.id);
-            Box::pin(exporter.admit_live_handoff(
-                &self.thread.id,
-                pending.prepared.sequence,
-                &pending.prepared.history_events,
-                &snapshot.usage_summary,
-                owner_id,
-                snapshot.commit_sequence,
-                &self.history_reader,
-            ))
-            .await;
+            let lifecycle = crate::history::capture_lifecycle(&pending.prepared.history_events);
+            exporter
+                .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
+                    thread_id: &self.thread.id,
+                    sequence: pending.prepared.sequence,
+                    lifecycle,
+                    usage: &snapshot.usage_summary,
+                    current_owner_id: owner_id,
+                    current_revision: snapshot.commit_sequence,
+                    history: history.issue_window().await,
+                })
+                .await;
         }
         self.complete_handoff();
         Ok(())

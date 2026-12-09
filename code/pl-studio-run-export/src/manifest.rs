@@ -1,4 +1,5 @@
 //! Output directory validation, sanitized startup manifest generation, and atomic JSON writes.
+use pl_studio_protocol::time::format_utc_rfc3339;
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -9,11 +10,10 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 use super::types::{
-    BuildInfoV4, ConfigInputEntryV4, EVENTS_SCHEMA_VERSION, ExportSchemaV4, RESULT_SCHEMA_VERSION,
-    RUN_MANIFEST_SCHEMA_VERSION, RunExportOptions, RunInvocationV4, RunManifestV4,
-    SkillSearchManifestV4, format_utc_rfc3339,
+    BuildInfoV4, ConfigInputEntryV4, EVENTS_SCHEMA_VERSION, ExportSchemaV4, ManifestConfiguration,
+    RESULT_SCHEMA_VERSION, RUN_MANIFEST_SCHEMA_VERSION, RunExportOptions, RunInvocationV4,
+    RunManifestV4, SkillSearchManifestV4,
 };
-use crate::studio::paths::StudioPaths;
 
 const RUN_MANIFEST_FILE_NAME: &str = "run.json";
 const RESULT_FILE_NAME: &str = "result.json";
@@ -142,24 +142,27 @@ pub fn prepare_output_dir(output_dir: &Path) -> Result<()> {
 /// Builds and atomically writes `run.json`, returning the manifest, its UTC timestamp, and SHA-256.
 pub fn write_run_manifest(options: &RunExportOptions) -> Result<(RunManifestV4, String)> {
     let started_at = format_utc_rfc3339(SystemTime::now());
-    let paths = StudioPaths::resolve(Some(options.studio_home.clone()))?;
-    let config_paths = paths.config_paths();
-    let config_inputs = if options.read_user_configuration {
-        collect_config_inputs(&paths, &config_paths)
-    } else {
-        Vec::new()
-    };
-    let (external_dirs, system_enabled, skills_enabled) = match &options.config {
-        Some(config) => (
-            config.skills.external_dirs.clone(),
-            config.skills.system.enabled,
-            config.skills.enabled,
-        ),
-        None if options.read_user_configuration => {
-            read_skills_manifest_readonly(config_paths.config_file())
-        }
-        None => (Vec::new(), true, true),
-    };
+    let (config_inputs, (external_dirs, system_enabled, skills_enabled)) =
+        match &options.configuration {
+            ManifestConfiguration::User {
+                config_file,
+                agents_dir,
+                acp_dir,
+                modes_dir,
+                mcp_host_dir,
+            } => (
+                collect_config_inputs(config_file, agents_dir, acp_dir, modes_dir, mcp_host_dir),
+                read_skills_manifest_readonly(config_file),
+            ),
+            ManifestConfiguration::Transient {
+                external_dirs,
+                system_enabled,
+                skills_enabled,
+            } => (
+                Vec::new(),
+                (external_dirs.clone(), *system_enabled, *skills_enabled),
+            ),
+        };
     let manifest = RunManifestV4 {
         schema_version: RUN_MANIFEST_SCHEMA_VERSION,
         run_id: options.run_id.clone(),
@@ -231,32 +234,24 @@ fn temp_path(dir: &Path, prefix: &str) -> PathBuf {
 }
 
 fn collect_config_inputs(
-    paths: &StudioPaths,
-    config_paths: &crate::config::ConfigPaths,
+    config_file: &Path,
+    agents_dir: &Path,
+    acp_dir: &Path,
+    modes_dir: &Path,
+    mcp_host_dir: &Path,
 ) -> Vec<ConfigInputEntryV4> {
-    let mut entries = Vec::new();
-    entries.push(inspect_config_toml(config_paths.config_file()));
-    collect_dir_inputs(
-        &mut entries,
-        config_paths.agents_dir().as_path(),
-        "agents",
-        Some("toml"),
-    );
-    collect_dir_inputs(&mut entries, config_paths.acp_dir().as_path(), "acp", None);
-    collect_dir_inputs(
-        &mut entries,
-        config_paths.modes_dir().as_path(),
-        "modes",
-        Some("json"),
-    );
-    collect_dir_inputs(&mut entries, &paths.mcp_host_dir(), "mcp/host", None);
+    let mut entries = vec![inspect_config_toml(config_file)];
+    collect_dir_inputs(&mut entries, agents_dir, "agents", Some("toml"));
+    collect_dir_inputs(&mut entries, acp_dir, "acp", None);
+    collect_dir_inputs(&mut entries, modes_dir, "modes", Some("json"));
+    collect_dir_inputs(&mut entries, mcp_host_dir, "mcp/host", None);
     entries
 }
 
 fn inspect_config_toml(path: &Path) -> ConfigInputEntryV4 {
     let raw = fs::read(path).ok();
     ConfigInputEntryV4 {
-        logical_name: crate::config::STUDIO_CONFIG_FILE_NAME.to_string(),
+        logical_name: "config.toml".to_string(),
         present: raw.is_some(),
         sha256: raw.as_deref().map(sha256_hex),
         // Configuration can embed arbitrary command arguments, URL credentials and vendor fields.

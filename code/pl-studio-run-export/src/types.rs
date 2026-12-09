@@ -1,18 +1,18 @@
 //! Versioned DTOs and shared formatting/path validation for `run_export`.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{ChatContentRole, InferenceBillingRecord, TurnFailure};
 use any_agent::thread::{UsagePricingSummary, UsageSummary};
 use anyhow::{Result, ensure};
+use pl_model::completion::InferenceBillingRecord;
+use pl_studio_protocol::prelude::{ChatContentRole, StudioShutdownReport, TurnFailure};
+use pl_studio_protocol::run_capture::LifecycleFact;
 use pl_tool::skill::{SkillDiscoverySourceSummary, SkillWinnerSummary};
 use serde::{Deserialize, Serialize};
 
-use crate::StudioShutdownReport;
-use crate::history::{
-    EventPayloadEnvelope, HistoryBusinessRowScope, HistoryCut, HistoryEvent, HistoryEventKind,
-    HistoryEventMeta, HistoryEventRecord, HistoryOriginalInfo, HistorySource, HistoryTimelineRole,
+use pl_studio_protocol::history::{
+    HistoryBusinessRowScope, HistoryCut, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
+    HistoryOriginalInfo, HistorySource, HistoryTimelineRole,
 };
 
 /// Schema version for `run.json`.
@@ -41,8 +41,7 @@ pub struct RunExportOptions {
     pub max_model_steps: Option<u32>,
     pub prompt_sha256: String,
     pub skill_search: pl_tool::skill::SkillSearchOptions,
-    pub read_user_configuration: bool,
-    pub config: Option<crate::config::StudioConfig>,
+    pub configuration: ManifestConfiguration,
 }
 
 impl std::fmt::Debug for RunExportOptions {
@@ -50,9 +49,25 @@ impl std::fmt::Debug for RunExportOptions {
         f.debug_struct("RunExportOptions")
             .field("run_id", &self.run_id)
             .field("output_dir", &self.output_dir)
-            .field("read_user_configuration", &self.read_user_configuration)
             .finish_non_exhaustive()
     }
+}
+
+/// Only read-only paths or the non-secret, effective transient skill settings.
+#[derive(Clone)]
+pub enum ManifestConfiguration {
+    User {
+        config_file: PathBuf,
+        agents_dir: PathBuf,
+        acp_dir: PathBuf,
+        modes_dir: PathBuf,
+        mcp_host_dir: PathBuf,
+    },
+    Transient {
+        external_dirs: Vec<String>,
+        system_enabled: bool,
+        skills_enabled: bool,
+    },
 }
 
 /// Exporter build metadata recorded in `run.json`, `runStarted`, and `result.json`.
@@ -82,37 +97,6 @@ impl BuildInfoV4 {
             target,
         }
     }
-}
-
-/// Formats `SystemTime` as a canonical UTC RFC3339 string with millisecond precision.
-pub fn format_utc_rfc3339(time: SystemTime) -> String {
-    let since_epoch = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(std::time::Duration::ZERO);
-    let total_secs = since_epoch.as_secs() as i64;
-    let millis = since_epoch.subsec_millis();
-    let days = total_secs.div_euclid(86_400);
-    let secs_of_day = total_secs.rem_euclid(86_400);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
-}
-
-/// Howard Hinnant's civil-from-days conversion (days since 1970-01-01).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    (year, m as u32, d as u32)
 }
 
 /// Validates that an artifact-relative path stays strictly within `<output-dir>`.
@@ -463,7 +447,7 @@ pub struct ExportedBlobV4 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportedContentV4 {
     pub json_pointer: String,
-    pub resource_ref: crate::resource_store::ResourceReference,
+    pub resource_ref: any_agent::context::ResourceReference,
     pub role: Option<ChatContentRole>,
     pub path: String,
     pub byte_length: u64,
@@ -499,19 +483,15 @@ pub struct ExecutionLifecycleExportV4 {
     pub head: HistoryEventMeta,
 }
 
-impl ExecutionLifecycleExportV4 {
-    pub fn from_history_event(event: &HistoryEvent) -> anyhow::Result<Option<Self>> {
-        if event.payload_schema != crate::history::EVENT_SCHEMA {
-            return Ok(None);
+impl From<LifecycleFact> for ExecutionLifecycleExportV4 {
+    fn from(fact: LifecycleFact) -> Self {
+        Self {
+            event_id: fact.event_id,
+            event_kind: fact.event_kind,
+            occurred_at: fact.occurred_at,
+            recorded_at: fact.recorded_at,
+            head: fact.head,
         }
-        let envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
-        Ok(Some(Self {
-            event_id: event.event_id.clone(),
-            event_kind: event.kind.clone(),
-            occurred_at: event.occurred_at,
-            recorded_at: event.recorded_at,
-            head: envelope.meta,
-        }))
     }
 }
 
@@ -520,11 +500,9 @@ pub(super) fn handoff_fingerprint(
     current_owner_id: &str,
     current_revision: u64,
 ) -> String {
-    crate::hash::canonical_json_hash(&serde_json::json!([
-        lifecycle,
-        current_owner_id,
-        current_revision
-    ]))
+    let mut value = serde_json::json!([lifecycle, current_owner_id, current_revision]);
+    value.sort_all_objects();
+    any_agent::context::content_hash(value.to_string().as_bytes())
 }
 
 /// Typed `EventV4` payload variants (`type` + `data`).

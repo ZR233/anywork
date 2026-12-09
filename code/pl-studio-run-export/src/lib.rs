@@ -31,18 +31,21 @@ pub use types::{
     BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
     EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
     ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
-    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV4, RunExportOptions, RunExportReport, RunInvocationV4, RunManifestV4, SealedMemberCutV4,
-    SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4, UsageCoverage,
-    UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4, format_utc_rfc3339,
+    ExportedHistoryEventHeaderV4, ManifestConfiguration, ModelUsageExportV4, RESULT_SCHEMA_VERSION,
+    ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunInvocationV4, RunManifestV4,
+    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
+    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
 };
 use worker::{
     MemberFinalCut, MemberSnapshot, SharedMemberState, await_finalize_with_budget,
     spawn_writer_task,
 };
 
-use crate::history::{HistoryCut, HistoryEvent, HistoryReader};
-use crate::studio::storage::calls::CallsStore;
+use pl_studio_protocol::run_capture::{
+    CaptureFuture, LiveEffect, NewMemberRegistration, RetiredThreadCut, RunCapture, RunDrain,
+    RunHistoryWindow, RunLedgerSource,
+};
+pub use pl_studio_protocol::time::format_utc_rfc3339;
 
 /// Host handle enabling atomic run export across `StudioRuntime` lifecycle stages.
 #[derive(Clone)]
@@ -60,35 +63,7 @@ impl std::fmt::Debug for RunExporter {
     }
 }
 
-/// Parameters describing one newly created Thread member enrolled into this run export.
-pub struct NewMemberRegistration {
-    pub root_thread_id: String,
-    pub thread_id: String,
-    pub agent_id: String,
-    pub parent_agent_id: Option<String>,
-    pub parent_thread_id: Option<String>,
-    pub role: Option<String>,
-    pub workspace_id: String,
-    pub spawn_tool_call_id: Option<String>,
-    pub initial_effect_seq: u64,
-    pub history: HistoryReader,
-    pub resources: crate::resource_store::FileResourceStore,
-}
-
-/// Immutable terminal state captured from a retiring `ProjectionWorker`.
-pub struct RetiredThreadCut {
-    pub thread_id: String,
-    pub through_effect_seq: u64,
-    pub history: HistoryReader,
-    pub history_cut: HistoryCut,
-    pub history_seq: u64,
-    pub summary: UsageSummary,
-    pub status: Option<String>,
-    pub aborted: bool,
-    pub error: Option<String>,
-}
-
-pub(in crate::studio) struct RunExportCoordinator {
+struct RunExportCoordinator {
     run_id: String,
     started_at: String,
     output_dir: PathBuf,
@@ -165,7 +140,8 @@ impl RunExporter {
         Ok(Self { inner: coordinator })
     }
 
-    pub(in crate::studio) fn coordinator(&self) -> Arc<RunExportCoordinator> {
+    /// Session port; the host retains this handle to read the final V4 report.
+    pub fn capture_port(&self) -> Arc<dyn RunCapture> {
         self.inner.clone()
     }
 
@@ -206,13 +182,13 @@ impl RunExporter {
     }
 }
 
-impl RunExportCoordinator {
-    pub(in crate::studio) fn run_id(&self) -> &str {
+impl RunCapture for RunExportCoordinator {
+    fn run_id(&self) -> &str {
         &self.run_id
     }
 
     /// Marks `root_thread_id` as a run root created after exporter activation.
-    pub fn enroll_root(&self, root_thread_id: &str) {
+    fn enroll_root(&self, root_thread_id: &str) {
         let mut guard = self
             .state
             .lock()
@@ -223,7 +199,7 @@ impl RunExportCoordinator {
         }
     }
 
-    pub fn is_enrolled_root(&self, root_thread_id: &str) -> bool {
+    fn is_enrolled_root(&self, root_thread_id: &str) -> bool {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -231,7 +207,7 @@ impl RunExportCoordinator {
             .contains(root_thread_id)
     }
 
-    pub fn is_member(&self, thread_id: &str) -> bool {
+    fn is_member(&self, thread_id: &str) -> bool {
         self.shared_members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -239,7 +215,7 @@ impl RunExportCoordinator {
             .contains_key(thread_id)
     }
 
-    pub fn should_admit_behind_effect(&self, thread_id: &str, effect_seq: u64) -> bool {
+    fn should_admit_effect(&self, thread_id: &str, effect_seq: u64) -> bool {
         self.shared_members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -248,7 +224,7 @@ impl RunExportCoordinator {
             .is_some_and(|member| effect_seq > member.initial_effect_seq)
     }
 
-    pub fn unenroll_or_abort_root(&self, root_thread_id: &str, reason: &str) {
+    fn unenroll_or_abort_root(&self, root_thread_id: &str, reason: &str) {
         if self.is_member(root_thread_id) {
             self.mark_spawn_aborted(root_thread_id, reason);
             return;
@@ -264,169 +240,161 @@ impl RunExportCoordinator {
     }
 
     /// Registers a root or child thread member before its first effect or completion item.
-    pub async fn register_member(&self, reg: NewMemberRegistration) {
-        if !self.is_enrolled_root(&reg.root_thread_id) {
-            return;
-        }
-        let (initial_history_cut, initial_history_seq) = match reg.history.capture_position().await
-        {
-            Ok(position) => position,
-            Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
-                    "historyCaptureFailed",
-                    format!(
-                        "failed to capture initial History position for thread {}: {error}",
-                        reg.thread_id
-                    ),
-                ));
+    fn register_member(&self, reg: NewMemberRegistration) -> CaptureFuture<'_, ()> {
+        Box::pin(async move {
+            if !self.is_enrolled_root(&reg.root_thread_id) {
                 return;
             }
-        };
+            let Some(history) = self.history_for_thread(&reg.thread_id, "initial", reg.history)
+            else {
+                return;
+            };
+            let initial_history_seq = history.position().sequence;
+            let initial_history_cut = history.position().cut.clone();
 
-        {
-            let mut guard = self
-                .shared_members
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(existing) = guard.members.get(&reg.thread_id) {
-                let matches = existing.agent_id == reg.agent_id
-                    && existing.parent_agent_id == reg.parent_agent_id
-                    && existing.role == reg.role
-                    && existing.workspace_id == reg.workspace_id
-                    && existing.initial_effect_seq == reg.initial_effect_seq
-                    && existing.parent_thread_id == reg.parent_thread_id
-                    && existing.spawn_tool_call_id == reg.spawn_tool_call_id
-                    && existing.initial_history_seq <= initial_history_seq;
-                if !matches {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
-                        "memberIdentityConflict",
-                        format!(
-                            "conflicting member registration for thread {}",
-                            reg.thread_id
-                        ),
-                    ));
+            {
+                let mut guard = self
+                    .shared_members
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(existing) = guard.members.get(&reg.thread_id) {
+                    let matches = existing.agent_id == reg.agent_id
+                        && existing.parent_agent_id == reg.parent_agent_id
+                        && existing.role == reg.role
+                        && existing.workspace_id == reg.workspace_id
+                        && existing.initial_effect_seq == reg.initial_effect_seq
+                        && existing.parent_thread_id == reg.parent_thread_id
+                        && existing.spawn_tool_call_id == reg.spawn_tool_call_id
+                        && existing.initial_history_seq <= initial_history_seq;
+                    if !matches {
+                        self.queue.fail_permanently(ExecutionErrorV4::export(
+                            "memberIdentityConflict",
+                            format!(
+                                "conflicting member registration for thread {}",
+                                reg.thread_id
+                            ),
+                        ));
+                    }
+                    return;
                 }
-                return;
-            }
-            guard.members.insert(
-                reg.thread_id.clone(),
-                MemberSnapshot {
-                    agent_id: reg.agent_id.clone(),
-                    parent_agent_id: reg.parent_agent_id.clone(),
-                    parent_thread_id: reg.parent_thread_id.clone(),
-                    spawn_tool_call_id: reg.spawn_tool_call_id.clone(),
-                    role: reg.role.clone(),
-                    workspace_id: reg.workspace_id.clone(),
-                    initial_effect_seq: reg.initial_effect_seq,
-                    history: reg.history.clone(),
-                    initial_history_seq,
-                    latest_usage: UsageSummary {
-                        applied_sequence: reg.initial_effect_seq,
-                        ..UsageSummary::default()
+                guard.members.insert(
+                    reg.thread_id.clone(),
+                    MemberSnapshot {
+                        agent_id: reg.agent_id.clone(),
+                        parent_agent_id: reg.parent_agent_id.clone(),
+                        parent_thread_id: reg.parent_thread_id.clone(),
+                        spawn_tool_call_id: reg.spawn_tool_call_id.clone(),
+                        role: reg.role.clone(),
+                        workspace_id: reg.workspace_id.clone(),
+                        initial_effect_seq: reg.initial_effect_seq,
+                        initial_history_seq,
+                        latest_usage: UsageSummary {
+                            applied_sequence: reg.initial_effect_seq,
+                            ..UsageSummary::default()
+                        },
+                        latest_effect_seq: reg.initial_effect_seq,
+                        latest_history: history,
+                        final_cut: None,
+                        spawn_aborted: None,
                     },
-                    latest_effect_seq: reg.initial_effect_seq,
-                    latest_history_cut: initial_history_cut.clone(),
-                    latest_history_seq: initial_history_seq,
-                    final_cut: None,
-                    spawn_aborted: None,
-                },
-            );
-        }
+                );
+            }
 
-        let cmd = ExportCommand::AgentRegistered {
-            agent_id: reg.agent_id,
-            thread_id: reg.thread_id,
-            parent_agent_id: reg.parent_agent_id,
-            parent_thread_id: reg.parent_thread_id,
-            role: reg.role,
-            workspace_id: reg.workspace_id,
-            spawn_tool_call_id: reg.spawn_tool_call_id,
-            initial_effect_seq: reg.initial_effect_seq,
-            initial_history_cut: initial_history_cut.clone(),
-            initial_history_seq,
-            history: reg.history,
-            resources: reg.resources,
-        };
-        let metadata_bytes = match &cmd {
-            ExportCommand::AgentRegistered {
-                agent_id,
-                thread_id,
-                parent_agent_id,
-                parent_thread_id,
-                role,
-                workspace_id,
-                spawn_tool_call_id,
-                initial_history_cut,
-                ..
-            } => [
-                Some(agent_id),
-                Some(thread_id),
-                parent_agent_id.as_ref(),
-                parent_thread_id.as_ref(),
-                role.as_ref(),
-                Some(workspace_id),
-                spawn_tool_call_id.as_ref(),
-                Some(&initial_history_cut.token),
-            ]
-            .into_iter()
-            .flatten()
-            .fold(std::mem::size_of::<ExportCommand>(), |bytes, text| {
-                bytes.saturating_add(text.len())
-            }),
-            _ => unreachable!(),
-        };
-        let _ = self.queue.admit(cmd, metadata_bytes).await;
+            let cmd = ExportCommand::AgentRegistered {
+                agent_id: reg.agent_id,
+                thread_id: reg.thread_id,
+                parent_agent_id: reg.parent_agent_id,
+                parent_thread_id: reg.parent_thread_id,
+                role: reg.role,
+                workspace_id: reg.workspace_id,
+                spawn_tool_call_id: reg.spawn_tool_call_id,
+                initial_effect_seq: reg.initial_effect_seq,
+                initial_history_cut: initial_history_cut.clone(),
+                initial_history_seq,
+            };
+            let metadata_bytes = match &cmd {
+                ExportCommand::AgentRegistered {
+                    agent_id,
+                    thread_id,
+                    parent_agent_id,
+                    parent_thread_id,
+                    role,
+                    workspace_id,
+                    spawn_tool_call_id,
+                    initial_history_cut,
+                    ..
+                } => [
+                    Some(agent_id),
+                    Some(thread_id),
+                    parent_agent_id.as_ref(),
+                    parent_thread_id.as_ref(),
+                    role.as_ref(),
+                    Some(workspace_id),
+                    spawn_tool_call_id.as_ref(),
+                    Some(&initial_history_cut.token),
+                ]
+                .into_iter()
+                .flatten()
+                .fold(std::mem::size_of::<ExportCommand>(), |bytes, text| {
+                    bytes.saturating_add(text.len())
+                }),
+                _ => unreachable!(),
+            };
+            let _ = self.queue.admit(cmd, metadata_bytes).await;
+        })
     }
 
     /// Emits `skillsDiscovered` provenance for an enrolled run member from a frozen catalog.
-    pub async fn record_skills_discovered(
-        &self,
-        root_thread_id: &str,
-        thread_id: &str,
-        catalog: &FrozenSkillCatalog,
-    ) {
-        if !self.is_enrolled_root(root_thread_id) {
-            return;
-        }
-        let report = match catalog.discovery_report() {
-            Ok(report) => report,
-            Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
-                    "skillsDiscoveryReportFailed",
-                    format!("failed to extract frozen skill discovery provenance: {error}"),
-                ));
+    fn record_skills_discovered<'a>(
+        &'a self,
+        root_thread_id: &'a str,
+        thread_id: &'a str,
+        catalog: &'a FrozenSkillCatalog,
+    ) -> CaptureFuture<'a, ()> {
+        Box::pin(async move {
+            if !self.is_enrolled_root(root_thread_id) {
                 return;
             }
-        };
-        let estimated = match serde_json::to_vec(&report) {
-            Ok(bytes) => bytes
-                .len()
-                .saturating_mul(2)
-                .saturating_add(thread_id.len())
-                .saturating_add(std::mem::size_of::<ExportCommand>()),
-            Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
-                    "skillsDiscoveryReportFailed",
-                    error.to_string(),
-                ));
-                return;
-            }
-        };
-        let _ = self
-            .queue
-            .admit(
-                ExportCommand::SkillsDiscovered {
-                    thread_id: thread_id.to_string(),
-                    report,
-                },
-                estimated,
-            )
-            .await;
+            let report = match catalog.discovery_report() {
+                Ok(report) => report,
+                Err(error) => {
+                    self.queue.fail_permanently(ExecutionErrorV4::export(
+                        "skillsDiscoveryReportFailed",
+                        format!("failed to extract frozen skill discovery provenance: {error}"),
+                    ));
+                    return;
+                }
+            };
+            let estimated = match serde_json::to_vec(&report) {
+                Ok(bytes) => bytes
+                    .len()
+                    .saturating_mul(2)
+                    .saturating_add(thread_id.len())
+                    .saturating_add(std::mem::size_of::<ExportCommand>()),
+                Err(error) => {
+                    self.queue.fail_permanently(ExecutionErrorV4::export(
+                        "skillsDiscoveryReportFailed",
+                        error.to_string(),
+                    ));
+                    return;
+                }
+            };
+            let _ = self
+                .queue
+                .admit(
+                    ExportCommand::SkillsDiscovered {
+                        thread_id: thread_id.to_string(),
+                        report,
+                    },
+                    estimated,
+                )
+                .await;
+        })
     }
 
     /// Marks an unpublished child spawn that rolled back before execution started so finalization
     /// does not falsely require an execution observation cut.
-    pub fn mark_spawn_aborted(&self, thread_id: &str, reason: &str) {
+    fn mark_spawn_aborted(&self, thread_id: &str, reason: &str) {
         let mut guard = self
             .shared_members
             .lock()
@@ -439,146 +407,137 @@ impl RunExportCoordinator {
     }
 
     /// Admits lifecycle facts and the committed History cut for one effect.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn admit_live_handoff(
-        &self,
-        thread_id: &str,
-        effect_seq: u64,
-        events: &Arc<[HistoryEvent]>,
-        latest_usage: &UsageSummary,
-        current_owner_id: &str,
-        current_revision: u64,
-        history: &HistoryReader,
-    ) {
-        {
-            let guard = self
-                .shared_members
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(member) = guard.members.get(thread_id) else {
-                return;
-            };
-            if effect_seq <= member.initial_effect_seq {
-                return;
+    fn admit_live_handoff<'a>(&'a self, effect: LiveEffect<'a>) -> CaptureFuture<'a, ()> {
+        Box::pin(async move {
+            let LiveEffect {
+                thread_id,
+                sequence: effect_seq,
+                lifecycle,
+                usage: latest_usage,
+                current_owner_id,
+                current_revision,
+                history,
+            } = effect;
+            {
+                let guard = self
+                    .shared_members
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(member) = guard.members.get(thread_id) else {
+                    return;
+                };
+                if effect_seq <= member.initial_effect_seq {
+                    return;
+                }
             }
-        }
-        let lifecycle: Arc<[ExecutionLifecycleExportV4]> = match events
-            .iter()
-            .filter_map(|event| ExecutionLifecycleExportV4::from_history_event(event).transpose())
-            .collect::<std::result::Result<Vec<_>, _>>()
-        {
-            Ok(facts) => facts.into(),
-            Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
+            let lifecycle: Arc<[ExecutionLifecycleExportV4]> = match lifecycle {
+                Ok(facts) => facts.into_iter().map(Into::into).collect(),
+                Err(error) => {
+                    self.queue.fail_permanently(ExecutionErrorV4::export(
                     "lifecycleExportFailed",
                     format!(
                         "failed to decode History lifecycle export for thread {thread_id}: {error}"
                     ),
                 ));
-                return;
-            }
-        };
-        let lifecycle_bytes = match serde_json::to_vec(&lifecycle) {
-            Ok(bytes) => bytes.len(),
-            Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
+                    return;
+                }
+            };
+            let lifecycle_bytes = match serde_json::to_vec(&lifecycle) {
+                Ok(bytes) => bytes.len(),
+                Err(error) => {
+                    self.queue.fail_permanently(ExecutionErrorV4::export(
                     "lifecycleExportFailed",
                     format!(
                         "failed to encode History lifecycle export for thread {thread_id}: {error}"
                     ),
                 ));
-                return;
-            }
-        };
-        let effect_fp = types::handoff_fingerprint(&lifecycle, current_owner_id, current_revision);
-        {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let effects = guard
-                .admitted_effect_fingerprints
-                .entry(thread_id.to_string())
-                .or_default();
-            if let Some(existing) = effects.get(&effect_seq) {
-                if *existing == effect_fp {
                     return;
                 }
-                drop(guard);
-                self.queue.fail_permanently(ExecutionErrorV4::export("effectRedeliveryConflict", format!(
+            };
+            let effect_fp =
+                types::handoff_fingerprint(&lifecycle, current_owner_id, current_revision);
+            {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let effects = guard
+                    .admitted_effect_fingerprints
+                    .entry(thread_id.to_string())
+                    .or_default();
+                if let Some(existing) = effects.get(&effect_seq) {
+                    if *existing == effect_fp {
+                        return;
+                    }
+                    drop(guard);
+                    self.queue.fail_permanently(ExecutionErrorV4::export("effectRedeliveryConflict", format!(
                         "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
                     )));
-                return;
+                    return;
+                }
             }
-        }
 
-        let (history_cut, history_seq) = match history.capture_position().await {
-            Ok(position) => position,
-            Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
-                    "historyCaptureFailed",
-                    format!(
-                        "failed to capture live History position for thread {thread_id}: {error}"
-                    ),
-                ));
+            let Some(history) = self.history_for_thread(thread_id, "live", history) else {
                 return;
-            }
-        };
-        let current_owner_id = current_owner_id.to_owned();
-        {
-            let mut guard = self
-                .shared_members
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(member) = guard.members.get_mut(thread_id)
-                && effect_seq > member.latest_effect_seq
+            };
+            let current_owner_id = current_owner_id.to_owned();
             {
-                member.latest_effect_seq = effect_seq;
-                member.latest_usage = latest_usage.clone();
+                let mut guard = self
+                    .shared_members
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(member) = guard.members.get_mut(thread_id)
+                    && effect_seq > member.latest_effect_seq
+                {
+                    member.latest_effect_seq = effect_seq;
+                    member.latest_usage = latest_usage.clone();
+                }
             }
-        }
 
-        let metadata_bytes = std::mem::size_of::<ExportCommand>()
-            .saturating_add(thread_id.len())
-            .saturating_add(history_cut.token.len())
-            .saturating_add(current_owner_id.len())
-            .saturating_add(lifecycle_bytes);
-        let cmd = ExportCommand::LiveHandoff(Box::new(queue::LiveHandoff {
-            thread_id: thread_id.to_string(),
-            effect_seq,
-            lifecycle,
-            history: history.clone(),
-            history_cut: history_cut.clone(),
-            history_seq,
-            current_owner_id,
-            current_revision,
-        }));
-        if self.queue.admit(cmd, metadata_bytes).await.is_ok() {
-            // Admission may wait and be cancelled. Only accepted batches suppress a later
-            // retained-handoff retry; the writer independently validates all redeliveries.
-            self.state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .admitted_effect_fingerprints
-                .entry(thread_id.to_string())
-                .or_default()
-                .insert(effect_seq, effect_fp);
-            if let Some(member) = self
-                .shared_members
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .members
-                .get_mut(thread_id)
-            {
-                member.latest_history_cut = history_cut;
-                member.latest_history_seq = member.latest_history_seq.max(history_seq);
+            let metadata_bytes = std::mem::size_of::<ExportCommand>()
+                .saturating_add(thread_id.len())
+                .saturating_add(history.position().cut.token.len())
+                .saturating_add(current_owner_id.len())
+                .saturating_add(lifecycle_bytes);
+            let cmd = ExportCommand::LiveHandoff(Box::new(queue::LiveHandoff {
+                thread_id: thread_id.to_string(),
+                effect_seq,
+                lifecycle,
+                history: history.clone(),
+                current_owner_id,
+                current_revision,
+            }));
+            if self.queue.admit(cmd, metadata_bytes).await.is_ok() {
+                // Admission may wait and be cancelled. Only accepted batches suppress a later
+                // retained-handoff retry; the writer independently validates all redeliveries.
+                self.state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .admitted_effect_fingerprints
+                    .entry(thread_id.to_string())
+                    .or_default()
+                    .insert(effect_seq, effect_fp);
+                if let Some(member) = self
+                    .shared_members
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .members
+                    .get_mut(thread_id)
+                    && history.position().sequence >= member.latest_history.position().sequence
+                {
+                    member.latest_history = history;
+                }
             }
-        }
+        })
     }
 
     /// Captures the immutable final source cut and own `UsageSummary` right before
     /// `ProjectionWorker` exits after `ThreadLifecycle::Closed` + writer durability flush.
-    pub fn record_thread_final_cut(&self, cut: RetiredThreadCut) {
+    fn record_thread_final_cut(&self, cut: RetiredThreadCut) {
+        let Some(history) = self.history_for_thread(&cut.thread_id, "final", Ok(cut.history))
+        else {
+            return;
+        };
         let mut guard = self
             .shared_members
             .lock()
@@ -591,23 +550,19 @@ impl RunExportCoordinator {
         }
         let final_cut = MemberFinalCut {
             through_effect_seq: cut.through_effect_seq,
-            history_cut: cut.history_cut,
-            history_seq: cut.history_seq,
+            history,
             summary: cut.summary,
             status: cut.status,
             aborted: cut.aborted,
             error: cut.error,
         };
-        member.history = cut.history;
-        member.latest_history_cut = final_cut.history_cut.clone();
-        member.latest_history_seq = final_cut.history_seq;
         member.final_cut = Some(final_cut);
     }
 
     /// Arms a shared shutdown deadline watcher so a stalled exporter queue unblocks any parked
     /// `LiveOwner` instead of deadlocking `thread_observations.finish()`.
-    pub fn arm_shutdown_deadline(&self, deadline: Option<tokio::time::Instant>) {
-        let Some(deadline) = deadline else {
+    fn arm_shutdown_deadline(&self, deadline: Option<Instant>) {
+        let Some(deadline) = deadline.map(tokio::time::Instant::from_std) else {
             return;
         };
         let cancel = CancellationToken::new();
@@ -632,24 +587,57 @@ impl RunExportCoordinator {
     }
 
     /// Runs inside `shutdown.rs::write_chain` after `flush_persistence` and before `store.close()`.
-    pub async fn finalize_during_shutdown(
+    fn finalize_during_shutdown(
         &self,
-        calls: CallsStore,
-        deadline: Option<tokio::time::Instant>,
-        agent_ok: bool,
-        flush_ok: bool,
-        pending_after: Option<usize>,
-    ) -> RunExportReport {
-        self.finalize_internal(Some(calls), agent_ok, flush_ok, pending_after, deadline)
-            .await
+        ledger: Arc<dyn RunLedgerSource>,
+        drain: RunDrain,
+    ) -> CaptureFuture<'_, ()> {
+        Box::pin(async move {
+            self.finalize_internal(
+                Some(ledger),
+                drain.producers_stopped,
+                drain.persistence_flushed,
+                drain.pending_after,
+                drain.deadline.map(tokio::time::Instant::from_std),
+            )
+            .await;
+        })
     }
 
     /// Closes admission if producer drain itself failed/timed out so no dangling awaits remain.
-    pub fn close_admission_on_producer_timeout(&self) {
+    fn close_admission_on_producer_timeout(&self) {
         self.queue.close_admission(ExecutionErrorV4::export(
             "producerDrainIncomplete",
             "producer drain did not acknowledge before export finalization",
         ));
+    }
+}
+
+impl RunExportCoordinator {
+    fn history_for_thread(
+        &self,
+        thread_id: &str,
+        phase: &str,
+        window: Result<Arc<dyn RunHistoryWindow>>,
+    ) -> Option<Arc<dyn RunHistoryWindow>> {
+        match window.and_then(|window| {
+            anyhow::ensure!(
+                window.thread_id() == thread_id,
+                "History window belongs to a different thread"
+            );
+            Ok(window)
+        }) {
+            Ok(window) => Some(window),
+            Err(error) => {
+                self.queue.fail_permanently(ExecutionErrorV4::export(
+                    "historyCaptureFailed",
+                    format!(
+                        "failed to capture {phase} History position for thread {thread_id}: {error}"
+                    ),
+                ));
+                None
+            }
+        }
     }
 
     fn cached_report(&self) -> Option<RunExportReport> {
@@ -662,7 +650,7 @@ impl RunExportCoordinator {
 
     async fn finalize_internal(
         &self,
-        calls: Option<CallsStore>,
+        calls: Option<Arc<dyn RunLedgerSource>>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,

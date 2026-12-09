@@ -3,9 +3,9 @@ use super::types::{
     BuildInfoV4, ExecutionErrorV4, ExecutionLifecycleExportV4, MAX_QUEUED_BATCHES,
     MAX_QUEUED_METADATA_BYTES, TraceSummaryV4,
 };
-use crate::history::{HistoryCut, HistoryReader};
-use crate::studio::storage::calls::CallsStore;
 use anyhow::Result;
+use pl_studio_protocol::history::HistoryCut;
+use pl_studio_protocol::run_capture::{RunHistoryWindow, RunLedgerSource};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -28,8 +28,6 @@ pub enum ExportCommand {
         initial_effect_seq: u64,
         initial_history_cut: HistoryCut,
         initial_history_seq: u64,
-        history: HistoryReader,
-        resources: crate::resource_store::FileResourceStore,
     },
     SkillsDiscovered {
         thread_id: String,
@@ -37,7 +35,7 @@ pub enum ExportCommand {
     },
     LiveHandoff(Box<LiveHandoff>),
     Finalize {
-        calls: Option<CallsStore>,
+        calls: Option<Arc<dyn RunLedgerSource>>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
@@ -45,13 +43,11 @@ pub enum ExportCommand {
     },
 }
 
-pub(in crate::studio) struct LiveHandoff {
+pub(crate) struct LiveHandoff {
     pub(super) thread_id: String,
     pub(super) effect_seq: u64,
     pub(super) lifecycle: Arc<[ExecutionLifecycleExportV4]>,
-    pub(super) history: HistoryReader,
-    pub(super) history_cut: HistoryCut,
-    pub(super) history_seq: u64,
+    pub(super) history: Arc<dyn RunHistoryWindow>,
     pub(super) current_owner_id: String,
     pub(super) current_revision: u64,
 }
@@ -174,7 +170,7 @@ impl BoundedExportQueue {
     /// has not exited, so finalize can still flush/report partial state.
     pub async fn enqueue_finalize(
         &self,
-        calls: Option<CallsStore>,
+        calls: Option<Arc<dyn RunLedgerSource>>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,

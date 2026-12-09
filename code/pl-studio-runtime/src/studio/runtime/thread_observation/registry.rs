@@ -94,7 +94,7 @@ pub(in crate::studio::runtime) struct ObservationServices {
     pub(in crate::studio::runtime) writer:
         crate::studio::storage::write_behind::ThreadWriteBehindWriter,
     pub(in crate::studio::runtime) run_export:
-        Option<std::sync::Arc<crate::studio::runtime::run_export::RunExportCoordinator>>,
+        Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
 impl ObservationServices {
     pub(super) fn session_of(&self, id: &str) -> Option<crate::session::SessionRuntime> {

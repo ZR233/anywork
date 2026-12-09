@@ -53,6 +53,7 @@ members = [
     "code/pl-studio-mcp",
     "code/pl-studio-acceptance",
     "code/pl-studio-cli",
+    "code/pl-studio-run-export",
     "code/anywork/rust",
     "xtask",
 ]
@@ -203,6 +204,7 @@ pl-remote-helper = { path = "code/pl-remote-helper" }
 pl-acp-install = { path = "code/pl-acp-install" }
 pl-studio-connectors = { path = "code/pl-studio-connectors" }
 pl-studio-migration = { path = "code/pl-studio-migration" }
+pl-studio-run-export = { path = "code/pl-studio-run-export" }
 pl-studio-protocol = { path = "code/pl-studio-protocol" }
 pl-studio-runtime = { path = "code/pl-studio-runtime" }
 pl-studio-update = { path = "code/pl-studio-update" }
