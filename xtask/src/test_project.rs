@@ -263,6 +263,9 @@ fn desktop_env_ready(id: &str) -> bool {
                 && env_present("ANYWORK_SIDEBAR_PROJECTS")
                 && env_present("ANYWORK_SIDEBAR_ARTIFACTS")
         }
+        "native_observation_lifecycle" => {
+            env_present("ANYWORK_OBSERVATION_SANDBOX") && env_present("ANYWORK_HOME")
+        }
         "acp_real_login" => env_present("ANYWORK_ACP_ACCEPTANCE"),
         "thread_lsp_status" => [
             "ANYWORK_HOME",
@@ -294,6 +297,7 @@ fn desktop_opt_in(id: &str) -> bool {
             | "chatgpt_real_login"
             | "acp_agy_conversation"
             | "session_draft_native_live"
+            | "native_observation_lifecycle"
     )
 }
 
