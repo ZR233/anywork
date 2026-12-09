@@ -645,6 +645,16 @@ struct Assertion {
 }
 
 /// Fixed artifact assertions; identical for every backend and variant.
+fn output_mismatch(name: &str, actual: &str, expected: &str) -> String {
+    let line_ending_only = actual.strip_suffix("\r\n") == Some(expected)
+        || actual.strip_suffix('\n') == Some(expected);
+    format!(
+        "{name} does not match the expected content (expected_bytes={}, actual_bytes={}, trailing_line_ending_only={line_ending_only})",
+        expected.len(),
+        actual.len()
+    )
+}
+
 fn evaluate(
     scenario: &Scenario,
     project: &ProjectFixture,
@@ -776,10 +786,10 @@ fn evaluate(
             }
             match project.read(name) {
                 Some(content) if &content == expected => {}
-                Some(_) => {
+                Some(content) => {
                     return fail(
                         "l4.product_mismatch",
-                        Some(format!("{name} does not match the expected content")),
+                        Some(output_mismatch(name, &content, expected)),
                     );
                 }
                 None => {
@@ -814,10 +824,10 @@ fn evaluate(
     for (name, expected) in scenario.files {
         match project.read(name) {
             Some(content) if &content == expected => {}
-            Some(_) => {
+            Some(content) => {
                 return fail(
                     "product.mismatch",
-                    Some(format!("{name} does not match the expected content")),
+                    Some(output_mismatch(name, &content, expected)),
                 );
             }
             None => return fail("product.missing", Some(format!("{name} is missing"))),

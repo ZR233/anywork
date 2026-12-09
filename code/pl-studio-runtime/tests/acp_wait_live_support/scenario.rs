@@ -35,7 +35,13 @@ fn scenario(
         id,
         title,
         repeats,
-        prompt: format!("[[acp-live-scenario:{id}]]\n{prompt}"),
+        prompt: if files.is_empty() {
+            format!("[[acp-live-scenario:{id}]]\n{prompt}")
+        } else {
+            format!(
+                "[[acp-live-scenario:{id}]]\n{prompt}\nWrite output files as exact UTF-8 text without a BOM, whitespace padding, or a trailing newline."
+            )
+        },
         markers,
         files,
         expects_continuation: false,
