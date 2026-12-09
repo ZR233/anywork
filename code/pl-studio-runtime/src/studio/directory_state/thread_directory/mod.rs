@@ -39,11 +39,6 @@ mod membership_watch;
 pl_bus::channel_family!(THREAD_METADATA: String => (), Signal);
 pl_bus::channel_family!(SESSION_COST_DIRECTORY: String => (), Signal);
 
-const THREAD_DIRECTORY_PATCH_CAPACITY: usize = 256;
-pl_bus::channel_family!(
-    THREAD_DIRECTORY_PATCHES: () => StudioThreadDirectoryDelta, Broadcast(THREAD_DIRECTORY_PATCH_CAPACITY)
-);
-
 const THREAD_DIRECTORY_RESOURCE_KEY: &str = "thread-directory";
 
 mod acp_activity;
@@ -406,15 +401,7 @@ impl StudioDirectoryState {
         self.thread_window_updates.receiver_count()
     }
 
-    pub(in crate::studio) fn subscribe_thread_directory_patches(
-        &self,
-    ) -> pl_bus::Subscription<StudioThreadDirectoryDelta, pl_bus::Broadcast> {
-        self.directory_updates
-            .subscribe(THREAD_DIRECTORY_PATCHES.at(()))
-            .expect("the directory owner does not explicitly close its patch bus")
-    }
-
-    /// Caller holds thread_index through mutation, watermark capture and synchronous dispatch.
+    /// Caller holds thread_index through mutation, watermark capture and window wakeup.
     pub(super) fn emit_thread_delta_locked(
         &self,
         _index: &ThreadDirectoryIndex,
@@ -430,10 +417,6 @@ impl StudioDirectoryState {
             removed,
         };
         self.thread_window_updates.send_replace(());
-        let key = THREAD_DIRECTORY_PATCHES.at(());
-        if self.directory_updates.has_subscribers(&key) {
-            let _ = self.directory_updates.publish(key, delta.clone());
-        }
         delta
     }
 
