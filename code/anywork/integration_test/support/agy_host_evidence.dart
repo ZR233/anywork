@@ -62,12 +62,7 @@ final class AgyHostRecord {
       'content',
       'isError',
     };
-    const optionalKeys = {
-      'correlation',
-      'origin',
-      'runtimeInstance',
-      'run',
-    };
+    const optionalKeys = {'correlation', 'origin', 'runtimeInstance', 'run'};
     if (data is! Map<String, dynamic> ||
         !requiredKeys.every(data.containsKey) ||
         !data.keys.every(
@@ -99,14 +94,15 @@ final class AgyHostRecord {
       throw StateError('Invalid Host evidence origin');
     }
     if (data['runtimeInstance'] != null &&
-        (data['runtimeInstance'] is! int || data['runtimeInstance'] as int < 0)) {
+        (data['runtimeInstance'] is! int ||
+            data['runtimeInstance'] as int < 0)) {
       throw StateError('Invalid Host runtime instance');
     }
     if (data['run'] != null &&
         (data['run'] is! Map<String, dynamic> ||
             !_exactFields(data['run'], const {'instance', 'sequence'}) ||
             !agyIsUnsigned(data['run']['instance']) ||
-            !agyIsUnsigned(data['run']['sequence'])) ) {
+            !agyIsUnsigned(data['run']['sequence']))) {
       throw StateError('Invalid Host SDK run identity');
     }
     if (!data['toolId'].startsWith('anywork_')) {
