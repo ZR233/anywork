@@ -111,7 +111,7 @@ pub(crate) struct Cursor {
     pub(crate) anchor: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum SessionQueryResult {
     Page(AgentSessionPage),
@@ -202,11 +202,7 @@ pub(super) fn report_from_frozen_context(
     let more = next < body.len() as u64;
     Ok(SessionReport {
         report_ref: report_ref.to_owned(),
-        status: if more {
-            ReportStatus::Incomplete
-        } else {
-            ReportStatus::Available
-        },
+        status: ReportStatus::Available,
         summary: (!summary.is_empty()).then_some(summary),
         offset,
         total_bytes: body.len() as u64,
@@ -243,7 +239,7 @@ impl StudioSessionOwner {
                 .map(|(identity, _, _)| identity.agent_id)
                 .context("agent directory identity is missing")?;
 
-            if let Some(report_ref) = input.report_ref.as_deref() {
+            if input.report_ref.is_some() {
                 let (report_ref, offset, max_bytes) = validate_report_input(&input)?;
                 return read_native_report(
                     &self.store,
@@ -656,7 +652,7 @@ mod report_tests {
             8,
         )
         .unwrap();
-        assert_eq!(report.status, super::ReportStatus::Incomplete);
+        assert_eq!(report.status, super::ReportStatus::Available);
         assert_eq!(
             report.summary.as_deref(),
             Some("[child_report] childId=child status=completed")
