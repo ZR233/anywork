@@ -300,6 +300,10 @@ jobs:
             python3 .github/scripts/check_tool_boundaries.py
             cargo test --locked --all-targets --manifest-path code/tools/fixtures/downstream/Cargo.toml --target-dir target/tools-downstream
             cargo check --locked -p any-agent --no-default-features --all-targets
+            cargo test --locked -p pl-studio-runtime --no-default-features --lib -- \
+              configuration_maintenance_required_stops_before_layout_or_interactive_recovery \
+              startup_without_config_migration_preserves_pending_recovery_without_resuming_it \
+              history_disabled_admission_blocks_legacy_and_unfinished_before_writes
           '
       - name: Check workspace Clippy
         run: bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo clippy --locked --workspace --all-targets -- -D warnings
