@@ -83,6 +83,7 @@ impl PreparedChildClose {
         &mut self,
         factory: &StudioThreadFactory,
         closing: &std::collections::BTreeSet<String>,
+        force: bool,
         mut ensure_idle: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         if let CloseAction::New {
@@ -95,7 +96,7 @@ impl PreparedChildClose {
             for borrower in admission.borrowers()? {
                 ensure_idle(&borrower)?;
             }
-            factory.check_owned_worktree_delivery(binding).await?;
+            factory.check_owned_worktree_close(binding, force).await?;
             *seal = Some(admission);
         }
         Ok(())

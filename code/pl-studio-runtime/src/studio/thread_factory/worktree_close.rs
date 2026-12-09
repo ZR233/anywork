@@ -246,9 +246,10 @@ impl StudioThreadFactory {
             .try_seal_workspace(id, binding.identity.clone(), closing)
     }
 
-    pub(super) async fn check_owned_worktree_delivery(
+    pub(super) async fn check_owned_worktree_close(
         &self,
         binding: &OwnedWorktreeBinding,
+        force: bool,
     ) -> Result<()> {
         let manager = self.close_worktree_manager(binding).await?;
         let common = close_repository(&manager, binding).await?;
@@ -261,7 +262,7 @@ impl StudioThreadFactory {
             &binding.lease.root_thread_id,
             &site,
             common,
-            false,
+            force,
         )
         .await?;
         Ok(())

@@ -106,9 +106,11 @@ impl StudioSessionOwner {
         let mut acp_publications = BTreeMap::new();
         for (_, id, backend) in targets {
             let (member, mut candidate) = self.prepare_close_member(&owner, id, backend).await?;
-            if !options.force && candidate.has_new_worktree() {
+            // Force changes only the content check. Admission still fences execution,
+            // borrowers and ACP publications before any permanent close effects.
+            if candidate.has_new_worktree() {
                 candidate
-                    .admit(&self.factory, &closing, |id| {
+                    .admit(&self.factory, &closing, options.force, |id| {
                         let backend = *backends
                             .get(id)
                             .context("worktree borrower is outside the close scope")?;
