@@ -7,7 +7,6 @@ use std::{
 
 use crate::{DEFAULT_MODEL_OUTPUT_BYTES, ExecError, MAX_CAPTURE_BYTES};
 
-pub const DEFAULT_WAKE_INTERVAL_MS: u64 = 300_000;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const ARG_PREFIX: &str = "--! arg ";
 pub(crate) const RAW_ARGUMENT_EXAMPLE: &str = r#"--! args=raw
@@ -25,7 +24,7 @@ pub struct ExecInput {
     /// JSON object injected as args, args_json and raw_args. Defaults to {}.
     #[serde(default)]
     pub args: Map<String, Value>,
-    /// Milliseconds between wakeups. Defaults to 300000. Use -1 to disable.
+    /// Milliseconds between wakeups. Omit or use -1 to disable.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "i64", range(min = -1, max = "MAX_SAFE_INTEGER"))]
     pub wake_interval_ms: Option<i64>,
@@ -177,7 +176,7 @@ impl ValidatedRunCodeInput {
         Ok(Self {
             code: code.to_owned(),
             source: InputSource::RawText(args),
-            wake_interval: wake.unwrap_or(Some(Duration::from_millis(DEFAULT_WAKE_INTERVAL_MS))),
+            wake_interval: wake.flatten(),
             timeout,
             max_output_bytes: max_output_bytes.unwrap_or(DEFAULT_MODEL_OUTPUT_BYTES),
         })
@@ -196,8 +195,7 @@ impl ValidatedRunCodeInput {
             return Err(ExecError::InvalidInput("code must be nonblank".into()));
         }
         let wake_interval = match input.wake_interval_ms {
-            None => Some(Duration::from_millis(DEFAULT_WAKE_INTERVAL_MS)),
-            Some(-1) => None,
+            None | Some(-1) => None,
             Some(ms) => Some(checked_duration(
                 "wakeIntervalMs",
                 u64::try_from(ms).unwrap_or_default(),

@@ -329,11 +329,15 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 | 入口 | 契约 |
 | --- | --- |
 | `anywork_discover_tools` | 列举或查询当前授权的 Lua 调用形式及输入。 |
-| `anywork_run_code` | 以 `input` 字符串原样提交 Lua 原文（含可选 `--! args=raw` 与 `--! arg NAME` 具名原始文本参数段）。准入后立即返回 `id` 和 `status`。同一实例内用相同 `clientRequestId` 和原文重试得到原任务。键限 1–128 个 ASCII 字母、数字或 `._:-`。 |
+| `anywork_run_code` | 原样提交 Lua `input`（含 raw 参数）。`mode=auto`（默认）等本任务可靠终态并投影可用原结果；需要并行时用 `detach`，准入即返。待决策事件可以提前返回，任务继续。先校验游标，再准入；同一实例内相同 `clientRequestId` 和原文重试返回原任务，不同原文拒绝。键可选，限 1–128 个 ASCII 字母、数字或 `._:-`；有副作用的调用应使用稳定唯一键。观察方式、期限和游标不改变任务身份。 |
 | `anywork_task` | 使用 `list`、`cancel` 操作当前实例的顶层 Program；使用 `get`、`read` 查询顶层 Program 或归属当前实例代次下由 Program 准入的嵌套子任务（`task:nested:...`）。用 `readEvent` 和普通消息的 `messageRef` 读取 Inbox 原件。结果页的游标为 UTF-8 字节偏移，`list` 可按 `clientRequestId` 精确查找。 |
-| `anywork_wait` | 观察同一会话下一批可交付事件（同时统一覆盖 `anywork_run_code` 提交的 Program 周期/终态、未消费独立进程终态，以及直接 Native/ACP 子智能体终态与交互报告）。`timeoutMs` 默认为 60000，范围 1–300000。回包包含 `events`、`timedOut`、`cursor` 和 `hasMore`。若游标失配，错误提示引导调用方结合 `list_agents`、`get_agent_detail` 与 `anywork_task(op=list)` 对账并省略游标重连。 |
+| `anywork_wait` | 等待任一有效事件（`until=any`），或所有指定目标可靠结算（`until=all`）。可指定当前 Owner 的 `taskIds` 和已受理直接子运行的精确 `runRefs`，去重后合计最多 64 项；`all` 和 `mode=park` 必须有目标。无目标且无相关激活源时立即返回 `idle`；与本轮无关的独立进程不会维持默认等待。紧急事件破栅；已 ACK 的目标只返回可核验的结算引用。 |
 
-观察从公共 Inbox 的已确认水位开始。回包丢失时，以此前游标或省略游标重取已发批次。客户端在收到批次后，将其游标放入下一次请求，所有者才确认该批。游标绑定实例，过期或未发行的边界会被明确拒绝。一次观察的期限覆盖 Owner 排队、回复和等待新事件。期限内已确认游标且没有事件时返回原确认游标。尚未确认时返回 `observation_timeout`，客户端用同一游标重试。RPC 取消或传输断开只结束本次观察。批次涵盖 Program 周期提示、终态、独立进程完成及已接收的会话消息。Native 在模型 Step 准入时消费同一类消息，ACP 用游标确认。普通结束不触发新的 ACP prompt。
+两种观察共用回包：`reason` 为 `conditionMet`、`actionableEvent`、`detached`、`observationDeadline` 或仅 wait 可用的 `idle`、`parked`；并携带 `events`、`cursor`、`hasMore`。已受理的 run_code 附原任务 `id` 与真实 `status`，终态按原授权提供 `result` 或明确标记不可用。Program 结果内联最多 16 KiB，整个文本/JSON 响应最多 64 KiB，Inbox 批次最多 32 项／32 KiB，媒体维持既有授权及 2 MiB 上限。超限保留原件入口和有界摘要，不返回截断的 JSON。结果与同一终态事件同批时只交付一次正文；已发批次始终保留原投影。
+
+观察从公共 Inbox 的已确认水位开始。条件未满足不发新批；已发未确认的批次优先原样重放。满足条件后交付未消费前缀，不能按目标筛掉其他事件。客户端只确认实际收到的批次，下一次 `run_code` 或 `wait` 传入其游标。失配应通过 `anywork_task(op=list)` 和精确报告查询先对账，再省略游标重连。缺省没有宿主观察期限；可选 `timeoutMs` 范围 1–86400000，覆盖排队、ACK、查询、等待与响应准入。到期若已有确认水位就返回该水位，否则返回可重试的 `observation_timeout`；两者均不改变实际任务终态。RPC 取消或断开只结束本次观察，不撤销已受理工作，也不消耗待重放批次。执行期限、显式模型定时器、观察期限和客户端硬超时彼此独立。
+
+显式 `anywork_wait(mode=park)` 先校验原 prompt、ACK 和同步条件：已有批次、条件满足或需紧急决策时直接返回，否则登记该实例唯一临时续跑意图并返回 `parkId`，模型应结束原 prompt。宿主复用交互唤醒驱动，原 prompt 正常结束且条件满足、会话空闲时，通过同一准入至多提交一个 host continuation；与交互同时就绪则合并并优先处理交互。续跑只携带原因、同一 Inbox 批次/游标与必要引用，不伪造用户消息或重放历史。主动停止、新用户输入、换代、失败、关闭撤销；受理不明不重复派发。普通结束不会自动续跑；冷重开不恢复临时等待意图，可靠业务事实仍可对账。
 
 序列化后不超过 8 KiB 的普通消息完整返回。超出单条预算的消息只返回有界预览并标记 `truncated`，客户端用 `messageRef` 和 `readEvent` 分页还原原始 payload、内容块和资源引用。确认批次后仍能按同一实例身份读取历史原件，缺失和存储故障明确报错。Program 终态及归属当前实例的嵌套子调用回执均可通过 `get`/`read` 读取原任务结果，进程运行期控制与流式读取仍以原 PID 通过 Lua `proc` 完成。每个 External 实例使用新的运行代次。关闭或崩溃后可查已保存的审计事实，新实例的普通查询不恢复旧实例的运行任务、键或游标。四个入口都以普通 MCP `tools/call` 返回；现代 Tasks 协商不会把 Program 回执转换成长轮询。标准 `tasks/get` 将硬超时、中断和执行失败投影为失败，保留类型化原状态及部分输出。取消维持标准取消状态。交互回执另循下文的业务协议。 宿主 MCP 的 `structuredContent` 直接使用 JSON 对象结果；数组、标量和显式 null 使用单字段 `result` 的对象载体。已声明输出 schema 随同一规则投影，作者引用范围沿用原有资源边界。
 

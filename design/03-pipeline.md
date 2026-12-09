@@ -41,12 +41,14 @@ flowchart TD
     Join -->|准入开放且有有效事件| Model
     Join -->|当前轮已完成| Finish["结算 Turn"]
     Dispatch --> Programs["独立 Lua 程序和受管进程"]
-    Programs -->|可靠完成或周期唤醒| Join
+    Programs -->|可靠完成或显式周期唤醒| Join
 ```
 
 完整模型响应提交后，Owner 按顺序处理 `run_code`、`discover_tools` 和 `task` 调用。每个原始 call ID 只配对一次。`run_code` 的回执表示受理，Lua 的终态经可靠 Inbox 交付。查询、控制错误和有效的外部事件可以启动下一 Step，成功的程序受理回执、流式增量和普通子工具完成只更新各自的观察者。Lua 直接表达业务依赖，工作流和其它业务状态写入仍由宿主校验并原子提交。具体事件和提交顺序见 [14](./14-runtime-host.md)。
 
 有程序运行时，纯文本或空响应后 Turn 进入 Waiting。`task wait` 可以在没有活跃 Program 时继续通过同一入口等待外部事件。正常回复在没有活跃 Program、显式等待或已就绪工作时结束 Turn，Thread 进入 Idle。独立进程可以跨 Turn 存活，其归属和后续唤醒见 [09](./09-tool-runtime.md)。Owner 通过同一元事件出口交付可靠事实和瞬态实时状态。关闭时依次停止准入、排空执行和任务、关闭模型和工具并保存，失败保留原所有者供重试。
+
+ACP 不由 Native 模型循环驱动，而是在同一任务交付规则上以 MCP 响应为边界。普通调用等待有效结果，分离执行或挂起续跑须显式选择；没有有效结果或需要决策的事件，不用空批次触发模型。外部观察和续跑见 [28](./28-acp.md#2812-host-mcp-与宿主指令)。
 
 ## 3.3 交互模型（Interaction）
 
