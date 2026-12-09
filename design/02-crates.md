@@ -6,8 +6,11 @@
 
 ```text
 pl-studio-bridge / pl-studio-cli → pl-studio-runtime
-pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-connectors / pl-studio-migration
-pl-studio-migration → pl-studio-connectors / pl-studio-protocol / pl-model / pl-tool
+pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-config / pl-studio-connectors / pl-studio-migration
+pl-studio-migration → pl-studio-config / pl-studio-connectors / pl-studio-protocol / pl-model / pl-tool
+pl-studio-config → pl-studio-protocol / pl-model
+pl-studio-cli → pl-studio-run-export → pl-studio-protocol
+pl-studio-run-export → any-agent / pl-model / pl-studio-update / pl-tool
 pl-studio-connectors → pl-studio-protocol / any-agent / pl-model
 pl-acp-install → pl-studio-protocol / pl-studio-update / pl-acp / pl-lifecycle / any-agent / pl-tool
 pl-studio-protocol → any-agent / pl-acp / pl-model / pl-model-auth / pl-protocol / pl-studio-statistics / pl-studio-update / pl-tool / pl-tool-plan
@@ -49,7 +52,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 
 ### Studio 组装与领域迁移契约
 
-下列是 #833 的目标依赖约束。上图的现役依赖随消费者迁移替换，不用临时重导出把旧依赖留到最终树。
+以下约束定义 Studio 的目标依赖方向。上图记录现役依赖，随实际消费者迁移同步更新，不将临时重导出保留为公共入口。
 
 - `pl-studio-runtime` 只负责实例准入、依赖组装、恢复编排与有序关闭。FRB 和 CLI 经领域句柄访问业务，不经过逐方法代理。
 - `pl-studio-session` 持有会话业务与执行装配，依赖存储、配置、统计与既有执行基础设施，不依赖 Bot 或导出实现。`pl-studio-storage`、`pl-studio-config`、`pl-studio-statistics` 不依赖 session 或 Runtime；迁移和导出不反向依赖 Runtime。
