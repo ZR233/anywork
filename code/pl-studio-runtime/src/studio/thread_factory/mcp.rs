@@ -498,8 +498,8 @@ impl ThreadMcpOwner {
         }
     }
 
-    /// Publishes the Thread's first observation after the index bound this incarnation.
-    fn publish_initial(&self) {
+    /// Commits the Thread's first observation while the index still owns reader admission.
+    pub(super) fn publish_initial(&self) {
         let _publication = self.projection_publication.lock();
         let mut guard = self
             .state
@@ -715,7 +715,7 @@ impl ThreadMcpOwner {
         }
     }
 
-    fn read_snapshot(&self) -> ThreadMcpStateSnapshot {
+    pub(super) fn read_snapshot(&self) -> ThreadMcpStateSnapshot {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -769,11 +769,11 @@ impl ThreadMcpOwner {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for server in &mut guard.servers {
-            server.lifecycle = ThreadMcpLifecycleKind::ShuttingDown;
-        }
         if !self.next_generation(&mut guard) {
             return;
+        }
+        for server in &mut guard.servers {
+            server.lifecycle = ThreadMcpLifecycleKind::ShuttingDown;
         }
         drop(guard);
         self.observation.notify(&self.thread_id);
@@ -786,13 +786,13 @@ impl ThreadMcpOwner {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.next_generation(&mut guard) {
+            return;
+        }
         guard.servers.clear();
         // This incarnation is on its way out; the frame states that no owner is active rather
         // than describing a live member with zero servers.
         guard.active = false;
-        if !self.next_generation(&mut guard) {
-            return;
-        }
         drop(guard);
         self.observation.notify(&self.thread_id);
         self.announce_catalog();
@@ -1481,12 +1481,11 @@ impl StudioThreadFactory {
     ) {
         owner.mark_settings_revision(settings_revision);
         owner.pause_projection();
-        // Bind the incarnation before the first frame: a reopen must start above the previous
-        // owner's last published revision, and the slot keeps cleanup responsibility.
+        // Indexing commits the first frame before a reader can resolve this incarnation.
+        // The physical slot keeps cleanup responsibility.
         self.mcp_index.register(owner);
         slot.attach(owner);
         owner.start_watcher(self.clone());
-        owner.publish_initial();
     }
 
     pub(crate) async fn shutdown_thread_mcp(&self, id: &str) -> Result<()> {
