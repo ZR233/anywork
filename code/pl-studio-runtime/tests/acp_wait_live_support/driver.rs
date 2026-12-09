@@ -330,10 +330,11 @@ impl Driver {
         loop {
             let now = Instant::now();
             let mut limit = scenario_deadline;
-            if !completions.is_empty() && scenario.expects_continuation {
-                if let Some(continuation_deadline) = continuation_deadline {
-                    limit = limit.min(continuation_deadline);
-                }
+            if !completions.is_empty()
+                && scenario.expects_continuation
+                && let Some(continuation_deadline) = continuation_deadline
+            {
+                limit = limit.min(continuation_deadline);
             }
             if let Some(stop_deadline) = cancel_deadline.or(stop_settlement_deadline) {
                 limit = limit.min(stop_deadline);
@@ -373,47 +374,44 @@ impl Driver {
                 if !project.path().join("release-dispatch").exists() {
                     fs::write(project.path().join("release-dispatch"), b"release\n")?;
                 }
-                if origin_completed && park_key.is_none() {
-                    if let Some(key) = facts::park_key(&evidence, &origin, refs, "parkRegistered") {
-                        if facts::phase(&evidence, &origin, refs, "parkArmed", &key) {
-                            if scenario.cancel_after_park {
-                                match tokio::time::timeout_at(
-                                    scenario_deadline.into(),
-                                    self.runtime.interrupt_acp_session(open.target.clone(), run),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(())) => {
-                                        cancelled = true;
-                                        stop_settlement_deadline =
-                                            Some(Instant::now() + CONTINUATION_WINDOW);
-                                    }
-                                    Ok(Err(error)) => {
-                                        eprintln!(
-                                            "acp_wait_live: park stop rejected: {:?}",
-                                            error.kind
-                                        );
-                                        exit_reason = "park stop rejected".to_string();
-                                        break;
-                                    }
-                                    Err(_) => {
-                                        exit_reason = if Instant::now() >= account_deadline {
-                                            "account budget exhausted"
-                                        } else {
-                                            "scenario wall deadline exceeded"
-                                        }
-                                        .to_string();
-                                        break;
-                                    }
-                                }
-                            } else {
-                                continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
+                if origin_completed
+                    && park_key.is_none()
+                    && let Some(key) = facts::park_key(&evidence, &origin, refs, "parkRegistered")
+                    && facts::phase(&evidence, &origin, refs, "parkArmed", &key)
+                {
+                    if scenario.cancel_after_park {
+                        match tokio::time::timeout_at(
+                            scenario_deadline.into(),
+                            self.runtime.interrupt_acp_session(open.target.clone(), run),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {
+                                cancelled = true;
+                                stop_settlement_deadline =
+                                    Some(Instant::now() + CONTINUATION_WINDOW);
                             }
-                            park_key = Some(key);
-                            // Stop success does not itself prove revocation. Do not
-                            // release until the matching host fact is visible.
+                            Ok(Err(error)) => {
+                                eprintln!("acp_wait_live: park stop rejected: {:?}", error.kind);
+                                exit_reason = "park stop rejected".to_string();
+                                break;
+                            }
+                            Err(_) => {
+                                exit_reason = if Instant::now() >= account_deadline {
+                                    "account budget exhausted"
+                                } else {
+                                    "scenario wall deadline exceeded"
+                                }
+                                .to_string();
+                                break;
+                            }
                         }
+                    } else {
+                        continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
                     }
+                    park_key = Some(key);
+                    // Stop success does not itself prove revocation. Do not
+                    // release until the matching host fact is visible.
                 }
                 if let Some(key) = park_key.as_ref() {
                     let permitted = !scenario.cancel_after_park
@@ -650,55 +648,55 @@ impl Driver {
                 "baseline.fact_unavailable"
             } else if !has_v1 {
                 "host.fact_missing"
-            } else if targets.is_none() {
-                "dispatch_incomplete"
-            } else if scenario.id == "L3" {
-                "target_not_settled"
-            } else if record.exit_reason == "origin did not end normally" {
-                "origin_failed"
-            } else {
-                let park_calls: Vec<_> = scoped
-                    .iter()
-                    .filter(|v| {
-                        v["kind"] == "acp_host_call_result"
-                            && v["toolId"] == "anywork_wait"
-                            && v["arguments"]["mode"] == "park"
-                    })
-                    .collect();
-                if park_calls.is_empty() {
-                    "park_not_called"
-                } else if park_calls.iter().any(|v| {
-                    v["isError"] == true
-                        || (v["data"]["reason"].is_string() && v["data"]["reason"] != "parked")
-                }) {
-                    "park_rejected"
-                } else if !origin_completed {
-                    "park_registered_origin_not_ended"
-                } else if park_key.is_none() {
-                    "host.park_identity_missing"
-                } else if !facts::reports(&final_facts, targets.as_ref().unwrap()) {
+            } else if let Some(refs) = targets.as_ref() {
+                if scenario.id == "L3" {
                     "target_not_settled"
-                } else if scenario.cancel_after_park {
-                    "cancel.observation_incomplete"
+                } else if record.exit_reason == "origin did not end normally" {
+                    "origin_failed"
                 } else {
-                    let refs = targets.as_ref().unwrap();
-                    let key = park_key.as_ref().unwrap();
-                    if !facts::phase(&final_facts, &origin, refs, "parkClaimed", key) {
-                        "continuation_not_claimed"
-                    } else if facts::phase(&final_facts, &origin, refs, "parkRevoked", key) {
-                        "admission_rejected"
-                    } else if !facts::admitted(
-                        &final_facts,
-                        &origin,
-                        refs,
-                        key,
-                        continuation_run.as_ref(),
-                    ) {
-                        "admission_unknown"
+                    let park_calls: Vec<_> = scoped
+                        .iter()
+                        .filter(|v| {
+                            v["kind"] == "acp_host_call_result"
+                                && v["toolId"] == "anywork_wait"
+                                && v["arguments"]["mode"] == "park"
+                        })
+                        .collect();
+                    if park_calls.is_empty() {
+                        "park_not_called"
+                    } else if park_calls.iter().any(|v| {
+                        v["isError"] == true
+                            || (v["data"]["reason"].is_string() && v["data"]["reason"] != "parked")
+                    }) {
+                        "park_rejected"
+                    } else if !origin_completed {
+                        "park_registered_origin_not_ended"
+                    } else if let Some(key) = park_key.as_ref() {
+                        if !facts::reports(&final_facts, refs) {
+                            "target_not_settled"
+                        } else if scenario.cancel_after_park {
+                            "cancel.observation_incomplete"
+                        } else if !facts::phase(&final_facts, &origin, refs, "parkClaimed", key) {
+                            "continuation_not_claimed"
+                        } else if facts::phase(&final_facts, &origin, refs, "parkRevoked", key) {
+                            "admission_rejected"
+                        } else if !facts::admitted(
+                            &final_facts,
+                            &origin,
+                            refs,
+                            key,
+                            continuation_run.as_ref(),
+                        ) {
+                            "admission_unknown"
+                        } else {
+                            "continuation_started_but_no_final_result"
+                        }
                     } else {
-                        "continuation_started_but_no_final_result"
+                        "host.park_identity_missing"
                     }
                 }
+            } else {
+                "dispatch_incomplete"
             };
             record.assertion_detail = detail.to_string();
             if matches!(

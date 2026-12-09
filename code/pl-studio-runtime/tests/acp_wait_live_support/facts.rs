@@ -149,10 +149,10 @@ fn report_pairs(records: &[Value], refs: &BTreeSet<String>) -> Option<BTreeMap<S
             .filter_map(Value::as_str)
             .filter(|r| refs.contains(*r))
         {
-            if let Some(previous) = found.insert(run.to_owned(), report.to_owned()) {
-                if previous != report {
-                    return None;
-                }
+            if let Some(previous) = found.insert(run.to_owned(), report.to_owned())
+                && previous != report
+            {
+                return None;
             }
         }
     }
