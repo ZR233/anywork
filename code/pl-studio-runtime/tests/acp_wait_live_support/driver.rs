@@ -317,6 +317,7 @@ impl Driver {
         let mut exit_reason = String::new();
         let mut files_after_first_completion: Vec<Option<String>> = Vec::new();
         let mut continuation_deadline = None;
+        let mut stop_settlement_deadline = None;
         let mut cancel_deadline = None;
         let mut cancelled = false;
         let mut origin_completed = false;
@@ -334,8 +335,8 @@ impl Driver {
                     limit = limit.min(continuation_deadline);
                 }
             }
-            if let Some(cancel_deadline) = cancel_deadline {
-                limit = limit.min(cancel_deadline);
+            if let Some(stop_deadline) = cancel_deadline.or(stop_settlement_deadline) {
+                limit = limit.min(stop_deadline);
             }
             let remaining = limit.saturating_duration_since(now);
             if remaining.is_zero() {
@@ -345,6 +346,10 @@ impl Driver {
                     } else if cancelled && cancel_deadline.is_some_and(|end| now >= end) {
                         cancel_window_complete = true;
                         "cancel window elapsed".to_string()
+                    } else if cancel_deadline.is_none()
+                        && stop_settlement_deadline.is_some_and(|end| now >= end)
+                    {
+                        "cancel target settlement window elapsed".to_string()
                     } else if !completions.is_empty() && scenario.expects_continuation {
                         "continuation window elapsed".to_string()
                     } else {
@@ -380,7 +385,8 @@ impl Driver {
                                 {
                                     Ok(Ok(())) => {
                                         cancelled = true;
-                                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
+                                        stop_settlement_deadline =
+                                            Some(Instant::now() + CONTINUATION_WINDOW);
                                     }
                                     Ok(Err(error)) => {
                                         eprintln!(
@@ -414,6 +420,16 @@ impl Driver {
                         || facts::phase(&evidence, &origin, refs, "parkRevoked", key);
                     if permitted && !project.path().join("release-child").exists() {
                         fs::write(project.path().join("release-child"), b"release\n")?;
+                    }
+                    // Observe from Stop onward, but give the actual child enough
+                    // time to finish (75s at scale=1). Require the full quiet
+                    // window after its frozen report, not merely after Stop.
+                    if cancelled
+                        && permitted
+                        && cancel_deadline.is_none()
+                        && facts::reports(&evidence, refs)
+                    {
+                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
                     }
                 }
             }
@@ -616,6 +632,7 @@ impl Driver {
         if scenario.cancel_after_park {
             record.cancel_without_revival = Some(
                 outcome.stop_confirmed
+                    && cancel_window_complete
                     && outcome.continuation_prompts == 0
                     && record.completion_count == 1,
             );

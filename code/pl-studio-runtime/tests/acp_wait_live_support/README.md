@@ -66,7 +66,7 @@ L3 串行等待，L4 与 L4-CANCEL 为 `unsupported`。候选 schema 合入后�
 | `L2-PROBE` | 330s 探针（需显式点名） | `probe-marker.txt` 内容严格等于 `ACPLIVE-L2-PROBE-MARKER` |
 | `L3` | 五个并行子运行 | 五个 `child-<i>.txt` 内容严格相等，答复报告全部标记 |
 | `L4` | 显式 park（不模拟客户端硬超时） | 必须出现真实 `HostPromptStarted` 与第二次完成；标记文件在续跑前不存在、续跑后严格相等；初答复不得含标记 |
-| `L4-CANCEL` | 取消 park 后不得复活 | 取消后窗口内没有新的 host prompt，也没有第二次完成 |
+| `L4-CANCEL` | 取消 park 后不得复活 | 成功 Stop 后释放子成员，等其冻结报告，再观察完整 30 秒；整个期间没有新 host prompt 或第二次完成 |
 | `L3-PROGRAM` | 五个 Program 的 all 协议（需显式点名） | 与真实子运行场景分开，验证五个 task ID 和原始结果 |
 | `L4-HARD-TIMEOUT` | 客户端真实观察超时（需显式点名） | 客户端提前断开后用原 Program ID 读到终态 |
 | `L5` | 子成员失败提前获知 | `failure.txt` 内容严格等于 `ACPLIVE-L5-FAILURE` |
