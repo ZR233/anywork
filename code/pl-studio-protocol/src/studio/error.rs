@@ -5,14 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use utoipa::ToSchema;
 
 static NEXT_CORRELATION_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Stable Studio API error categories shared by FRB and HTTP.
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema, schemars::JsonSchema,
-)]
+/// Stable Studio API error categories exposed through the Studio bridge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioErrorCode {
     NotInitialized,
@@ -126,14 +123,7 @@ impl StudioErrorReason {
 
 /// A redacted API error. Internal diagnostics are correlated through `correlation_id` only.
 #[derive(
-    Debug,
-    Clone,
-    Serialize,
-    Deserialize,
-    PartialEq,
-    thiserror::Error,
-    ToSchema,
-    schemars::JsonSchema,
+    Debug, Clone, Serialize, Deserialize, PartialEq, thiserror::Error, schemars::JsonSchema,
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[error("{message} (correlation id: {correlation_id})")]
@@ -143,7 +133,7 @@ pub struct StudioError {
     pub retryable: bool,
     pub correlation_id: String,
     /// 动态详情；装箱后错误返回值保持窄小，JSON 形状不变（见 design/18 §18.2）。
-    #[schema(value_type = Object)]
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Box<Value>>,
 }

@@ -303,13 +303,10 @@ pub enum PricingError {
 }
 
 /// Display projection of all applicable price bands, per million tokens.
-#[derive(
-    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema,
-)]
+#[derive(schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPricingDto {
     #[schemars(with = "String")]
-    #[schema(value_type = String)]
     pub currency: Currency,
     pub tiers: Vec<ModelPriceTierDto>,
     pub source: String,
@@ -323,9 +320,7 @@ pub struct ModelPricingDto {
 }
 
 /// A display row with already-adjusted exact rates; consumers only format these strings.
-#[derive(
-    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema,
-)]
+#[derive(schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPriceTierDto {
     pub label: String,
@@ -333,28 +328,22 @@ pub struct ModelPriceTierDto {
     pub service_tier: Option<String>,
     #[serde(with = "decimal_string")]
     #[schemars(with = "String")]
-    #[schema(value_type = String)]
     pub input_per_mtok: Decimal,
     #[serde(with = "decimal_string")]
     #[schemars(with = "String")]
-    #[schema(value_type = String)]
     pub output_per_mtok: Decimal,
     #[serde(default, with = "decimal_string::option")]
     #[schemars(with = "Option<String>")]
-    #[schema(value_type = Option<String>)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_read_per_mtok: Option<Decimal>,
     #[serde(default, with = "decimal_string::option")]
     #[schemars(with = "Option<String>")]
-    #[schema(value_type = Option<String>)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_per_mtok: Option<Decimal>,
 }
 
 /// One resolved USD unit price, not an invocation's computed cost.
-#[derive(
-    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema,
-)]
+#[derive(schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPriceQuote {
     pub currency: String,

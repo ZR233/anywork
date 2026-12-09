@@ -150,10 +150,6 @@ impl StudioPaths {
         self.calls_dir().join(CALLS_FILE_NAME)
     }
 
-    pub(crate) fn composer_staging_dir(&self) -> PathBuf {
-        self.data_dir.join("temp").join("composer-staging")
-    }
-
     pub(in crate::studio) fn draft_scope_file(&self) -> Result<PathBuf> {
         Ok(self
             .data_dir

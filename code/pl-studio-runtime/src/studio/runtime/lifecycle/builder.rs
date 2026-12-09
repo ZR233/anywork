@@ -40,7 +40,6 @@ impl StudioRuntime {
             run_export,
             non_interactive,
         } = parts;
-        super::super::composer::staging::reap_previous_uploads(&store).await?;
         let local_executor = pl_remote_helper::Executor::local()?;
         let owner_epoch = crate::studio::ids::new_id("runtime");
         // 进程级共享 writer 先于所有 owner 构造：StudioDirectoryState 与

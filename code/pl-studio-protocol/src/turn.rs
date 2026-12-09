@@ -48,7 +48,7 @@ impl Turn {
 }
 
 /// Turn 执行期间的可展示活动阶段。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TurnPhase {
     Preparing,

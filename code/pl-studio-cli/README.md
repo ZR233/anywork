@@ -17,7 +17,7 @@ anywk exec --account my-account --model vendor/model --prompt-file ./prompt.txt
 
 `--studio-home` 可覆盖配置根，否则依次使用 `ANYWORK_HOME`、平台默认 `.anywork`。`--cwd` 默认当前目录，可以是普通非 Git 目录。所有相对路径以进程启动目录解析；不会改变全局工作目录、HOME 或 USERPROFILE。任务文字与 `--prompt-file` 二选一；`--prompt-file -` 从标准输入读到结束，任务须为非空白 UTF-8。`--mode` 默认 `mode.auto`；省略模型时使用该模式的账号、模型及推理强度。`--model` 可在默认账号内换模；`--account` 必须同时给出 `--model`。`--reasoning-effort` 显式覆盖推理强度，由模型原生能力校验。`--max-model-steps` 只收紧根输入的模型步数，不是整棵任务树的总预算。
 
-同一 Studio home 下，anywk、桌面端及 HTTP 服务端共用同一把运行锁，合计只能有一个运行时；占用时立即失败。不同 home 可独立运行。CLI 不自动连接用户配置中的机器人或启动 ACP 包版本后台检查。
+同一 Studio home 下，anywk 和桌面端共用同一把运行锁，合计只能有一个运行时；占用时立即失败。不同 home 可独立运行。CLI 不自动连接用户配置中的机器人或启动 ACP 包版本后台检查。
 
 ## 临时直连
 

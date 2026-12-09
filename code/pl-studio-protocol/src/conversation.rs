@@ -1,7 +1,6 @@
 //! Producer metadata and shared bounded read shapes. Current and History have independent ports.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 mod atom;
 pub use atom::*;
@@ -13,7 +12,7 @@ pub const CHAT_READ_MAX_ITEMS: u32 = 4096;
 pub const CHAT_BATCH_MAX_BYTES: u32 = 256 * 1024;
 pub const CONTENT_WINDOW_MAX_BYTES: u32 = 256 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadDemand {
     pub max_items: u32,
@@ -41,14 +40,14 @@ impl ReadDemand {
 }
 
 /// 原件过滤必填，All 必须显式请求；读取权限始终由原租约核验。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ChatClassFilter {
     Class { value: String },
     All {},
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatScope {
     pub query_class: ChatClassFilter,
@@ -79,14 +78,14 @@ impl ChatScope {
 }
 
 /// 稳定引用存储身份，而非某个页面的当前选择；读取权限由原 read lease 核验。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentRef {
     pub database_id: String,
     pub target: ContentTarget,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -97,7 +96,7 @@ pub enum ContentTarget {
     Body { owner: ContentOwner, key: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -118,7 +117,7 @@ pub enum ContentOwner {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -134,14 +133,14 @@ pub enum PayloadData {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentRange {
     pub offset: u64,
     pub max_bytes: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentWindow {
     pub offset: u64,
@@ -151,7 +150,7 @@ pub struct ContentWindow {
     pub sealed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentManifestEntry {
     pub key: String,

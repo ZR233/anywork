@@ -18,7 +18,6 @@ serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 rust_decimal = { workspace = true }
 schemars = { workspace = true }
-utoipa = { workspace = true }
 thiserror = { workspace = true }
 reqwest = { workspace = true }
 

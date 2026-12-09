@@ -2,11 +2,10 @@
 //! belongs to the producer; these facts do not own presentation groups.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::{ContentRef, PayloadData};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -35,7 +34,7 @@ pub enum ChatSourceId {
 }
 
 /// Canonical effect and its stable intra-effect position, not transport delivery order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatFactPosition {
     pub effect_seq: u64,
@@ -44,7 +43,7 @@ pub struct ChatFactPosition {
 
 /// Domain kind. Tool UI presentation and member classification belong to the
 /// Studio Timeline projection; this only states what the original fact is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatAtomKind {
     Input,
@@ -64,7 +63,7 @@ pub enum ChatAtomKind {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatDeliveryKind {
     Foreground,
@@ -72,14 +71,14 @@ pub enum ChatDeliveryKind {
     Independent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatActiveStatus {
     Running,
     Waiting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatTerminalOutcome {
     Completed,
@@ -89,7 +88,7 @@ pub enum ChatTerminalOutcome {
     Transferred,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -109,14 +108,14 @@ pub enum ChatAtomLifecycle {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatToolIdentity {
     pub call_id: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatContentRole {
     Body,
@@ -125,7 +124,7 @@ pub enum ChatContentRole {
     ToolOutput,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatAtomContent {
     pub role: ChatContentRole,
@@ -133,7 +132,7 @@ pub struct ChatAtomContent {
 }
 
 /// Usable without decoding a potentially large or Deferred payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatAtom {
     /// Stable member/part identity, including the active-to-completed handoff.
@@ -178,7 +177,7 @@ pub struct ChatAtom {
     pub payload: Option<PayloadData>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -192,7 +191,7 @@ pub enum ChatSourceLifecycle {
 
 /// Actual Turn/input/background/operation state at the read cut. It contains no
 /// member frontier, closed-through position, group range or presentation-ready flag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatSourceState {
     pub source: ChatSourceId,

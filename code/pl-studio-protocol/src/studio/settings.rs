@@ -2,12 +2,11 @@
 
 use super::AcpAccountSettings;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::BillingPolicy;
 
 /// Secret-free canonical configuration snapshot.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsConfigSnapshot {
     pub revision: u64,
@@ -17,7 +16,7 @@ pub struct SettingsConfigSnapshot {
 
 /// One account's model directory observation. It is owned by the catalog clock and
 /// is deliberately absent from [`StudioAccountSettings`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioAccountModelCatalog {
     pub account_id: String,
@@ -27,7 +26,7 @@ pub struct StudioAccountModelCatalog {
 
 /// Canonical model directory snapshot. Catalog refreshes never rewrite the
 /// configuration snapshot or its revision.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelCatalogSnapshot {
     pub revision: u64,
@@ -37,14 +36,14 @@ pub struct ModelCatalogSnapshot {
 
 /// Direct response for a configuration command. The two resources are
 /// returned together for convenience, while each retains its own clock.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsStateResponse {
     pub config: SettingsConfigSnapshot,
     pub catalog: ModelCatalogSnapshot,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioSettings {
     pub default_account_id: Option<String>,
@@ -64,7 +63,7 @@ pub struct StudioSettings {
     pub deepseek_web_search: StudioDeepSeekWebSearchSettings,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioAccountSettings {
     pub authentication: crate::AccountAuthenticationMethod,
@@ -72,16 +71,15 @@ pub struct StudioAccountSettings {
     /// 生效计费类别；订阅不证明订阅有效或额度充足。
     #[serde(default)]
     pub billing_kind: crate::BillingKind,
-    #[schema(value_type = Object)]
+
     pub billing_policy: BillingPolicy,
-    #[schema(value_type = Object)]
+
     pub inferred_billing_policy: BillingPolicy,
     /// 计费类别的显式覆盖原意图；`None` 表示未显式配置、由模板与 canonical endpoint 推导。
     ///
     /// `Some(BillingKind::Unknown)` 与 `None` 语义不同：前者是用户显式选择「未知」，后者是
     /// 跟随推导。完整账号编辑必须原样保留该覆盖，不把生效值写回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub billing_policy_override: Option<crate::BillingPolicy>,
     pub account_id: String,
     /// 可选的内置账号模板引用；完全自定义账号为 `None`。
@@ -112,7 +110,7 @@ pub struct StudioAccountSettings {
 }
 
 /// One account instance's derived directory observation, never desired configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioModelCatalogStatus {
     pub query_generation: u64,
@@ -126,7 +124,7 @@ pub struct StudioModelCatalogStatus {
     pub cache_warning: Option<StudioModelCatalogCacheWarning>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioModelCatalogSource {
     Default,
@@ -134,7 +132,7 @@ pub enum StudioModelCatalogSource {
     Online,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum StudioModelCatalogError {
     Unsupported,
@@ -156,7 +154,7 @@ pub enum StudioModelCatalogError {
     Closing,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioModelCatalogCacheWarning {
     Read,
@@ -166,7 +164,7 @@ pub enum StudioModelCatalogCacheWarning {
 }
 
 /// 删除手动模型的配置命令。只接受 `additional_models` 或 Explicit 目录中的 model_id。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoveAccountModelRequest {
     /// 调用方操作身份；回执原样携带同一个 ID，不能由服务端生成或替换。
@@ -180,7 +178,7 @@ pub struct RemoveAccountModelRequest {
 ///
 /// 它是独立字段意图：只改变该 `(accountId, modelId)` 的启用状态，保留凭据、其他模型、
 /// 连接与压缩覆盖，也不把在线成员转成手工成员。切换即保存，不进入账号编辑页草稿。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAccountModelEnabledRequest {
     /// 调用方操作身份；回执原样携带同一个 ID，不能由服务端生成或替换。
@@ -235,17 +233,16 @@ impl<'de> Deserialize<'de> for BillingPolicyIntent {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAccountBillingPolicyRequest {
     pub operation_id: String,
     pub account_id: String,
     /// Null restores inference. An object, including unknown, sets an explicit policy.
-    #[schema(value_type = Object, nullable = true)]
     pub billing_policy: BillingPolicyIntent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioCustomModelSettings {
     pub input_capabilities: Vec<crate::ModelInputCapabilityDto>,
@@ -260,7 +257,7 @@ pub struct StudioCustomModelSettings {
     pub default_connection_mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioModelConnectionSettings {
     pub model_id: String,
@@ -268,14 +265,14 @@ pub struct StudioModelConnectionSettings {
 }
 
 /// Persisted account override intent; resolved policy belongs to the effective catalog.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioModelAutoCompactSettings {
     pub model_id: String,
     pub override_limit: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioRoleSettings {
     pub key: String,
@@ -284,7 +281,7 @@ pub struct StudioRoleSettings {
     pub effort: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioModeModelSettings {
     pub mode_id: String,
@@ -293,7 +290,7 @@ pub struct StudioModeModelSettings {
     pub effort: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioInstructionsSettings {
     pub base_override: String,
@@ -303,7 +300,7 @@ pub struct StudioInstructionsSettings {
     pub project_doc_fallback_filenames: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioSkillsSettings {
     pub enabled: bool,
@@ -316,7 +313,7 @@ pub struct StudioSkillsSettings {
 }
 
 /// Persisted interface language preference, independent of conversation content.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioUiLanguage {
     #[default]
@@ -325,7 +322,7 @@ pub enum StudioUiLanguage {
     En,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioGeneralSettings {
     #[serde(default)]
@@ -340,7 +337,7 @@ pub struct StudioGeneralSettings {
     pub pinned_project_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioWebSearchSettings {
     pub configured_mode: String,
@@ -356,7 +353,7 @@ pub struct StudioWebSearchSettings {
     pub model_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioDeepSeekWebSearchSettings {
     pub configured_enabled: bool,

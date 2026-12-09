@@ -1,14 +1,13 @@
 //! Account domain reads and field intents. Each frame retains its original owner's clock.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::{
     AcpAccountSettings, AcpAuthSnapshot, AcpInstallSnapshot, AcpLocalDetectionSnapshot,
     ResourceStamp, StudioAccountModelCatalog, StudioAccountSettings,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -20,7 +19,7 @@ pub enum AccountIdentity {
     Acp { account_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountCapabilities {
     pub set_default: bool,
@@ -33,7 +32,7 @@ pub struct AccountCapabilities {
 }
 
 /// Lightweight settings-only list row. ACP never receives synthetic Native facts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountSummary {
     pub identity: AccountIdentity,
@@ -45,9 +44,9 @@ pub struct AccountSummary {
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
     pub is_default: bool,
     pub billing_kind: Option<crate::BillingKind>,
-    #[schema(value_type = Option<Object>)]
+
     pub billing_policy: Option<crate::BillingPolicy>,
-    #[schema(value_type = Option<Object>)]
+
     pub billing_policy_override: Option<crate::BillingPolicy>,
     pub credential_ready: Option<bool>,
     pub usage_query_revision: Option<u64>,
@@ -64,14 +63,14 @@ pub struct AccountSummary {
 }
 
 /// Safe, display-only diagnostic from the published ACP definitions snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioAcpDefinitionDiagnostic {
     pub file_name: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AccountDetail {
     Native(Box<StudioAccountSettings>),
@@ -79,7 +78,7 @@ pub enum AccountDetail {
 }
 
 /// Explicit observation demand, not a statistics scope/page/ACK protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -98,7 +97,7 @@ pub enum AccountObservationTarget {
 }
 
 /// Complete replacement for one domain only. Missing detail/catalog means the target was deleted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -142,7 +141,7 @@ pub enum AccountDomainFrame {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountUsagePhase {
     Unchecked,
@@ -153,7 +152,7 @@ pub enum AccountUsagePhase {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountUsageFailureCode {
     Configuration,
@@ -162,14 +161,14 @@ pub enum AccountUsageFailureCode {
     TaskFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountUsageFailure {
     pub code: AccountUsageFailureCode,
     pub retryable: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountUsageObservation {
     pub account_id: String,
@@ -183,14 +182,14 @@ pub struct AccountUsageObservation {
     pub last_good: Option<AccountUsageSuccess>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountUsageSuccess {
     pub checked_at: i64,
     pub value: AccountUsageValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -208,7 +207,7 @@ pub enum AccountUsageValue {
 }
 
 /// Decimal strings and currencies are provider facts; never summed across currencies.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountMoneyBalance {
     pub currency: String,
@@ -217,7 +216,7 @@ pub struct AccountMoneyBalance {
     pub topped_up: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountQuota {
     pub window: AccountQuotaWindow,
@@ -229,7 +228,7 @@ pub struct AccountQuota {
     pub details: Vec<AccountQuotaDetail>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AccountQuotaWindow {
     FiveHour,
@@ -238,7 +237,7 @@ pub enum AccountQuotaWindow {
     Other(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountQuotaDetail {
     pub name: String,
@@ -248,7 +247,7 @@ pub struct AccountQuotaDetail {
 }
 
 /// Missing fields keep current values; restore uses template defaults (or clears optional fields).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AccountTextPatch {
     #[default]
@@ -259,7 +258,7 @@ pub enum AccountTextPatch {
     Restore,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AccountModelsPatch {
     #[default]
@@ -270,7 +269,7 @@ pub enum AccountModelsPatch {
     Restore,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PatchAccountRequest {
     pub operation_id: String,
@@ -291,7 +290,7 @@ pub struct PatchAccountRequest {
     pub custom_models: AccountModelsPatch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountConnectionMode {
     Http,
@@ -299,7 +298,7 @@ pub enum AccountConnectionMode {
 }
 
 /// Explicit tagged intent: no omitted/null ambiguity and no stale sibling model fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     content = "value",
@@ -311,7 +310,7 @@ pub enum AutoCompactIntent {
     Clear,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     content = "value",
@@ -323,7 +322,7 @@ pub enum ModelConnectionIntent {
     Clear,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAccountModelAutoCompactRequest {
     pub operation_id: String,
@@ -333,7 +332,7 @@ pub struct SetAccountModelAutoCompactRequest {
     pub limit: AutoCompactIntent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAccountModelConnectionRequest {
     pub operation_id: String,
@@ -343,14 +342,14 @@ pub struct SetAccountModelConnectionRequest {
     pub connection: ModelConnectionIntent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncAccountModelsRequest {
     pub operation_id: String,
     pub account_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncAccountModelsReply {
     /// Duplicate requests return the original operation, rather than claiming a new operation ran.

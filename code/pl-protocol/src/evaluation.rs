@@ -3,14 +3,11 @@
 use crate::{DelegationMode, DelegationPreference, NewThreadModelRoute};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 pub const AGENT_EVALUATION_COMMENT_MAX_CHARS: usize = 300;
 
 /// 任务类别；用于选模参考标注与评价分类，不覆盖真实能力判定。
-#[derive(
-    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema,
-)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentTaskCategory {
     Reasoning,
@@ -38,7 +35,7 @@ crate::impl_labeled_enum!(
 );
 
 /// 最终任务评价的结果分类。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentEvaluationOutcome {
     Passed,
@@ -50,7 +47,7 @@ pub enum AgentEvaluationOutcome {
 /// 主代理对自己直接 child 的最终评价记录。
 ///
 /// 账号、模型、effort、Profile 与分发策略由宿主从冻结事实写入，不接受调用者指定。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentEvaluation {
     /// 被评价 child 的 Thread 身份。
@@ -80,7 +77,7 @@ pub struct AgentEvaluation {
 }
 
 /// 评价的是已经完成全部跟进工作的最后一轮。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentEvaluationInput {
     /// The turnId in that same report, after all follow-up work has finished.
@@ -156,7 +153,7 @@ impl AgentEvaluationInput {
 }
 
 /// 评价写入的落库后果。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentEvaluationWrite {
     Created,
@@ -166,7 +163,7 @@ pub enum AgentEvaluationWrite {
 }
 
 /// 评价写入收据；成功持久化后才发布。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvaluateAgentReceipt {
     pub target: String,

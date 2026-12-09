@@ -3865,45 +3865,19 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         0,
     );
 
-    // Advance the real writer while SQL has returned and before the read samples
-    // writer status again. The snapshot must retain its earlier processed ticket.
-    let pause = runtime.statistics().pause_after_session_cost_sql();
-    let ticket_before_sql = calls.processed_ticket();
-    let read_and_commit = async {
-        pause.wait().await;
-        let ticket = submit(
-            other.session_id.as_str(),
-            other.thread_id.as_str(),
-            other.agent_id.as_str(),
-            "cost-root-b-in-flight",
-        )?;
+    let ticket = submit(
+        other.session_id.as_str(),
+        other.thread_id.as_str(),
+        other.agent_id.as_str(),
+        "cost-root-b-in-flight",
+    )?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
         calls
             .subscribe_processed_ticket()
-            .wait_for(|done| *done >= ticket)
-            .await?;
-        pause.wait().await;
-        Ok::<_, anyhow::Error>(ticket)
-    };
-    let ((mut costs, failures), committed_ticket) =
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(
-                runtime.read_full_state_costs(vec![first_id.clone()]),
-                read_and_commit
-            )
-        })
-        .await?;
-    assert!(failures.is_empty());
-    let read = costs.pop().context("full-state costs missing")?;
-    let source = read
-        .source
-        .context("the cut reports its writer watermark")?;
-    assert!(committed_ticket? > ticket_before_sql);
-    assert_eq!(source.processed_ticket, ticket_before_sql);
-    assert_eq!(source.ledger_revision, prior_ledger);
-    assert_eq!(
-        read.cost.as_ref().map(|cost| &cost.costs),
-        Some(&prior.costs)
-    );
+            .wait_for(|done| *done >= ticket),
+    )
+    .await??;
 
     // Archive wakes the established observer. Delete while that same observation
     // is paused after its SQL read and require a clear frame on its original lease.
@@ -4071,31 +4045,6 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     );
 
     #[cfg(feature = "benchmarks")]
-    let before_full_state = calls.observation().snapshot();
-    let full_state = serde_json::to_value(runtime.read_state().await?)?;
-    #[cfg(feature = "benchmarks")]
-    assert_eq!(
-        calls
-            .observation()
-            .snapshot()
-            .since(&before_full_state)
-            .counters["sql_summary_read"],
-        1
-    );
-    assert_eq!(full_state["sessionCostErrors"].as_array().unwrap().len(), 1);
-    let failed = &full_state["sessionCostErrors"][0];
-    assert_eq!(failed["sessionId"], root.id);
-    assert_eq!(failed["error"]["code"], "storage");
-    assert_eq!(failed["error"]["retryable"], true);
-    assert_eq!(full_state["sessionCosts"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        full_state["sessionCosts"][0]["rootThreadId"],
-        other.session_id.as_str()
-    );
-    assert!(full_state["threadDirectory"].is_object());
-    assert!(full_state["settingsConfig"].is_object());
-
-    #[cfg(feature = "benchmarks")]
     let before_other = calls.observation().snapshot();
     let other_observation =
         runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
@@ -4175,22 +4124,6 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(recovered_epoch, owner_epoch);
     assert_eq!(archived.ledger_revision, prior_ledger);
     assert!(revision > prior_revision);
-    // A captured active list can outlive a directory change. Full-state must
-    // omit the archived and removed sessions, even with their exact old IDs.
-    let (costs, errors) = runtime
-        .read_full_state_costs(vec![
-            first_id.clone(),
-            removed_session,
-            other.session_id.clone(),
-        ])
-        .await;
-    assert!(errors.is_empty());
-    assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].root_thread_id, other.session_id.as_str());
-    assert_eq!(
-        costs[0].cost.as_ref().map(|cost| &cost.costs),
-        Some(&other_costs.costs)
-    );
     let archived_detail =
         runtime.open_session_costs_observation(first_id.clone(), Default::default());
     let Some(SessionCostsFrame::Snapshot { value, .. }) = archived_detail.next().await? else {

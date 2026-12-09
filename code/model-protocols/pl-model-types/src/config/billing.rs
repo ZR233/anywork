@@ -4,16 +4,7 @@ use serde::{Deserialize, Serialize};
 /// `subscription` 只表示账号走订阅计量，不证明订阅有效、额度充足或实际零费用；
 /// 未知价格也不能被解释为免费。
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    Serialize,
-    Deserialize,
-    PartialEq,
-    Eq,
-    schemars::JsonSchema,
-    utoipa::ToSchema,
+    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
 )]
 #[serde(rename_all = "camelCase")]
 pub enum BillingKind {

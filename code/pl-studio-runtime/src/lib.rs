@@ -37,11 +37,11 @@ mod repo_source_evidence;
 mod resource_migration;
 pub mod resource_store;
 mod studio;
+pub use studio::HostAttachmentAuthorization;
 pub use studio::accounts;
 #[cfg(feature = "benchmarks")]
 #[doc(hidden)]
 pub use studio::benchmark;
-pub use studio::{ComposerAttachmentUpload, HostAttachmentAuthorization};
 mod executable_assets;
 mod host_mcp_assets;
 pub(crate) mod session;

@@ -288,7 +288,6 @@ fn attachment_fingerprint(input: &crate::StudioPromptInput) -> Vec<serde_json::V
         .attachments
         .iter()
         .map(|source| match source {
-            SourceRef { source_ref } => json!(["sourceRef", source_ref]),
             LocalFile {
                 path,
                 security_bookmark,

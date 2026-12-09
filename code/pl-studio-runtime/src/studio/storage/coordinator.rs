@@ -919,33 +919,6 @@ impl ThreadPersistenceCoordinator {
         calls: &CallsStore,
         previous: Option<u64>,
     ) -> Option<crate::StudioPersistenceQueueStateSnapshot> {
-        self.queue_cut(calls, previous, false)
-            .map(|(_, queue)| queue)
-    }
-
-    /// Read overlapping health and queue facts from the same History and Current cuts.
-    pub(crate) fn diagnostic_cut(
-        &self,
-        calls: &CallsStore,
-    ) -> (
-        ThreadPersistenceProgress,
-        crate::StudioPersistenceQueueStateSnapshot,
-    ) {
-        let (health, queue) = self
-            .queue_cut(calls, None, true)
-            .expect("no prior queue revision");
-        (health.expect("full cut includes health"), queue)
-    }
-
-    fn queue_cut(
-        &self,
-        calls: &CallsStore,
-        previous: Option<u64>,
-        include_health: bool,
-    ) -> Option<(
-        Option<ThreadPersistenceProgress>,
-        crate::StudioPersistenceQueueStateSnapshot,
-    )> {
         let registry = self
             .0
             .threads
@@ -973,9 +946,7 @@ impl ThreadPersistenceCoordinator {
         let updated_at = updated_at / 1000;
         let observed_at = updated_at.saturating_mul(1000);
         let snapshot = aggregate(&registry, &current, observed_at);
-        let health = include_health
-            .then(|| registry.health(current.iter().map(|(&id, view)| (id, view.health()))));
-        let queue = crate::StudioPersistenceQueueStateSnapshot {
+        Some(crate::StudioPersistenceQueueStateSnapshot {
             revision,
             updated_at,
             queue: crate::PersistenceQueueSnapshot {
@@ -997,8 +968,7 @@ impl ThreadPersistenceCoordinator {
                 last_error: snapshot.error.or(calls.last_error),
                 threads: snapshot.threads,
             },
-        };
-        Some((health, queue))
+        })
     }
 
     pub(crate) fn report(&self, thread_id: &str, owner: usize, report: ThreadPersistenceReport) {

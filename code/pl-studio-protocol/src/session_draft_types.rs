@@ -7,20 +7,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ThreadModeId, ThreadWorkspaceMode};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftStartRequest {
-    #[schema(value_type = String)]
     pub thread_id: ThreadId,
     pub workspace_id: String,
     pub expected_revision: u64,
     pub operation_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionDraft {
-    #[schema(value_type = Object)]
     pub identity: AgentThreadIdentity,
     pub revision: u64,
     pub content: SessionDraftContent,
@@ -29,21 +27,21 @@ pub struct SessionDraft {
     pub active_start: Option<DraftStartRequest>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftAttachment {
     pub id: String,
     pub filename: String,
-    #[schema(value_type = Object)]
+
     pub resource: ResourceReference,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionDraftContent {
     pub workspace_id: Option<String>,
     pub workspace_mode: ThreadWorkspaceMode,
-    #[schema(value_type = String)]
+
     pub mode: ThreadModeId,
     pub delegation_mode: Option<DelegationMode>,
     pub delegation_preference: Option<DelegationPreference>,
@@ -68,7 +66,7 @@ impl Default for SessionDraftContent {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -84,16 +82,15 @@ pub enum DraftBackend {
         account_id: String,
         expected_connection_revision: u64,
         selections: Vec<DraftAcpSelection>,
-        #[schema(value_type = Option<String>)]
+
         legacy_mode: Option<SessionModeId>,
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftAcpSelection {
-    #[schema(value_type = String)]
     pub id: SessionConfigId,
-    #[schema(value_type = Object)]
+
     pub value: SessionConfigOptionValue,
 }
