@@ -361,11 +361,8 @@ impl Driver {
         }
         record.completion_count = completions.len() as u32;
         let close = self.runtime.close_acp_session(open.target.clone()).await;
-        if let Err(error) = &close {
-            eprintln!(
-                "acp_wait_live: closing the ACP session reported {:?}",
-                error.kind
-            );
+        if close.is_err() {
+            bail!("close the ACP session failed");
         }
         if exit_reason.is_empty() {
             exit_reason = "completed".to_string();
