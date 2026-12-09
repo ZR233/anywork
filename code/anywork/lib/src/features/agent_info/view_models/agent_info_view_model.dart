@@ -168,6 +168,7 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     status: switch (snapshot.connectionStatus) {
       'connecting' => l10n.acpStatusConnecting,
       'ready' => l10n.acpStatusReady,
+      'parked' => l10n.liveWorkKindWait,
       'running' => l10n.acpStatusRunning,
       'stopping' => l10n.acpStatusStopping,
       'disconnected' => l10n.acpStatusDisconnected,

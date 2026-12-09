@@ -8,7 +8,7 @@ pub(in crate::thread) enum UserCommand {
         external::ExternalProgram,
         Option<String>,
         CancellationToken,
-        oneshot::Sender<Result<external::Admission, ThreadError>>,
+        oneshot::Sender<Result<(external::Admission, String), ThreadError>>,
     ),
     DiscoverExternal(
         crate::control::discover_tools::DiscoveryInput,

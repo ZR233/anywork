@@ -37,14 +37,16 @@ async fn acp_wait_live_scenarios() {
             return;
         }
         Err(error) => {
-            report_skip(&LiveConfig::skip_defaults(), &error.to_string());
+            eprintln!("acp_wait_live: invalid opt-in settings: {error}");
+            report_skip(&LiveConfig::skip_defaults(), "harness.invalid_opt_in");
             return;
         }
     };
     let scenarios = match support::scenario::select(&config.scenarios) {
         Ok(scenarios) => scenarios,
         Err(reason) => {
-            report_skip(&config, &reason);
+            eprintln!("acp_wait_live: invalid scenario selection: {reason}");
+            report_skip(&config, "harness.invalid_scenario");
             return;
         }
     };
@@ -53,11 +55,14 @@ async fn acp_wait_live_scenarios() {
     let driver = match Driver::start(config).await {
         Ok(Startup::Ready(driver)) => driver,
         Ok(Startup::Skipped(reason)) => {
-            report_skip(&report_config, &reason);
+            eprintln!(
+                "acp_wait_live: account is not configured or the backend is unavailable: {reason}"
+            );
+            report_skip(&report_config, "backend.unavailable");
             return;
         }
-        Err(error) => {
-            report_skip(&report_config, &format!("{error:#}"));
+        Err(_) => {
+            report_skip(&report_config, "harness.startup_failed");
             return;
         }
     };
@@ -94,21 +99,18 @@ async fn acp_wait_live_scenarios() {
                 records.push(skipped);
                 continue;
             }
-            let record = driver
-                .run_once(scenario, repeat)
-                .await
-                .unwrap_or_else(|error| {
-                    let mut failed = RunRecord::new(
-                        &driver.config.variant,
-                        driver.config.backend.label(),
-                        scenario.id,
-                        repeat,
-                    );
-                    failed.assertion = "fail".to_string();
-                    failed.assertion_detail = format!("{error:#}");
-                    failed.exit_reason = "harness error".to_string();
-                    failed
-                });
+            let record = driver.run_once(scenario, repeat).await.unwrap_or_else(|_| {
+                let mut failed = RunRecord::new(
+                    &driver.config.variant,
+                    driver.config.backend.label(),
+                    scenario.id,
+                    repeat,
+                );
+                failed.assertion = "fail".to_string();
+                failed.assertion_detail = "harness.error".to_string();
+                failed.exit_reason = "harness error".to_string();
+                failed
+            });
             eprintln!(
                 "acp_wait_live {}#{} [{}] -> {} ({})",
                 record.scenario,

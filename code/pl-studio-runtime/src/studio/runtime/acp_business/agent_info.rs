@@ -186,6 +186,18 @@ impl StudioRuntime {
             (Some(resources), _) if resources.cancellation.is_cancelled() => ("stopping", true),
             (_, Some(snapshot)) if snapshot.closing => ("stopping", true),
             (_, Some(snapshot)) if snapshot.active_run.is_some() => ("running", true),
+            (Some(resources), Some(snapshot))
+                if snapshot.ready
+                    && resources.park_state().is_some_and(|(_, state)| {
+                        use super::resources::ParkState;
+                        matches!(
+                            state,
+                            ParkState::Registered | ParkState::Armed | ParkState::Claimed
+                        )
+                    }) =>
+            {
+                ("parked", true)
+            }
             (_, Some(snapshot)) if snapshot.ready => ("ready", true),
             _ => ("connecting", true),
         };

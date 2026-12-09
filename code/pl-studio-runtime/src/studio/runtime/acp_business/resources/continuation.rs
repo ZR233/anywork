@@ -207,6 +207,29 @@ impl ContinuationOwner {
         }
     }
 
+    /// Stop addresses the originating run, even after its ACP prompt ended.
+    /// A stale run must never revoke the new prompt's continuation.
+    pub(super) fn revoke_origin(&self, origin: RunId) -> bool {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(park) = &mut inner.park else {
+            return false;
+        };
+        if park.registration.origin != origin
+            || !matches!(
+                park.state,
+                ParkState::Registered | ParkState::Armed | ParkState::Claimed
+            )
+        {
+            return false;
+        }
+        park.state = ParkState::Revoked;
+        bump(&mut inner, &self.changed);
+        true
+    }
+
     /// Reconciles the exact origin against the current SDK snapshot.  A park
     /// cannot be armed by a newer run or by a stopped/failed origin.
     pub(crate) fn reconcile(&self, snapshot: &pl_acp::session::Snapshot) {
@@ -471,6 +494,26 @@ mod tests {
             Some("uncertain".into()),
         );
         assert_eq!(owner.state().unwrap().1, ParkState::Submitted);
+        assert!(owner.candidate().is_none());
+    }
+
+    #[test]
+    fn stop_only_revokes_the_exact_origin_when_the_sdk_is_idle() {
+        let owner = ContinuationOwner::default();
+        let origin = RunId {
+            instance: 7,
+            sequence: 3,
+        };
+        owner
+            .register(registration(origin), "generation-1", 7)
+            .unwrap();
+        owner.reconcile(&snapshot(origin, true));
+        assert!(!owner.revoke_origin(RunId {
+            sequence: 2,
+            ..origin
+        }));
+        assert_eq!(owner.state().unwrap().1, ParkState::Armed);
+        assert!(owner.revoke_origin(origin));
         assert!(owner.candidate().is_none());
     }
 

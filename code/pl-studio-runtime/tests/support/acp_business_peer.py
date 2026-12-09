@@ -74,20 +74,15 @@ def run_mcp_program(server):
         'clientRequestId': 'first-acp-program',
     }}, 2)
     assert not receipt.get('isError'), 'Host MCP rejected the Program'
-    task_id = receipt['structuredContent']['id']
-    deadline = time.monotonic() + 5
-    for request_id in range(3, 1000):
-        result = request('tools/call', {'name': 'anywork_task', 'arguments': {
-            'op': 'read', 'id': task_id,
-        }}, request_id)
-        page = result.get('structuredContent') or {}
-        content = page.get('content')
-        if page.get('terminal') is True and isinstance(content, str) and 'ACP original Program result' in content:
-            return task_id
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.02)
-    raise AssertionError('Host MCP Program result was not readable during the prompt')
+    result = receipt['structuredContent']
+    assert result['reason'] == 'conditionMet' and result['status'] == 'succeeded', result
+    assert result['result']['data']['output'] == 'ACP original Program result', result
+    task_id = result['id']
+    events = result['events']
+    assert len(events) == 1 and events[0]['type'] == 'task_completed', events
+    assert events[0]['id'] == task_id and events[0]['status'] == 'succeeded', events
+    return task_id
+
 for line in sys.stdin:
     msg=json.loads(line)
     if 'method' not in msg and msg.get('id') in permission_prompts:

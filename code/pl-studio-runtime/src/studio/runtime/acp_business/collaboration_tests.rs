@@ -1304,13 +1304,25 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     let identity = fixture.runtime.agent_facility.directory_state
         .member_identity(&caller.session_id, &agent).context("Native child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
-    let (_report_cursor, event, body) = acp_parent_report(&owner, &caller, None)
+    let (report_cursor, event, body) = acp_parent_report(&owner, &caller, None)
         .await
         .context("ACP root anywork_wait reads Native child's source report")?;
     assert_eq!(body["childId"], identity.thread_id.as_str());
     let accepted = result.receipt.run_ref.as_deref().context("accepted run reference")?;
     assert_eq!(body["runRefs"], serde_json::json!([accepted]));
     let report_ref = event["messageId"].as_str().context("native report reference")?;
+    use any_agent::thread::observe::{JoinCondition, ObservationReason, ObserveRequest, ObserveTarget};
+    let core = parent_resources.program_owner.get().context("ACP parent's Core owner")?;
+    let observed = core.observe_join(
+        ObserveRequest::new(JoinCondition::All)
+            .with_targets(vec![ObserveTarget::WakeKey(accepted.to_owned())])
+            .with_cursor(Some(report_cursor)),
+        tokio_util::sync::CancellationToken::new(),
+    ).await?;
+    assert_eq!(observed.reason, ObservationReason::Actionable);
+    assert!(observed.batch.events.is_empty(), "ACK must not re-inject the report");
+    assert_eq!(observed.settled[0].reference.as_deref(), Some(report_ref));
+    assert_eq!(observed.settled[0].status, any_agent::thread::task::TaskStatus::Failed);
     let exact = host.read_agent_session(
         call(&host, &caller, "read-native-failure-report"),
         serde_json::from_value(serde_json::json!({"target": agent, "reportRef": report_ref}))?,

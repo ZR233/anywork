@@ -426,7 +426,6 @@ impl AcpResources {
             .register(registration, &self.generation, self.instance)
     }
 
-    #[allow(dead_code)]
     pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {
         self.continuation.state()
     }
@@ -847,10 +846,17 @@ impl AcpResources {
         run: pl_acp::session::RunId,
     ) -> Result<(), pl_acp::session::Error> {
         use pl_acp::session::Error;
-        let _admission = self.prompt_admission.lock().await;
-        self.continuation.revoke(ParkRevokeReason::Stop);
-        self.session()
-            .map_err(|_| Error::NotReady)?
+        let admission = self.prompt_admission.lock().await;
+        let session = self.session().map_err(|_| Error::NotReady)?;
+        let active = session.snapshot().await?.active_run;
+        if active.is_none() && self.continuation.revoke_origin(run) {
+            drop(admission);
+            return stop_external_run_scope(self.program_owner.get().cloned(), run).await;
+        }
+        if active == Some(run) {
+            self.continuation.revoke_origin(run);
+        }
+        session
             .interrupt_with_cleanup(
                 run,
                 Some(Box::pin(stop_external_run_scope(

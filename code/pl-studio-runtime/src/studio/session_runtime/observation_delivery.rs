@@ -97,9 +97,33 @@ impl SessionRuntime {
         wake: ParentNotificationWake,
     ) -> Result<ParentMessageDelivery, ThreadAssemblyError> {
         if self.parent_is_acp(id) {
-            return Ok(ParentMessageDelivery::Skipped(
-                ParentMessageSkip::TargetUnavailable,
-            ));
+            let Some(resources) = self.resident_acp(id)? else {
+                return Ok(ParentMessageDelivery::Skipped(
+                    ParentMessageSkip::TargetUnavailable,
+                ));
+            };
+            let Some(core) = resources.program_owner.get() else {
+                return Ok(ParentMessageDelivery::Skipped(
+                    ParentMessageSkip::TargetUnavailable,
+                ));
+            };
+            // An interaction changes what the model can decide, but does not settle
+            // the child run. Only notify the current Inbox owner; without an explicit
+            // park this message must not start a new ACP prompt.
+            let message_id = message.id.clone();
+            return match core
+                .publish_external_report(message, Vec::new(), true)
+                .await
+            {
+                Ok(sequence) => Ok(ParentMessageDelivery::Accepted {
+                    message_id,
+                    sequence,
+                }),
+                Err(ThreadError::Closed) => Ok(ParentMessageDelivery::Skipped(
+                    ParentMessageSkip::ClosedDuringAdmission,
+                )),
+                Err(error) => Err(error.into()),
+            };
         }
         let target = {
             let state = self.0.state();

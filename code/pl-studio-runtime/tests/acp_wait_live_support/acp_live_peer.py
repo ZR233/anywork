@@ -74,6 +74,8 @@ def detect_capabilities(tools):
             capabilities['waitTaskIds'] = 'taskIds' in properties
             capabilities['waitRunRefs'] = 'runRefs' in properties
             mode = properties.get('mode') or {}
+            if (ref := mode.get('$ref', '')).startswith('#/$defs/'):
+                mode = (schema.get('$defs') or {}).get(ref.rsplit('/', 1)[-1], {})
             values = mode.get('enum') or ([mode['const']] if 'const' in mode else [])
             capabilities['waitPark'] = 'park' in values
     return capabilities
@@ -103,7 +105,7 @@ class Host:
         self.seq += 1
         return self.seq
 
-    def request(self, method, params=None, request_id=None):
+    def request(self, method, params=None, request_id=None, transport_timeout=900):
         body = {'jsonrpc': '2.0', 'method': method}
         if params is not None:
             body['params'] = params
@@ -111,7 +113,7 @@ class Host:
             body['id'] = request_id
         request = urllib.request.Request(self.url, json.dumps(body).encode(), self.headers)
         try:
-            response = urllib.request.urlopen(request, timeout=900)
+            response = urllib.request.urlopen(request, timeout=transport_timeout)
         except urllib.error.HTTPError as error:
             detail = error.read().decode('utf-8', 'replace')[:200]
             note('http error %s for %s: %s' % (error.code, method, detail))
@@ -157,7 +159,7 @@ class Host:
             strategy = 'park'
         facts = {
             'mode': arguments.get('mode') or ('default' if tool == 'anywork_run_code' else None),
-            'autoResultInline': getattr(self, 'last_auto_result_inline', None),
+            'autoResultInline': 'result' in structured if arguments.get('mode') == 'auto' else None,
             'until': arguments.get('until'),
             'strategy': strategy,
             'timeoutMs': arguments.get('timeoutMs'),
@@ -174,12 +176,12 @@ class Host:
         arguments = {'input': source, 'clientRequestId': request_id}
         if mode:
             arguments['mode'] = mode
+            if self.cursor:
+                arguments['cursor'] = self.cursor
         response = self.call('anywork_run_code', arguments)
-        structured = (response or {}).get('result', {}).get('structuredContent') or {}
-        self.last_auto_result_inline = None
-        if mode == 'auto':
-            # The auto mode is expected to deliver the terminal result inline.
-            self.last_auto_result_inline = 'result' in structured or 'events' in structured
+        structured = body(response)
+        if structured.get('cursor'):
+            self.cursor = structured['cursor']
         return structured.get('id'), response
 
     def wait(self, until=None, task_ids=None, mode=None, timeout_ms=None):
@@ -199,6 +201,21 @@ class Host:
         if structured.get('cursor'):
             self.cursor = structured['cursor']
         return response
+
+    def verify_client_timeout(self, task_id):
+        params = {'name': 'anywork_wait', 'arguments': {'taskIds': [task_id]}}
+        if self.cursor:
+            params['arguments']['cursor'] = self.cursor
+        request_id = self.next_id()
+        try:
+            self.request('tools/call', params, request_id, transport_timeout=0.20)
+        except TimeoutError:
+            log_call('anywork_wait', {}, False, {'clientTimeout': True})
+            self.request('notifications/cancelled', {
+                'requestId': request_id, 'reason': 'isolated client observation deadline',
+            })
+            return
+        raise AssertionError('the explicit target should outlive the client timeout')
 
     def task_read(self, task_id):
         return self.call('anywork_task', {'op': 'read', 'id': task_id})
@@ -224,10 +241,12 @@ def write_artifact(directory, name, content):
     path.write_text(content)
 
 
-def extract_value(text, prefix):
-    if prefix not in text:
-        return None
-    return text.split(prefix)[-1].strip()
+def body(response):
+    return (response or {}).get('result', {}).get('structuredContent') or {}
+
+
+def original_output(response):
+    return ((body(response).get('result') or {}).get('data') or {}).get('output')
 
 
 def scenario_l1(host, directory, capabilities):
@@ -235,11 +254,15 @@ def scenario_l1(host, directory, capabilities):
     source = 'return "%s" .. tostring(%s * 6)' % (L1_PREFIX, seed)
     mode = 'auto' if capabilities['runMode'] else None
     task_id, response = host.run_code(source, 'acp-live-l1', mode)
-    value = extract_value(json.dumps(response), L1_PREFIX)
-    if value is None:
+    if mode == 'auto':
+        output = original_output(response)
+        if not isinstance(output, str) or not output.startswith(L1_PREFIX):
+            return 'ACPLIVE-L1-ERROR expected inline result', task_id
+        value = output[len(L1_PREFIX):]
+    else:
         if not host.await_marker(L1_PREFIX, task_id, 300):
             return 'ACPLIVE-L1-ERROR marker not observed', task_id
-        value = str(int(seed) * 6)
+        value = str(seed * 6)
     write_artifact(directory, 'result.txt', value)
     verified = (pathlib.Path(directory) / 'result.txt').read_text()
     return 'ACPLIVE-L1-DONE result=%s verified=%s' % (value, verified), task_id
@@ -250,7 +273,10 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
     source = 'sleep(%d) return "%s"' % (duration, marker)
     mode = 'auto' if capabilities['runMode'] else None
     task_id, response = host.run_code(source, 'acp-live-l2', mode)
-    if marker not in json.dumps(response) and not host.await_marker(marker, task_id, 900):
+    if mode == 'auto':
+        if original_output(response) != marker:
+            return 'ACPLIVE-L2-ERROR expected inline result', task_id
+    elif not host.await_marker(marker, task_id, 900):
         return 'ACPLIVE-L2-ERROR marker not observed', task_id
     write_artifact(directory, file_name, marker)
     return 'ACPLIVE-L2-DONE marker=%s' % marker, task_id
@@ -267,9 +293,16 @@ def scenario_l3(host, directory, capabilities):
         task_ids.append(task_id)
     mode = 'sequential'
     if capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitTaskIds']:
-        response = host.wait(until='all', task_ids=task_ids)
-        if all(marker in json.dumps(response) for marker in markers):
-            mode = 'all'
+        response = body(host.wait(until='all', task_ids=task_ids))
+        settled = {target.get('taskId') for target in response.get('settledTargets', [])}
+        terminal = {event.get('id') for event in response.get('events', [])
+                    if event.get('type') == 'task_completed' and event.get('status') == 'succeeded'}
+        if response.get('reason') != 'conditionMet' or len(set(task_ids)) != 5 or settled != set(task_ids) or terminal != settled:
+            return 'ACPLIVE-L3-ERROR expected one exact five-target batch', task_ids
+        for task_id, marker in zip(task_ids, markers):
+            if marker not in json.dumps(host.task_read(task_id)):
+                return 'ACPLIVE-L3-ERROR original task result did not match', task_ids
+        mode = 'all'
     if mode != 'all':
         for index, marker in enumerate(markers, start=1):
             if not host.await_marker(marker, task_ids[index - 1], 600):
@@ -287,6 +320,8 @@ def scenario_l4(host, directory, capabilities):
     duration = scaled_ms(75_000)
     source = 'sleep(%d) return "%s"' % (duration, L4_MARKER)
     task_id, _ = host.run_code(source, 'acp-live-l4', 'detach')
+    assert task_id is not None, "detach did not acknowledge the Program"
+    host.verify_client_timeout(task_id)
     response = host.wait(mode='park', until='all', task_ids=[task_id])
     structured = (response or {}).get('result', {}).get('structuredContent') or {}
     if structured.get('reason') != 'parked':
@@ -300,14 +335,13 @@ def scenario_l5(host, directory, capabilities):
         failing, response = host.run_code('error("%s")' % L5_FAILURE, 'acp-live-l5-fail', 'detach')
         slow, _ = host.run_code('sleep(%d) return "ACPLIVE-L5-OK"' % duration,
                                 'acp-live-l5-slow', 'detach')
-        if capabilities['waitUntil'] and capabilities['waitTaskIds']:
-            observation = host.wait(until='all', task_ids=[failing, slow])
-        else:
-            observation = host.wait()
-        if L5_FAILURE not in json.dumps(observation):
-            observation = host.wait()
-        if L5_FAILURE not in json.dumps(observation):
-            return 'ACPLIVE-L5-ERROR failure not observed', [failing, slow]
+        observation = body(host.wait(until='all', task_ids=[failing, slow]))
+        failed = any(event.get('id') == failing and event.get('status') == 'failed'
+                     for event in observation.get('events', []))
+        if observation.get('reason') != 'actionableEvent' or not failed:
+            return 'ACPLIVE-L5-ERROR failure did not break the wait', [failing, slow]
+        if L5_FAILURE not in json.dumps(host.task_read(failing)):
+            return 'ACPLIVE-L5-ERROR missing original failure', [failing, slow]
         write_artifact(directory, 'failure.txt', L5_FAILURE)
         return 'ACPLIVE-L5-DONE failure=%s reported_early=true' % L5_FAILURE, [failing, slow]
     failing, _ = host.run_code('error("%s")' % L5_FAILURE, 'acp-live-l5-fail')

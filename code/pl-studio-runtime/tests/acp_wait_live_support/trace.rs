@@ -291,29 +291,24 @@ pub fn catalog_capabilities(record: &Value) -> Capabilities {
 
 /// Whether the wait schema offers the explicit park mode.
 fn schema_has_park(schema: &Value) -> bool {
-    let check = |value: &Value| -> bool {
-        let Some(mode) = value.get("mode") else {
-            return false;
-        };
-        mode.get("const")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value == "park")
-            || mode
-                .get("enum")
-                .and_then(Value::as_array)
+    fn has_park(root: &Value, mode: &Value) -> bool {
+        let resolved = mode["$ref"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix('#'))
+            .and_then(|pointer| root.pointer(pointer))
+            .unwrap_or(mode);
+        resolved["const"].as_str() == Some("park")
+            || resolved["enum"]
+                .as_array()
                 .is_some_and(|values| values.iter().any(|value| value.as_str() == Some("park")))
-    };
-    if check(schema) {
-        return true;
     }
-    for key in ["oneOf", "anyOf"] {
-        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
-            for branch in branches {
-                if check(branch) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+
+    has_park(schema, &schema["properties"]["mode"])
+        || ["oneOf", "anyOf"].iter().any(|key| {
+            schema[key].as_array().is_some_and(|branches| {
+                branches
+                    .iter()
+                    .any(|branch| has_park(schema, &branch["properties"]["mode"]))
+            })
+        })
 }

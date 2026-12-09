@@ -1,0 +1,174 @@
+//! Connects a precise Core observation to the instance-owned ACP wake driver.
+use super::{
+    program::{acp_run_for_call, observation_error, observed_reason, response},
+    program_response::{Park, Reason, Response},
+    *,
+};
+use crate::studio::runtime::acp_business::resources::continuation::{
+    ContinuationContext, ContinuationDelivery, ContinuationReadiness, ContinuationReadinessSource,
+    ParkRegistration,
+};
+use crate::{AcpBusinessFailure, AcpBusinessFailureKind};
+use any_agent::{
+    thread::{
+        AgentHost, ThreadError,
+        observe::{JoinCondition, ObservationQuery, ObserveRequest, ObserveTarget},
+    },
+    tool::opaque::ToolError,
+};
+use std::{future::Future, pin::Pin};
+use tokio::sync::watch;
+
+type ParkFuture<T> = Pin<Box<dyn Future<Output = Result<T, AcpBusinessFailure>> + Send>>;
+
+#[derive(Debug, thiserror::Error)]
+enum ParkError {
+    #[error("park requires the current active ACP prompt")]
+    NoActivePrompt,
+    #[error("park could not be registered: {0}")]
+    Registration(#[source] anyhow::Error),
+}
+
+pub(super) async fn register(
+    owner: &AgentHost,
+    host: &StudioAgentHost,
+    mut query: ObserveRequest,
+    observer: CancellationToken,
+) -> Result<Response, ToolError> {
+    let resources = host.acp_host_resources().map_err(ToolError::new)?;
+    let origin = acp_run_for_call(host, query.deadline, &observer)
+        .await?
+        .ok_or_else(|| ToolError::new(ParkError::NoActivePrompt))?;
+    let inspected = owner
+        .observe_once(query.clone(), ObservationQuery::Batch, observer)
+        .await
+        .map_err(observation_error)?;
+    if let Some(reason) = observed_reason(&inspected) {
+        return Ok(response(inspected, reason));
+    }
+
+    let condition = match query.condition {
+        JoinCondition::Any => "any",
+        JoinCondition::All => "all",
+    };
+    let targets = query
+        .targets
+        .iter()
+        .map(|target| match target {
+            ObserveTarget::Task(id) => {
+                format!("task:{id}")
+            }
+            ObserveTarget::WakeKey(key) => format!("run:{key}"),
+        })
+        .collect();
+    // From here on no tool invocation is being observed. The wake driver
+    // retains only the immutable condition, not the call's cursor or deadline.
+    query.cursor = None;
+    query.deadline = None;
+    let read = Arc::new(ParkedObservation {
+        owner: owner.clone(),
+        query,
+        cancellation: resources.cancellation.clone(),
+    });
+    let registered = resources
+        .register_park(ParkRegistration {
+            park_id: uuid::Uuid::new_v4().to_string(),
+            condition: condition.to_owned(),
+            targets,
+            origin,
+            generation: resources.generation.clone(),
+            readiness: read.clone(),
+            delivery: read,
+        })
+        .await
+        .map_err(|error| ToolError::new(ParkError::Registration(error)))?;
+    let mut reply = response(inspected, Reason::Parked);
+    reply.park = Some(Park {
+        park_id: registered.park_id,
+        prompt_id: format!("acp:{}:{}", origin.instance, origin.sequence),
+    });
+    Ok(reply)
+}
+
+#[derive(Clone)]
+struct ParkedObservation {
+    owner: AgentHost,
+    query: ObserveRequest,
+    cancellation: CancellationToken,
+}
+
+impl ContinuationReadinessSource for ParkedObservation {
+    fn check(&self) -> ParkFuture<ContinuationReadiness> {
+        let read = self.clone();
+        Box::pin(async move {
+            let observation = read
+                .owner
+                .observe_once(read.query, ObservationQuery::Condition, read.cancellation)
+                .await
+                .map_err(continuation_error)?;
+            Ok(match observed_reason(&observation) {
+                None => ContinuationReadiness::Pending,
+                Some(Reason::ActionableEvent) => ContinuationReadiness::Actionable,
+                Some(_) => ContinuationReadiness::Ready,
+            })
+        })
+    }
+
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.owner.subscribe_delivery().into_watch()
+    }
+}
+
+impl ContinuationDelivery for ParkedObservation {
+    fn content(&self, context: ContinuationContext) -> ParkFuture<schema::ContentBlock> {
+        let read = self.clone();
+        Box::pin(async move {
+            let observation = read
+                .owner
+                .observe_once(read.query, ObservationQuery::Batch, read.cancellation)
+                .await
+                .map_err(continuation_error)?;
+            let Some(reason) = observed_reason(&observation) else {
+                return Err(wakeup_failure(
+                    AcpBusinessFailureKind::Busy,
+                    "park condition is no longer ready".into(),
+                ));
+            };
+            let mut reply = response(observation, reason);
+            reply.park = Some(Park {
+                park_id: context.park_id,
+                prompt_id: format!(
+                    "acp:{}:{}",
+                    context.origin.instance, context.origin.sequence
+                ),
+            });
+            let data = serde_json::to_string(&reply).map_err(|error| {
+                wakeup_failure(AcpBusinessFailureKind::Preparation, error.to_string())
+            })?;
+            Ok(schema::ContentBlock::Text(schema::TextContent::new(
+                format!(
+                    "Host continuation for an explicit park. Process this observation and pass its cursor to the next Host MCP call.\n{data}"
+                ),
+            )))
+        })
+    }
+}
+
+fn continuation_error(error: ThreadError) -> AcpBusinessFailure {
+    let kind = match &error {
+        ThreadError::Closed => AcpBusinessFailureKind::Closed,
+        ThreadError::Cancelled => AcpBusinessFailureKind::Cancelled,
+        _ => AcpBusinessFailureKind::Preparation,
+    };
+    wakeup_failure(kind, error.to_string())
+}
+
+fn wakeup_failure(kind: AcpBusinessFailureKind, message: String) -> AcpBusinessFailure {
+    AcpBusinessFailure {
+        kind,
+        message,
+        rpc_code: None,
+        rpc_data: None,
+        auth_methods: Vec::new(),
+    }
+}

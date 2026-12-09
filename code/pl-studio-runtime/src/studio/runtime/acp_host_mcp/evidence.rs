@@ -2,7 +2,7 @@
 use super::HostResult;
 use serde_json::{Value, json};
 
-pub(super) const VERSION: u32 = 3;
+pub(super) const VERSION: u32 = 4;
 
 pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {
     if continued {
@@ -12,9 +12,15 @@ pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {
         "anywork_run_code" => json!({
             "sourceBytes": input["input"].as_str().map(str::len),
             "hasClientRequestId": input.get("clientRequestId").is_some(),
+            "mode": input["mode"].as_str().filter(|mode| matches!(*mode, "auto" | "detach")),
+            "hasCursor": input.get("cursor").is_some(),
         }),
         "anywork_wait" => json!({
             "timeoutMs": input["timeoutMs"].as_u64(),
+            "mode": input["mode"].as_str().filter(|mode| matches!(*mode, "observe" | "park")),
+            "until": input["until"].as_str().filter(|until| matches!(*until, "any" | "all")),
+            "taskTargetCount": input["taskIds"].as_array().map(Vec::len),
+            "runTargetCount": input["runRefs"].as_array().map(Vec::len),
             "hasCursor": input.get("cursor").is_some(),
         }),
         "anywork_task" => json!({
@@ -30,15 +36,25 @@ pub(super) fn data(tool: &str, _: &str, _: &Value, result: &HostResult, _: bool)
     }
     let data = result.result.data()?;
     match tool {
-        "anywork_run_code" => Some(json!({
-            "id": task_id(&data["id"])?,
-            "status": status(&data["status"])?,
-        })),
-        "anywork_wait" => {
+        "anywork_run_code" | "anywork_wait" => {
             let events = data["events"].as_array()?;
+            let reason = data["reason"].as_str().filter(|reason| {
+                matches!(
+                    *reason,
+                    "conditionMet"
+                        | "actionableEvent"
+                        | "detached"
+                        | "observationDeadline"
+                        | "idle"
+                        | "parked"
+                )
+            })?;
             Some(json!({
-                "timedOut": data["timedOut"].as_bool()?,
+                "id": task_id(&data["id"]),
+                "status": status(&data["status"]),
+                "reason": reason,
                 "eventCount": events.len(),
+                "settledTargetCount": data["settledTargets"].as_array().map_or(0, Vec::len),
                 "programEvents": events.iter().filter_map(|event| {
                     let kind = event["type"].as_str()?;
                     if !matches!(kind, "task_tick" | "task_completed") {

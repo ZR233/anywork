@@ -449,11 +449,15 @@ impl Owner {
     /// owns and a task of an earlier incarnation are not the host's to observe.
     fn is_observable_task(&self, record: &task::TaskRecord) -> bool {
         record.external_epoch == Some(self.runtime_epoch)
-            && record.origin_program_id.is_none()
-            && matches!(
-                record.kind,
-                task::TaskKind::Program | task::TaskKind::Process
-            )
+            && match record.kind {
+                task::TaskKind::Program => record.origin_program_id.is_none(),
+                // A spawned Process is independently owned by the Thread. Its
+                // origin Program is attribution, not an ownership boundary.
+                task::TaskKind::Process => {
+                    matches!(record.lifetime_owner, task::LifetimeOwner::Thread)
+                }
+                _ => false,
+            }
     }
 
     /// The owner's own settlement fact for one target, when it holds one.

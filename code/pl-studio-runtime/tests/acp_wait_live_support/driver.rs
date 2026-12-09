@@ -50,6 +50,7 @@ struct SessionOutcome {
     /// One answer per completed prompt run; the first is the submitted prompt.
     completions: Vec<String>,
     continuation_prompts: u32,
+    stop_confirmed: bool,
     /// The file state right after the first completion.
     files_after_first_completion: Vec<Option<String>>,
 }
@@ -144,7 +145,9 @@ impl Driver {
             eprintln!("acp_wait_live: the harness failed: {error:#}");
         }
         let captured = self.evidence.since(trace_offset);
-        if std::env::var("ANYWORK_ACP_LIVE_DEBUG").is_ok() {
+        if self.config.backend == Backend::Fixture
+            && std::env::var("ANYWORK_ACP_LIVE_DEBUG").is_ok()
+        {
             for record in &captured {
                 let brief: String = record.to_string().chars().take(400).collect();
                 eprintln!("acp_wait_live trace: {brief}");
@@ -180,10 +183,10 @@ impl Driver {
             })
             .await
             .map_err(|error| anyhow::anyhow!("open the ACP session: {error:?}"))?;
-        let mut observation = open
-            .observation
-            .take()
-            .context("the ACP session exposes no observation")?;
+        let Some(mut observation) = open.observation.take() else {
+            self.runtime.close_acp_session(open.target.clone()).await?;
+            bail!("the ACP session exposes no observation");
+        };
         let ready = tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 match observation.recv().await {
@@ -197,11 +200,21 @@ impl Driver {
             }
         })
         .await;
-        if let Err(error) = ready {
-            let _ = self.runtime.close_acp_session(open.target.clone()).await;
-            return Err(anyhow::anyhow!("the ACP session was not ready: {error}"));
+        match ready {
+            Ok(Ok(())) => {}
+            result => {
+                self.runtime.close_acp_session(open.target.clone()).await?;
+                bail!(
+                    "the ACP session did not become ready ({})",
+                    if result.is_err() {
+                        "timeout"
+                    } else {
+                        "observation ended"
+                    }
+                );
+            }
         }
-        let run = self
+        let run = match self
             .runtime
             .prompt_acp_session(
                 open.target.clone(),
@@ -210,10 +223,15 @@ impl Driver {
                 ))],
             )
             .await
-            .map_err(|error| anyhow::anyhow!("submit the scenario prompt: {error:?}"))?;
+        {
+            Ok(run) => run,
+            Err(error) => {
+                self.runtime.close_acp_session(open.target.clone()).await?;
+                bail!("submit the scenario prompt: {:?}", error.kind);
+            }
+        };
         // The submitted user prompt is the first prompt of this run.
         record.prompt_count += 1;
-        let debug = std::env::var("ANYWORK_ACP_LIVE_DEBUG").is_ok();
         let mut completions: Vec<String> = Vec::new();
         let mut current = String::new();
         let mut continuation_prompts = 0u32;
@@ -247,9 +265,6 @@ impl Driver {
             }
             match tokio::time::timeout(remaining, observation.recv()).await {
                 Ok(Some(AcpSessionEvent::Update { update, .. })) => {
-                    if debug {
-                        eprintln!("acp_wait_live update: {:?}", update.update);
-                    }
                     if let SessionUpdate::AgentMessageChunk(chunk) = update.update
                         && let ContentBlock::Text(text) = chunk.content
                     {
@@ -298,13 +313,20 @@ impl Driver {
                             .runtime
                             .interrupt_acp_session(open.target.clone(), run)
                             .await;
-                        if let Err(error) = &stop {
-                            eprintln!(
-                                "acp_wait_live: stopping the parked session failed: {error:?}"
-                            );
+                        match stop {
+                            Ok(()) => {
+                                cancelled = true;
+                                continue;
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "acp_wait_live: stopping the parked session failed: {:?}",
+                                    error.kind
+                                );
+                                exit_reason = "park stop rejected".to_string();
+                                break;
+                            }
                         }
-                        cancelled = true;
-                        continue;
                     }
                     if scenario.expects_continuation && completions.len() == 1 {
                         // The served schema decides whether a continuation can exist.
@@ -323,7 +345,7 @@ impl Driver {
                 }
                 Ok(Some(AcpSessionEvent::Failed { error })) => {
                     exit_reason = "session failed".to_string();
-                    eprintln!("acp_wait_live: the session failed: {error:?}");
+                    eprintln!("acp_wait_live: the session failed: {:?}", error.kind);
                     break;
                 }
                 Ok(Some(_)) => {}
@@ -340,7 +362,10 @@ impl Driver {
         record.completion_count = completions.len() as u32;
         let close = self.runtime.close_acp_session(open.target.clone()).await;
         if let Err(error) = &close {
-            eprintln!("acp_wait_live: closing the ACP session reported {error:?}");
+            eprintln!(
+                "acp_wait_live: closing the ACP session reported {:?}",
+                error.kind
+            );
         }
         if exit_reason.is_empty() {
             exit_reason = "completed".to_string();
@@ -349,6 +374,7 @@ impl Driver {
         let outcome = SessionOutcome {
             completions,
             continuation_prompts,
+            stop_confirmed: cancelled,
             files_after_first_completion,
         };
         // The served schema decides whether the park path exists at all.
@@ -378,8 +404,11 @@ impl Driver {
             );
         }
         if scenario.cancel_after_park {
-            record.cancel_without_revival =
-                Some(outcome.continuation_prompts == 0 && record.completion_count <= 1);
+            record.cancel_without_revival = Some(
+                outcome.stop_confirmed
+                    && outcome.continuation_prompts == 0
+                    && record.completion_count == 1,
+            );
         }
         let assertion = evaluate(scenario, project, &outcome, record);
         record.assertion = assertion.status;
@@ -439,6 +468,7 @@ those metrics stay unknown unless the client side log is available"
             discover: Some(0),
         };
         let mut empty_waits = 0u64;
+        let mut client_timeouts = 0u64;
         let mut deadlines = 0u64;
         let mut waits_with_cursor = 0u64;
         let mut wait_mode: Option<&str> = None;
@@ -475,7 +505,12 @@ those metrics stay unknown unless the client side log is available"
                     if row["eventCount"].as_u64() == Some(0) {
                         empty_waits += 1;
                     }
-                    if row["timedOut"].as_bool() == Some(true) {
+                    if row["clientTimeout"].as_bool() == Some(true) {
+                        client_timeouts += 1;
+                    }
+                    if row["timedOut"].as_bool() == Some(true)
+                        || row["reason"].as_str() == Some("observationDeadline")
+                    {
                         deadlines += 1;
                     }
                     match row["strategy"].as_str() {
@@ -500,6 +535,7 @@ those metrics stay unknown unless the client side log is available"
             }
         }
         record.host_mcp_calls = calls;
+        record.client_timeout_count = Some(client_timeouts);
         if record.empty_wait_count.is_none() {
             record.empty_wait_count = Some(empty_waits);
         }
@@ -641,6 +677,9 @@ fn evaluate(
         if !park_supported {
             return unsupported;
         }
+        if !outcome.stop_confirmed {
+            return fail("cancel.stop_not_confirmed", None);
+        }
         // A cancelled park must not produce a further host prompt.
         let revived = outcome.continuation_prompts > 0 || record.completion_count > 1;
         return if revived {
@@ -674,13 +713,15 @@ fn evaluate(
         if !park_supported {
             return unsupported;
         }
-        if outcome.continuation_prompts == 0 {
+        if outcome.continuation_prompts != 1 {
             return fail(
-                "l4.no_continuation_prompt",
-                Some("the parked wait produced no host continuation prompt".to_string()),
+                "l4.expected_one_continuation_prompt",
+                Some(
+                    "the parked wait must produce exactly one host continuation prompt".to_string(),
+                ),
             );
         }
-        if record.completion_count < 2 {
+        if record.completion_count != 2 {
             return fail(
                 "l4.continuation_did_not_complete",
                 Some("the host continuation prompt did not complete".to_string()),

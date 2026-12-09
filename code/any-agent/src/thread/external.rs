@@ -24,6 +24,13 @@ pub struct ExternalProgram {
     pub prompt_id: Option<String>,
 }
 
+/// A trusted host's admission receipt plus the waterline confirmed by that same cut.
+#[derive(Debug, Clone)]
+pub struct ExternalReceipt {
+    pub task: task::TaskReceipt,
+    pub confirmed_cursor: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventBatch {
@@ -96,6 +103,19 @@ impl AgentHost {
         cursor: Option<String>,
         observer: CancellationToken,
     ) -> Result<task::TaskReceipt, ThreadError> {
+        self.admit_external_program(call, cursor, observer)
+            .await
+            .map(|admission| admission.task)
+    }
+
+    /// Returns the exact confirmed waterline from the admission cut, so the host
+    /// can report a detached task without another mailbox operation.
+    pub async fn admit_external_program(
+        &self,
+        call: ExternalProgram,
+        cursor: Option<String>,
+        observer: CancellationToken,
+    ) -> Result<ExternalReceipt, ThreadError> {
         let admission = observer.child_token();
         let _cancel_when_dropped = admission.clone().drop_guard();
         let (reply, response) = oneshot::channel();
@@ -104,7 +124,9 @@ impl AgentHost {
                 .send(UserCommand::SubmitExternal(call, cursor, admission, reply))
                 .await
                 .map_err(|_| ThreadError::Closed)?;
-            match response.await.map_err(|_| ThreadError::Closed)?? {
+            let (admission, confirmed_cursor) =
+                response.await.map_err(|_| ThreadError::Closed)??;
+            let task = match admission {
                 Admission::Receipt(receipt) => Ok(receipt),
                 Admission::ReadOriginal { id, reader } => reader
                     .durable(&id, &observer, || std::future::ready(Ok(())))
@@ -112,7 +134,11 @@ impl AgentHost {
                     .filter(|fact| fact.task.external_epoch == Some(self.runtime_epoch))
                     .map(|fact| (&fact.task).into())
                     .ok_or(ThreadError::TaskNotFound { task_id: id }),
-            }
+            }?;
+            Ok(ExternalReceipt {
+                task,
+                confirmed_cursor,
+            })
         };
         tokio::select! {
             biased;
@@ -299,7 +325,7 @@ impl Owner {
         request: ExternalProgram,
         cursor: Option<String>,
         observer: CancellationToken,
-    ) -> Result<Admission, ThreadError> {
+    ) -> Result<(Admission, String), ThreadError> {
         self.check_external_open()?;
         if observer.is_cancelled() {
             return Err(ThreadError::Cancelled);
@@ -344,8 +370,8 @@ impl Owner {
                     Admission::Receipt,
                 );
                 // The acknowledgement and the repeated submission are one cut.
-                self.acknowledge_observation_cursor(cursor.as_deref())?;
-                return Ok(admission);
+                let confirmed = self.acknowledge_observation_cursor(cursor.as_deref())?;
+                return Ok((admission, confirmed));
             }
             if driver.requests.len() >= MAX_REQUEST_KEYS {
                 return Err(ThreadError::ExternalRequestCapacity);
@@ -403,11 +429,14 @@ impl Owner {
         self.publish_snapshot();
         // The acknowledgement and the submission are one cut: the caller confirmed the previous
         // batch in the same request that started this Program.
-        self.acknowledge_observation_cursor(cursor.as_deref())?;
-        Ok(Admission::Receipt(task::TaskReceipt {
-            id: task_id,
-            status: task::TaskStatus::Running,
-        }))
+        let confirmed = self.acknowledge_observation_cursor(cursor.as_deref())?;
+        Ok((
+            Admission::Receipt(task::TaskReceipt {
+                id: task_id,
+                status: task::TaskStatus::Running,
+            }),
+            confirmed,
+        ))
     }
 
     pub(super) fn stop_external_scope(&mut self, scope: String) -> Result<(), ThreadError> {

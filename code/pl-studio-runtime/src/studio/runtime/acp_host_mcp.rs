@@ -2,6 +2,8 @@
 mod evidence;
 mod interactions;
 mod program;
+mod program_park;
+mod program_response;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -634,10 +636,11 @@ impl HostMcp {
         instructions.push_str(
             "\nUse anywork_discover_tools to find authorized tools and their exact Lua calls. \
              Call anywork_run_code with the Lua source in input and a stable clientRequestId. \
-             It returns a Program id immediately. If the receipt is lost, retry with the same \
-             source and key. Wait for events with anywork_wait, and pass its cursor in the next \
-             wait only after receiving the events. An observation timeout does not stop a Program. \
-             Use anywork_task get/read for the original result and cancel to request cancellation. \
+             By default the call waits for the Program result. Use mode=detach only to overlap independent work. \
+             After a lost response, reuse the same source and key; do not re-execute side effects. \
+             Pass the last received cursor to the next anywork_run_code or anywork_wait. \
+             Observation deadlines and transport cancellation do not stop a Program. \
+             Use anywork_task get/read only for originals or unavailable details, and cancel to request cancellation. \
              A truncated Inbox message includes a messageRef. Use anywork_task with op=readEvent \
              and that id, following nextCursor to recover the original after ACK. \
              A completed Program does not start a new prompt.\n",
@@ -645,9 +648,11 @@ impl HostMcp {
         instructions.push_str(
             "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance and returns the accepted `runRef`; use `anywork_wait` (and its returned cursor) to observe both \
-             Program completion and direct child agent completion, failure, or interaction reports, \
-             match terminal reports by their run references; use `read_agent_session` with `target` and `reportRef` for exact evidence, or `list_agents` / `get_agent_detail` to inspect agent state. In Lua, check \
+             confirms acceptance and returns the accepted runRef. Use anywork_wait with until=all and those runRefs \
+             when every member must finish; ordinary results accumulate and urgent decisions can break the wait. \
+             Use mode=park with exact targets when a client hard timeout prevents observation. If reason=parked, \
+             end the prompt and wait for a host continuation; do not poll. Use read_agent_session with target \
+             and reportRef for exact evidence, or list_agents/get_agent_detail to reconcile after a cursor gap. In Lua, check \
              optional result fields before use; absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
@@ -2893,7 +2898,7 @@ return tools.transfer_file({
                 let source = r#"--! wake_ms=-1
 local pid = tools.exec({command="printf marker >> marker.txt; while [ ! -f release.txt ]; do sleep 0.02; done; printf output"})
 return proc.wait(pid)"#;
-                let args = json!({"input":source, "clientRequestId":"once"});
+                let args = json!({"input":source, "clientRequestId":"once", "mode":"detach"});
                 peer.discard_tool_response("anywork_run_code", args.clone())
                     .await?;
                 let mut reconnect = peer.clone();
@@ -2912,7 +2917,7 @@ return proc.wait(pid)"#;
                     let empty = peer.tool("anywork_wait", json!({
                         "cursor":cursor, "timeoutMs":100
                     })).await?;
-                    assert_eq!(empty["timedOut"], true);
+                    assert_eq!(empty["reason"], "observationDeadline");
                     assert_eq!(empty["events"], json!([]));
                     cursor = empty["cursor"].clone();
                     let running = peer.tool("anywork_task", json!({
@@ -2966,7 +2971,7 @@ return proc.wait(pid)"#;
                     .await?;
                 assert_eq!(empty["events"], json!([]));
                 assert_eq!(empty["cursor"], offered["cursor"]);
-                assert_eq!(empty["timedOut"], true);
+                assert_eq!(empty["reason"], "idle");
 
                 let original = reconnect
                     .tool("anywork_task", json!({"op":"read","id":receipt["id"],"toolSummary":"Read the original Program"}))
@@ -3011,6 +3016,23 @@ return proc.wait(pid)"#;
                     .context("serialized PIDs")?
                 )?;
 
+                let detached_task = owner
+                    .snapshot()
+                    .tasks
+                    .values()
+                    .find(|task| {
+                        task.kind == any_agent::thread::task::TaskKind::Process
+                            && task.origin_program_id.as_deref() == Some(origin)
+                    })
+                    .context("independently owned Process task")?
+                    .id
+                    .clone();
+                let pending = peer.tool("anywork_wait", json!({
+                    "taskIds": [detached_task], "cursor": created["cursor"], "timeoutMs": 100
+                })).await?;
+                assert_eq!(pending["reason"], "observationDeadline");
+                assert_eq!(pending["events"], json!([]));
+
                 let source = pl_provider_fixture::source_with_args(r#"
                     local rows
                     repeat
@@ -3049,6 +3071,7 @@ return proc.wait(pid)"#;
                 }));
                 let id = peer.tool("anywork_run_code", json!({
                     "input": format!("--! timeout_ms=10000\n{source}"),
+                    "cursor": pending["cursor"],
                 })).await?;
                 let query = owner.wait_task(id["id"].as_str().context("query Program id")?, CancellationToken::new()).await?;
                 assert!(matches!(query.outcome, any_agent::thread::ToolOutcome::Succeeded), "{query:?}");
@@ -3109,7 +3132,7 @@ return proc.wait(pid)"#;
                     ),
                 ] {
                     let accepted = peer
-                        .tool("anywork_run_code", json!({"input":source}))
+                        .tool("anywork_run_code", json!({"input":source,"mode":"detach"}))
                         .await?;
                     let id = accepted["id"].as_str().context("Program receipt id")?;
                     if status == TaskStatus::Cancelled {
@@ -3202,10 +3225,10 @@ return proc.wait(pid)"#;
 local pid = tools.exec({command="printf ipc >> ipc-marker.txt; while [ ! -f ipc-release.txt ]; do sleep 0.02; done; printf original"})
 return proc.wait(pid)"#;
                 let receipt = tool(&peer, "anywork_run_code", json!({
-                    "input":source, "clientRequestId":"ipc-thread-once",
+                    "input":source, "clientRequestId":"ipc-thread-once", "mode":"detach",
                 })).await?;
                 let empty = tool(&peer, "anywork_wait", json!({"timeoutMs":100})).await?;
-                assert_eq!(empty["timedOut"], true);
+                assert_eq!(empty["reason"], "observationDeadline");
                 let before = counter.load(Ordering::Acquire);
                 let awaiting = peer.clone();
                 let cursor = empty["cursor"].clone();
