@@ -473,20 +473,6 @@ pub(super) fn try_pair_connection_notice(prev: &mut TimelineItem, next: &Timelin
     true
 }
 
-#[must_use]
-pub fn summarize_work_group(
-    events: &[HistoryEventRecord],
-    after_boundary_seq: Option<u64>,
-    before_boundary_seq: Option<u64>,
-    active: bool,
-) -> Option<TimelineItem> {
-    let mut work = WorkGroupSummary::default();
-    for event in events {
-        work.push(event);
-    }
-    work.seal(after_boundary_seq, before_boundary_seq, active)
-}
-
 /// The open boundary interval keeps its endpoint identities and one folded member per entity.
 #[derive(Debug, Default)]
 pub(crate) struct WorkGroupSummary {

@@ -3,8 +3,8 @@
 
 use crate::ChatTerminalOutcome;
 use crate::history::{
-    EventPayloadEnvelope, HistoryEntityKind, HistoryEntityState, HistoryEventKind,
-    HistoryEventMeta, HistoryEventRecord, decode_event_envelope,
+    EventDisplayHead, EventPayloadEnvelope, HistoryEntityKind, HistoryEntityState,
+    HistoryEventKind, HistoryEventMeta, HistoryEventRecord, decode_event_envelope,
 };
 
 use super::models::{MemberHeadKind, WorkGroupMember, WorkMemberHead};
@@ -445,10 +445,41 @@ struct HeadEnvelope {
     #[serde(rename = "type")]
     _item_type: String,
     meta: HistoryEventMeta,
-    head: Option<crate::history::EventDisplayHead>,
+    head: Option<EventDisplayHead>,
 }
 
-// Read display state without deserializing the body manifest or constructing detail DTOs.
+/// The one canonical read of a work event's display head: schema, envelope and display head
+/// are decided here, and the group summary and the member list only narrow these facts.
+struct WorkHeadFacts {
+    meta: HistoryEventMeta,
+    display: EventDisplayHead,
+}
+
+/// Reads display state without deserializing the body manifest or constructing detail DTOs.
+fn work_head_facts(record: &HistoryEventRecord) -> Option<WorkHeadFacts> {
+    if record.payload_schema != crate::history::EVENT_SCHEMA {
+        return None;
+    }
+    let HeadEnvelope { meta, head, .. } = serde_json::from_str(&record.payload_json).ok()?;
+    Some(WorkHeadFacts {
+        meta,
+        display: head?,
+    })
+}
+
+/// Tool members are keyed by `call:<id>`; an indexed id that disagrees with the envelope call
+/// cannot be projected from this event.
+fn tool_head_identity(
+    record: &HistoryEventRecord,
+    meta: &HistoryEventMeta,
+    indexed_id: Option<&str>,
+) -> Option<(String, String)> {
+    let (call, name) = tool_identity(record, meta, &meta.entity_id);
+    indexed_id
+        .is_none_or(|id| id.strip_prefix("call:") == Some(call))
+        .then(|| (call.to_owned(), name.to_owned()))
+}
+
 pub(super) fn work_group_member_head(
     record: &HistoryEventRecord,
     member_id: Option<String>,
@@ -463,15 +494,7 @@ pub(super) fn work_group_member_head(
             Head::Invalid,
         )
     };
-    if record.payload_schema != crate::history::EVENT_SCHEMA {
-        return fallback();
-    }
-    let Ok(HeadEnvelope {
-        meta,
-        head: Some(display),
-        ..
-    }) = serde_json::from_str(&record.payload_json)
-    else {
+    let Some(WorkHeadFacts { meta, display }) = work_head_facts(record) else {
         return fallback();
     };
     if member_id.is_some() && !work_kind_matches(record, &meta.entity_kind) {
@@ -483,18 +506,14 @@ pub(super) fn work_group_member_head(
         .unwrap_or(&meta.entity_id);
     match meta.entity_kind {
         HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
-            let (call, name) = tool_identity(record, &meta, &meta.entity_id);
-            if member_id
-                .as_deref()
-                .is_some_and(|id| id.strip_prefix("call:") != Some(call))
-            {
+            let Some((call, name)) = tool_head_identity(record, &meta, member_id.as_deref()) else {
                 return fallback();
-            }
+            };
             let status = display.status.as_str();
             (
                 format!("call:{call}"),
                 Head::Tool {
-                    name: name.to_owned(),
+                    name,
                     failed: matches!(status, "failed" | "denied"),
                     cancelled: matches!(status, "cancelled" | "interrupted"),
                     start: meta
@@ -549,15 +568,7 @@ pub(crate) fn decode_work_member_list_head(
             reason: "Invalid or unsupported work event".into(),
         },
     };
-    if record.payload_schema != crate::history::EVENT_SCHEMA {
-        return head;
-    }
-    let Ok(HeadEnvelope {
-        meta,
-        head: Some(display),
-        ..
-    }) = serde_json::from_str(&record.payload_json)
-    else {
+    let Some(WorkHeadFacts { meta, display }) = work_head_facts(record) else {
         return head;
     };
     if !work_kind_matches(record, &meta.entity_kind) {
@@ -567,13 +578,12 @@ pub(crate) fn decode_work_member_list_head(
     head.finished_at_ms = meta.finished_at;
     head.kind = match meta.entity_kind {
         HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
-            let (call, name) = tool_identity(record, &meta, &meta.entity_id);
-            if head.id.strip_prefix("call:") != Some(call) {
+            let Some((call, name)) = tool_head_identity(record, &meta, Some(&head.id)) else {
                 return head;
-            }
+            };
             MemberHeadKind::ToolCall {
-                call_id: call.into(),
-                tool_name: name.into(),
+                call_id: call,
+                tool_name: name,
                 status: display.status,
                 presentation_contract: meta.presentation_contract,
                 preview: display.preview,
