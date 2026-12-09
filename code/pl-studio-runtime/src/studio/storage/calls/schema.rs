@@ -9,7 +9,7 @@ use sea_orm_migration::{DbErr, MigrationName, MigrationTrait, MigratorTraitSelf,
 const LEGACY_BLOBS_DIR_NAME: &str = "blobs";
 const SCHEMA_13_MIGRATION: &str = "m20261202_000011_calls_agent_ledger";
 
-const PRIOR_APPLIED_MIGRATIONS: &[&str] = &[
+const RETIRED_MIGRATIONS: &[&str] = &[
     "m20261026_000001_calls_schema",
     "m20261026_000002_calls_legacy_summary",
     "m20261026_000003_calls_export_log",
@@ -20,7 +20,6 @@ const PRIOR_APPLIED_MIGRATIONS: &[&str] = &[
     "m20261026_000008_calls_requested_service_tier",
     "m20261026_000009_calls_history_summary_position",
     "m20261130_000010_calls_api_ledger",
-    SCHEMA_13_MIGRATION,
 ];
 
 /// Validate an existing file before opening a writer or touching its companion logs.
@@ -36,10 +35,10 @@ pub(super) async fn inspect_existing(path: &Path) -> Result<()> {
     .await?;
     let db = Database::connect(options).await?;
     let result = async {
-        preflight(&db).await.map_err(|error| {
+        let version = preflight(&db).await.map_err(|error| {
             crate::studio::startup::migration_error("calls", "preflight", error)
         })?;
-        if let Some(version) = admitted_version(&db).await?
+        if let Some(version) = version
             && version < CALLS_SCHEMA_VERSION
         {
             backup_before_upgrade(&db, path, version)
@@ -91,7 +90,22 @@ async fn backup_before_upgrade(db: &DatabaseConnection, path: &Path, version: i6
 /// Build the published schema 14 / maintenance 3 layout with the original migration steps.
 #[cfg(test)]
 pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, _root_dir: &Path) -> Result<()> {
-    Migrator { fresh: true }.up(db, None).await?;
+    Migrator::Fresh.up(db, None).await?;
+    // Frozen bookkeeping from the published schema 14, independent of the current registry.
+    db.execute_unprepared(
+        "INSERT INTO seaql_migrations(version, applied_at) VALUES
+            ('m20261026_000001_calls_schema',1),
+            ('m20261026_000002_calls_legacy_summary',2),
+            ('m20261026_000003_calls_export_log',3),
+            ('m20261026_000004_calls_finalize_legacy',4),
+            ('m20261026_000005_calls_throughput_epoch',5),
+            ('m20261026_000006_calls_material_provenance',6),
+            ('m20261026_000007_calls_legacy_fences',7),
+            ('m20261026_000008_calls_requested_service_tier',8),
+            ('m20261026_000009_calls_history_summary_position',9),
+            ('m20261130_000010_calls_api_ledger',10)",
+    )
+    .await?;
     backfill_requested_service_tier(db).await?;
     dual_costs::introduce_session_rollups(db).await?;
     db.execute_unprepared("PRAGMA user_version=3").await?;
@@ -99,12 +113,9 @@ pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, _root_dir: &Pa
 }
 
 pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
-    let version = admit(db)
+    let migrator = admit(db)
         .await
         .map_err(|error| crate::studio::startup::migration_error("calls", "preflight", error))?;
-    let migrator = Migrator {
-        fresh: version.is_none(),
-    };
     if let Err(error) = migrator.up(db, None).await {
         let pending = migrator
             .get_pending_migrations_read_only(db)
@@ -126,20 +137,20 @@ pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Resu
     Ok(())
 }
 
-async fn preflight(db: &DatabaseConnection) -> Result<()> {
+async fn preflight(db: &DatabaseConnection) -> Result<Option<i64>> {
     let version = admitted_version(db).await?;
     crate::studio::storage::sqlite_util::preflight_sqlite(
         db,
         "calls database integrity check failed",
     )
     .await?;
-    pending_matches(db, version).await
+    checked_migrator(db, version).await?;
+    Ok(version)
 }
 
-async fn admit(db: &DatabaseConnection) -> Result<Option<i64>> {
+async fn admit(db: &DatabaseConnection) -> Result<Migrator> {
     let version = admitted_version(db).await?;
-    pending_matches(db, version).await?;
-    Ok(version)
+    checked_migrator(db, version).await
 }
 
 async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
@@ -303,7 +314,7 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             "unversioned nonempty calls database; existing data preserved"
         );
         ensure!(
-            Migrator { fresh: true }
+            Migrator::Fresh
                 .get_applied_migrations_read_only(db)
                 .await?
                 .is_empty(),
@@ -313,26 +324,37 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
     }
 }
 
-async fn pending_matches(db: &DatabaseConnection, version: Option<i64>) -> Result<()> {
-    if version.is_some() {
+async fn checked_migrator(db: &DatabaseConnection, version: Option<i64>) -> Result<Migrator> {
+    let migrator = if version.is_some() {
         let applied_rows = db
-            .query_all_raw(statement("SELECT version FROM seaql_migrations", vec![]))
+            .query_all_raw(statement(
+                "SELECT version FROM seaql_migrations ORDER BY version",
+                vec![],
+            ))
             .await?;
+        let mut retired = Vec::new();
         for row in applied_rows {
             let applied = row.try_get::<String>("", "version")?;
-            let known = PRIOR_APPLIED_MIGRATIONS.contains(&applied.as_str())
-                || applied == DualCostLedger.name();
-            ensure!(
-                known,
-                "calls format conflicts with migration bookkeeping; existing data preserved"
-            );
+            if let Some(name) = RETIRED_MIGRATIONS
+                .iter()
+                .copied()
+                .find(|name| *name == applied.as_str())
+            {
+                retired.push(name);
+            } else {
+                ensure!(
+                    applied == SCHEMA_13_MIGRATION || applied == DualCostLedger.name(),
+                    "calls format conflicts with migration bookkeeping; existing data preserved"
+                );
+            }
         }
-    }
-    let pending = Migrator {
-        fresh: version.is_none(),
-    }
-    .get_pending_migrations_read_only(db)
-    .await?;
+        // Recognize the retired names recorded by prior releases. A database created from
+        // the schema 13 baseline has no such records and must not acquire them on reopen.
+        Migrator::Existing { retired }
+    } else {
+        Migrator::Fresh
+    };
+    let pending = migrator.get_pending_migrations_read_only(db).await?;
     let names: Vec<_> = pending.iter().map(|step| step.name()).collect();
     let matches = match version {
         Some(CALLS_SCHEMA_VERSION) => names.is_empty(),
@@ -344,7 +366,7 @@ async fn pending_matches(db: &DatabaseConnection, version: Option<i64>) -> Resul
         matches,
         "calls format conflicts with migration bookkeeping; existing data preserved"
     );
-    Ok(())
+    Ok(migrator)
 }
 
 async fn format_version(db: &impl ConnectionTrait) -> Result<i64, DbErr> {
@@ -364,22 +386,24 @@ fn conversion(error: anyhow::Error) -> DbErr {
     }
 }
 
-struct Migrator {
-    fresh: bool,
+enum Migrator {
+    Fresh,
+    Existing { retired: Vec<&'static str> },
 }
 
 impl MigratorTraitSelf for Migrator {
     fn migrations(&self) -> Vec<Box<dyn MigrationTrait>> {
-        if self.fresh {
-            vec![Box::new(FreshCallsSchema13), Box::new(DualCostLedger)]
-        } else {
-            vec![
-                Box::new(AppliedCallsPlaceholder {
-                    name: SCHEMA_13_MIGRATION,
-                }),
-                Box::new(DualCostLedger),
-            ]
-        }
+        let mut migrations: Vec<Box<dyn MigrationTrait>> = match self {
+            Self::Fresh => vec![Box::new(FreshCallsSchema13)],
+            Self::Existing { retired } => retired
+                .iter()
+                .copied()
+                .chain([SCHEMA_13_MIGRATION])
+                .map(|name| Box::new(AppliedCallsPlaceholder { name }) as Box<dyn MigrationTrait>)
+                .collect(),
+        };
+        migrations.push(Box::new(DualCostLedger));
+        migrations
     }
 }
 
@@ -711,7 +735,7 @@ pub(super) async fn seed_version_for_test(
     options.sqlx_logging(false);
     let db = Database::connect(options).await?;
     if schema_version == 13 {
-        Migrator { fresh: true }.up(&db, Some(1)).await?;
+        Migrator::Fresh.up(&db, Some(1)).await?;
         db.execute_unprepared(seed_sql).await?;
         db.close().await?;
         return Ok(());
