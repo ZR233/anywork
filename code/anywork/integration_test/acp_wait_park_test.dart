@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork/src/features/agent_info/views/agent_info_panel_view.dart';
@@ -37,12 +38,33 @@ void main() {
         .resolveSymbolicLinks();
     expect(home, p.join(sandbox, 'studio-home'));
     expect(project, p.join(sandbox, 'project'));
-    expect(
-      (await Directory(
-        home,
-      ).list().toList()).map((entry) => p.basename(entry.path)),
-      everyElement('studio'),
-    );
+    final child = Platform.environment['ANYWORK_ACP_DESKTOP_CHILD'] == '1';
+    final allowedHomeEntries = {
+      'studio',
+      if (child) ...{'acp', 'agents'},
+    };
+    final homeEntries = await Directory(home).list(followLinks: false).toList();
+    for (final entry in homeEntries) {
+      expect(entry, isA<Directory>());
+      expect(allowedHomeEntries, contains(p.basename(entry.path)));
+      expect(p.isWithin(home, await entry.resolveSymbolicLinks()), isTrue);
+    }
+    if (child) {
+      for (final path in [
+        'acp/desktop-acp-wait-child.toml',
+        'agents/acp-live-fixture-child-profile.toml',
+      ]) {
+        final setup = File(p.join(home, path));
+        expect(await setup.resolveSymbolicLinks(), setup.path);
+        final directory = setup.parent;
+        expect(
+          (await directory.list(followLinks: false).toList()).map(
+            (e) => e.path,
+          ),
+          [setup.path],
+        );
+      }
+    }
     final command = _required('ANYWORK_ACP_DESKTOP_PEER');
     expect(
       p.isWithin(sandbox, await File(command).resolveSymbolicLinks()),
@@ -131,6 +153,22 @@ void main() {
     await tester.tap(
       find.byKey(ValueKey(AcpViewKeyValues.startSubmit(workspace.id))),
     );
+    if (child) {
+      // The deterministic peer publishes the actual returned child runRef
+      // once dispatch was accepted. Keep that child held until after park.
+      final barrier = File(p.join(project, 'dispatch-barrier.json'));
+      await scene.until(
+        barrier.existsSync,
+        'the park child was accepted and is held',
+      );
+      final refs = jsonDecode(await barrier.readAsString());
+      expect(
+        refs,
+        isA<List<dynamic>>().having((list) => list.length, 'size', 1),
+      );
+      expect((refs as List<dynamic>).single, startsWith('run.'));
+      await File(p.join(project, 'release-dispatch')).writeAsString('release');
+    }
     late String thread;
     await scene.until(() {
       final composer = find.byType(AcpComposerConnector);
@@ -172,6 +210,11 @@ void main() {
     );
     final worker = File(p.join(project, workerFile));
     final result = File(p.join(project, resultFile));
+    if (child) {
+      expect(workerFile, 'child-done.txt');
+      expect(resultFile, 'summary.txt');
+      expect(_required('ANYWORK_ACP_DESKTOP_RELEASE'), 'release-child');
+    }
     expect(await worker.exists(), isFalse);
     expect(await result.exists(), isFalse);
     await scene.capture(stop ? 'park-waiting-before-stop' : 'park-waiting');
@@ -202,6 +245,11 @@ void main() {
       timeout: const Duration(seconds: 90),
     );
 
+    if (child) {
+      final marker = await File(p.join(project, '.acp-live-marker-1'))
+          .readAsString();
+      expect(await worker.readAsString(), marker);
+    }
     if (stop) {
       final until = DateTime.now().add(const Duration(seconds: 30));
       while (DateTime.now().isBefore(until)) {
