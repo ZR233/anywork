@@ -193,10 +193,6 @@ pub(super) fn review_report(
             review.target_agent_id.as_deref() == Some(target.agent_id.as_str()),
             "review targeted another executor",
         )?;
-        require(
-            report.last_tool.is_none(),
-            "review last_tool leaked into compact projection",
-        )?;
         return Ok(report);
     }
     flow.pending(label)
@@ -322,7 +318,11 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
             && baseline.terminal_sequence == initial_fact.commit_sequence
             && review.disposition == Disposition::NeedsChanges
             && review.reason.is_none()
-            && review.summary == review_child::summary("normal"),
+            && review.target_turn_id.as_deref() == Some(baseline.turn_id.as_str())
+            && review_fact.summary == review_child::summary("normal")
+            && report.message == review_child::body("normal")
+            && report.raw.matches(review_child::BODY_SENTINEL).count() == 1
+            && !report.raw.contains(&review_child::summary("normal")),
         "normal review lost its original target delivery or typed conclusion",
     )?;
     let repaired = processed(flow, &executor, &initial)?;
@@ -661,7 +661,7 @@ fn full(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         .find(|report| first.reviewer.matches_report(report))
         .context("original reviewer report missing")?;
     let expected = review_child::body("normal");
-    // Before the explicit public read is issued, the parent must be leak-free.
+    // Before the explicit public read, findings may appear only in the delivered report.
     // A committed tool ACK proves issuance, not a complete page: Flow::read
     // below still requires the exact successful terminal result and arguments.
     let first_id = format!("{}-rf-full-0", flow.prefix);

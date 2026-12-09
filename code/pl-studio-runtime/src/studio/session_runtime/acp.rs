@@ -372,30 +372,37 @@ impl SessionRuntime {
                     Ok(response) => serde_json::to_value(response)?,
                     Err(error) => serde_json::json!({"error": error}),
                 };
+                let report_ref = format!(
+                    "studio.acp.{}:{}:{generation}:{}",
+                    child.agent_id.as_str().len(),
+                    child.agent_id,
+                    completed.completion_sequence
+                );
                 let payload_text = serde_json::to_string(&serde_json::json!({
                     "agentId": child.agent_id, "backend": "acp", "generation": generation,
                     "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
                     "completionSequence": completed.completion_sequence,
                     "result": result, "summary": completed.summary, "truncated": completed.truncated,
                 }))?;
-                let truncated_suffix = if completed.truncated {
-                    " truncated=true"
-                } else {
-                    ""
-                };
-                let body = match &completed.result {
-                    Ok(_) => completed.summary.clone(),
-                    Err(error) if completed.summary.trim().is_empty() => error.to_string(),
-                    Err(error) => format!("error: {error}\n\n{}", completed.summary),
-                };
-                let context_text = format!(
-                    "[child_report] childId={} backend=acp status={}{}\n\n{}",
-                    child.agent_id, status_text, truncated_suffix, body
+                let context_text = acp_child_report_context(
+                    AcpChildReportHeader {
+                        child_id: child.agent_id.as_str(),
+                        run_instance: completed.run.instance,
+                        run_sequence: completed.run.sequence,
+                        generation: &generation,
+                        completion_sequence: completed.completion_sequence,
+                        report_ref: &report_ref,
+                        status: &status_text,
+                    },
+                    AcpChildReportContent {
+                        failed: completed.result.is_err(),
+                        summary: &completed.summary,
+                        truncated: completed.truncated,
+                    },
                 );
                 let message = any_agent::thread::inbox::ThreadMessage {
                     kind: any_agent::context::AgentMessageKind::Report,
-                    id: format!("studio.acp.{}:{}:{generation}:{}", child.agent_id.as_str().len(),
-                        child.agent_id, completed.completion_sequence),
+                    id: report_ref,
                     source_id: format!("agent:{}", child.thread_id),
                     payload: any_agent::context::OpaquePayload::text(payload_text),
                     context: vec![any_agent::context::ContextContent::Text { text: context_text.into() }],
@@ -464,5 +471,136 @@ impl SessionRuntime {
                 backend: crate::AgentBackendKind::Native,
             }),
         }
+    }
+}
+
+struct AcpChildReportHeader<'a> {
+    child_id: &'a str,
+    run_instance: u64,
+    run_sequence: u64,
+    generation: &'a str,
+    completion_sequence: u64,
+    report_ref: &'a str,
+    status: &'a str,
+}
+
+struct AcpChildReportContent<'a> {
+    failed: bool,
+    summary: &'a str,
+    truncated: bool,
+}
+
+fn acp_child_report_context(
+    header: AcpChildReportHeader<'_>,
+    content: AcpChildReportContent<'_>,
+) -> String {
+    let content_state = if content.truncated {
+        "incomplete"
+    } else if content.summary.is_empty() {
+        "empty"
+    } else {
+        "complete"
+    };
+    let body = match (content.failed, content_state) {
+        (true, "incomplete") if content.summary.is_empty() => {
+            "（ACP 终态错误；正文采集不完整，未能安全恢复全文）".to_owned()
+        }
+        (true, "incomplete") => format!(
+            "{}\n\n（ACP 终态错误；既有正文采集不完整，未能安全恢复全文）",
+            content.summary
+        ),
+        (true, "empty") => "（ACP 终态错误；无正文）".to_owned(),
+        (true, _) => format!(
+            "{}\n\n（ACP 终态错误；以上为已完整采集正文）",
+            content.summary
+        ),
+        (false, "incomplete") if content.summary.is_empty() => {
+            "（ACP 终态采集不完整；未能安全恢复全文）".to_owned()
+        }
+        (false, "incomplete") => format!(
+            "{}\n\n（ACP 既有终态采集不完整；未能安全恢复全文）",
+            content.summary
+        ),
+        (false, "empty") => "（ACP 终态无文本内容）".to_owned(),
+        (false, _) => content.summary.to_owned(),
+    };
+    let truncated_suffix = if content.truncated {
+        " truncated=true"
+    } else {
+        ""
+    };
+    format!(
+        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{}\n\n{}",
+        header.child_id,
+        header.run_instance,
+        header.run_sequence,
+        header.generation,
+        header.completion_sequence,
+        header.report_ref,
+        header.status,
+        content_state,
+        truncated_suffix,
+        body
+    )
+}
+
+#[cfg(test)]
+mod acp_child_report_tests {
+    use super::{AcpChildReportContent, AcpChildReportHeader, acp_child_report_context};
+
+    fn render(failed: bool, summary: &str, truncated: bool) -> String {
+        acp_child_report_context(
+            AcpChildReportHeader {
+                child_id: "child-a",
+                run_instance: 17,
+                run_sequence: 23,
+                generation: "generation-z",
+                completion_sequence: 29,
+                report_ref: "studio.acp.child-a:generation-z:29",
+                status: if failed { "error" } else { "endTurn" },
+            },
+            AcpChildReportContent {
+                failed,
+                summary,
+                truncated,
+            },
+        )
+    }
+
+    #[test]
+    fn report_header_preserves_acp_identity_and_complete_text() {
+        let report = render(false, "complete answer", false);
+        assert!(report.contains(
+            "runInstance=17 runSequence=23 generation=generation-z completionSequence=29 reportRef=studio.acp.child-a:generation-z:29 status=endTurn contentState=complete"
+        ));
+        assert_eq!(report.matches("complete answer").count(), 1);
+    }
+
+    #[test]
+    fn report_distinguishes_empty_and_truncated_text() {
+        let empty = render(false, "", false);
+        assert!(empty.contains("contentState=empty"));
+        assert!(empty.contains("ACP 终态无文本内容"));
+
+        let truncated = render(false, "prefix", true);
+        assert!(truncated.contains("contentState=incomplete"));
+        assert!(truncated.contains("未能安全恢复全文"));
+        assert_eq!(truncated.matches("prefix").count(), 1);
+    }
+
+    #[test]
+    fn failed_report_does_not_expose_vendor_diagnostic_and_marks_body_state() {
+        let complete = render(true, "captured text", false);
+        assert!(complete.contains("status=error contentState=complete"));
+        assert!(complete.contains("以上为已完整采集正文"));
+        assert!(!complete.contains("vendor-internal-detail"));
+
+        let empty = render(true, "", false);
+        assert!(empty.contains("status=error contentState=empty"));
+        assert!(empty.contains("ACP 终态错误；无正文"));
+
+        let incomplete = render(true, "partial", true);
+        assert!(incomplete.contains("status=error contentState=incomplete"));
+        assert!(incomplete.contains("ACP 终态错误；既有正文采集不完整"));
     }
 }

@@ -268,6 +268,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
 async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()> {
     use crate::config::{ConfigPaths, ConfigStore, UserAgentProfile};
     use crate::studio::runtime::discovery_fixture;
+    use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
     use pl_tool::collaboration::control::AgentCallContext;
     use pl_tool::collaboration::thread::AgentControlHost;
@@ -278,7 +279,12 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
     let workspace = temporary.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let terminal = ReplyStage::new();
-    let mut frames = responses_text("child report body", "child-report", "standalone-model");
+    let body = format!(
+        "# child report body\n\n{}\n\nEnd of report.",
+        "验证 🧪: `quoted \"text\" and \\`.\n".repeat(2_000)
+    );
+    assert!(body.len() > 64 * 1024);
+    let mut frames = responses_text(&body, "child-report", "standalone-model");
     let terminal_frames = frames.split_off(1);
     let protocol = Protocol::ResponsesHttp;
     let endpoint = FixtureServer::start(vec![
@@ -299,6 +305,12 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             )),
         )
         .optional(),
+        Step::prompt(
+            protocol,
+            "read delivered report",
+            2,
+            Reply::Sse(responses_text("read", "parent-read", "standalone-model")),
+        ),
     ])
     .await?;
     let config = discovery_fixture::configuration(&endpoint)?;
@@ -404,6 +416,18 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
                 > 0
         );
         assert_eq!(parent.snapshot_shared().inbox_sequence, inbox_before + 1);
+        let outcome = parent
+            .run_turn(TurnInput {
+                turn_id: "parent-read".into(),
+                attempt_prefix: "parent-read".into(),
+                content: vec![any_agent::context::ContextContent::Text {
+                    text: "read delivered report".into(),
+                }],
+                max_model_steps: ModelStepLimit::Unlimited,
+                cancellation: CancellationToken::new(),
+            })
+            .await?;
+        assert_eq!(outcome.outcome, TurnOutcome::Completed);
         let progress = observer.state.progress.borrow();
         assert!(progress.finished && progress.error.is_none());
         let status = observer.state.channel.subscribe();
@@ -418,7 +442,38 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         "child terminal report or close did not finish while display publication failed",
     )??;
     shutdown?;
-    requests?;
+    let requests = requests?;
+    let mut observed = false;
+    for request in requests.iter().filter(|request| request.accepted) {
+        let input = &request.body["input"];
+        let reports = input
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["role"] == "user")
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .filter_map(|item| item["text"].as_str())
+            .filter(|text| text.starts_with("[child_report] "))
+            .collect::<Vec<_>>();
+        if reports.is_empty() {
+            continue;
+        }
+        let [report] = reports.as_slice() else {
+            anyhow::bail!("duplicate terminal report in one model request");
+        };
+        let (header, delivered) = report.split_once("\n\n").context("report header")?;
+        assert!(
+            delivered == body,
+            "provider received different report body ({} bytes instead of {})",
+            delivered.len(),
+            body.len()
+        );
+        assert_eq!(input.to_string().matches("# child report body").count(), 1);
+        assert!(header.contains("reportRef=studio.child."));
+        assert!(!header.contains("messages=") && !header.contains("lastTool="));
+        observed = true;
+    }
+    assert!(observed, "expected a terminal report on the parent wire");
     Ok(())
 }
 

@@ -562,7 +562,7 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
 | root | 用户输入 marker | 必需 provider checkpoint |
 | --- | --- | --- |
 | 正常原 root | `[[delegation:review-feedback:normal]]` | `rf-normal-compact-complete` |
-| 同一正常 root，先记 compact 再主动读全文 | `[[delegation:review-feedback:normal-full]]` | `rf-full-history-complete` |
+| 同一正常 root，先验默认交付，再由历史核对全文 | `[[delegation:review-feedback:normal-full]]` | `rf-full-history-complete` |
 | 新 root / approved | `[[delegation:review-feedback:approved]]` | `rf-approved-complete` |
 | 新 root / inconclusive | `[[delegation:review-feedback:inconclusive]]` | `rf-inconclusive-complete` |
 | 新 root / 自然 final，无 review | `[[delegation:review-feedback:natural]]` | `rf-natural-complete` |
@@ -586,12 +586,11 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
    真正业务代码审查，也不以 marker 代替实际版本证据。
 2. 正常 reviewer 用 `tools.submit_report` 提交 `needsChanges`。完整 `message` 包含
    `RF_FULLBODY_ONLY_c4286037`，独立 native commentary 包含
-   `RF_COMMENTARY_ONLY_a93f8712`，summary 不含两者。只有正常 findings 跨过既有 32 KiB
-   UI 预览界限，以便真实打开全文详情；其他分支较短。这是有界审查材料，不造上下文压缩
-   负载，compact 一词只指父紧凑报告。
-3. 原紧凑终态报告只保存当时的结构化结论，不包含未来实际回送回执，也不能以原报告
+   `RF_COMMENTARY_ONLY_a93f8712`，summary 不含两者。正常 findings 超过 64 KiB，验证全文投递，也跨过既有的
+   32 KiB UI 预览界限，以便检验全文详情；其他分支较短。
+3. 原终态报告的审查字段只保存当时的结构化结论，不包含未来实际回送回执，也不能以原报告
    ACK 推断目标受理。仅 needsChanges 且冻结 toExecutor 授权时才允许向原 target 转交，
-   创建者仍收到紧凑结论；目标拒绝、适用性失败或发送未知另以持久化异常通知关联原身份，
+   创建者仍收到当时的审查结论和完整正文；目标拒绝、适用性失败或发送未知另以持久化异常通知关联原身份，
    不改写原报告字节。异常通知以 `reviewerId/turnId/inputId/terminalSequence/targetAgentId`
    精确绑定，含 `feedbackMessageId`、`observation` 与 `outcome{state,reason}`；关联 ID 不是
    受理回执，成功回送也不新增第二条成功报告。
@@ -600,11 +599,10 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
    正文/完整 wrapper 的 SHA-256 和它真正收到的绑定，不回抄 sentinel 给父。再核同 executor
    的新 committed Turn、冻结 route、公开最新完成历史与无 pending。fresh 新 reviewer
    独立提交 approved，核 executor 没有因此新增请求或 Turn。不得复用前 reviewer 上下文。
-4. 在父主动全文读取之前，每个实际父 provider 请求都检查上述 sentinel 没有经默认
-   message/commentary/finish 参数或最后工具注入。GUI compact 截图仅是辅助；不是零泄漏
-   的主证据。记录 `rf-normal-compact-complete` 后才提交 normal-full。它通过公开
-   `read_agent_session` 的真实 agent/turn、`descending`（及 `eventId` 完整读取）、每页50、最多4页找到精确
-   原文和 commentary；随后出现全文属于显式授权读取，不记为默认泄漏。
+4. 父模型收到完整正文一次、宿主审查结论和真实审查版本。实际请求不得把过程发言、
+   finish 参数或最后工具作为报告的一部分另行注入。 \`rf-normal-compact-complete\` 是原有
+   checkpoint 名称，仍先于 normal-full。后者通过公开 \`read_agent_session\` 按真实 agent/turn
+   分层读取历史原文和 commentary，默认报告不能替代该独立证据。
 5. 操作者打开已有 agent 菜单，核各实际 child 的冻结 route；再进入原 reviewer 只读历史，
    展开真实正文详情、复制后通过既有只读 clipboard 命令逐字核全文并留截图。无需也不要求
    target 上不存在的反馈输入历史卡片。返回原 root 后继续其余独立 roots。

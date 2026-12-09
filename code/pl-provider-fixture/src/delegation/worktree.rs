@@ -165,7 +165,7 @@ fn child_report(flow: &Flow<'_>, label: &str, child: &Spawn) -> Progress<(Report
     if let Some(report) = matching.into_iter().next() {
         report.completed()?;
         let (checked, git) = if child.profile_id == "reviewer" {
-            let checked = flow.report(label, child, review::SUMMARY, 0)?;
+            let checked = flow.report(label, child, &report.message, 0)?;
             let git = review::full_git(flow, label, child, &checked)?;
             (checked, git)
         } else {

@@ -75,7 +75,14 @@ pub(super) fn terminal_message(
     sequence: u64,
     result: &TurnResult,
 ) -> Result<any_agent::thread::inbox::ThreadMessage> {
-    let mut report = report(thread, turn, snapshot, result)?;
+    let final_text = result.final_text();
+    let body = result
+        .finish
+        .as_ref()
+        .map(|finish| finish.message.as_str())
+        .filter(|body| !body.trim().is_empty())
+        .or_else(|| final_text.as_deref().filter(|body| !body.trim().is_empty()));
+    let mut report = report(thread, turn, snapshot, result, final_text.as_deref())?;
     report.commit_sequence = sequence;
     let assignment = crate::studio::workspace_receipt::from_snapshot(snapshot)?;
     let profile = crate::studio::model_route::saved_profile(snapshot)?.map(|(profile, _)| profile);
@@ -146,9 +153,8 @@ pub(super) fn terminal_message(
                 turn_id: &turn.turn_id,
             },
         });
-        return encode_message(thread, sequence, &report);
     }
-    encode_message(thread, sequence, &report)
+    encode_message(thread, sequence, &report, body)
 }
 
 /// Child facts of one terminal Native Turn that decide which wake leases it settles.
@@ -204,12 +210,14 @@ fn encode_message(
     thread: &Thread,
     sequence: u64,
     report: &TurnReport<'_>,
+    body: Option<&str>,
 ) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let content = serde_json::to_string(report)?;
-    let context_text = format_report_context(report);
+    let id = crate::studio::agent_close::terminal_report_id(&thread.id, sequence);
+    let context_text = format_report_context(report, &id, body);
     Ok(any_agent::thread::inbox::ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
-        id: crate::studio::agent_close::terminal_report_id(&thread.id, sequence),
+        id,
         source_id: format!("studio.child:{}", thread.id),
         payload: OpaquePayload::new("pl.studio.turn-report", 3, content)?,
         context: vec![ContextContent::Text {
@@ -259,128 +267,77 @@ fn review_reason_label(reason: &ReviewConclusionReason) -> &'static str {
     }
 }
 
-fn permission_state_label(state: any_agent::thread::permissions::PermissionState) -> &'static str {
-    use any_agent::thread::permissions::PermissionState;
-    match state {
-        PermissionState::Pending => "pending",
-        PermissionState::Allowed => "allowed",
-        PermissionState::Denied => "denied",
-        PermissionState::Cancelled => "cancelled",
-    }
-}
-
-fn tool_state_label(state: &crate::ThreadToolState) -> &'static str {
-    use crate::ThreadToolState;
-    match state {
-        ThreadToolState::Queued(_) => "queued",
-        ThreadToolState::Cancelling(_) => "cancelling",
-        ThreadToolState::Interrupted(_) => "interrupted",
-        ThreadToolState::Started(_) => "started",
-        ThreadToolState::Streaming(_) => "streaming",
-        ThreadToolState::AwaitingApproval(_) => "awaitingApproval",
-        ThreadToolState::Approved(_) => "approved",
-        ThreadToolState::Running(_) => "running",
-        ThreadToolState::Succeeded(_) => "succeeded",
-        ThreadToolState::Failed(_) => "failed",
-        ThreadToolState::Denied(_) => "denied",
-        ThreadToolState::Cancelled(_) => "cancelled",
-    }
-}
-
-fn append_alert_lines(lines: &mut Vec<String>, report: &TurnReport<'_>) {
-    if !report.messages.is_empty() {
-        let formatted: Vec<String> = report
-            .messages
-            .iter()
-            .map(|message| {
-                if message.consumed {
-                    message.id.to_owned()
-                } else {
-                    format!("{}(unconsumed)", message.id)
-                }
-            })
-            .collect();
-        lines.push(format!("messages={}", formatted.join(",")));
-    }
-    if !report.running_tasks.is_empty() {
-        lines.push(format!("runningTasks={}", report.running_tasks.join(",")));
-    }
-    if !report.pending_interactions.is_empty() {
-        lines.push(format!(
-            "pendingInteractions={}",
-            report.pending_interactions.join(",")
-        ));
-    }
-    if !report.permissions.is_empty() {
-        let items: Vec<String> = report
-            .permissions
-            .iter()
-            .map(|item| format!("{}({})", item.tool_id, permission_state_label(item.state)))
-            .collect();
-        lines.push(format!("permissions={}", items.join(",")));
-    }
-    if let Some(last_tool) = &report.last_tool {
-        lines.push(format!(
-            "lastTool={}({})",
-            last_tool.invocation().name(),
-            tool_state_label(last_tool.state())
-        ));
-    }
-}
-
-/// Renders the compact plain-text/Markdown representation fed into the parent model context.
-/// The machine-readable v3 JSON stays solely in `ThreadMessage.payload`.
-fn format_report_context(report: &TurnReport<'_>) -> String {
+/// The report body is authored text, not a fallback rendering of execution history.
+fn format_report_context(report: &TurnReport<'_>, report_ref: &str, body: Option<&str>) -> String {
     use std::fmt::Write as _;
-    let mut header_lines = Vec::new();
-    let input_suffix = report
-        .input_id
-        .map(|id| format!(" inputId={id}"))
-        .unwrap_or_default();
 
+    let mut text = String::new();
+    let label = if report.review.is_some() {
+        "[review_report]"
+    } else {
+        "[child_report]"
+    };
+    let _ = write!(
+        text,
+        "{label} childId={} turnId={}",
+        report.child_id, report.turn_id
+    );
+    if let Some(id) = report.input_id {
+        let _ = write!(text, " inputId={id}");
+    }
     if let Some(review) = &report.review {
-        let mut header = format!(
-            "[review_report] childId={} turnId={}{}",
-            report.child_id, report.turn_id, input_suffix
-        );
         if let Some(target) = review.target {
-            let _ = write!(header, " target={}", target.agent_id);
+            let _ = write!(text, " target={}", target.agent_id);
+            if let Some(baseline) = &target.baseline {
+                let _ = write!(text, " targetTurnId={}", baseline.turn_id);
+            }
         }
         let _ = write!(
-            header,
+            text,
             " disposition={}",
             disposition_label(review.disposition)
         );
         if let Some(reason) = &review.reason {
-            let _ = write!(header, " reason={}", review_reason_label(reason));
+            let _ = write!(text, " reason={}", review_reason_label(reason));
         }
-        header_lines.push(header);
-        if let Some(version) = review.reviewed_version {
-            header_lines.push(format!(
-                "reviewedVersion={}",
-                sanitize_header_value(version)
-            ));
-        }
-        append_alert_lines(&mut header_lines, report);
-        format!(
-            "{}\n\n{}\n(full report: read_agent_session target={} turnId={})",
-            header_lines.join("\n"),
-            review.summary,
-            review.full_report.agent_id,
-            review.full_report.turn_id
-        )
-    } else {
-        let header = format!(
-            "[child_report] childId={} turnId={}{} status={}",
-            report.child_id,
-            report.turn_id,
-            input_suffix,
-            format_turn_status(&report.turn.state),
-        );
-        header_lines.push(header);
-        append_alert_lines(&mut header_lines, report);
-        format!("{}\n\n{}", header_lines.join("\n"), report.message)
     }
+    let _ = writeln!(text, " status={}", format_turn_status(&report.turn.state));
+    let _ = writeln!(text, "reportRef={report_ref}");
+    if let Some(version) = report
+        .review
+        .as_ref()
+        .and_then(|review| review.reviewed_version)
+    {
+        let _ = writeln!(text, "reviewedVersion={}", sanitize_header_value(version));
+    }
+    let pending_permissions = report
+        .permissions
+        .iter()
+        .filter(|item| item.state == any_agent::thread::permissions::PermissionState::Pending)
+        .count();
+    let unconsumed_messages = report
+        .messages
+        .iter()
+        .filter(|message| !message.consumed)
+        .count();
+    for (label, count) in [
+        ("runningTasks", report.running_tasks.len()),
+        ("pendingInteractions", report.pending_interactions.len()),
+        ("pendingPermissions", pending_permissions),
+        ("unconsumedMessages", unconsumed_messages),
+    ] {
+        if count != 0 {
+            let _ = writeln!(text, "{label}={count}");
+        }
+    }
+    let _ = writeln!(
+        text,
+        "history: read_agent_session target={} turnId={}",
+        report.child_id, report.turn_id
+    );
+    text.push('\n');
+    text.push_str(body.unwrap_or("本轮未提交最终报告。"));
+    text
 }
 
 fn report<'a>(
@@ -388,9 +345,10 @@ fn report<'a>(
     turn: &'a TurnRecord,
     snapshot: &'a ThreadSnapshot,
     result: &'a TurnResult,
+    final_text: Option<&str>,
 ) -> Result<TurnReport<'a>> {
     let turn_summary = summarize_turn(turn);
-    let mut message = result.final_text().unwrap_or_default();
+    let mut message = final_text.unwrap_or_default().to_owned();
     let last_tool = if message.is_empty() {
         result.last_tool().cloned()
     } else {
@@ -623,7 +581,10 @@ mod tests {
         };
         assert_eq!(
             text.as_ref(),
-            format!("[child_report] childId=child-1 turnId=turn-42 status=completed\n\n{markdown}")
+            format!(
+                "[child_report] childId=child-1 turnId=turn-42 status=completed\nreportRef={}\nhistory: read_agent_session target=child-1 turnId=turn-42\n\n{markdown}",
+                msg.id
+            )
         );
         assert!(!text.starts_with('{'));
         assert!(!text.contains("runningTasks"));
@@ -739,15 +700,24 @@ mod tests {
         assert!(text.contains(
             "[child_report] childId=child-a1 turnId=turn-fail inputId=inp-3 status=failed(upstream timeout)"
         ));
-        assert!(text.contains("runningTasks=task:call-7"));
-        assert!(text.contains("permissions=exec_command(denied)"));
-        assert!(text.contains("lastTool=exec_command(failed)"));
-        assert!(text.contains("准备运行命令"));
+        assert!(text.contains("runningTasks=1"));
+        assert!(text.contains("本轮未提交最终报告。"));
+        for process in ["task:call-7", "permissions=", "lastTool=", "准备运行命令"] {
+            assert!(!text.contains(process), "{text}");
+        }
+        let payload: serde_json::Value = serde_json::from_str(msg.payload.content())?;
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("准备运行命令")
+        );
+        assert!(payload["lastTool"].is_object());
         Ok(())
     }
 
     #[test]
-    fn review_report_context_keeps_compact_summary_without_leaking_full_findings() -> Result<()> {
+    fn review_report_context_delivers_full_findings_once_with_frozen_binding() -> Result<()> {
         let thread = Thread::placeholder("rev-1");
         let turn = TurnRecord {
             turn_id: "turn-9".into(),
@@ -812,7 +782,7 @@ mod tests {
         );
         let mut result = TurnResult::default();
         result.finish = Some(pl_tool::finish_turn::SavedFinishTurn {
-            message: "SECRET_FULL_FINDINGS_SHOULD_NOT_BE_IN_PARENT_CONTEXT".into(),
+            message: "FULL_REVIEW_FINDINGS".into(),
             review: Some(pl_tool::finish_turn::ReviewResult {
                 disposition: ReviewDisposition::NeedsChanges,
                 summary: "发现 2 处边界问题".into(),
@@ -824,13 +794,13 @@ mod tests {
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };
-        assert!(!text.contains("SECRET_FULL_FINDINGS_SHOULD_NOT_BE_IN_PARENT_CONTEXT"));
+        assert_eq!(text.matches("FULL_REVIEW_FINDINGS").count(), 1);
         assert!(text.contains(
-            "[review_report] childId=rev-1 turnId=turn-9 target=exec-1 disposition=needsChanges"
+            "[review_report] childId=rev-1 turnId=turn-9 target=exec-1 targetTurnId=t-1 disposition=needsChanges status=completed"
         ));
         assert!(text.contains("reviewedVersion=abc1234"));
-        assert!(text.contains("发现 2 处边界问题"));
-        assert!(text.contains("(full report: read_agent_session target=rev-1 turnId=turn-9)"));
+        assert!(!text.contains("发现 2 处边界问题"));
+        assert!(text.contains("history: read_agent_session target=rev-1 turnId=turn-9"));
         Ok(())
     }
 }
