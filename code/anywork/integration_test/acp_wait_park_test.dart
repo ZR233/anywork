@@ -1,0 +1,225 @@
+import 'dart:io';
+
+import 'package:anywork/src/features/agent_info/views/agent_info_panel_view.dart';
+import 'package:anywork/src/features/conversation/acp/acp_views.dart';
+import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
+import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
+import 'package:anywork/src/l10n/studio_l10n.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork_client/acp.dart';
+import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/drafts_ports.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import 'support/presentation_capture.dart';
+import 'support/production_studio_harness.dart';
+
+String _required(String name) {
+  final value = Platform.environment[name]?.trim();
+  if (value == null || value.isEmpty) throw StateError('Supply $name');
+  return value;
+}
+
+void main() {
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  WidgetController.hitTestWarningShouldBeFatal = true;
+  testWidgets('real desktop displays and resolves an ACP parked wait', (
+    tester,
+  ) async {
+    final sandbox = await Directory(_required('ANYWORK_ACP_DESKTOP_SANDBOX'))
+        .resolveSymbolicLinks();
+    final home = await Directory(_required('ANYWORK_HOME'))
+        .resolveSymbolicLinks();
+    final project = await Directory(p.join(sandbox, 'project'))
+        .resolveSymbolicLinks();
+    expect(home, p.join(sandbox, 'studio-home'));
+    expect(project, p.join(sandbox, 'project'));
+    expect(await Directory(home).list().isEmpty, isTrue);
+    final command = _required('ANYWORK_ACP_DESKTOP_PEER');
+    expect(
+      p.isWithin(sandbox, await File(command).resolveSymbolicLinks()),
+      isTrue,
+    );
+    final stop = Platform.environment['ANYWORK_ACP_DESKTOP_STOP'] == '1';
+    final scenario = _required('ANYWORK_ACP_DESKTOP_SCENARIO');
+    final workerFile = _required('ANYWORK_ACP_DESKTOP_WORKER_OUTPUT');
+    final resultFile = _required('ANYWORK_ACP_DESKTOP_RESULT');
+    for (final name in [workerFile, resultFile]) {
+      expect(name, matches(RegExp(r'^[a-z][a-z0-9-]*\.txt$')));
+    }
+
+    final harness = await ProductionStudioHarness.start(
+      binding: binding,
+      artifactsEnvironmentVariable: 'ANYWORK_ACP_DESKTOP_ARTIFACTS',
+    );
+    Future<void>? shutdown;
+    Future<void> closeHarness() => shutdown ??= harness.close();
+    addTearDown(closeHarness);
+    final scene = await harness.mount(tester);
+    addTearDown(scene.dispose);
+    await configurePresentationWindow(tester, requireNativeResize: true);
+    final graph = harness.graph;
+    final accounts = graph.accounts.observeSummaries();
+    addTearDown(accounts.release);
+    const accountId = 'desktop-acp-wait-fixture';
+    const accountName = 'ACP wait fixture';
+    final saved = await graph.acp.save(
+      AcpAccountUpdateView(
+        accountId: accountId,
+        name: accountName,
+        command: command,
+      ),
+      expectedDocumentRevision: null,
+    );
+    expect(saved.failurePhase, isNull);
+    const identity = AcpAccountIdentity(accountId);
+    await scene.until(
+      () =>
+          graph.accounts.state.value.account(identity)?.acpConnectionRevision !=
+          null,
+      'isolated fixture account is visible',
+    );
+    final revision = graph.accounts.state.value
+        .account(identity)!
+        .acpConnectionRevision!;
+    final draftTransport = graph.client.transport as SessionDraftTransport;
+    await draftTransport.readDraftAcpConfiguration(accountId, revision);
+    final workspace = await harness.openProject(scene, project);
+    await scene.until(
+      () => find.byType(StartModelSelectorView).evaluate().length == 1,
+      'the production ACP model selector is visible',
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(StartModelSelectorView),
+        matching: find.byType(TextButton),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(accountName).last);
+    await scene.until(
+      () =>
+          graph
+                  .client
+                  .drafts
+                  .startDraft
+                  .acpConfiguration
+                  .value
+                  ?.snapshot
+                  ?.accountId ==
+              accountId &&
+          find.byType(AcpStartComposerView).evaluate().length == 1,
+      'fixture ACP selected',
+    );
+
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AcpStartComposerView),
+        matching: find.byType(TextField),
+      ),
+      '[[acp-live-scenario:$scenario]]\nPark for the controlled fixture target.',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(ValueKey(AcpViewKeyValues.startSubmit(workspace.id))),
+    );
+    late String thread;
+    await scene.until(() {
+      final composer = find.byType(AcpComposerConnector);
+      if (composer.evaluate().length != 1) return false;
+      thread = tester.widget<AcpComposerConnector>(composer).threadId;
+      final state = graph.client.acpSessions
+          .conversationForThread(thread)
+          ?.state;
+      return state?.lastCompleted != null && state?.activeRun == null;
+    }, 'original prompt ends normally before its target settles');
+    final owner = graph.client.acpSessions.conversationForThread(thread)!;
+    final origin = owner.state.lastCompleted!;
+    expect(origin.localStop, isNull);
+    expect(
+      origin.result,
+      isA<AcpSuccessView<AcpPromptResponseView>>().having(
+        (result) => result.value.stopReason,
+        'normal completion',
+        AcpStopReasonView.endTurn,
+      ),
+    );
+
+    final panelToggle = find.byKey(StudioDriverKeys.statusAgentInfoButton);
+    await tester.tap(panelToggle);
+    final l10n = tester.element(panelToggle).l10n;
+    final panel = find.byType(AgentInfoPanelView);
+    final stopAction = find.descendant(
+      of: panel,
+      matching: find.byTooltip(l10n.composerStop),
+    );
+    await scene.until(
+      () => stopAction.evaluate().length == 1 && owner.state.activeRun == null,
+      'waiting with an exact Stop action, not model generation',
+    );
+    final target = owner.state.target!;
+    expect(
+      (await graph.client.acpSessions.readAgentInfo(target)).connectionStatus,
+      'parked',
+    );
+    final worker = File(p.join(project, workerFile));
+    final result = File(p.join(project, resultFile));
+    expect(await worker.exists(), isFalse);
+    expect(await result.exists(), isFalse);
+    await scene.capture(stop ? 'park-waiting-before-stop' : 'park-waiting');
+    if (stop) {
+      await tester.tap(stopAction);
+      await scene.until(
+        () =>
+            stopAction.evaluate().isEmpty &&
+            panel.evaluate().length == 1 &&
+            tester.widget<AgentInfoPanelView>(panel).data != null,
+        'the parked action was revoked and the panel refreshed',
+      );
+      expect(
+        (await graph.client.acpSessions.readAgentInfo(target)).connectionStatus,
+        'ready',
+      );
+    }
+
+    // The isolated peer may release automatically or, for a held fixture, via a release file
+    // under the project. In the stop case release only after the UI has observed revocation.
+    if (Platform.environment['ANYWORK_ACP_DESKTOP_RELEASE'] case final name?) {
+      expect(name, matches(RegExp(r'^[a-z][a-z0-9-]*$')));
+      await File(p.join(project, name)).writeAsString('release');
+    }
+    await scene.until(
+      () => worker.existsSync(),
+      'the target completed after parking or revocation',
+      timeout: const Duration(seconds: 90),
+    );
+
+    if (stop) {
+      final until = DateTime.now().add(const Duration(seconds: 30));
+      while (DateTime.now().isBefore(until)) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(owner.state.activeRun, isNull);
+        expect(owner.state.lastCompleted?.run, origin.run);
+      }
+      expect(await result.exists(), isFalse);
+      await scene.capture('park-stopped-no-continuation');
+    } else {
+      await scene.until(
+        () =>
+            owner.state.lastCompleted?.run != origin.run && result.existsSync(),
+        'host continuation finishes with the target result',
+        timeout: const Duration(seconds: 90),
+      );
+      expect(
+        owner.state.lastCompleted!.completionSequence,
+        origin.completionSequence + BigInt.one,
+      );
+      expect(await result.readAsString(), await worker.readAsString());
+      await scene.capture('park-continuation-completed');
+    }
+    await closeHarness();
+  });
+}
