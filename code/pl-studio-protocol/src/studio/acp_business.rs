@@ -1,6 +1,5 @@
 //! Product identity around the exact official ACP payload types.
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 pub use pl_acp::session::schema as acp_schema;
 pub use pl_acp::session::schema::{
@@ -11,7 +10,7 @@ pub use pl_acp::session::schema::{
 };
 
 /// Initial choices obtained in the account's probe directory before any input.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpConfigSnapshot {
     pub account_id: String,
@@ -19,15 +18,14 @@ pub struct AcpConfigSnapshot {
     pub server_version: Option<String>,
     pub fetched_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub capabilities: Option<AgentCapabilities>,
-    #[schema(value_type = Option<Vec<Object>>)]
+
     pub config_options: Option<Vec<SessionConfigOption>>,
-    #[schema(value_type = Option<Object>)]
+
     pub modes: Option<SessionModeState>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -49,7 +47,7 @@ pub enum AcpConfigCacheState {
     AuthenticationRequired,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -69,7 +67,7 @@ pub enum AcpOpenIntent {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAcpSessionRequest {
     pub account_id: String,
@@ -80,7 +78,7 @@ pub struct OpenAcpSessionRequest {
     pub intent: AcpOpenIntent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpSessionTarget {
     pub session_id: String,
@@ -90,7 +88,7 @@ pub struct AcpSessionTarget {
     pub instance: u64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 /// Exact SDK qualification returned by prompt/replace, never derived from the target.
 pub struct AcpRunId {
@@ -98,20 +96,18 @@ pub struct AcpRunId {
     pub sequence: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct AcpSubmitComposerRequest {
     pub target: AcpSessionTarget,
     pub operation_id: String,
     pub text: String,
-    #[serde(default)]
+
     pub attachments: Vec<crate::ComposerAttachmentSource>,
     /// The observed SDK run to stop before sending. Omitting it requests idle-only admission.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_active_run: Option<AcpRunId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpComposerReceipt {
     pub operation_id: String,
@@ -121,7 +117,7 @@ pub struct AcpComposerReceipt {
     pub submitted_presentation: Vec<AcpSubmittedAttachment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSubmittedAttachment {
     pub slot: usize,
@@ -138,7 +134,7 @@ pub struct AcpSubmittedAttachment {
     pub location: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpAttachmentDelivery {
     Direct,
@@ -146,7 +142,7 @@ pub enum AcpAttachmentDelivery {
     LocationText,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpAttachmentFallbackReason {
     Unsupported,
@@ -154,14 +150,14 @@ pub enum AcpAttachmentFallbackReason {
     Budget,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpPermissionId {
     pub instance: u64,
     pub sequence: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpBusinessFailureKind {
     Busy,
@@ -185,7 +181,7 @@ pub enum AcpBusinessFailureKind {
     Publication,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpBusinessFailure {
     pub kind: AcpBusinessFailureKind,
@@ -202,7 +198,7 @@ impl std::fmt::Display for AcpBusinessFailure {
 }
 impl std::error::Error for AcpBusinessFailure {}
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpObservationGap {
     WindowExceeded,
@@ -210,14 +206,14 @@ pub enum AcpObservationGap {
     Encoding,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpTextPerformance {
     pub estimated_output_tokens: u64,
     pub response_millis: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpUsageSnapshot {
     pub used: u64,
@@ -225,7 +221,7 @@ pub struct AcpUsageSnapshot {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpCostSnapshot {
     pub amount: f64,
@@ -233,7 +229,7 @@ pub struct AcpCostSnapshot {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpTextPerformanceSnapshot {
     pub estimated_output_tokens: u64,
@@ -241,7 +237,7 @@ pub struct AcpTextPerformanceSnapshot {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpServerInfoSnapshot {
     pub name: String,
@@ -250,7 +246,7 @@ pub struct AcpServerInfoSnapshot {
     pub title: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpConfigItemSnapshot {
     pub id: String,
@@ -261,7 +257,7 @@ pub struct AcpConfigItemSnapshot {
     pub value_label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpSessionInfoSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,33 +279,29 @@ pub struct AcpSessionInfoSnapshot {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpWorkflowStateSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>)]
     pub mode_id: Option<crate::mode_types::ThreadModeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub run: Option<crate::workflow_types::WorkflowRuntimeRunSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub graph: Option<crate::workflow_types::WorkflowRuntimeGraphSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub plan: Option<crate::plan_types::AgentSessionPlanRuntimeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_interaction: Option<AcpPendingInteraction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AcpPendingInteraction {
     Question {
         id: String,
-        #[schema(value_type = Vec<Object>)]
+
         questions: Vec<crate::UserQuestion>,
     },
     PlanConfirmation {
@@ -317,7 +309,7 @@ pub enum AcpPendingInteraction {
     },
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AcpHostInteractionAnswer {
     Question {
@@ -330,21 +322,21 @@ pub enum AcpHostInteractionAnswer {
     Cancel,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpCompletedRun {
     pub run: AcpRunId,
     pub completion_sequence: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_stop: Option<AcpLocalStop>,
-    #[schema(value_type = Object)]
+
     pub result: Result<PromptResponse, AcpBusinessFailure>,
     pub summary: String,
     pub truncated: bool,
     pub text_performance: Option<AcpTextPerformance>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpLocalStop {
     User,
@@ -352,7 +344,7 @@ pub enum AcpLocalStop {
     Closing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpEntryKind {
     User,
@@ -360,7 +352,7 @@ pub enum AcpEntryKind {
     Thought,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -375,22 +367,22 @@ pub enum AcpEntryChange {
         /// Composer operation that admitted the original local user entry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation_id: Option<String>,
-        #[schema(value_type = Vec<Object>)]
+
         chunks: Vec<acp_schema::ContentChunk>,
     },
     Tool {
         index: u64,
-        #[schema(value_type = Object)]
+
         call: acp_schema::ToolCall,
     },
     Other {
         index: u64,
-        #[schema(value_type = Object)]
+
         update: acp_schema::SessionUpdate,
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -398,13 +390,11 @@ pub enum AcpEntryChange {
 )]
 pub enum AcpSessionEvent {
     Initialized {
-        #[schema(value_type = Object)]
         capabilities: Box<AgentCapabilities>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server_info: Option<AcpServerInfoSnapshot>,
     },
     Update {
-        #[schema(value_type = Object)]
         update: SessionNotification,
         text_performance: Option<AcpTextPerformance>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,7 +408,6 @@ pub enum AcpSessionEvent {
         run: AcpRunId,
     },
     Ready {
-        #[schema(value_type = Object)]
         response: NewSessionResponse,
     },
     Failed {
@@ -426,15 +415,13 @@ pub enum AcpSessionEvent {
     },
     Permission {
         id: AcpPermissionId,
-        #[schema(value_type = Object)]
+
         request: RequestPermissionRequest,
     },
     Configured {
-        #[schema(value_type = Object)]
         response: SetSessionConfigOptionResponse,
     },
     ModeSet {
-        #[schema(value_type = String)]
         mode_id: SessionModeId,
     },
     Completed {
@@ -445,7 +432,6 @@ pub enum AcpSessionEvent {
     },
     /// Bounded current Host executions projected from the shared Core facts.
     HostToolsUpdated {
-        #[schema(value_type = Vec<Object>)]
         calls: Vec<acp_schema::ToolCall>,
     },
     ActiveSkillsUpdated {
@@ -465,7 +451,7 @@ pub enum AcpSessionEvent {
 }
 
 /// Thin transport framing around one admitted open, its owner result and original observation.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -491,7 +477,6 @@ pub enum AcpSessionFrame {
         active_skills: Vec<String>,
     },
     Settled {
-        #[schema(value_type = Object)]
         result: Result<(), AcpBusinessFailure>,
     },
     Event {
@@ -499,7 +484,7 @@ pub enum AcpSessionFrame {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpBusinessSnapshot {
     pub target: AcpSessionTarget,
@@ -507,9 +492,9 @@ pub struct AcpBusinessSnapshot {
     pub ready: bool,
     pub closing: bool,
     pub config_pending: bool,
-    #[schema(value_type = Option<Vec<serde_json::Value>>)]
+
     pub config_options: Option<Vec<SessionConfigOption>>,
-    #[schema(value_type = Option<serde_json::Value>)]
+
     pub modes: Option<SessionModeState>,
     pub active_run: Option<AcpRunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -526,7 +511,7 @@ pub struct AcpBusinessSnapshot {
     pub active_skills: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpBusinessClose {
     pub local_complete: bool,
@@ -541,7 +526,7 @@ pub struct AcpBusinessClose {
     pub owner_failures: Vec<AcpMemberCloseFailure>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpMemberCloseFailure {
     pub thread_id: String,

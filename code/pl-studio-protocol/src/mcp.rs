@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// MCP 配置与运行时状态所属的环境作用域。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum McpScope {
     Host,
@@ -13,7 +12,7 @@ pub enum McpScope {
 }
 
 /// `<StudioHome>` 下的 MCP 单文件配置引用。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpDocumentRef {
     pub scope: McpScope,
@@ -22,7 +21,7 @@ pub struct McpDocumentRef {
 }
 
 /// 指定环境作用域的 MCP 配置目录快照。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCatalogSnapshot {
     pub scope: McpScope,
@@ -32,7 +31,7 @@ pub struct McpCatalogSnapshot {
 }
 
 /// MCP 目录中的单条有效/继承/覆盖/坏文件投影。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCatalogEntry {
     pub id: String,
@@ -52,7 +51,7 @@ pub struct McpCatalogEntry {
 }
 
 /// MCP 单文件解析或校验诊断。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpDocumentDiagnostic {
     pub document: McpDocumentRef,
@@ -62,7 +61,7 @@ pub struct McpDocumentDiagnostic {
 }
 
 /// MCP 条目在静态配置目录中的状态分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum McpConfigStatusKind {
     Enabled,
@@ -73,7 +72,7 @@ pub enum McpConfigStatusKind {
 }
 
 /// MCP 条目的生效来源。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum McpEffectiveSource {
     HostServer,
@@ -87,7 +86,7 @@ pub enum McpEffectiveSource {
 }
 
 /// MCP 条目的执行位置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum McpExecutionLocation {
     HostLocal,
@@ -103,7 +102,7 @@ pub enum McpExecutionLocation {
 }
 
 /// 单个 MCP 配置文件的只读源码与修订。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpDocumentContent {
     pub document: McpDocumentRef,
@@ -114,7 +113,7 @@ pub struct McpDocumentContent {
 }
 
 /// MCP 单文件创建、更新或删除的提交回执。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpDocumentCommitReceipt {
     pub document: Option<McpDocumentRef>,
@@ -123,7 +122,7 @@ pub struct McpDocumentCommitReceipt {
 }
 
 /// 创建 MCP 单文件配置请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMcpDocumentRequest {
     pub scope: McpScope,
@@ -132,7 +131,7 @@ pub struct CreateMcpDocumentRequest {
 }
 
 /// 更新 MCP 单文件配置请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateMcpDocumentRequest {
     pub document: McpDocumentRef,
@@ -141,7 +140,7 @@ pub struct UpdateMcpDocumentRequest {
 }
 
 /// 删除 MCP 单文件配置请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteMcpDocumentRequest {
     pub document: McpDocumentRef,
@@ -149,7 +148,7 @@ pub struct DeleteMcpDocumentRequest {
 }
 
 /// 重连指定 Thread 的全部或单个 MCP server 请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconnectThreadMcpRequest {
     pub thread_id: String,
@@ -157,7 +156,7 @@ pub struct ReconnectThreadMcpRequest {
 }
 
 /// 单个打开 Thread 的实时 MCP 运行时状态快照。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadMcpStateSnapshot {
     pub thread_id: String,
@@ -174,7 +173,7 @@ pub struct ThreadMcpStateSnapshot {
 }
 
 /// 单个 Thread 内某台 MCP server 的实时连接状态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadMcpServerState {
     pub id: String,
@@ -190,7 +189,7 @@ pub struct ThreadMcpServerState {
 }
 
 /// Thread 内单台 MCP server 的生命周期状态分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadMcpLifecycleKind {
     Connecting,

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::mode_types::ThreadModeId;
 use crate::{InteractionRequest, McpHealthSnapshot, TodoListSnapshot, Turn};
@@ -11,7 +10,7 @@ pub const THREAD_SCHEMA_VERSION: u32 = 18;
 /// 它是 Thread 的 canonical 产品事实，在创建会话时确定；与 Profile 的
 /// [`crate::AgentWorkspaceMode`] 是两条语义轴：本模式决定会话工作区在哪里，
 /// Profile 模式决定 child 相对会话工作区的隔离方式。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadWorkspaceMode {
     /// 使用 Project 根目录（默认）。
@@ -119,7 +118,7 @@ impl Thread {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadStatus {
     Idle,
@@ -268,7 +267,7 @@ pub struct ThreadRuntimeLiveUsage {
     pub observation_sequence: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadModelRouteSnapshot {
     pub account_id: String,

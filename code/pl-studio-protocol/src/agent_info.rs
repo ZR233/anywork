@@ -1,11 +1,10 @@
 //! On-demand agent information from the original Native or ACP owner.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::{AcpServerInfoSnapshot, ThreadModelRouteSnapshot};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeAgentInfoSnapshot {
     pub thread_id: String,
@@ -30,7 +29,7 @@ pub struct NativeAgentInfoSnapshot {
     pub snapshot_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentIdentitySummary {
     pub definition_id: String,
@@ -40,14 +39,14 @@ pub struct AgentIdentitySummary {
     pub revision: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModeSummary {
     pub mode_id: String,
     pub display_name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRuntimeModelSummary {
     pub model_id: Option<String>,
@@ -56,7 +55,7 @@ pub struct AgentRuntimeModelSummary {
     pub auto_compact_limit: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentWorkspaceSummary {
     pub mode: String,
@@ -67,7 +66,7 @@ pub struct AgentWorkspaceSummary {
     pub read_only_within_project: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativePromptInfo {
     pub status: NativePromptStatus,
@@ -80,7 +79,7 @@ pub struct NativePromptInfo {
     pub user_context_blocks: Vec<PromptSourceBlock>,
 }
 
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NativePromptStatus {
     Available,
@@ -88,14 +87,14 @@ pub enum NativePromptStatus {
     UnavailableCold,
 }
 
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NativePromptOrigin {
     Resident,
     SavedCurrent,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSourceBlock {
     pub kind: String,
@@ -105,7 +104,7 @@ pub struct PromptSourceBlock {
     pub char_count: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpAgentInfoSnapshot {
     pub thread_id: String,
@@ -138,7 +137,7 @@ pub struct AcpAgentInfoSnapshot {
     pub snapshot_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpCapabilitiesSummary {
     pub system_prompt: bool,
@@ -152,7 +151,7 @@ pub struct AcpCapabilitiesSummary {
     pub mcp_sse: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpReportedConfigValue {
     pub config_id: String,
@@ -161,7 +160,7 @@ pub struct AcpReportedConfigValue {
     pub value_label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpConfigOptionDetail {
     pub id: String,
@@ -174,7 +173,7 @@ pub struct AcpConfigOptionDetail {
     pub option_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpHostInstructionsInfo {
     pub delivery: Option<AcpHostInstructionsDelivery>,
@@ -184,7 +183,7 @@ pub struct AcpHostInstructionsInfo {
     pub byte_count: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpHostInstructionsDelivery {
     SystemPromptAppend,
@@ -192,7 +191,7 @@ pub enum AcpHostInstructionsDelivery {
     PromptAssistantContext,
 }
 
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpHostInstructionsState {
     DeliveredOnOpen,
@@ -202,7 +201,7 @@ pub enum AcpHostInstructionsState {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpLatestTurnHostState {
     pub content: String,
@@ -211,7 +210,7 @@ pub struct AcpLatestTurnHostState {
     pub run_sequence: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpWorkspaceBindingSummary {
     pub business_workspace_root: Option<String>,
@@ -220,7 +219,7 @@ pub struct AcpWorkspaceBindingSummary {
     pub protocol_cwd: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpHostMcpSummary {
     pub injected: bool,

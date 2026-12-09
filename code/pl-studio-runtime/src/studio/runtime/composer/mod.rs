@@ -1,5 +1,4 @@
 pub(super) use staging::AttachmentStaging;
-pub use staging::ComposerAttachmentUpload;
 
 mod remote;
 pub(super) mod source;

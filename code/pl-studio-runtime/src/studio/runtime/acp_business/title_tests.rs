@@ -379,8 +379,6 @@ async fn acp_composer_handle_cancellation_releases_capacity_without_admitting_la
 #[tokio::test]
 async fn acp_composer_handle_preserves_an_accepted_run_after_the_receipt_waiter_drops() -> Result<()>
 {
-    use crate::ComposerAttachmentSource;
-
     let fixture = Fixture::new("composer-submit").await?;
     let runtime = &fixture.runtime;
     let outcome = async {
@@ -388,28 +386,6 @@ async fn acp_composer_handle_preserves_an_accepted_run_after_the_receipt_waiter_
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
         let target = open.target.clone();
-        let mut staged = runtime
-            .begin_composer_attachment_upload("known-upload".into(), 0)
-            .await?;
-        staged.write(b"content").await?;
-        let source = staged.finish("note.txt".into()).await?.source_ref;
-        assert!(!runtime.cancel_composer_upload("accepted", &source));
-        assert!(!runtime.cancel_composer_upload("known-upload", "unrelated"));
-        assert!(runtime.cancel_composer_upload("known-upload", &source));
-        assert_eq!(
-            runtime
-                .acp_submit_composer(
-                    target.clone(),
-                    "known-upload".into(),
-                    "cancelled staged content".into(),
-                    vec![ComposerAttachmentSource::SourceRef { source_ref: source }],
-                )
-                .await
-                .unwrap_err()
-                .kind,
-            AcpBusinessFailureKind::Preparation
-        );
-
         let resources = composer_resources(runtime, &target)?;
         let title_gate = resources.title_update_admission().await.context("hold publication receipt")?;
         let handle = runtime.prepare_acp_composer(target.clone(), "accepted".into())?;
@@ -521,12 +497,9 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
         let target = open.target;
         let resources = composer_resources(runtime, &target)?;
         let mut completion = resources.session()?.completion_changes();
-        let mut staged = runtime
-            .begin_composer_attachment_upload("accepted".into(), 0)
-            .await?;
-        staged.write(CLIP).await?;
-        let attachment = ComposerAttachmentSource::SourceRef {
-            source_ref: staged.finish("accepted.mp4".into()).await?.source_ref,
+        let attachment = ComposerAttachmentSource::Bytes {
+            filename: "accepted.mp4".into(),
+            bytes: CLIP.into(),
         };
         let submit = |id: &str, attachment| {
             runtime.acp_submit_composer(target.clone(), id.into(), id.into(), vec![attachment])

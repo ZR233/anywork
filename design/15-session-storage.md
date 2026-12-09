@@ -84,7 +84,7 @@ History 的唯一追加写入者在 `history_events` 中原子保存不可变事
 
 ## 15.3 传输与客户端边界
 
-`pl-studio-runtime` 的时间线数据处理层按提交序号读取 `history.sqlite`，并订阅 `MetaEventBus` 的最新瞬态快照，直接向上层 FRB 与 HTTP 交付贴近 Flyer Chat 的强类型 `TimelinePatch`、`LiveStatusSnapshot`、`SessionMetaSnapshot` 与折叠后的 `WorkGroupMember`。客户端不再维护双套 `CurrentReader`/`HistoryReader` 端口、第二套历史缓存或 UI 线程 JSON 二次解码逻辑（详见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)）。
+`pl-studio-runtime` 的时间线数据处理层按提交序号读取 `history.sqlite`，并订阅 `MetaEventBus` 的最新瞬态快照，直接向FRB 交付贴近 Flyer Chat 的强类型 `TimelinePatch`、`LiveStatusSnapshot`、`SessionMetaSnapshot` 与折叠后的 `WorkGroupMember`。客户端不再维护双套 `CurrentReader`/`HistoryReader` 端口、第二套历史缓存或 UI 线程 JSON 二次解码逻辑（详见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)）。
 
 ## 15.4 调用诊断与关闭边界
 

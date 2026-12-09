@@ -1,7 +1,6 @@
 //! Studio Settings 更新请求体。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::settings::SettingsStateResponse;
 
@@ -12,7 +11,7 @@ use super::settings::SettingsStateResponse;
 /// runtime reads every other value from its canonical state.  Route model and
 /// reasoning effort are separate variants because a selector must not replay a
 /// stale route snapshot when the other selector changes.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum SettingsFieldUpdate {
     InstructionBaseOverride {
@@ -127,21 +126,21 @@ pub enum SettingsFieldUpdate {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateSettingsFieldRequest {
     pub operation_id: String,
     pub update: SettingsFieldUpdate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdatePermissionSettingsRequest {
     pub operation_id: String,
     pub mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 /// Existing Thread 的模型路由是一个原子资源：模型、思考强度、速度和其对应的
 /// runtime route 必须在同一次 CAS 中通过联合校验。新会话/Mode 默认值和
@@ -157,10 +156,9 @@ pub struct SetThreadModelRouteRequest {
     pub service_tier: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadModelRouteCommandReply {
-    #[schema(value_type = Object)]
     pub runtime: crate::ThreadRuntimeSnapshot,
     pub receipt: super::StudioCommandReceipt,
     pub settings: SettingsStateResponse,
@@ -176,7 +174,7 @@ pub struct ThreadModelRouteCommandReply {
 /// 模型声明需要一起校验并原子提交，避免保存半个不可用 account。它不会携带
 /// 默认 account、模式路由或角色路由，设置页也不能把其它集合的旧快照一起写回。
 /// 账号 ID 创建后稳定，不提供 `originalId` 重命名路径。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateAccountRequest {
     pub operation_id: String,
@@ -184,7 +182,7 @@ pub struct CreateAccountRequest {
     pub account: AccountSettingsUpdate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoveAccountRequest {
     pub operation_id: String,
@@ -196,7 +194,7 @@ pub struct RemoveAccountRequest {
     pub replacement_account_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetDefaultAccountRequest {
     pub operation_id: String,
@@ -204,7 +202,7 @@ pub struct SetDefaultAccountRequest {
     pub account_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountSettingsUpdate {
     pub account_id: String,
@@ -219,7 +217,6 @@ pub struct AccountSettingsUpdate {
     pub secret: AccountSecretUpdate,
     /// 仅创建时的初始计费覆盖；已有账号必须使用窄计费类别命令。
     #[serde(default)]
-    #[schema(value_type = Option<Object>)]
     pub initial_billing_policy: Option<crate::BillingPolicy>,
     // 账号不保存第二份默认模型：模型选择只由 Mode/角色/Thread route 决定。
     pub custom_models: Vec<AccountModelUpdate>,
@@ -227,7 +224,7 @@ pub struct AccountSettingsUpdate {
     pub model_auto_compact_limits: Vec<AccountModelAutoCompactUpdate>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountModelUpdate {
     pub model_id: String,
@@ -237,7 +234,7 @@ pub struct AccountModelUpdate {
     pub max_output_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountModelConnectionUpdate {
     pub model_id: String,
@@ -247,14 +244,14 @@ pub struct AccountModelConnectionUpdate {
 /// 某模型上下文压缩阈值用户覆盖的完整集合项；`limit` 必须为正整数 tokens。
 ///
 /// 该列表是该 account 实例的完整覆盖集合；未列出的模型使用模型默认值。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountModelAutoCompactUpdate {
     pub model_id: String,
     pub limit: u64,
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "action", deny_unknown_fields)]
 pub enum AccountSecretUpdate {
     Preserve,

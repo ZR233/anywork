@@ -1,11 +1,10 @@
 //! Native OpenAI authentication. OAuth credentials never cross this boundary.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::ChatGptAccountInfo;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -22,7 +21,7 @@ pub enum AccountAuthenticationIntent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartChatGptLoginRequest {
     /// Stable idempotency identity allocated before dispatch.
@@ -32,7 +31,7 @@ pub struct StartChatGptLoginRequest {
     pub account_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelChatGptLoginRequest {
     pub login_id: String,
@@ -40,7 +39,7 @@ pub struct CancelChatGptLoginRequest {
     pub account_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatGptLoginPhase {
     Preparing,
@@ -57,7 +56,7 @@ impl ChatGptLoginPhase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatGptLoginFailureCode {
     Network,
@@ -70,14 +69,14 @@ pub enum ChatGptLoginFailureCode {
     TaskFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatGptLoginFailure {
     pub code: ChatGptLoginFailureCode,
     pub retryable: bool,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatGptLoginSnapshot {
     pub login_id: String,
@@ -93,7 +92,7 @@ pub struct ChatGptLoginSnapshot {
 }
 
 /// Command and observation deliveries use the same owner clock.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatGptLoginCommandReply {
     pub stamp: super::ResourceStamp,

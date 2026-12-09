@@ -5,7 +5,7 @@
 ## 2.1 依赖方向
 
 ```text
-pl-studio-bridge / pl-studio-server / pl-studio-cli → pl-studio-runtime
+pl-studio-bridge / pl-studio-cli → pl-studio-runtime
 pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-connectors / pl-studio-migration
 pl-studio-migration → pl-studio-connectors / pl-studio-protocol / pl-model / pl-tool
 pl-studio-connectors → pl-studio-protocol / any-agent / pl-model
@@ -16,7 +16,7 @@ pl-studio-runtime → pl-studio-update / pl-studio-statistics / pl-lifecycle
 pl-studio-runtime → pl-bus / pl-observation
 pl-observation → pl-bus / pl-lifecycle
 pl-studio-bridge → pl-studio-update / pl-studio-statistics / pl-lifecycle
-pl-studio-server / pl-studio-cli → pl-studio-update
+pl-studio-cli → pl-studio-update
 pl-studio-cli → pl-tool
 pl-studio-update → pl-remote-helper
 pl-model / pl-tool / pl-studio-statistics → pl-protocol
@@ -44,8 +44,8 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 - `pl-model-types` 定义模型与上下文契约、展示身份、窄观察端口以及协议无关的附件交付规划与擦除核心（`attachment_delivery`：`FileFacts`、`Quote`、`MethodFailure`、`FileMethod<C, P>`、`Method`、`BoundMethods`、`negotiate`、`prepare_batch`）。`pl-model` 及其协议栈与 Studio 产品适配器消费同一套算法，依赖方向从 `any-agent` / `pl-studio-runtime` 指向下层，无依赖环。Studio 拥有对话时间线索引、历史查询和产品展示分类。
 - 工作区完整成员清单以根目录 `Cargo.toml` 为准；Flutter 应用目录本身不是 Cargo 工作区成员，其 Rust 桥接库 `pl-studio-bridge` 单独纳入工作区。
 - 厂商目录解析和独立服务客户端归属对应协议 crate。协议无关的模型绑定契约、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象归属 `pl-model-wire`；Chat Completions 与 Responses 编解码归属 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）独立归属 `pl-model-gemini` 且不依赖 `pl-model-openai-wire`；`pl-model` 负责账号路由和选择厂商实现，`pl-model-runtime` 仅通过 `WireCodec` trait 驱动 HTTP/SSE 协议族（并保留 Responses WebSocket 专用通道），不依赖具体厂商协议 crate。协议客户端测试覆盖公开 HTTP 边界，`pl-tool` 负责参数校验、结果编排和媒体文件归档。
-- 原生账号的 OAuth/OIDC、身份校验和刷新会话归属 `pl-model-auth`。OpenAI 协议通过 `pl-protocol::credential` 的凭据接口读取当前令牌，Codex 配额查询由 `pl-model-openai` 执行。Studio 装配受保护存储并持有登录操作、编辑意图绑定、配置提交及关闭责任。认证不会引入第二个模型执行器，公共状态由 `pl-studio-runtime` 向 HTTP、FRB 和 Client 发布，具体认证契约见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。
-- ACP 是外部智能体接入协议，不属于原生模型的 HTTP 协议族。`pl-acp` 消费宿主提供的受监督字节流，负责 ACP 握手协商、认证及业务会话的类型化请求与有序更新；它不依赖 Studio、`pl-model` 或 `pl-tool`，不读取产品配置与凭据，也不直接创建操作系统进程。Studio 层负责装配进程监督器，管理接入配置、受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）官方服务端准备、启动资格与认证流程；固定厂商版本策略不下沉到通用 `pl-acp` 协议库，协议库仅校验宿主显式传入的期望服务端版本，并在版本不匹配时拦截后续认证与会话请求（详见 [28](./28-acp.md)）。`pl-studio-runtime` 可精确依赖同次锁定的官方 `agent-client-protocol-schema` 纯数据类型，承载 ACP 内容块、会话更新、权限及配置载荷；协议 DTO 不耦合 ACP 连接实现。HTTP 使用该官方序列化形状，FRB 与 Client 在各自边界做薄类型转换，不用 JSON 字符串或另写协议解析器替代类型契约。
+- 原生账号的 OAuth/OIDC、身份校验和刷新会话归属 `pl-model-auth`。OpenAI 协议通过 `pl-protocol::credential` 的凭据接口读取当前令牌，Codex 配额查询由 `pl-model-openai` 执行。Studio 装配受保护存储并持有登录操作、编辑意图绑定、配置提交及关闭责任。认证不会引入第二个模型执行器，公共状态由 `pl-studio-runtime` 经 FRB 向 Client 发布，具体认证契约见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。
+- ACP 是外部智能体接入协议，不属于原生模型的 HTTP 协议族。`pl-acp` 消费宿主提供的受监督字节流，负责 ACP 握手协商、认证及业务会话的类型化请求与有序更新；它不依赖 Studio、`pl-model` 或 `pl-tool`，不读取产品配置与凭据，也不直接创建操作系统进程。Studio 层负责装配进程监督器，管理接入配置、受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）官方服务端准备、启动资格与认证流程；固定厂商版本策略不下沉到通用 `pl-acp` 协议库，协议库仅校验宿主显式传入的期望服务端版本，并在版本不匹配时拦截后续认证与会话请求（详见 [28](./28-acp.md)）。`pl-studio-runtime` 可精确依赖同次锁定的官方 `agent-client-protocol-schema` 纯数据类型，承载 ACP 内容块、会话更新、权限及配置载荷；协议 DTO 不耦合 ACP 连接实现。FRB 与 Client 在各自边界做薄类型转换，不用 JSON 字符串或另写协议解析器替代类型契约。
 
 ## 2.2 稳定职责
 
@@ -83,7 +83,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-studio-connectors` | 渠道输出契约（`ChannelOutputBinding`）、平台适配器端口（`PlatformConnector`/`InboundHost`/`PlatformConversation`）、发送限流原语及飞书协议与长连接驱动，不持有 `ConnectorManager` 或数据库，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-migration` | 现役 TOML 文档与冻结历史格式的唯一 `version-migrate` 迁移边界（主配置 v34→v36、Profile v1→v3、Catalog v8→v9、Workspaces v1→v2、Settings v1→v2、SessionLayout、AttachmentCatalog、BotConfig 及共享 `toml_schema`/`toml_store`），不含业务运行时所有权，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-runtime` | Studio 运行时编排核心：配置存储与凭据、SQLite（`history.sqlite` / `calls.sqlite` / `studio.sqlite`）持久化、产品事件总线与目录投影、统计服务、项目/预设/模式运行时状态机、连接器管理器与原生统一会话装配（见 [14](./14-runtime-host.md)）。公共签名引用的下层类型（含 `pl-studio-protocol` 与 `pl-acp-install`/`pl-studio-connectors`/`pl-studio-migration` 契约）按需由本 crate 重导出，供上层适配器直接使用。 |
-| `pl-studio-bridge` / `pl-studio-server` | 同一 Studio 运行时的 FRB 桌面桥接适配与本地 HTTP 服务端适配 |
+| `pl-studio-bridge` | Studio 运行时的 FRB 桌面桥接适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |
 | `pl-xtask` | 轻量工程命令编排（含 `test-project` 桌面/原生套件）；仅在执行验收命令时按需通过子进程调用独立验收工具，自身不链接 Studio 运行时、模型层或数据库 |
 | `pl-studio-acceptance` | 隔离的 GUI 与产品 API 人工验收工具（`manual-gui --preset`）、规范配置构造、模拟账号与模拟平台协调、数据库故障注入观察与验收证据采集 |
@@ -93,9 +93,9 @@ Native 完成记录的读取分类由 Runtime 唯一确定，Core 只比较不�
 
 ### 共享类型与实现类型
 
-类型按领域所有者和实际消费边界归属，不以 `pub`、可序列化或包含“协议”字样作为进入 `pl-protocol` 的依据。只有多个无直接隶属关系的 crate 同时直接依赖的基础原语才进入 `pl-protocol`；若某定义仅由单一根 crate 直接拥有或生产，再经其公开接口交付给下游消费者（如 `pl-studio-bridge`、`pl-studio-server`、`pl-studio-cli`），则直接定义在该拥有者 crate 的对应细分领域模块中，并在拥有者公开签名边界按需重导出，避免下游额外依赖 `pl-protocol`。仅供单个适配层使用的传输请求体（如纯 HTTP 路由查询/命令封装）、内部事件、分页游标布局和控制协议直接留在该适配层或拥有者 crate 维护；同一 package 的库、二进制及测试共享的定义也留在该 package。产品对外只传递不透明游标时，编解码和游标内部结构归分页服务所有者。
+类型按领域所有者和实际消费边界归属，不以 `pub`、可序列化或包含“协议”字样作为进入 `pl-protocol` 的依据。只有多个无直接隶属关系的 crate 同时直接依赖的基础原语才进入 `pl-protocol`；若某定义仅由单一根 crate 直接拥有或生产，再经其公开接口交付给下游消费者（如 `pl-studio-bridge`、`pl-studio-cli`），则直接定义在该拥有者 crate 的对应细分领域模块中，并在拥有者公开签名边界按需重导出，避免下游额外依赖 `pl-protocol`。仅供单个适配层使用的传输请求体、内部事件、分页游标布局和控制协议直接留在该适配层或拥有者 crate 维护；同一 package 的库、二进制及测试共享的定义也留在该 package。产品对外只传递不透明游标时，编解码和游标内部结构归分页服务所有者。
 
-共享关系包括公共字段、枚举载荷、函数签名和序列化结构的传递使用。HTTP、FRB 等产品适配边界发布的契约及其成员，不因只有一个直接构造者而视为私有实现；迁移成员必须与父契约和依赖方向一起核对。
+共享关系包括公共字段、枚举载荷、函数签名和序列化结构的传递使用。FRB 等产品适配边界发布的契约及其成员，不因只有一个直接构造者而视为私有实现；迁移成员必须与父契约和依赖方向一起核对。
 
 同一领域含义和序列化契约只维护一份定义，消费者直接使用所有者的类型，不通过 JSON 往返转换在重复定义之间搬运数据。独立工具拥有其输入与结果契约，宿主只添加路由、授权和配置等必要适配；不同业务含义、生命周期或历史迁移责任的相似结构保持各自边界，不为减少结构体数量强行合并。
 

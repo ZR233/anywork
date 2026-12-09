@@ -1,5 +1,5 @@
 /// A historic SQLite/JSONL amount, never used as a current billing dimension.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LegacyCostAmount {
     pub currency: String,
     #[serde(deserialize_with = "legacy_finite_number")]

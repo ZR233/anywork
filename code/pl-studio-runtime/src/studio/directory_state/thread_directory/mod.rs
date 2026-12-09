@@ -544,22 +544,6 @@ impl StudioDirectoryState {
             .session_cost_directory_sample(session_id)
     }
 
-    /// Existing directory-clock consumer; typed sources use `session_cost_directory_sample`.
-    pub(in crate::studio) fn session_cost_directory(
-        &self,
-        session_id: &pl_protocol::SessionId,
-    ) -> (u64, Option<(String, bool)>) {
-        let index = self
-            .thread_index
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (revision, _) = self.revision(&self.revisions.thread);
-        let session = index
-            .get_session(session_id.as_str())
-            .map(|entry| (entry.workspace_id.clone(), entry.archived));
-        (revision, session)
-    }
-
     pub(in crate::studio) fn directory_member(
         &self,
         thread_id: &str,

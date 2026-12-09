@@ -1,6 +1,6 @@
 //! ACP 接入配置与认证观察的 typed wire DTO。
 //!
-//! 这些类型是 Studio 与外围 adapter（FRB/HTTP）之间的唯一公共契约：接入 desired 配置出现在
+//! 这些类型是 Studio 与桌面桥接层之间的唯一公共契约：接入 desired 配置出现在
 //! Settings 快照，认证进展是独立版本域的资源快照。ACP 不是 HTTP 模型协议，因此这里既不复用
 //! Native account 的 endpoint/secret 结构，也不携带原始进程输出或 SDK 内部类型；ACP 程序自行
 //! 管理登录凭据。用户显式设置的 env 只作为配置编辑值传递，不得写入诊断或日志。
@@ -9,14 +9,11 @@
 //! 设置消费同一用户级资源，文档修订用于单文件 CAS，连接修订仅用于运行期准入。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::StudioCommandReceipt;
 
 /// 受管启动模板类别。通用 command 不需要、也不增加此枚举的分支。
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpProvider {
     Antigravity,
@@ -35,7 +32,7 @@ impl AcpProvider {
 ///
 /// `connection_revision` 是配置资源拥有的运行期连接身份；command/args/env/模板改变时推进，
 /// 名称编辑不改变它。它不是文档修订、Settings 修订或认证 topic 修订，也不持久化到 Profile。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAccountSettings {
     pub account_id: String,
@@ -43,7 +40,6 @@ pub struct AcpAccountSettings {
     pub template: Option<AcpProvider>,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub billing_policy: Option<crate::BillingPolicy>,
     pub command: Option<String>,
     pub args: Vec<String>,
@@ -53,7 +49,7 @@ pub struct AcpAccountSettings {
 }
 
 /// 一种接入类型的模板：固定的官方发行版本、图标与官方安装说明。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAccountTemplate {
     pub provider: AcpProvider,
@@ -71,14 +67,14 @@ pub struct AcpAccountTemplate {
 }
 
 /// ACP 模板目录；只读默认值，不启动任何程序。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAccountCatalog {
     pub templates: Vec<AcpAccountTemplate>,
 }
 
 /// 保存一条接入的唯一意图；不携带其它 settings 字段。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAccountUpdate {
     pub account_id: String,
@@ -99,7 +95,6 @@ pub struct AcpAccountUpdate {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "billing_policy_intent"
     )]
-    #[schema(value_type = Option<Object>, nullable = true)]
     pub billing_policy: Option<crate::BillingPolicyIntent>,
 }
 
@@ -114,7 +109,7 @@ fn enabled_by_default() -> bool {
 }
 
 /// 保存/新增一条 ACP 接入。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAcpAccountRequest {
     pub operation_id: String,
@@ -124,7 +119,7 @@ pub struct UpdateAcpAccountRequest {
 }
 
 /// 删除一条 ACP 接入；只移除本地接入，不注销官方账号或删除其凭据。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoveAcpAccountRequest {
     pub operation_id: String,
@@ -133,7 +128,7 @@ pub struct RemoveAcpAccountRequest {
 }
 
 /// 一个显式认证动作。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "action", deny_unknown_fields)]
 pub enum AcpAuthAction {
     /// 只检查连接与当前凭据状态。
@@ -145,7 +140,7 @@ pub enum AcpAuthAction {
 /// 认证方法的实现类型；`terminal` 在本阶段没有专门实现，不能当作 agent 方法发送。
 ///
 /// 服务端声明但本客户端未实现的类型归入 `Unsupported`，绝不伪装成 `Agent` 或 `Terminal`。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpAuthMethodKind {
     Agent,
@@ -154,7 +149,7 @@ pub enum AcpAuthMethodKind {
 }
 
 /// 服务端实际公布的认证方法。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthMethod {
     pub id: String,
@@ -164,7 +159,7 @@ pub struct AcpAuthMethod {
 }
 
 /// 已连接 server 的身份；只用于展示，不表示永久在线。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpServerInfo {
     pub name: String,
@@ -173,7 +168,7 @@ pub struct AcpServerInfo {
 }
 
 /// 认证失败的安全类别；原始原因只作内部诊断，不跨边界。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpAuthFailureCode {
     /// 固定发行的受管安装尚未准备：必须显式准备，命令不会隐式下载或修复。
@@ -215,7 +210,7 @@ pub enum AcpAuthFailureCode {
 }
 
 /// 失败发生在哪个阶段。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpAuthStage {
     /// 启动前验证受管安装（只读，不下载、不修复）。
@@ -233,7 +228,7 @@ pub enum AcpAuthStage {
 }
 
 /// 类型化认证失败：阶段、类别、安全消息与可重试提示。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthFailure {
     pub code: AcpAuthFailureCode,
@@ -244,7 +239,7 @@ pub struct AcpAuthFailure {
 }
 
 /// 一个接入的认证观察状态。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum AcpAuthState {
     /// 重启后、保存后或身份变化后的初始状态。
@@ -307,7 +302,7 @@ impl AcpAuthState {
 ///
 /// 连接已替换而旧进程仍在收束时，这里的连接修订可以小于账号当前修订，动作也仍是旧操作
 /// 启动时冻结的真实意图；不能按账号当前 state、时间或已有额度推导（design/28 §28.9）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthActiveOperation {
     pub operation_id: String,
@@ -318,7 +313,7 @@ pub struct AcpAuthActiveOperation {
 }
 
 /// 账户后台连接的当前事实，与登录状态及单次操作分开。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum AcpConnectionState {
     Stopped,
@@ -337,7 +332,7 @@ pub enum AcpConnectionState {
 }
 
 /// 一个接入的认证观察条目。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(
     rename_all = "camelCase",
     deny_unknown_fields,
@@ -444,7 +439,7 @@ where
 }
 
 /// `Busy` 拒绝（同账号操作槽位已占用）的结构化详情信封；wire 形状固定为单个 `acpAuthBusy` 键。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthBusyRejection {
     pub acp_auth_busy: AcpAuthBusyDetails,
@@ -454,7 +449,7 @@ pub struct AcpAuthBusyRejection {
 ///
 /// 它只描述拒绝时刻的占用事实，不代表本次请求已受理；占用操作可能在错误送达前已经
 /// 终态，调用方不能把稍后其他来源的版本附在该切面上（design/28 §28.9）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthBusyDetails {
     pub account_id: String,
@@ -467,14 +462,14 @@ pub struct AcpAuthBusyDetails {
 }
 
 /// 与认证结论独立的账户额度观察。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpUsageObservation {
     pub checked_at: i64,
     pub state: AcpUsageState,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum AcpUsageState {
     Ready { groups: Vec<AcpQuotaGroup> },
@@ -483,7 +478,7 @@ pub enum AcpUsageState {
     Failed { code: AcpUsageFailureCode },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AcpUsageFailureCode {
     Query,
@@ -493,14 +488,14 @@ pub enum AcpUsageFailureCode {
     InvalidResponse,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpQuotaGroup {
     pub name: String,
     pub limits: Vec<AcpQuotaLimit>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpQuotaLimit {
     pub label: String,
@@ -509,7 +504,7 @@ pub struct AcpQuotaLimit {
 }
 
 /// 未提供比例或总量时不推导进度，停用也不等同于剩余零。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub enum AcpQuotaRemaining {
     Percentage { value: u8 },
@@ -519,7 +514,7 @@ pub enum AcpQuotaRemaining {
 }
 
 /// ACP 认证 topic 的 canonical 快照（独立 revision 与时间基线）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthSnapshot {
     pub revision: u64,
@@ -528,7 +523,7 @@ pub struct AcpAuthSnapshot {
 }
 
 /// 认证命令的受理回执与受理时的 canonical 快照。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpAuthCommandReply {
     pub receipt: StudioCommandReceipt,
@@ -536,7 +531,7 @@ pub struct AcpAuthCommandReply {
 }
 
 /// 启动一次认证操作；命令快速返回受理身份，不等待人工登录。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartAcpAuthRequest {
     pub operation_id: String,
@@ -546,7 +541,7 @@ pub struct StartAcpAuthRequest {
 }
 
 /// 在仍然存活的原连接上继续登录；命令身份与目标流程身份分别校验。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinueAcpAuthRequest {
     pub operation_id: String,
@@ -557,7 +552,7 @@ pub struct ContinueAcpAuthRequest {
 }
 
 /// 取消当前认证操作；`target_operation_id` 必须命中当前操作。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelAcpAuthRequest {
     pub operation_id: String,

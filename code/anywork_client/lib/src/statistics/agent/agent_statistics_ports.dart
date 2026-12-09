@@ -2,8 +2,7 @@ import 'data/agent_statistics_repository_impl.dart';
 import 'domain/agent_statistics_models.dart';
 import 'domain/agent_statistics_repository.dart';
 
-/// Read-only statistics source of one runtime owner, implemented by an FRB or
-/// HTTP adapter.
+/// Read-only statistics source of one runtime owner.
 ///
 /// Every method answers the committed facts of the runtime owner it belongs
 /// to. An identity the runtime does not know is answered as

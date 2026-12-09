@@ -1,9 +1,8 @@
 //! 已验证的账号身份；不包含凭据。
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// Public, validated registration metadata, never a token or a billing guarantee.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatGptAccountInfo {
     pub issuer: String,
@@ -17,7 +16,7 @@ pub struct ChatGptAccountInfo {
     pub codex: Option<CodexAccountInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodexAccountInfo {
     pub account_id: String,

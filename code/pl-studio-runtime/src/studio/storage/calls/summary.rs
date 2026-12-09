@@ -94,46 +94,6 @@ pub(super) async fn read_session_rollup(
     decode_session_rollup(&row)
 }
 
-/// A full-state query uses the same keyed rows and a single SQLite snapshot.
-pub(super) async fn read_session_rollups_for(
-    db: &impl ConnectionTrait,
-    sessions: &[&pl_protocol::SessionId],
-    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
-) -> Result<BTreeMap<String, Result<SessionCostRollupRead>>> {
-    if sessions.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    #[cfg(feature = "benchmarks")]
-    observation.increment(observation::Metric::SummaryReadSql);
-    // Keep the requested IDs on the outside of the join and bind them once.
-    let rows = db
-        .query_all_raw(statement(
-            "WITH matching AS (
-                 SELECT r.session_id, r.committed_revision, r.aggregate_json
-                 FROM json_each(?1) ids
-                 CROSS JOIN session_cost_rollups r ON r.session_id=ids.value
-             )
-             SELECT r.session_id, m.cost_projection_revision, r.committed_revision,
-                    r.aggregate_json
-             FROM calls_meta m LEFT JOIN matching r ON TRUE WHERE m.id=1",
-            vec![serde_json::to_string(sessions)?.into()],
-        ))
-        .await?;
-    ensure!(!rows.is_empty(), "missing calls metadata");
-    let mut results = BTreeMap::new();
-    for row in rows {
-        if let Some(id) = row.try_get::<Option<String>>("", "session_id")? {
-            let decoded = decode_session_rollup(&row);
-            if decoded.as_ref().is_err()
-                || decoded.as_ref().is_ok_and(|value| value.rollup.is_some())
-            {
-                results.insert(id, decoded);
-            }
-        }
-    }
-    Ok(results)
-}
-
 fn decode_session_rollup(row: &sea_orm::QueryResult) -> Result<SessionCostRollupRead> {
     let rollup = row
         .try_get::<Option<String>>("", "session_id")?
@@ -141,6 +101,7 @@ fn decode_session_rollup(row: &sea_orm::QueryResult) -> Result<SessionCostRollup
         .transpose()?
         .flatten();
     Ok(SessionCostRollupRead {
+        #[cfg(test)]
         ledger_clock: u64::try_from(row.try_get::<i64>("", "cost_projection_revision")?)?,
         scope_revision: u64::try_from(
             row.try_get::<Option<i64>>("", "committed_revision")?
@@ -537,20 +498,6 @@ mod tests {
                 assert_eq!(measures.counters["sql_summary_read"], 1);
                 assert_eq!(measures.counters["sql_performance_summary_read"], 0);
             }
-        }
-        for size in [10, 100, 1000, 5000] {
-            let ids = (0..size)
-                .map(|index| pl_protocol::SessionId::new(format!("absent-{index:04}")))
-                .collect::<Result<Vec<_>, _>>()?;
-            let ids: Vec<_> = ids.iter().collect();
-            #[cfg(feature = "benchmarks")]
-            let before = calls.observation().snapshot();
-            assert!(calls.read_session_cost_rollups(&ids).await?.is_empty());
-            #[cfg(feature = "benchmarks")]
-            assert_eq!(
-                calls.observation().snapshot().since(&before).counters["sql_summary_read"],
-                1
-            );
         }
         db.execute_unprepared(
             "INSERT INTO session_cost_rollups(session_id, aggregate_json)

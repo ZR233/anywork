@@ -1,16 +1,15 @@
 //! Studio 查询参数与健康探测响应。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
     pub status: String,
 }
 
 /// Project-scoped directory query; filtering precedes keyset pagination.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadDirectoryQuery {
     pub workspace_id: Option<String>,
@@ -33,7 +32,7 @@ pub struct ThreadDirectoryQuery {
 }
 
 /// Immutable keyset demand. A boundary is a saved sort key, not a moving row ID.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadDirectoryWindow {
     pub before: Option<String>,
@@ -78,7 +77,7 @@ pub struct ThreadMetadataFrame {
     pub root_thread_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadDirectoryFilter {
     #[default]

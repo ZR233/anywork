@@ -11,7 +11,6 @@ use super::paths::StudioPaths;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioHostKind {
     Desktop,
-    HttpServer,
     Cli,
     Test,
 }
@@ -20,7 +19,6 @@ impl StudioHostKind {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Desktop => "desktop",
-            Self::HttpServer => "httpServer",
             Self::Cli => "cli",
             Self::Test => "test",
         }
@@ -72,20 +70,6 @@ impl StudioRuntimeOptions {
         Self {
             studio_home: None,
             host: StudioHostKind::Desktop,
-            startup_policy: StudioStartupPolicy::InteractiveRecovery,
-            configuration: StudioConfigurationSource::User,
-            skill_search: Default::default(),
-            helper_source: RemoteHelperSource::External,
-            host_mcp_source: HostMcpSource::External,
-            ssh_config: None,
-            run_export: None,
-        }
-    }
-
-    pub fn http_server(studio_home: Option<PathBuf>) -> Self {
-        Self {
-            studio_home,
-            host: StudioHostKind::HttpServer,
             startup_policy: StudioStartupPolicy::InteractiveRecovery,
             configuration: StudioConfigurationSource::User,
             skill_search: Default::default(),

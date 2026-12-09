@@ -32,7 +32,7 @@ use crate::{
 
 use super::{
     remote,
-    staging::{MAX_COMPOSER_ATTACHMENTS, Operation, staged_path},
+    staging::{MAX_COMPOSER_ATTACHMENTS, Operation},
 };
 
 const SNIFF_BYTES: u64 = 8 * 1024;
@@ -63,17 +63,12 @@ enum Source {
         lease: Box<Mutex<tokio::fs::File>>,
         version: FileVersion,
         host_path: Option<PathBuf>,
-        _staged_path: Option<Arc<tempfile::TempPath>>,
     },
     Bytes(Arc<[u8]>),
 }
 
 impl Source {
-    async fn open(
-        path: &Path,
-        host: bool,
-        staged: Option<Arc<tempfile::TempPath>>,
-    ) -> Result<Self> {
+    async fn open(path: &Path) -> Result<Self> {
         ensure!(path.is_absolute(), "attachment path must be absolute");
         let canonical = tokio::fs::canonicalize(path).await?;
         let metadata = tokio::fs::symlink_metadata(&canonical).await?;
@@ -87,8 +82,7 @@ impl Source {
         Ok(Self::File {
             lease: Box::new(Mutex::new(lease)),
             version,
-            host_path: host.then_some(canonical),
-            _staged_path: staged,
+            host_path: Some(canonical),
         })
     }
 
@@ -470,7 +464,6 @@ async fn prepare_source(
         ComposerAttachmentSource::LocalFile { .. } => AttachmentOriginKind::HostFile,
         ComposerAttachmentSource::Bytes { .. } => AttachmentOriginKind::Memory,
         ComposerAttachmentSource::RemoteUrl { .. } => AttachmentOriginKind::RemoteUrl,
-        ComposerAttachmentSource::SourceRef { .. } => AttachmentOriginKind::HttpUpload,
         ComposerAttachmentSource::Retained { .. } => AttachmentOriginKind::Retained,
     };
     let (filename, original) = match input {
@@ -481,7 +474,7 @@ async fn prepare_source(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("attachment");
-            (filename.to_string(), Source::open(path, true, None).await?)
+            (filename.to_string(), Source::open(path).await?)
         }
         ComposerAttachmentSource::Bytes { filename, bytes } => {
             (filename.clone(), Source::Bytes(bytes.clone()))
@@ -497,13 +490,6 @@ async fn prepare_source(
             (
                 filename.clone().unwrap_or_else(|| name.into()),
                 Source::Bytes(bytes.into()),
-            )
-        }
-        ComposerAttachmentSource::SourceRef { source_ref } => {
-            let (filename, lease) = operation.source(slot, source_ref)?;
-            (
-                filename,
-                Source::open(&staged_path(&lease), false, Some(lease)).await?,
             )
         }
         ComposerAttachmentSource::Retained {
@@ -522,7 +508,6 @@ async fn prepare_source(
                     lease: Box::new(Mutex::new(lease)),
                     version,
                     host_path: None,
-                    _staged_path: None,
                 },
             )
         }
@@ -857,10 +842,6 @@ pub(in crate::studio::runtime) fn input_fingerprint(
     part(text.as_bytes());
     for input in attachments {
         match input {
-            ComposerAttachmentSource::SourceRef { source_ref } => {
-                part(b"source-ref");
-                part(source_ref.as_bytes());
-            }
             ComposerAttachmentSource::LocalFile {
                 path,
                 security_bookmark,

@@ -40,7 +40,7 @@ struct UsageState {
     revision: u64,
     updated_at: i64,
     accounts: BTreeMap<AccountId, AccountUsageObservation>,
-    // Private persistence identities never enter HTTP/FRB frames or diagnostics.
+    // Private persistence identities never enter FRB frames or diagnostics.
     query_identities: BTreeMap<AccountId, String>,
     legacy_unbound: Option<String>,
 }

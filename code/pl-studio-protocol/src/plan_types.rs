@@ -12,7 +12,7 @@ pub const TOOL_PLAN_TRANSITION: &str = PLAN_TRANSITION_TOOL;
 pub const TOOL_PLAN_SUBMIT: &str = "plan_submit";
 
 /// OpenAPI / Studio protocol alias for [`PlanState`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentSessionPlanPhase {
     #[default]

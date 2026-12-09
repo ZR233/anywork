@@ -8,7 +8,6 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::{AgentTaskCategory, BillingKind, ModelCapabilitiesDto, ModelDescriptor};
 
@@ -23,7 +22,7 @@ pub const DELEGATION_MODEL_DETAILS_MAX: usize = 10;
 pub const AGENT_EVALUATION_WINDOW: u32 = 10;
 
 /// 列表查询可要求的模型声明能力；全部条件同时成立才入选。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum DelegationModelCapability {
     /// 子代理候选的必要条件。
@@ -41,7 +40,7 @@ pub enum DelegationModelCapability {
 }
 
 /// 完整候选目录的硬条件过滤；省略条件时返回全部合格模型。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListDelegationModelsRequest {
     #[serde(default)]
@@ -55,7 +54,7 @@ pub struct ListDelegationModelsRequest {
 }
 
 /// 完整目录的一行；价格、性能和评价按候选批量读取，不在索引中重复展开。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelListItem {
     pub account_id: String,
@@ -80,7 +79,7 @@ pub struct DelegationModelListItem {
 }
 
 /// 一次读取的完整合格候选目录。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelList {
     pub models: Vec<DelegationModelListItem>,
@@ -89,7 +88,7 @@ pub struct DelegationModelList {
 }
 
 /// 单个精确账号模型的详情查询输入。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetDelegationModelRequest {
     /// Exact accountId from the candidate list, not the display name.
@@ -101,7 +100,7 @@ pub struct GetDelegationModelRequest {
 }
 
 /// 按精确账号模型身份批量读取详情；单项查询使用长度为一的数组。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetDelegationModelsRequest {
     /// Copy distinct accountId/modelId pairs from list_delegation_models.models.
@@ -207,7 +206,7 @@ mod details_validation {
 }
 
 /// 同一目录快照上的批量详情，结果顺序与输入相同。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelDetails {
     pub results: Vec<DelegationModelResult>,
@@ -215,7 +214,7 @@ pub struct DelegationModelDetails {
 }
 
 /// 单项失败保留身份和安全的类型化错误，不丢弃同批其他候选。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(
     tag = "status",
     rename_all = "camelCase",
@@ -236,7 +235,7 @@ pub enum DelegationModelResult {
 }
 
 /// 单个账号模型的完整资料与最近评价窗口。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelDetail {
     pub account_id: String,
@@ -268,7 +267,7 @@ pub struct DelegationModelDetail {
 /// 等待的总响应耗时为分母；首字均值的分母是 `ttft_sample_count` 而不是 `sample_count`，
 /// 因此没有首字样本时保持未知。它只描述本机已观察样本，不是供应商承诺，也不参与准入
 /// 过滤；样本数为 0 时全部指标未知。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalModelPerformanceSummary {
     /// 参与统计的有效调用样本数。
@@ -286,7 +285,7 @@ pub struct LocalModelPerformanceSummary {
 }
 
 /// 评价窗口摘要：只统计最近 [`AGENT_EVALUATION_WINDOW`] 条有效记录。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentEvaluationSummary {
     /// 统计窗口大小，固定为 [`AGENT_EVALUATION_WINDOW`]。
@@ -318,7 +317,7 @@ impl Default for AgentEvaluationSummary {
 }
 
 /// 独立评价入口与关闭入口使用同一个评价对象。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvaluateAgentRequest {
     /// Direct child's childId from the accepted terminal report.

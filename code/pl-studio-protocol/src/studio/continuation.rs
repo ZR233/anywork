@@ -5,7 +5,6 @@
 //! 真正结束、以及模型请求真正准入，因此两者都要求身份观察。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::StudioCommandReceipt;
 
@@ -14,7 +13,7 @@ use super::StudioCommandReceipt;
 /// `operation_id` 是控制请求身份；同一 owner 的最近 64 条缓存按原回执回答，不再次消费
 /// token。缓存之外不回读持久化补永久去重。`expected_continuation_token` 与
 /// `expected_model_route_revision` 是调用方冻结的观察结果，用于拒绝过时点击。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinueThreadRequest {
     pub operation_id: String,
@@ -23,7 +22,7 @@ pub struct ContinueThreadRequest {
 }
 
 /// 精确停止：目标是执行身份，不是可空的轮次投影。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StopThreadRequest {
     pub operation_id: String,
@@ -31,7 +30,7 @@ pub struct StopThreadRequest {
 }
 
 /// 继续受理回执；新轮次尚未开始时不虚构轮次编号。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinueThreadResponse {
     pub thread_id: String,
@@ -44,7 +43,7 @@ pub struct ContinueThreadResponse {
 }
 
 /// 停止受理回执；`stopped` 只说明请求被接受。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StopThreadResponse {
     pub thread_id: String,
@@ -54,14 +53,14 @@ pub struct StopThreadResponse {
 }
 
 /// 回查区分同一 owner 尚未接纳与已知回执；过期 token 由 typed StaleContinuation 拒绝。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ContinuationOperationState {
     Known,
     NotAccepted,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "reason")]
 pub enum ContinuationDisposition {
     Scheduled,
@@ -70,7 +69,7 @@ pub enum ContinuationDisposition {
 }
 
 /// 有界控制回执。accepted_revision 是 RAM 逻辑版本，History 保存不影响控制准入。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuationOperationView {
     pub thread_id: String,

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 会话目录行：目录 owner 提交切面的轻量行投影（FRB 与 HTTP 共用）。
+/// 会话目录行：目录 owner 提交切面的轻量行投影。
 ///
 /// 行身份是 typed 四元组：`session_id`／`agent_id`／`parent_agent_id`／`thread_id`。
 /// root/child 判定只读 `parent_agent_id`（主成员为 `None`），不从 ID 前缀或
