@@ -63,7 +63,7 @@ pub(crate) struct PreparedChildClose {
 enum CloseAction {
     Resume,
     New {
-        worktree: Option<OwnedWorktreeBinding>,
+        worktree: Option<Box<OwnedWorktreeBinding>>,
         seal: Option<WorkspaceCloseSeal>,
     },
 }
@@ -116,7 +116,11 @@ impl PreparedChildClose {
             CloseAction::New {
                 worktree,
                 seal: _seal,
-            } => coordinator.create(worktree, force).await,
+            } => {
+                coordinator
+                    .create(worktree.map(|binding| *binding), force)
+                    .await
+            }
         }
     }
 }
@@ -386,10 +390,10 @@ impl StudioThreadFactory {
                 physical.matches_root(&assignment.root),
                 "owned worktree assignment changed"
             );
-            Some(OwnedWorktreeBinding {
+            Some(Box::new(OwnedWorktreeBinding {
                 lease,
                 identity: physical,
-            })
+            }))
         } else {
             None
         };
@@ -442,10 +446,10 @@ impl StudioThreadFactory {
                     && physical.matches_root(&lease.path),
                 "ACP execution workspace changed"
             );
-            Some(OwnedWorktreeBinding {
+            Some(Box::new(OwnedWorktreeBinding {
                 lease,
                 identity: physical,
-            })
+            }))
         } else {
             None
         };

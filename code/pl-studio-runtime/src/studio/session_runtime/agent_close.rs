@@ -17,7 +17,7 @@ use std::{
 };
 
 pub(super) enum CloseMember {
-    Native(crate::Thread),
+    Native(Box<crate::Thread>),
     Acp(String),
 }
 
@@ -270,7 +270,7 @@ impl StudioSessionOwner {
                     .factory
                     .prepare_native_child_close(&record, snapshot.as_ref())
                     .await?;
-                Ok((CloseMember::Native(record), candidate))
+                Ok((CloseMember::Native(Box::new(record)), candidate))
             }
             crate::AgentBackendKind::Acp => {
                 let candidate = self.factory.prepare_acp_child_close(&id).await?;

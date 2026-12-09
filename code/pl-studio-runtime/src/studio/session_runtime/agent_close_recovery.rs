@@ -35,7 +35,7 @@ impl SessionRuntime {
             ) {
                 CloseMember::Acp(pending.agent_id)
             } else {
-                CloseMember::Native(services.record(&pending.agent_id).await?)
+                CloseMember::Native(Box::new(services.record(&pending.agent_id).await?))
             };
             roots
                 .entry(pending.root_id)
