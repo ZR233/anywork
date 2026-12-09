@@ -116,6 +116,37 @@ impl StudioAgentHost {
         self.validate_instance()
     }
 
+    /// Program submission is short and returns a task identity, not completion.
+    /// Fence it with the same permit as child input before close checks the Program owner.
+    pub(in crate::studio) async fn admit_acp_program(
+        &self,
+        context: &AgentCallContext,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, ControlError> {
+        if self.identity.parent_agent_id.is_none() {
+            return Ok(None);
+        }
+        let caller = self.caller(context)?;
+        let owner = self.owner()?;
+        let permit = owner.agent_operation(&caller).await;
+        self.authorize_workspace_call(context).await?;
+        let services = owner
+            .0
+            .state()
+            .agent_services
+            .clone()
+            .ok_or(ControlError::Closed)?;
+        if services
+            .store
+            .agent_close(&caller)
+            .await
+            .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?
+            .is_some()
+        {
+            return Err(ControlError::Closed);
+        }
+        Ok(Some(permit))
+    }
+
     pub(in crate::studio) async fn acp_host_run(
         &self,
     ) -> Result<Option<pl_acp::session::RunId>, ControlError> {
@@ -643,10 +674,17 @@ impl StudioAgentHost {
                 return Err(ControlError::Closed);
             }
             let lease = owner.acquire_child_wake_lease(caller.as_str(), &reservation.id);
+            let admission = crate::studio::runtime::acp_business::AcpUnsentPrompt::new();
             let run = session
-                .submit(vec![crate::acp_schema::ContentBlock::Text(
-                    pl_acp::session::schema::TextContent::new(request.message),
-                )])
+                .submit_with_admission(
+                    vec![crate::acp_schema::ContentBlock::Text(
+                        pl_acp::session::schema::TextContent::new(request.message),
+                    )],
+                    Vec::new(),
+                    None,
+                    Some(admission.token()),
+                    |_| {},
+                )
                 .await
                 .map_err(ControlError::service)?;
             lease.bind_acp_run(run.into());
@@ -1105,9 +1143,33 @@ impl AgentControlHost for StudioAgentHost {
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
             let lease = owner.acquire_child_wake_lease(caller, &message.target);
+            let admission = crate::studio::runtime::acp_business::AcpUnsentPrompt::new();
             let send_result = match current.active_run {
-                Some(run) => session.replace(run, content).await,
-                None => session.submit(content).await,
+                Some(run) => {
+                    session
+                        .replace_with_admission(
+                            run,
+                            content,
+                            Vec::new(),
+                            pl_acp::session::ReplaceOptions {
+                                admission: Some(admission.token()),
+                                ..Default::default()
+                            },
+                            |_| {},
+                        )
+                        .await
+                }
+                None => {
+                    session
+                        .submit_with_admission(
+                            content,
+                            Vec::new(),
+                            None,
+                            Some(admission.token()),
+                            |_| {},
+                        )
+                        .await
+                }
             };
             let run = send_result.map_err(ControlError::service)?;
             // The replaced run is already settled by its own terminal callback; only this run owns

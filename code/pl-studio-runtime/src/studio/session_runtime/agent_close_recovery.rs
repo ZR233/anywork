@@ -1,5 +1,5 @@
 //! Restart resumes only saved explicit child-close jobs, without model/workspace activation.
-use super::{SessionRuntime, owner::StudioSessionOwner};
+use super::{SessionRuntime, agent_close::CloseMember, owner::StudioSessionOwner};
 use anyhow::{Context, Result, ensure};
 use pl_tool::collaboration::thread::WorkspaceRelease;
 use std::collections::BTreeMap;
@@ -12,8 +12,7 @@ impl SessionRuntime {
             .agent_services
             .clone()
             .context("child close services are unavailable")?;
-        let mut roots = BTreeMap::<String, Vec<(usize, crate::Thread)>>::new();
-        let mut acp = Vec::new();
+        let mut roots = BTreeMap::<String, Vec<(usize, CloseMember)>>::new();
         for pending in services.store.agent_closes().await? {
             if pending.execution_closed && pending.worktree_cleanup.is_terminal() {
                 continue;
@@ -22,68 +21,34 @@ impl SessionRuntime {
             if &identity.session_id != self.id() {
                 continue;
             }
-            if services
-                .events
-                .agent_execution_identity(&pending.agent_id)
-                .is_some_and(|(_, binding, _)| matches!(binding, crate::AgentBinding::Acp(_)))
-            {
-                acp.push(pending);
-                continue;
-            }
-            let thread = services.record(&pending.agent_id).await?;
             let depth = services
-                .authorize(&thread.root_thread_id, &thread.id)
+                .authorize(&pending.root_id, &pending.agent_id)
                 .await?
                 .len();
+            let member = if matches!(
+                services
+                    .factory
+                    .directory_member(&pending.agent_id)?
+                    .agent
+                    .backend,
+                crate::AgentBackend::Acp { .. }
+            ) {
+                CloseMember::Acp(pending.agent_id)
+            } else {
+                CloseMember::Native(Box::new(services.record(&pending.agent_id).await?))
+            };
             roots
-                .entry(thread.root_thread_id.clone())
+                .entry(pending.root_id)
                 .or_default()
-                .push((depth, thread));
+                .push((depth, member));
         }
         let mut failures = Vec::new();
-        for pending in acp {
-            let admission = self.clone();
-            let owner = self.clone();
-            let recovery = services.clone();
-            let id = pending.agent_id.clone();
-            let result = self
-                .review_dispatcher()
-                .run(
-                    pending.root_id.clone(),
-                    format!("resume-acp-close:{id}"),
-                    move || {
-                        ensure!(
-                            !admission.0.state().close.closing,
-                            "child close owner is closing"
-                        );
-                        Ok(())
-                    },
-                    // Like Native recovery below, keep the backend operation's state
-                    // out of the caller's admission/wait future.
-                    Box::pin(async move {
-                        let operation = owner.agent_operation(&id).await;
-                        let _seal = owner.seal_agent_operation(&id);
-                        recovery
-                            .factory
-                            .begin_acp_child_close(&id, pending.force)
-                            .await?;
-                        owner.close_with_permit(&id, operation).await?;
-                        let (_, error) = recovery.factory.finish_acp_child_close(&id).await?;
-                        ensure!(error.is_none(), "ACP close recovery incomplete: {error:?}");
-                        Ok::<_, anyhow::Error>(())
-                    }),
-                )
-                .await;
-            if let Err(error) = result {
-                failures.push(format!("{error:#}"));
-            }
-        }
         for (root, mut targets) in roots {
             targets.sort_by(|left, right| {
                 right
                     .0
                     .cmp(&left.0)
-                    .then_with(|| left.1.id.cmp(&right.1.id))
+                    .then_with(|| left.1.id().cmp(right.1.id()))
             });
             let admission = self.clone();
             let owner = self.clone();
@@ -125,20 +90,27 @@ impl StudioSessionOwner {
     async fn resume_child_close_tree(
         &self,
         owner: SessionRuntime,
-        targets: Vec<(usize, crate::Thread)>,
+        targets: Vec<(usize, CloseMember)>,
     ) -> Result<()> {
         let ids = targets
             .iter()
-            .map(|(depth, thread)| (*depth, thread.id.clone()))
+            .map(|(depth, thread)| (*depth, thread.id().to_owned()))
             .collect::<Vec<_>>();
         let _seals = owner
             .seal_agent_close(&ids, WorkspaceRelease::Preserve)
             .await?;
-        let ordered = targets
-            .into_iter()
-            .map(|(_, thread)| thread)
-            .collect::<Vec<_>>();
-        let failures = self.join_closed_children(&owner, &ordered).await;
+        let mut failures = Vec::new();
+        let mut ordered = Vec::with_capacity(targets.len());
+        for (_, member) in targets {
+            if let CloseMember::Acp(id) = &member
+                && let Err(error) = self.factory.resume_acp_child_close(id).await
+            {
+                failures.push(format!("{id}: {error:#}"));
+                continue;
+            }
+            ordered.push(member);
+        }
+        failures.extend(self.join_closed_children(&owner, &ordered).await);
         ensure!(failures.is_empty(), "{}", failures.join("; "));
         Ok(())
     }

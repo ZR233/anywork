@@ -472,9 +472,8 @@ impl ComposerChannel for AcpChannel<'_> {
                 // Do not queue another publication behind a replacement waiting for
                 // a peer response. The SDK owner still decides which run can be replaced.
                 let _publication = resources
-                    .composer_publication
-                    .try_lock()
-                    .map_err(|_| projection::failure(sdk::Error::Busy))?;
+                    .try_hold_prompt_publication()
+                    .map_err(projection::failure)?;
                 let mut agent_operation = Some(tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
@@ -485,6 +484,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 if let Some(receipt) = composer_receipt(&resources, &operation_id) {
                     return matching_receipt(receipt, &fingerprint);
                 }
+                studio.ensure_acp_input_not_explicitly_closed(&target.thread_id).await?;
                 ensure!(
                     composer_capabilities(&resources, initial, expected_active_run).await? == capabilities,
                     "ACP prompt capabilities changed before publication"
@@ -540,14 +540,14 @@ impl ComposerChannel for AcpChannel<'_> {
                     if studio.shutdown_committed() {
                         admission.cancel();
                     }
-                    #[cfg(test)]
-                    resources.composer_submit_pause.reach(&target.thread_id).await;
                     if expected_active_run.is_some() {
                         // Close must be able to take the lifecycle gate while the old
                         // response is pending. Keep the publication/catalog guards until
                         // the SDK admits the new prompt or the publication rolls back.
                         drop(agent_operation.take());
                     }
+                    #[cfg(test)]
+                    resources.composer_submit_pause.reach(&target.thread_id).await;
                     let run = submit_acp_prompt(
                         &resources,
                         AcpPrompt::PreparedUser {
