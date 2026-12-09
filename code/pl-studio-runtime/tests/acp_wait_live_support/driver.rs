@@ -236,6 +236,8 @@ impl Driver {
         };
         // The submitted user prompt is the first prompt of this run.
         record.prompt_count += 1;
+        let mut expected_runs = vec![run];
+        let mut completed_runs = Vec::new();
         let mut completions: Vec<String> = Vec::new();
         let mut current = String::new();
         let mut continuation_prompts = 0u32;
@@ -289,13 +291,15 @@ impl Driver {
                         }
                     }
                 }
-                Ok(Some(AcpSessionEvent::HostPromptStarted { .. })) => {
+                Ok(Some(AcpSessionEvent::HostPromptStarted { run })) => {
                     // A host continuation is an extra prompt on top of the submitted one.
+                    expected_runs.push(run);
                     continuation_prompts += 1;
                     record.continuation_prompt_count += 1;
                     record.prompt_count += 1;
                 }
-                Ok(Some(AcpSessionEvent::Completed { .. })) => {
+                Ok(Some(AcpSessionEvent::Completed { completed })) => {
+                    completed_runs.push(completed.run);
                     completions.push(std::mem::take(&mut current));
                     if completions.len() == 1 {
                         files_after_first_completion = scenario
@@ -372,6 +376,15 @@ impl Driver {
             }
         }
         record.completion_count = completions.len() as u32;
+        if self.config.backend == Backend::Live && expected_runs == completed_runs {
+            record.model_step_count = super::steps::measured_steps(
+                &self.runtime,
+                &open.target,
+                &expected_runs,
+                deadline.into(),
+            )
+            .await;
+        }
         let close = self.runtime.close_acp_session(open.target.clone()).await;
         if close.is_err() {
             bail!("close the ACP session failed");
