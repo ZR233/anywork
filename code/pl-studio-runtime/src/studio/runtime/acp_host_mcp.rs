@@ -635,25 +635,21 @@ impl HostMcp {
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
         instructions.push_str(
             "\nUse anywork_discover_tools to find authorized tools and their exact Lua calls. \
-             Call anywork_run_code with the Lua source in input and a stable clientRequestId. \
-             By default the call waits for the Program result. Use mode=detach only to overlap independent work. \
-             After a lost response, reuse the same source and key; do not re-execute side effects. \
-             Pass the last received cursor to the next anywork_run_code or anywork_wait. \
-             Observation deadlines and transport cancellation do not stop a Program. \
-             Use anywork_task get/read only for originals or unavailable details, and cancel to request cancellation. \
-             A truncated Inbox message includes a messageRef. Use anywork_task with op=readEvent \
-             and that id, following nextCursor to recover the original after ACK. \
-             A completed Program does not start a new prompt.\n",
-        );
-        instructions.push_str(
-            "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
-             tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance and returns the accepted runRef. Use anywork_wait with until=all and those runRefs \
-             when every member must finish; ordinary results accumulate and urgent decisions can break the wait. \
-             Use mode=park with exact targets when a client hard timeout prevents observation. If reason=parked, \
-             end the prompt and wait for a host continuation; do not poll. Use read_agent_session with target \
-             and reportRef for exact evidence, or list_agents/get_agent_detail to reconcile after a cursor gap. In Lua, check \
-             optional result fields before use; absent optional fields are nil.\n",
+             Call anywork_run_code with Lua in input and a stable clientRequestId. Read its returned result \
+             directly; do not call wait or task just to collect it. Use mode=detach only to overlap independent work. \
+             If the response is lost, reuse the same key and source (use detach if you need the task ID); \
+             do not repeat side effects. Pass the last cursor you actually received to the next \
+             anywork_run_code or anywork_wait. Observation timeout or disconnect does not stop a Program.\n\
+             One Program can dispatch multiple host-managed children. Keep each accepted runRef; \
+             when all must finish, call anywork_wait once with until=all and those exact runRefs. \
+             Handle urgent events first, then wait for the remaining targets. Do not poll list_agents or task.\n\
+             Use mode=park with exact targets only for a known client hard timeout or an explicitly long wait. \
+             When the response says parked, end the prompt normally without further waiting or queries. \
+             Continue from the host-provided results when the host resumes you.\n\
+             Use anywork_task to recover original results, unavailable details or request cancellation. \
+             For truncated Inbox content use op=readEvent with its messageRef and follow nextCursor. \
+             Use read_agent_session with target and reportRef for exact report evidence, or \
+             list_agents/get_agent_detail to reconcile a cursor gap. In Lua, absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(
