@@ -269,8 +269,8 @@ impl SessionRuntime {
         )
     }
 
-    /// Settle explicit pending Native delivery markers for this child and wait for the retained
-    /// terminal operation. History rows that have no marker are not inferred as owed deliveries.
+    /// Settle explicit recipient markers and source terminal obligations for this child and wait
+    /// for the retained terminal operation. Ordinary History rows are never inferred as deliveries.
     pub(crate) fn prepare_close(
         &self,
         id: &str,

@@ -62,6 +62,8 @@ fn frozen_report_body(child: &crate::Thread, sequence: u64, evidence: &str) -> R
     Ok(serde_json::to_string(&serde_json::json!({
         "childId": child.id,
         "commitSequence": sequence,
+        "turnId": turn.turn_id,
+        "inputId": turn.input_id,
         "turn": turn,
         "message": evidence,
         "messages": [],

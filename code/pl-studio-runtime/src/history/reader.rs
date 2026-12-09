@@ -1412,6 +1412,22 @@ impl HistoryReader {
         .await
     }
 
+    pub(crate) async fn unsettled_source_events(
+        &self,
+        source: HistorySource,
+        kind: String,
+        settled_prefix: String,
+    ) -> Result<Vec<HistoryEventRecord>> {
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            let events =
+                db::unsettled_source_events(&snapshot.tx, &source, &kind, &settled_prefix).await?;
+            snapshot.tx.commit().await?;
+            Ok(events)
+        })
+        .await
+    }
+
     pub async fn read_event(
         &self,
         event_id: String,

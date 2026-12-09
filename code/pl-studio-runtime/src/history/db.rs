@@ -117,6 +117,35 @@ pub(super) async fn anchor_exists(db: &impl ConnectionTrait, row: &str) -> Resul
         .is_some())
 }
 
+/// Explicit source-owned obligations only; ordinary History facts never become replay work.
+pub(super) async fn unsettled_source_events(
+    db: &impl ConnectionTrait,
+    source: &HistorySource,
+    kind: &str,
+    settled_prefix: &str,
+) -> Result<Vec<HistoryEventRecord>> {
+    let rows = db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT {D_COLUMNS} FROM history_events d WHERE d.source_id = ? AND d.kind = ? \
+            AND NOT EXISTS (SELECT 1 FROM history_events s WHERE s.event_id = ? || d.message_id \
+                AND s.kind = ? AND s.source_id = d.source_id AND s.message_id = d.message_id \
+                AND json_extract(s.payload_json, '$.messageDigest') = json_extract(d.payload_json, '$.messageDigest')) \
+            ORDER BY d.seq"
+            ),
+            vec![
+                source_key(source)?.into(),
+                kind.to_owned().into(),
+                settled_prefix.to_owned().into(),
+                settled_prefix.trim_end_matches(':').to_owned().into(),
+            ],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| Ok(decode_row(row)?.record))
+        .collect()
+}
+
 pub(super) async fn event(db: &impl ConnectionTrait, id: &str) -> Result<Option<Record>> {
     db.query_one_raw(statement(
         &format!("SELECT {COLUMNS} FROM history_events WHERE event_id=?"),

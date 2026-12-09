@@ -188,7 +188,7 @@ fn pending_protocol_preserves_original_identity_and_rejects_tampering() -> Resul
 }
 
 #[tokio::test]
-async fn terminal_history_without_pending_is_not_a_replay_authority() -> Result<()> {
+async fn durable_terminal_recovers_before_first_recipient_pending_flush() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     let parent = Fixture::protocol("parent", None);
@@ -197,17 +197,33 @@ async fn terminal_history_without_pending_is_not_a_replay_authority() -> Result<
     save_cold_thread(&store, &child).await?;
     let original = report("durable terminal before the first recipient pending flush")?;
     save_terminal_report(&store, &child, original.clone()).await?;
+    // Both original producers are joined; recovery opens persisted databases and Current afresh.
+    drop(store);
+    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner)?;
     assert_eq!(
         fixture.owner.acknowledge_parent_reports(&child).await?,
-        ParentReportAcknowledgement::Absent
+        ParentReportAcknowledgement::Proven
     );
+    let identity = current_message_identity(&store, "parent", &original.id)
+        .await?
+        .context("original frozen report recovered")?;
+    assert_eq!(identity.sequence, 1);
+    assert_eq!(identity.digest, original.digest());
+    let current = store
+        .state_for(&parent.workspace_id, &parent.id)?
+        .load_current()
+        .await?
+        .context("parent Current")?;
+    assert_eq!(current.state.inbox[0].message, original);
     assert!(
-        current_message_identity(&store, "parent", &original.id)
+        fixture
+            .owner
+            .saved_native_terminal_obligations(&child)
             .await?
-            .is_none()
+            .is_empty()
     );
     assert!(
         fixture
@@ -219,5 +235,184 @@ async fn terminal_history_without_pending_is_not_a_replay_authority() -> Result<
     assert!(fixture.owner.close_session().await.is_empty());
     fixture.stop_writers().await?;
     resources.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_ack_survives_restart_after_recipient_cleanup_and_identity_pruning() -> Result<()> {
+    for before_source_ack in [false, true] {
+        replay_after_recipient_acceptance(before_source_ack).await?;
+    }
+    Ok(())
+}
+
+async fn replay_after_recipient_acceptance(before_source_ack: bool) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("data/studio.sqlite");
+    let store = StudioStore::open(path.clone()).await?;
+    let parent = Fixture::protocol("parent", None);
+    let child = Fixture::protocol("child", Some("parent"));
+    save_cold_thread(&store, &parent).await?;
+    save_cold_thread(&store, &child).await?;
+    let original = report("accepted report before terminal owner settled")?;
+    save_terminal_report(&store, &child, original.clone()).await?;
+    if before_source_ack {
+        // The atomic recipient acceptance was saved, but the independent source ACK was not.
+        // Keep the original wake=true marker: cold recovery must not replace it with wake=false.
+        let pending = PendingNativeDelivery::from_terminal_message(original.clone(), true)?;
+        save_accepted_marker(&store, &parent, &original, &pending, false).await?;
+    }
+    {
+        let resources = close_factory(&store)?;
+        let fixture = Fixture::new(store.clone())?;
+        resources.install(&fixture.owner)?;
+        // Recipient acceptance/cleanup completes, but the terminal operation has not yet settled.
+        let services = fixture.owner.0.state().agent_services.clone().unwrap();
+        if !before_source_ack {
+            services
+                .redeliver_parent_report(&fixture.owner, &parent.id, original.clone())
+                .await?;
+        }
+        assert_eq!(
+            fixture
+                .owner
+                .native_terminal_parent_accepted(&child.id, &original)
+                .await?,
+            !before_source_ack,
+        );
+        assert_eq!(
+            fixture
+                .owner
+                .saved_native_terminal_obligations(&child)
+                .await?
+                .len(),
+            1
+        );
+        assert_eq!(
+            fixture
+                .owner
+                .pending_native_deliveries(&parent)
+                .await?
+                .len(),
+            usize::from(before_source_ack),
+        );
+        assert!(fixture.owner.close_session().await.is_empty());
+        fixture.stop_writers().await?;
+        resources.shutdown().await?;
+    }
+    // A later model-confirmed checkpoint may have pruned both body and finite identity ledger.
+    let mut state = store.state_for(&parent.workspace_id, &parent.id)?;
+    let mut current = state
+        .load_current()
+        .await?
+        .context("accepted parent Current")?;
+    current.state.inbox = Default::default();
+    current.state.consumed_messages = 1;
+    current.state.consumed_message_identities = Default::default();
+    let thread = AgentHost::restore_current(current, None)?;
+    let epoch = thread.runtime_epoch();
+    state
+        .attach_current(
+            store.thread_persistence().clone(),
+            None,
+            epoch,
+            crate::agent_host::current_writer::CurrentSource::from_thread(thread),
+        )
+        .await?;
+    state
+        .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .await?;
+    drop(state);
+    drop(store);
+    let store = StudioStore::open(path).await?;
+    let resources = close_factory(&store)?;
+    let fixture = Fixture::new(store.clone())?;
+    resources.install(&fixture.owner)?;
+    assert_eq!(
+        fixture.owner.acknowledge_parent_reports(&child).await?,
+        ParentReportAcknowledgement::Proven
+    );
+    fixture.owner.acknowledge_parent_reports(&child).await?;
+    let current = store
+        .state_for(&parent.workspace_id, &parent.id)?
+        .load_current()
+        .await?
+        .context("parent after repeated recovery")?;
+    assert_eq!(current.state.inbox_sequence, 1);
+    assert_eq!(current.state.consumed_messages, 1);
+    assert!(current.state.inbox.is_empty());
+    assert!(
+        fixture
+            .owner
+            .saved_native_terminal_obligations(&child)
+            .await?
+            .is_empty()
+    );
+    assert!(fixture.owner.close_session().await.is_empty());
+    fixture.stop_writers().await?;
+    resources.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_changes() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("data/studio.sqlite");
+    let store = StudioStore::open(path.clone()).await?;
+    let parent = Fixture::protocol("parent", None);
+    let child = Fixture::protocol("child", Some("parent"));
+    save_cold_thread(&store, &parent).await?;
+    save_cold_thread(&store, &child).await?;
+    let original = report("frozen review report")?;
+    let finish = Arc::new(pl_tool::finish_turn::SavedFinishTurn {
+        message: "original typed findings".into(),
+        review: Some(pl_tool::finish_turn::ReviewResult {
+            disposition: pl_tool::finish_turn::ReviewDisposition::NeedsChanges,
+            summary: "original summary".into(),
+            reviewed_version: "original reviewed version".into(),
+        }),
+        feedback_message: Some("original frozen feedback wrapper".into()),
+    });
+    crate::studio::storage::thread_writer::storage_fault_tests::save_terminal_report_with_finish(
+        &store,
+        &child,
+        original.clone(),
+        Some(finish.clone()),
+    )
+    .await?;
+    let mut state = store.state_for(&child.workspace_id, &child.id)?;
+    let mut later = state.load_current().await?.context("child Current")?;
+    let old_workspace = later
+        .state
+        .extensions
+        .remove(crate::studio::workspace_receipt::EXTENSION)
+        .context("original authority")?;
+    let thread = AgentHost::restore_current(later, None)?;
+    let epoch = thread.runtime_epoch();
+    state
+        .attach_current(
+            store.thread_persistence().clone(),
+            None,
+            epoch,
+            crate::agent_host::current_writer::CurrentSource::from_thread(thread),
+        )
+        .await?;
+    state
+        .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .await?;
+    drop(state);
+    drop(store);
+    let store = StudioStore::open(path).await?;
+    let obligations =
+        crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child).await?;
+    assert_eq!(obligations.len(), 1);
+    let frozen = serde_json::to_value(&obligations[0])?;
+    assert_eq!(frozen["message"], serde_json::to_value(original)?);
+    assert_eq!(frozen["finish"], serde_json::to_value(finish)?);
+    assert_eq!(
+        frozen["authority"]["workspace"],
+        serde_json::to_value(old_workspace)?
+    );
     Ok(())
 }

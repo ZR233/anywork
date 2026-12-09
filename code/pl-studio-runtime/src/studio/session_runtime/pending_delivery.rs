@@ -2,8 +2,9 @@
 //!
 //! A marker is a delivery obligation, not a second history or report projection. It carries the
 //! exact immutable message until the recipient's Current proves acceptance, then it is deleted.
-//! Before the first marker flush, the original operation still owns retry responsibility, but a
-//! process crash cannot recover RAM-only material. This is not a cross-store atomic transaction.
+//! Native terminal sources also carry an explicit obligation in the terminal History transaction.
+//! Before the first recipient marker flush, that source still owns retry responsibility; other
+//! RAM-only callers must retain their own responsibility. Current and History are not atomic.
 use super::{
     SessionRuntime,
     owner::StudioSessionOwner,
@@ -467,7 +468,7 @@ impl SessionRuntime {
 
 pub(crate) async fn complete_pending_native_delivery(
     services: &StudioSessionOwner,
-    _owner: &SessionRuntime,
+    owner: &SessionRuntime,
     recipient: &str,
     thread: &AgentHost,
     pending: PendingNativeDelivery,
@@ -552,6 +553,7 @@ pub(crate) async fn complete_pending_native_delivery(
             .await?;
     }
 
+    owner.acknowledge_native_terminal_pending(&pending).await?;
     let marker = marker_from_snapshot(thread, &extension_id, &pending)?;
     if let Some((marker, revision)) = marker {
         ensure!(

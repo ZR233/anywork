@@ -37,6 +37,46 @@ async fn background_git_output(
 }
 
 impl StudioRuntime {
+    /// Schedule only explicit Native source obligations, including sessions that are not resident.
+    /// Opening these histories does not activate an execution, a model or a workspace.
+    pub(in crate::studio::runtime) async fn resume_native_terminal_deliveries(&self) -> Result<()> {
+        let catalog = self.store.catalog();
+        for entry in catalog.agents() {
+            if matches!(entry.backend, crate::AgentBackend::Acp { .. }) {
+                continue;
+            }
+            let Some(session_record) = catalog.get_session(&entry.session_id) else {
+                continue;
+            };
+            let child = crate::studio::records::thread_projection(&session_record, &entry, |id| {
+                catalog.get_agent(id).map(|agent| agent.thread_id)
+            })?;
+            let Some(parent) = child.parent_thread_id.as_deref() else {
+                continue;
+            };
+            if catalog
+                .agent_by_thread(parent)
+                .is_some_and(|parent| matches!(parent.backend, crate::AgentBackend::Acp { .. }))
+            {
+                continue;
+            }
+            if crate::studio::session_runtime::native_terminal::saved_obligations(
+                &self.store,
+                &child,
+            )
+            .await?
+            .is_empty()
+            {
+                continue;
+            }
+            let session = self
+                .sessions
+                .materialize(&crate::SessionId::new(entry.session_id)?)?;
+            session.recover_saved_review_deliveries(&child).await?;
+        }
+        Ok(())
+    }
+
     /// Materialize sessions for any durable unfinished explicit-close jobs and resume them even
     /// when no session was resident yet at startup.
     pub(in crate::studio::runtime) async fn resume_agent_closes(&self) -> Result<()> {

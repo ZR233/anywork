@@ -157,6 +157,37 @@ async fn freeze_batch(
         if !effect_events.is_empty() {
             events.push(Arc::from(effect_events));
         }
+        let native_recipient = inner.desktop.as_ref().is_some_and(|desktop| {
+            desktop
+                .thread
+                .parent_thread_id
+                .as_deref()
+                .is_some_and(|parent| {
+                    desktop
+                        .store
+                        .catalog()
+                        .agent_by_thread(parent)
+                        .is_some_and(|agent| {
+                            !matches!(agent.backend, crate::AgentBackend::Acp { .. })
+                        })
+                })
+        });
+        if native_recipient
+            && let Some(original) = &effect.prepared.parent_report
+            && original.payload.format() == "pl.studio.turn-report"
+            && original.payload.version() == 3
+        {
+            events.push(Arc::from([
+                crate::studio::session_runtime::native_terminal::obligation_event(
+                    original,
+                    &effect.write.state,
+                    effect.prepared.parent_finish.clone(),
+                    &inner.resources,
+                    recorded_at,
+                )
+                .await?,
+            ]));
+        }
         validate_capture_repairs(
             history,
             &inner.resources,
