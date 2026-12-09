@@ -127,7 +127,20 @@ impl StudioAgentHost {
         owner
             .bind_wake_key(run_ref.to_owned())
             .await
-            .map_err(ControlError::service)
+            .map_err(ControlError::service)?;
+        tracing::trace!(
+            target: "pl_studio_runtime::acp_host_call_evidence",
+            record_json = %serde_json::json!({
+                "kind": "acp_wait_fact",
+                "version": 1,
+                "fact": "childAccepted",
+                "callerAgentId": self.identity.agent_id.as_str(),
+                "runtimeInstance": resources.instance,
+                "runRef": run_ref,
+            }),
+            "acp_wait_fact"
+        );
+        Ok(())
     }
 
     pub(in crate::studio) fn acp_host_resources(

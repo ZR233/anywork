@@ -1721,7 +1721,6 @@ impl HostTools for Handler {
         // retire only its own context, not cancel the IPC stream before its reply.
         let cancellation = cancellation.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
-        let evidence_cancellation = cancellation.clone();
         let context = AgentCallContext {
             caller: self.caller.clone(),
             call_id: crate::studio::ids::new_id("acp-call"),
@@ -1734,18 +1733,22 @@ impl HostTools for Handler {
         )
         .then(|| {
             let correlation = crate::studio::ids::new_id("mcp-evidence");
-            let runtime_instance = self
-                .host
-                .acp_host_resources()
-                .ok()
-                .map(|resources| resources.instance);
+            let resources = self.host.acp_host_resources().ok();
+            let runtime_instance = resources.as_ref().map(|resources| resources.instance);
+            // Sample the active SDK admission at the transport ingress. If no
+            // validated resources/run is active, leave the identity unknown.
+            // The Studio materialization instance is a separate identity.
+            let run = resources
+                .as_ref()
+                .and_then(|resources| resources.session().ok())
+                .and_then(|session| session.snapshot_with(|snapshot| snapshot.active_run).1);
             let guard = evidence::LifecycleGuard::start(
                 correlation,
                 self.caller.to_string(),
                 runtime_instance,
-                std::process::id(),
+                run,
                 request.tool_id.clone(),
-                evidence_cancellation.clone(),
+                context.cancellation.clone(),
             );
             (
                 evidence::arguments(&request.tool_id, &arguments, continued),
@@ -1830,9 +1833,10 @@ impl HostTools for Handler {
                     "pid": std::process::id(),
                     "hostCallId": host_call_id,
                     "correlation": guard.correlation(),
+                    "callerAgentId": guard.caller_agent_id(),
                     "origin": serde_json::Value::Null,
                     "runtimeInstance": guard.runtime_instance(),
-                    "run": serde_json::Value::Null,
+                    "run": guard.run_identity(),
                     "toolId": request.tool_id,
                     "arguments": arguments,
                     "data": data,

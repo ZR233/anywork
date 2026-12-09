@@ -1,5 +1,6 @@
 //! Opt-in transport diagnostics. Program source, result bodies and cursors are private.
 use super::HostResult;
+use pl_acp::session::RunId;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -11,7 +12,7 @@ pub(super) fn start(
     correlation: &str,
     caller_agent_id: &str,
     runtime_instance: Option<u64>,
-    pid: u32,
+    run: Option<RunId>,
     tool: &str,
 ) -> Value {
     json!({
@@ -21,8 +22,8 @@ pub(super) fn start(
         "callerAgentId": caller_agent_id,
         "origin": Value::Null,
         "runtimeInstance": runtime_instance,
-        "run": Value::Null,
-        "pid": pid,
+        "run": run_identity(run),
+        "pid": std::process::id(),
         "toolId": tool,
     })
 }
@@ -31,7 +32,7 @@ pub(super) fn terminal(
     correlation: &str,
     caller_agent_id: &str,
     runtime_instance: Option<u64>,
-    pid: u32,
+    run: Option<RunId>,
     tool: &str,
     outcome: &str,
 ) -> Value {
@@ -42,8 +43,8 @@ pub(super) fn terminal(
         "callerAgentId": caller_agent_id,
         "origin": Value::Null,
         "runtimeInstance": runtime_instance,
-        "run": Value::Null,
-        "pid": pid,
+        "run": run_identity(run),
+        "pid": std::process::id(),
         "toolId": tool,
         "outcome": outcome,
     })
@@ -56,7 +57,7 @@ pub(super) struct LifecycleGuard {
     correlation: String,
     caller_agent_id: String,
     runtime_instance: Option<u64>,
-    pid: u32,
+    run: Option<RunId>,
     tool: String,
     cancellation: CancellationToken,
     terminal: bool,
@@ -67,7 +68,7 @@ impl LifecycleGuard {
         correlation: String,
         caller_agent_id: String,
         runtime_instance: Option<u64>,
-        pid: u32,
+        run: Option<RunId>,
         tool: String,
         cancellation: CancellationToken,
     ) -> Self {
@@ -77,7 +78,7 @@ impl LifecycleGuard {
                 &correlation,
                 &caller_agent_id,
                 runtime_instance,
-                pid,
+                run,
                 &tool,
             ),
             "host_mcp_call_start"
@@ -86,7 +87,7 @@ impl LifecycleGuard {
             correlation,
             caller_agent_id,
             runtime_instance,
-            pid,
+            run,
             tool,
             cancellation,
             terminal: false,
@@ -95,6 +96,14 @@ impl LifecycleGuard {
 
     pub(super) fn correlation(&self) -> &str {
         &self.correlation
+    }
+
+    pub(super) fn caller_agent_id(&self) -> &str {
+        &self.caller_agent_id
+    }
+
+    pub(super) fn run_identity(&self) -> Option<Value> {
+        run_identity(self.run)
     }
 
     pub(super) fn cancellation_is_cancelled(&self) -> bool {
@@ -116,7 +125,7 @@ impl LifecycleGuard {
                 &self.correlation,
                 &self.caller_agent_id,
                 self.runtime_instance,
-                self.pid,
+                self.run,
                 &self.tool,
                 outcome,
             ),
@@ -136,6 +145,10 @@ impl Drop for LifecycleGuard {
             self.finish(outcome);
         }
     }
+}
+
+fn run_identity(run: Option<RunId>) -> Option<Value> {
+    run.map(|run| json!({"instance": run.instance, "sequence": run.sequence}))
 }
 
 pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {

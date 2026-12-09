@@ -7,6 +7,7 @@
 //! host call counts, the empty waits, the observation deadlines and the cursor
 //! acknowledgements for a real backend, and the served schemas that decide
 //! which protocol the backend actually speaks.
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
@@ -187,6 +188,7 @@ pub struct NormalizedCall {
 #[derive(Debug, Default)]
 struct Reducer {
     calls: Vec<NormalizedCall>,
+    correlated_results: HashSet<String>,
     summary: TraceSummary,
 }
 
@@ -198,6 +200,14 @@ impl Reducer {
                 let Some(correlation) = record["correlation"].as_str() else {
                     return;
                 };
+                if let Some(call) = self
+                    .calls
+                    .iter_mut()
+                    .find(|call| call.correlation.as_deref() == Some(correlation))
+                {
+                    call.started = true;
+                    return;
+                }
                 self.calls.push(NormalizedCall {
                     correlation: Some(correlation.to_owned()),
                     caller_agent_id: record["callerAgentId"].as_str().map(str::to_owned),
@@ -255,6 +265,9 @@ impl Reducer {
         let is_legacy = record["correlation"].as_str().is_none();
         let correlation = record["correlation"].as_str();
         if let Some(correlation) = correlation {
+            if !self.correlated_results.insert(correlation.to_owned()) {
+                return;
+            }
             if let Some(call) = self
                 .calls
                 .iter_mut()
@@ -603,7 +616,14 @@ fn result_joins_lifecycle_and_does_not_double_count() {
     result["data"] = serde_json::json!({"reason":"idle","eventCount":0});
     result["content"] = serde_json::json!([]);
     result["isError"] = serde_json::json!(false);
-    let summary = summarize(&[start, terminal, result]);
+    let summary = summarize(&[
+        start.clone(),
+        start,
+        terminal.clone(),
+        terminal,
+        result.clone(),
+        result,
+    ]);
     assert_eq!(summary.calls.wait, Some(1));
     assert_eq!(summary.started_count, Some(1));
     assert_eq!(summary.terminal_unique_count, Some(1));
@@ -614,7 +634,7 @@ fn result_joins_lifecycle_and_does_not_double_count() {
 fn scope_filters_interleaved_callers_and_exact_run_without_pid_guessing() {
     let record = |caller: &str, run: Option<(u64, u64)>| {
         let mut value = serde_json::json!({
-            "kind":"acp_host_call_start", "version":4, "correlation":format!("{caller}-c"),
+            "kind":"acp_host_call_start", "version":4, "correlation":format!("{caller}-{run:?}"),
             "callerAgentId":caller, "origin":null, "runtimeInstance":5,
             "run":null, "pid":99, "toolId":"anywork_wait"
         });
