@@ -116,11 +116,13 @@ Native recipient 的 ParentReport、ReviewException 与 ACP result 都先写入 
 
 marker 的 CAS 更新与删除由同一个 Core owner 的邮箱顺序归并，必须能在该 owner 正执行模型或等待工具消息时完成；不能排到整轮结束之后，否则等待报告的父轮次会与报告接纳互相等待。这些 opaque 状态变更不投影为模型上下文，也不直接派发模型或工具；关闭与 revision 冲突仍按原规则拒绝。
 
-投递先保存完整 marker，再由同一个 Core owner 命令原子接纳消息并把 marker 推进到 `accepted`。随后独立保存 Current 并回读同 owner 的 accepted marker，作为精确受理证明；不依赖最多 64 条的已消费消息身份记录。只有仍在真实 inbox 中的原消息才按冻结 `wake` 资格唤醒；已消费的消息不重发。CAS 删除 marker 是最后一个可能失败的业务动作，不在删除后再安排唤醒或保存屏障。删除尚未周期落盘时崩溃，磁盘 accepted marker 只恢复清理责任。崩溃恢复只枚举 Current 的显式 marker，不扫描全部 History 报告推测待投递工作。
+投递先保存完整 marker，再由同一个 Core owner 命令原子接纳消息并把 marker 推进到 `accepted`。随后独立保存 Current 并回读同 owner 的 accepted marker，作为精确受理证明；不依赖最多 64 条的已消费消息身份记录。只有仍在真实 inbox 中的原消息才按冻结 `wake` 资格唤醒；已消费的消息不重发。CAS 删除 marker 是最后一个可能失败的业务动作，不在删除后再安排唤醒或保存屏障。删除尚未周期落盘时崩溃，磁盘 accepted marker 只恢复清理责任。
+
+对 Native 子 → Native 父，新终态在同一源 History 事务保存原报告和**显式交付义务**。义务仅保留原件定位、digest 和必要的冻结审查材料；完整报告仍由原 ParentReport 事件持有。实时投递先等这份源终态落盘，再接纳和唤醒；接收方 Current 持久证明接受后，源 History 确认必须先于接收方 marker 清理。普通报告随后结算，审查则等原有反馈或异常路径达到持久结算边界。冷恢复先处理已有接收方 marker，再按已登记的未结算义务补送或补清理；不会扫描普通 History 报告来猜需要重发。没有显式义务或 marker 的旧报告不会回溯重投。
 
 审查反馈沿受限 inbox+continue 准入，在目标 Current 的 `studio.review-feedback:<message-id>` extension 中与消息原子保存精确回执。审查者先保存完整 ReviewDecision，目标回执保存成功后再把结算责任转入自己的 `studio.review-feedback-settlement:<message-id>` marker；随后删除 ReviewDecision、通过原 storage-only owner 清理目标回执，最后清理 settlement。任何清理失败或取消均保留 settlement 供重试；冷恢复只确认原回执或补清理，不重新发送、激活或唤醒目标。这些记录只服务尚未结算的显式业务义务，不形成永久消息索引。
 
-Native 父下的 ACP 子结果使用同一 marker 类型，以运行实例和完成序号形成稳定消息身份。ACP 父直接读取 Native 子 History 的 ParentReport 或 ACP 子唯一 `last_completed`，不创建 Native receiver。Native 子自身的报告保存责任保留，ACP 父没有 Native 收件箱确认义务。
+Native 父下的 ACP 子结果使用同一 marker 类型，以运行实例和完成序号形成稳定消息身份。ACP 父经原观察流接收子报告，不创建 Native receiver。Native 子报告须先达到源 History 持久化边界才通知 ACP 父；按引用查询使用该原件。ACP 子读取仍以能验证身份的 `last_completed` 为限；ACP 父没有 Native 收件箱确认义务。
 
 Native 主会话在首个子智能体创建后重新发现 `send_message` 与 `close_agent`；活跃父成员存在直接 Native 子智能体时可发现 `evaluate_agent`。ACP 成员具备 Native 派发资格或已有直接 Native 子智能体时，Host MCP Program 目录在初次构建及目录重建时按当时成员与派发资格暴露 `evaluate_agent`，与 `close_agent` 一同用于评价直接 Native 子成员。现役目录不再提供 `wait_agent`（仅时间线适配器保留 `builtin.wait_agent@1` 用于历史记录只读展示）。Native 父会话向直接 Native 或 ACP 子智能体创建或续跑发送任务前，由宿主在其原 `AgentHost` 上获取按子线程标识管理的 `WakeLease`，使父轮次在等待子成员完成期间自动挂起并在终态报告提交到收件箱后精确唤醒一次（无需轮询或阻塞工具调用），并在终态投递确认写入收件箱后立即释放租约（异常关闭或闲置回落同步释放；独立后台命令进程 `Process` 不持有 `WakeLease`）。宿主同时维护按父线程作用域隔离的内存态 `ParentWakeGate` 扩展点（默认 `Any` 策略，后续协调派发可启用双水位 `All` 屏障；收件箱事实始终立即入库，仅延后 `wake_messages_through` 推进并在失败、交互需求或用户输入到达时立即破栅唤醒）。ACP 父会话不再内嵌阻塞等待子智能体：通过 `anywork_run_code` 提交 `spawn_agent` / `send_message` 并获得创建或发送回执后，直接使用统一游标流 `anywork_wait`（默认 60 秒，上限 300 秒）同步观测来自 Native 或 ACP 直接子智能体的终态／交互事件与自身 Program 事件，按需再用 `list_agents` 与 `get_agent_detail` 检查状态；若发生游标失配或断代缺口，`anywork_wait` 返回结构化引导提示调用方结合目录查询与省略游标的 `anywork_wait` 恢复前沿。原有 Inbox 可靠投递和唤醒独立结算。
 
