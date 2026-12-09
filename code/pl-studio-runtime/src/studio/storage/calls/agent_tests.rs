@@ -2603,8 +2603,18 @@ async fn schema_14_v3_migrates_remote_history_measurements_and_tombstones_atomic
         "CREATE TRIGGER reject_cost_migration BEFORE UPDATE OF cost_projection_revision ON calls_meta
              BEGIN SELECT RAISE(ABORT,'fixture migration failure'); END;",
     ).await?;
+    let applied_sql = "SELECT group_concat(done, ',') FROM
+            (SELECT version || '@' || applied_at AS done FROM seaql_migrations ORDER BY version)";
+    let applied_before = scalar(&db, applied_sql).await?;
     db.close().await?;
-    assert!(CallsStore::prepare(&path).await.is_err());
+    let error = CallsStore::prepare(&path)
+        .await
+        .err()
+        .context("injected migration failure must stop startup")?;
+    assert!(
+        format!("{error:#}").contains("fixture migration failure"),
+        "{error:#}"
+    );
     let db = raw_database(&path).await?;
     let version = db
         .query_one_raw(statement("PRAGMA user_version", vec![]))
@@ -2634,6 +2644,7 @@ async fn schema_14_v3_migrates_remote_history_measurements_and_tombstones_atomic
 
     let store = CallsStore::prepare(&path).await?;
     let db = &store.writer.db;
+    assert_eq!(scalar(db, applied_sql).await?, applied_before);
     let owner = agent("session-1", "agent-1")?;
     let cut = store.read_agent_material(&owner).await?;
     assert_eq!(cut.totals.measured.output_tokens.known, 120);
