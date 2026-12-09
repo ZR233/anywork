@@ -324,6 +324,21 @@ async fn an_observation_deadline_and_a_cancellation_leave_the_program_running() 
         .await?;
     tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
 
+    // The nested tool task belongs to the Program, so the host may not observe it on its own.
+    let nested = owner
+        .snapshot()
+        .tasks
+        .keys()
+        .find(|id| **id != receipt.id)
+        .cloned()
+        .expect("the running Program owns a nested tool task");
+    let nested_request =
+        ObserveRequest::new(JoinCondition::Any).with_targets(vec![ObserveTarget::Task(nested)]);
+    assert!(matches!(
+        owner.check_condition(&nested_request).await,
+        Err(ThreadError::UnknownObservationTarget { .. })
+    ));
+
     // The observation deadline ends the observation, not the accepted Program.
     let expired = owner
         .observe_next_event(None, deadline(50), CancellationToken::new())
@@ -366,7 +381,7 @@ async fn a_program_that_finished_before_the_check_satisfies_the_join() -> anyhow
     // The target settled before the observation started, so the join holds right away instead of
     // waiting for the next edge.
     let request = ObserveRequest::new(JoinCondition::Any)
-        .with_targets(vec![ObserveTarget::Program(receipt.id.clone())]);
+        .with_targets(vec![ObserveTarget::Task(receipt.id.clone())]);
     let observation = owner
         .observe_join(request, CancellationToken::new())
         .await?;
@@ -374,7 +389,7 @@ async fn a_program_that_finished_before_the_check_satisfies_the_join() -> anyhow
     assert_eq!(observation.settled.len(), 1);
     assert_eq!(
         observation.settled[0].target,
-        ObserveTarget::Program(receipt.id.clone())
+        ObserveTarget::Task(receipt.id.clone())
     );
     assert_eq!(observation.settled[0].status, TaskStatus::Succeeded);
     owner.close().await?;
@@ -399,7 +414,7 @@ async fn a_program_without_an_explicit_wake_never_wakes_at_a_period_boundary() -
     // Freeze the clock so the former period boundaries pass without waiting for them.
     tokio::time::pause();
     let request = ObserveRequest::new(JoinCondition::Any)
-        .with_targets(vec![ObserveTarget::Program(receipt.id.clone())]);
+        .with_targets(vec![ObserveTarget::Task(receipt.id.clone())]);
     let waiting = {
         let owner = owner.clone();
         tokio::spawn(async move { owner.observe_join(request, CancellationToken::new()).await })
@@ -501,19 +516,29 @@ async fn an_unprovable_target_is_refused_and_an_expired_observation_names_the_de
     register_gate(&owner, Arc::new(Notify::new()), Arc::new(Notify::new())).await?;
     // A target this owner cannot prove is refused instead of being waited for.
     let unknown = ObserveRequest::new(JoinCondition::Any)
-        .with_targets(vec![ObserveTarget::Program("task:never-admitted".into())]);
+        .with_targets(vec![ObserveTarget::Task("task:never-admitted".into())]);
     assert!(matches!(
         owner.check_condition(&unknown).await,
         Err(ThreadError::UnknownObservationTarget { .. })
     ));
 
-    // An expired observation answers with the deadline reason and a confirmed cursor.
+    // An observation whose deadline already passed holds no confirmed watermark of its own, so
+    // it must report the timeout instead of inventing one.
     owner.bind_wake_key("pending".into()).await?;
-    let request = ObserveRequest::new(JoinCondition::Any)
+    let expired = ObserveRequest::new(JoinCondition::Any)
         .with_targets(vec![ObserveTarget::WakeKey("pending".into())])
         .with_deadline(Some(Instant::now() - Duration::from_millis(1)));
+    assert!(matches!(
+        owner.observe_join(expired, CancellationToken::new()).await,
+        Err(ThreadError::EventObservationTimeout)
+    ));
+
+    // An observation that already confirmed a watermark names the deadline with it.
+    let waiting = ObserveRequest::new(JoinCondition::Any)
+        .with_targets(vec![ObserveTarget::WakeKey("pending".into())])
+        .with_deadline(Some(Instant::now() + Duration::from_millis(50)));
     let observation = owner
-        .observe_join(request, CancellationToken::new())
+        .observe_join(waiting, CancellationToken::new())
         .await?;
     assert_eq!(observation.reason, ObservationReason::Deadline);
     assert!(!observation.batch.cursor.is_empty());

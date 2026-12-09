@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use tokio::time::Instant;
 
 const MAX_PENDING_EVENTS: usize = 512;
@@ -30,25 +31,6 @@ pub struct EventBatch {
     pub timed_out: bool,
     pub cursor: String,
     pub has_more: bool,
-}
-
-#[derive(Debug)]
-pub(in crate::thread) struct EventObservation {
-    cursor: Option<String>,
-    deadline: Instant,
-    cancellation: CancellationToken,
-}
-
-impl EventObservation {
-    fn check(&self) -> Result<(), ThreadError> {
-        if self.cancellation.is_cancelled() {
-            return Err(ThreadError::Cancelled);
-        }
-        if Instant::now() >= self.deadline {
-            return Err(ThreadError::EventObservationTimeout);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug)]
@@ -248,63 +230,6 @@ impl AgentHost {
             biased;
             _ = observer.cancelled() => Err(ThreadError::Cancelled),
             result = read => result,
-        }
-    }
-
-    /// Each read is serialized with publication and ACK. The mailbox never waits for an event.
-    pub async fn observe_next_event(
-        &self,
-        cursor: Option<String>,
-        deadline: Instant,
-        observer: CancellationToken,
-    ) -> Result<EventBatch, ThreadError> {
-        // The delivery frontier only moves on facts another observer can see, so an ordinary
-        // snapshot change never wakes this reader and never produces an empty page.
-        let mut updates = self.delivery.clone();
-        let cancellation = observer.child_token();
-        let _cancel_on_drop = cancellation.clone().drop_guard();
-        let mut confirmed = None;
-        loop {
-            if Instant::now() >= deadline {
-                return confirmed.ok_or(ThreadError::EventObservationTimeout);
-            }
-            updates.mark_unchanged();
-            let (reply, response) = oneshot::channel();
-            let observation = EventObservation {
-                cursor: cursor.clone(),
-                deadline,
-                cancellation: cancellation.clone(),
-            };
-            let read = async {
-                self.user_commands
-                    .send(UserCommand::ReadExternalEvents(observation, reply))
-                    .await
-                    .map_err(|_| ThreadError::Closed)?;
-                response.await.map_err(|_| ThreadError::Closed)?
-            };
-            let batch = tokio::select! {
-                biased;
-                _ = observer.cancelled() => return Err(ThreadError::Cancelled),
-                result = read => match result {
-                    Err(ThreadError::EventObservationTimeout) => {
-                        return confirmed.ok_or(ThreadError::EventObservationTimeout);
-                    }
-                    result => result?,
-                },
-                _ = tokio::time::sleep_until(deadline) => {
-                    return confirmed.ok_or(ThreadError::EventObservationTimeout);
-                }
-            };
-            if !batch.events.is_empty() {
-                return Ok(batch);
-            }
-            confirmed = Some(batch);
-            tokio::select! {
-                biased;
-                _ = observer.cancelled() => return Err(ThreadError::Cancelled),
-                change = updates.changed() => change.map_err(|_| ThreadError::Closed)?,
-                _ = tokio::time::sleep_until(deadline) => return confirmed.ok_or(ThreadError::EventObservationTimeout),
-            }
         }
     }
 }
@@ -632,6 +557,8 @@ impl Owner {
         };
         driver.offered = None;
         driver.confirmed_cursor = Some(cursor.to_owned());
+        // The consumed messages can no longer ask for a decision.
+        self.forget_consumed_actionable(through);
         self.publish_snapshot();
         // The acknowledgement changes what other observers can see, so it moves the frontier.
         self.bump_delivery();
@@ -709,24 +636,6 @@ impl Owner {
     /// Whether the owner holds a record the observer could receive right now.
     pub(super) fn has_deliverable_pending(&self) -> bool {
         inbox::pending_delivery(&self.state, None).any(|(_, deliver)| deliver)
-    }
-
-    pub(super) fn read_external_events(
-        &mut self,
-        observation: EventObservation,
-    ) -> Result<EventBatch, ThreadError> {
-        observation.check()?;
-        self.check_external_open()?;
-        self.prepare_inbox_delivery()?;
-        observation.check()?;
-        self.acknowledge_observation_cursor(observation.cursor.as_deref())?;
-        // An outstanding offer is replayed exactly as it was offered.
-        if let Some(batch) = self.replay_offered() {
-            return Ok(batch);
-        }
-        let mut batch = self.offer_pending()?;
-        batch.timed_out = batch.events.is_empty();
-        Ok(batch)
     }
 }
 
@@ -822,9 +731,9 @@ mod tests {
                 Err(ThreadError::EventObservationTimeout)
             ));
             assert_eq!(Instant::now(), deadline);
-            if let Some(UserCommand::ReadExternalEvents(observation, reply)) = command {
+            if let Some(UserCommand::InspectObservation(_, _, cancellation, reply)) = command {
                 assert!(reply.is_closed());
-                assert!(observation.cancellation.is_cancelled());
+                assert!(cancellation.is_cancelled());
             } else {
                 assert!(mailbox_full);
                 assert!(matches!(
@@ -857,15 +766,21 @@ mod tests {
                 .observe_next_event(None, deadline, CancellationToken::new())
                 .await
         });
-        let Some(UserCommand::ReadExternalEvents(_, reply)) = receiver.recv().await else {
+        let Some(UserCommand::InspectObservation(_, _, _, reply)) = receiver.recv().await else {
             panic!("expected original mailbox read");
         };
         reply
-            .send(Ok(EventBatch {
-                events: vec![],
-                timed_out: true,
-                cursor: "confirmed".into(),
-                has_more: false,
+            .send(Ok(super::super::observe::Observation {
+                batch: EventBatch {
+                    events: vec![],
+                    timed_out: true,
+                    cursor: "confirmed".into(),
+                    has_more: false,
+                },
+                settled: vec![],
+                satisfied: false,
+                reason: super::super::observe::ObservationReason::Pending,
+                targets: vec![],
             }))
             .unwrap();
 

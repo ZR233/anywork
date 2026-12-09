@@ -350,6 +350,7 @@ impl AgentHost {
             published,
             delivery,
             wake_keys: Default::default(),
+            wake_key_order: 0,
             actionable_sequences: Default::default(),
             announced_inbox_sequence: std::cell::Cell::new(announced_inbox_sequence),
         };

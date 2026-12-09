@@ -37,8 +37,8 @@ mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
 pub mod observe;
 pub use observe::{
-    ConditionStatus, DeliverySubscription, JoinCondition, Observation, ObservationQuery,
-    ObservationReason, ObserveRequest, ObserveTarget, SettledTarget, TargetState,
+    DeliverySubscription, JoinCondition, Observation, ObservationQuery, ObservationReason,
+    ObserveRequest, ObserveTarget, SettledTarget, TargetState,
 };
 mod owned_resource;
 mod owner;

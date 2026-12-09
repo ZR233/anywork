@@ -267,6 +267,9 @@ pub(super) struct Owner {
     /// The owner never learns what a key names; the binding only makes a later settlement
     /// precise instead of a guess.
     pub(super) wake_keys: std::collections::BTreeMap<String, observe::WakeKeyState>,
+    /// The registration order of the wake keys, so the registry can release the oldest one
+    /// that is no longer live.
+    pub(super) wake_key_order: u64,
     /// Inbox sequences whose message asks for an immediate decision.
     ///
     /// Only the host decides this: an ordinary report accumulates in a waiting observation, while
@@ -733,11 +736,6 @@ impl Owner {
             }
             UserCommand::DiscoverExternal(input, reply) => {
                 let _ = reply.send(self.discover_external(input));
-            }
-            UserCommand::ReadExternalEvents(observation, reply) => {
-                if !reply.is_closed() {
-                    let _ = reply.send(self.read_external_events(observation));
-                }
             }
             UserCommand::InspectObservation(request, query, cancellation, reply) => {
                 if !reply.is_closed() {

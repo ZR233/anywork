@@ -14,10 +14,6 @@ pub(in crate::thread) enum UserCommand {
         crate::control::discover_tools::DiscoveryInput,
         oneshot::Sender<Result<crate::tool::ToolOutput, ThreadError>>,
     ),
-    ReadExternalEvents(
-        external::EventObservation,
-        oneshot::Sender<Result<external::EventBatch, ThreadError>>,
-    ),
     /// Acknowledges the carried cursor, judges the join condition and reports the owner's facts.
     InspectObservation(
         super::super::observe::ObserveRequest,
@@ -147,9 +143,6 @@ impl UserCommand {
                 let _ = reply.send(Err(error));
             }
             Self::DiscoverExternal(_, reply) => {
-                let _ = reply.send(Err(error));
-            }
-            Self::ReadExternalEvents(_, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::InspectObservation(_, _, _, reply) => {
