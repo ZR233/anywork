@@ -23,14 +23,3 @@ async fn project_observation_wakes_only_when_the_directory_changes() -> Result<(
     events.writer.shutdown().await?;
     Ok(())
 }
-
-pub(super) fn reaches_dispatch(committed: impl Fn() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !committed() {
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::yield_now();
-    }
-    true
-}

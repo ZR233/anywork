@@ -436,7 +436,7 @@ impl StudioDirectoryState {
                 Some(self.emit_thread_delta_locked(&index, published_rows, removed_agent_ids))
             } else if project_search_changed {
                 self.bump(&self.revisions.thread);
-                self.thread_window_updates.send_replace(());
+                let _ = self.directory_updates.notify(THREAD_WINDOW.at(()));
                 None
             } else {
                 None

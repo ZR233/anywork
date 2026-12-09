@@ -98,7 +98,7 @@ impl StudioDirectoryState {
             .directory_facts(thread_id)
             .is_some_and(|(_, agent)| agent.is_root_agent())
         {
-            self.thread_window_updates.send_replace(());
+            let _ = self.directory_updates.notify(THREAD_WINDOW.at(()));
         }
     }
 }

@@ -38,6 +38,9 @@ mod membership_watch;
 
 pl_bus::channel_family!(THREAD_METADATA: String => (), Signal);
 pl_bus::channel_family!(SESSION_COST_DIRECTORY: String => (), Signal);
+// Fixed-window directory demand is one global scope: every registration re-reads its own
+// query/window cut after the wake, so the wake itself carries no key or payload.
+pl_bus::channel_family!(pub(super) THREAD_WINDOW: () => (), Signal);
 
 const THREAD_DIRECTORY_RESOURCE_KEY: &str = "thread-directory";
 
@@ -392,13 +395,22 @@ impl StudioDirectoryState {
         self.read_legacy_thread_page(query, cursor, limit).await
     }
 
-    pub(in crate::studio) fn subscribe_thread_window(&self) -> tokio::sync::watch::Receiver<()> {
-        self.thread_window_updates.subscribe()
+    pub(in crate::studio) fn subscribe_thread_window(&self) -> Subscription<(), Signal> {
+        // Register under the same lock the publishers hold through revision and dispatch.
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .updates
+            .subscribe(THREAD_WINDOW.at(()))
+            .expect("directory owns the signal bus")
     }
 
     #[cfg(test)]
-    pub(in crate::studio) fn thread_window_observer_count(&self) -> usize {
-        self.thread_window_updates.receiver_count()
+    pub(in crate::studio) fn has_thread_window_subscribers(&self) -> bool {
+        self.directory_updates
+            .has_subscribers(&THREAD_WINDOW.at(()))
     }
 
     /// Caller holds thread_index through mutation, watermark capture and window wakeup.
@@ -416,7 +428,8 @@ impl StudioDirectoryState {
             upserted,
             removed,
         };
-        self.thread_window_updates.send_replace(());
+        // Dispatch stays inside the caller's index lock: revision and wake publish as one cut.
+        let _ = self.directory_updates.notify(THREAD_WINDOW.at(()));
         delta
     }
 
