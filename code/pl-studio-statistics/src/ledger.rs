@@ -5,6 +5,8 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
 
 use crate::{CommittedCosts, CostSummary, SelectedCosts, TerminalObservation};
 
+pub mod performance;
+
 fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Sqlite, sql, values)
 }

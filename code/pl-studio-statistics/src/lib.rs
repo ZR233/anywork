@@ -30,7 +30,7 @@ pub use input::{
 pub use models::{
     MetricAvailability, ModelMatchState, StudioModelPerformanceEffortSummary,
     StudioModelPerformanceSample, StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
-    UsageReportStatus,
+    UsageReportStatus, usage_report_status,
 };
 pub use performance::{
     PerformanceSampleRow, PerformanceSummaryRow, performance_sample, summary_snapshots,

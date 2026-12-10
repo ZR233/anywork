@@ -35,7 +35,9 @@ use any_agent::model::ModelUsage;
 use any_agent::thread::{AttemptOutcome, ThreadEffectBatch, journal::AttemptUpdate};
 use anyhow::{Context, Result, bail, ensure};
 use pl_bus::{Signal, Subscription};
-use pl_studio_statistics::{PerformanceSampleRow, PerformanceSummaryRow, Source};
+#[cfg(test)]
+use pl_studio_statistics::Source;
+use pl_studio_statistics::{PerformanceSampleRow, PerformanceSummaryRow};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
@@ -1491,20 +1493,6 @@ impl CallsStore {
         })
     }
 }
-fn performance_summary_row(row: &QueryResult) -> Result<PerformanceSummaryRow> {
-    Ok(PerformanceSummaryRow {
-        account_id: row.try_get("", "account_id")?,
-        account_display_name: row.try_get("", "account_display_name")?,
-        model_id: row.try_get("", "model_id")?,
-        effort: row.try_get("", "effort")?,
-        requested_service_tier: row.try_get("", "requested_service_tier")?,
-        sample_count: required_u64(row, "sample_count")?,
-        completion_tokens: required_u64(row, "completion_tokens")?,
-        total_ttft_millis: required_u64(row, "total_ttft_millis")?,
-        ttft_sample_count: required_u64(row, "ttft_sample_count")?,
-        total_response_millis: required_u64(row, "total_response_millis")?,
-    })
-}
 
 #[cfg(test)]
 fn attempt_status(outcome: &AttemptOutcome) -> CallStatus {
@@ -1535,13 +1523,6 @@ fn outcome_usage(outcome: &AttemptOutcome) -> Option<&ModelUsage> {
 
 fn opt_i64(value: u64) -> Option<i64> {
     i64::try_from(value).ok()
-}
-
-fn required_u64(row: &QueryResult, column: &str) -> Result<u64> {
-    let value: Option<i64> = row.try_get("", column)?;
-    Ok(value
-        .and_then(|value| u64::try_from(value).ok())
-        .unwrap_or(0))
 }
 
 fn statement(sql: &str, values: Vec<Value>) -> Statement {

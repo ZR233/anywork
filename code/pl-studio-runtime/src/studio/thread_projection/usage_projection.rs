@@ -1,19 +1,5 @@
 //! Data-only mapping of core accounting diagnostics to the product wire.
 
-pub(in crate::studio) fn usage_status(
-    status: any_agent::usage::UsageStatus,
-) -> crate::UsageReportStatus {
-    use crate::UsageReportStatus as Wire;
-    use any_agent::usage::UsageStatus as Core;
-    match status {
-        Core::LegacyUnknown => Wire::LegacyUnknown,
-        Core::Missing => Wire::Missing,
-        Core::Partial => Wire::Partial,
-        Core::Reported => Wire::Reported,
-        Core::Invalid => Wire::Invalid,
-    }
-}
-
 fn outcome(status: any_agent::usage::UsageOutcome) -> crate::UsageTerminalStatus {
     use crate::UsageTerminalStatus as Wire;
     use any_agent::usage::UsageOutcome as Core;
@@ -60,7 +46,7 @@ fn observation(value: &any_agent::usage::UsageObservation) -> crate::UsageCallSn
         observed_at: source.observed_at,
         purpose: source.purpose.clone(),
         outcome: outcome(source.outcome),
-        status: usage_status(value.status),
+        status: pl_studio_statistics::usage_report_status(value.status),
         usage: pl_model::model::usage::usage_report(&value.usage),
         issues: value.issues.iter().map(issue).collect(),
     }

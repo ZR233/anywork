@@ -830,7 +830,7 @@ pub(super) fn native_receipt_terminal(
         call_count: None,
         usage: usage_counters(usage),
         timing: timing_observation(billing.timing),
-        usage_status: crate::studio::thread_projection::usage_status(
+        usage_status: pl_studio_statistics::usage_report_status(
             pl_model::model::usage::analyze(usage).status,
         ),
         evidence: Evidence::Measured,
@@ -876,7 +876,7 @@ fn legacy_native_terminal(
     terminal.requested_service_tier = decode_field(field("requestedServiceTier"))?;
     terminal.timing = timing_observation(decode_field(field("timing"))?);
     terminal.usage = usage_counters(&billing.accounting.usage);
-    terminal.usage_status = crate::studio::thread_projection::usage_status(
+    terminal.usage_status = pl_studio_statistics::usage_report_status(
         pl_model::model::usage::analyze(&billing.accounting.usage).status,
     );
     terminal.costs =
@@ -1005,7 +1005,7 @@ fn legacy_estimate_row(row: &QueryResult) -> Result<AgentHistoryRow> {
                 first_output_source: crate::FirstOutputSource::Unobserved,
                 ..Default::default()
             },
-            usage_status: crate::studio::thread_projection::usage_status(usage_status),
+            usage_status: pl_studio_statistics::usage_report_status(usage_status),
             evidence: Evidence::Estimated,
             costs: UsageCosts::default(),
             acp_cost_scope: None,

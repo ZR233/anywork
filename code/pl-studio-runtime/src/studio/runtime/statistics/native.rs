@@ -25,7 +25,6 @@ use any_agent::usage::{UsageStatus, analyze_usage};
 use anyhow::Context as _;
 
 use crate::studio::storage::calls::{CallAgentKey, CallIdentity, NativeCallSink};
-use crate::studio::thread_projection::usage_status;
 
 use super::sink::{Lease, StatisticsSink};
 use super::{ServiceInner, StatisticsService, new_instance_id};
@@ -326,7 +325,7 @@ pub(crate) fn live_observation(
         context_used_tokens: analysis.total_tokens,
         context_size_tokens: None,
         phase: StatisticsPhase::Running,
-        usage_status: usage_status(analysis.status),
+        usage_status: pl_studio_statistics::usage_report_status(analysis.status),
         evidence: Evidence::Measured,
     })
 }
