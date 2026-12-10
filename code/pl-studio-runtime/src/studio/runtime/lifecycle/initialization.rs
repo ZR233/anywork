@@ -313,12 +313,27 @@ impl StudioRuntime {
         };
         observer(StudioStartupStage::WaitingForSteps);
         // join! deliberately waits for both results: a failing config cannot detach a database open.
-        let (store, config) = tokio::join!(
+        let (storage, config) = tokio::join!(
             async {
                 let _timing = crate::startup_timing::Stage::new("prepare_storage");
-                StudioStore::prepare_database(&resolved.paths.database())
+                let store = StudioStore::prepare_database(&resolved.paths.database())
                     .await
-                    .map_err(|error| StudioStartupError::input("prepare_storage", error))
+                    .map_err(|error| StudioStartupError::input("prepare_storage", error))?;
+                match crate::studio::storage::calls::CallsStore::prepare(
+                    &resolved.paths.calls_database(),
+                )
+                .await
+                {
+                    Ok(calls) => Ok((store, calls)),
+                    Err(error) => {
+                        let error = StudioStartupError::input("prepare_storage", error);
+                        store
+                            .close()
+                            .await
+                            .map_err(|close| environment("close_storage", close))?;
+                        Err(error)
+                    }
+                }
             },
             async {
                 let _timing = crate::startup_timing::Stage::new("prepare_configuration");
@@ -340,10 +355,14 @@ impl StudioRuntime {
                 })
             }
         );
-        let (store, config) = match (store, config) {
-            (Ok(store), Ok(config)) => (store, config),
-            (Ok(store), Err(error)) => {
+        let ((store, calls), config) = match (storage, config) {
+            (Ok(storage), Ok(config)) => (storage, config),
+            (Ok((store, calls)), Err(error)) => {
                 observer(StudioStartupStage::ClosingResources);
+                calls
+                    .close()
+                    .await
+                    .map_err(|error| environment("close_calls_storage", error))?;
                 store
                     .close()
                     .await
@@ -355,6 +374,7 @@ impl StudioRuntime {
         };
         let assembled = Self::assemble(super::builder::RuntimeAssemblyParts {
             store: store.clone(),
+            calls,
             config_runtime: config,
             thread_modes,
             builtin: builtin.clone(),
