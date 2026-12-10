@@ -186,7 +186,7 @@ final class TimelineConnectionSpec {
       if (outcome == TimelineConnectionOutcome.reconnecting &&
           scope == TimelineConnectionScope.ssh)
         l10n.timelineConnectionPillRecoverable,
-      if (durationLabel != null) durationLabel,
+      ?durationLabel,
     ];
 
     final scopeLabel = switch (scope) {

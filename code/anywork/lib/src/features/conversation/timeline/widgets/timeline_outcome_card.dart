@@ -783,7 +783,7 @@ class TimelineModelRecoveryStatus extends StatelessWidget {
           ),
         ],
       ),
-      if (diagnostic != null) diagnostic!,
+      ?diagnostic,
       if (notice.failure case final failure?) ...[
         if (diagnostic == null && failure.message.isNotEmpty)
           SelectableText(failure.message),
