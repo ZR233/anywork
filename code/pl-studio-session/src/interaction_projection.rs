@@ -1,13 +1,13 @@
 //! Shared opaque decoding and replay of the product interaction state machine.
-use crate::{InteractionCommand, InteractionRequest, InteractionTransitionError};
 use any_agent::context::OpaquePayload;
+use pl_studio_protocol::{InteractionCommand, InteractionRequest, InteractionTransitionError};
 
-pub(crate) enum DecodeError {
+pub enum DecodeError {
     Unsupported { format: String, version: u32 },
     Json(serde_json::Error),
 }
 
-pub(crate) fn require_format(payload: &OpaquePayload, expected: &str) -> Result<(), DecodeError> {
+pub fn require_format(payload: &OpaquePayload, expected: &str) -> Result<(), DecodeError> {
     if payload.format() != expected || payload.version() != 1 {
         return Err(DecodeError::Unsupported {
             format: payload.format().into(),
@@ -17,7 +17,7 @@ pub(crate) fn require_format(payload: &OpaquePayload, expected: &str) -> Result<
     Ok(())
 }
 
-pub(crate) fn decode<T: serde::de::DeserializeOwned>(
+pub fn decode<T: serde::de::DeserializeOwned>(
     payload: &OpaquePayload,
     expected: &str,
 ) -> Result<T, DecodeError> {
@@ -25,12 +25,12 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     serde_json::from_str(payload.content()).map_err(DecodeError::Json)
 }
 
-pub(crate) enum ReplayError {
+pub enum ReplayError {
     Transition(InteractionTransitionError),
     Revision,
 }
 
-pub(crate) fn replay(
+pub fn replay(
     mut projected: InteractionRequest,
     command: Option<InteractionCommand>,
     revision: u64,
