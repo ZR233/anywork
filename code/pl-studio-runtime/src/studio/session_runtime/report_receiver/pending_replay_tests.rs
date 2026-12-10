@@ -141,17 +141,17 @@ async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Re
         );
         if legacy {
             assert!(
-                !fixture
+                fixture
                     .owner
                     .native_terminal_is_settled(&child.id, &original)
                     .await?,
-                "legacy exception keeps its pre-versioned identity lookup"
+                "legacy exception settles the actual legacy terminal report"
             );
             assert_eq!(
                 crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child)
                     .await?
                     .len(),
-                1
+                0
             );
         } else {
             assert!(
@@ -171,6 +171,119 @@ async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Re
         fixture.stop_writers().await?;
         resources.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() -> Result<()> {
+    use crate::studio::session_runtime::review_delivery::{
+        DeliveryExceptionOutcome, DeliveryExceptionReason, DeliveryObservation,
+        ReviewDeliveryException, ReviewDeliveryFact,
+    };
+    let temp = tempfile::tempdir()?;
+    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+    let parent = Fixture::protocol("parent", None);
+    let child = Fixture::protocol("child", Some("parent"));
+    save_cold_thread(&store, &parent).await?;
+    let resources = close_factory(&store)?;
+    let fixture = Fixture::new(store.clone())?;
+    resources.install(&fixture.owner)?;
+    let services = fixture.owner.0.state().agent_services.clone().unwrap();
+    let source_thread = fixture.add("child", Some("parent")).await?;
+    source_thread
+        .send_message(any_agent::thread::inbox::ThreadMessage {
+            id: "advance-before-saved-review-fact".into(),
+            kind: AgentMessageKind::Task,
+            source_id: "test".into(),
+            payload: OpaquePayload::new("pl.studio.test", 1, "{}")?,
+            context: vec![ContextContent::Text {
+                text: "advance source effect sequence".into(),
+            }],
+        })
+        .await?;
+    let saved_message = review_exception(&child, None, 1)?;
+    let saved = services
+        .persist_review_delivery(
+            &fixture.owner,
+            &child.id,
+            ReviewDeliveryFact {
+                terminal_sequence: 1,
+                message: saved_message.clone(),
+            },
+        )
+        .await?;
+    let channel = store.thread_persistence().history_channel(&child.id);
+    let through = channel.handoff_ticket();
+    channel.await_handoff_durable(&child.id, through).await?;
+
+    let mut changed: ReviewDeliveryException =
+        serde_json::from_str(saved_message.payload.content())?;
+    changed.observation = DeliveryObservation::LiveTerminal;
+    changed.outcome = DeliveryExceptionOutcome::Rejected {
+        reason: DeliveryExceptionReason::TargetUnavailable,
+    };
+    let changed_content = serde_json::to_string(&changed)?;
+    let same_version_candidate = ReviewDeliveryFact {
+        terminal_sequence: 1,
+        message: any_agent::thread::inbox::ThreadMessage {
+            payload: OpaquePayload::new(
+                crate::studio::session_runtime::review_delivery::MESSAGE_FORMAT,
+                crate::studio::session_runtime::review_delivery::LEGACY_MESSAGE_VERSION,
+                changed_content.clone(),
+            )?,
+            context: vec![ContextContent::Text {
+                text: changed_content.into(),
+            }],
+            ..saved_message.clone()
+        },
+    };
+    let resumed =
+        crate::studio::session_runtime::review_dispatch::persist_or_reuse_review_delivery(
+            &fixture.owner,
+            &services,
+            &child,
+            same_version_candidate,
+        )
+        .await?;
+    assert_eq!(resumed.message, saved_message);
+    assert_eq!(resumed.message.digest(), saved.message.digest());
+    assert_eq!(resumed.message.payload.version(), 1);
+
+    let legacy_source_id = crate::studio::agent_close::legacy_terminal_report_id(
+        &child.id,
+        std::num::NonZeroU64::new(1).context("nonzero terminal sequence")?,
+    );
+    let upgrade_candidate = review_exception(&child, Some(&legacy_source_id), 2)?;
+    let rejected =
+        crate::studio::session_runtime::review_dispatch::persist_or_reuse_review_delivery(
+            &fixture.owner,
+            &services,
+            &child,
+            ReviewDeliveryFact {
+                terminal_sequence: 1,
+                message: upgrade_candidate,
+            },
+        )
+        .await;
+    assert!(
+        rejected.is_err(),
+        "legacy fact must not be upgraded under its old ID"
+    );
+    let saved_after =
+        crate::studio::session_runtime::review_dispatch::persist_or_reuse_review_delivery(
+            &fixture.owner,
+            &services,
+            &child,
+            ReviewDeliveryFact {
+                terminal_sequence: 1,
+                message: saved_message.clone(),
+            },
+        )
+        .await?;
+    assert_eq!(saved_after.message, saved_message);
+    assert!(fixture.owner.close_session().await.is_empty());
+    fixture.stop_writers().await?;
+    resources.shutdown().await?;
     Ok(())
 }
 

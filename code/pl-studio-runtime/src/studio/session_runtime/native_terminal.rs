@@ -426,14 +426,32 @@ impl SessionRuntime {
             self.native_terminal_phase(child_id, pending.message(), ACCEPTED, true)
                 .await?;
         } else if pending.message().payload.format() == super::review_delivery::MESSAGE_FORMAT
-            && pending.message().payload.version() == super::review_delivery::MESSAGE_VERSION
+            && matches!(
+                pending.message().payload.version(),
+                super::review_delivery::LEGACY_MESSAGE_VERSION
+                    | super::review_delivery::MESSAGE_VERSION
+            )
         {
             let exception: super::review_delivery::ReviewDeliveryException =
                 serde_json::from_str(pending.message().payload.content())?;
-            let message_id = exception
-                .original_report_id
-                .as_deref()
-                .context("versioned review exception has no frozen source report ID")?;
+            let message_id = match pending.message().payload.version() {
+                super::review_delivery::MESSAGE_VERSION => exception
+                    .original_report_id
+                    .clone()
+                    .context("versioned review exception has no frozen source report ID")?,
+                super::review_delivery::LEGACY_MESSAGE_VERSION => {
+                    ensure!(
+                        exception.original_report_id.is_none(),
+                        "legacy review exception unexpectedly carries a source report ID"
+                    );
+                    crate::studio::agent_close::legacy_terminal_report_id(
+                        child_id,
+                        std::num::NonZeroU64::new(exception.terminal_sequence)
+                            .context("legacy review exception has a zero terminal sequence")?,
+                    )
+                }
+                _ => unreachable!("review exception version was checked above"),
+            };
             let services = self
                 .0
                 .state()
@@ -441,7 +459,7 @@ impl SessionRuntime {
                 .clone()
                 .context("terminal services unavailable")?;
             let history = services.store.history(child_id).await?;
-            let event = event_optional(&history, obligation_id(message_id))
+            let event = event_optional(&history, obligation_id(&message_id))
                 .await?
                 .context("review exception source obligation is missing")?;
             let resources = FileResourceStore::new(services.store.session_resources_dir(child_id)?);
@@ -452,6 +470,15 @@ impl SessionRuntime {
                 frozen.message.id == message_id
                     && frozen.message.payload.format() == "pl.studio.turn-report"
                     && frozen.message.payload.version() == 3
+                    && (pending.message().payload.version()
+                        != super::review_delivery::LEGACY_MESSAGE_VERSION
+                        || frozen.message.id
+                            == crate::studio::agent_close::legacy_terminal_report_id(
+                                child_id,
+                                std::num::NonZeroU64::new(exception.terminal_sequence).context(
+                                    "legacy review exception has a zero terminal sequence",
+                                )?,
+                            ))
                     && crate::studio::agent_close::terminal_report_matches(
                         &frozen.message,
                         child_id,

@@ -6,7 +6,7 @@ use super::{
         ReviewForwardReason, review_feedback_message,
     },
     pending_delivery::PendingNativeDelivery,
-    review_delivery::ReviewDeliveryException,
+    review_delivery::{ReviewDeliveryException, ReviewDeliveryFact},
 };
 use crate::studio::HistoryChannel;
 use any_agent::thread::{ThreadSnapshot, TurnRecord};
@@ -163,6 +163,116 @@ fn original_report(
         TerminalIntegrityError("original review terminal identity mismatch")
     );
     Ok(Some(original))
+}
+
+/// Reuse a previously frozen exception before constructing a new retry result. Its observation
+/// and outcome are canonical facts: retries may change either, but may not rewrite the message.
+pub(crate) async fn persist_or_reuse_review_delivery(
+    owner: &SessionRuntime,
+    services: &super::owner::StudioSessionOwner,
+    source: &crate::Thread,
+    candidate: ReviewDeliveryFact,
+) -> Result<ReviewDeliveryFact> {
+    let extension_id = candidate.extension_id();
+    let current = owner.restore_delivery_snapshot(source).await?;
+    let carrier = current
+        .as_ref()
+        .and_then(|snapshot| snapshot.extensions.get(&extension_id))
+        .map(|record| ReviewDeliveryFact::decode(&record.payload))
+        .transpose()?;
+    let historical =
+        saved_review_delivery(&services.store, &source.id, &candidate.message.id).await?;
+    if let (Some(current), Some(historical)) = (&carrier, &historical) {
+        ensure!(
+            current.message.digest() == historical.message.digest(),
+            "review delivery Current carrier conflicts with saved History fact"
+        );
+    }
+    let saved = carrier.or(historical);
+    if let Some(saved) = saved {
+        ensure_review_delivery_retry_identity(&candidate, &saved)?;
+        return Ok(saved);
+    }
+    services
+        .persist_review_delivery(owner, &source.id, candidate)
+        .await
+}
+
+fn ensure_review_delivery_retry_identity(
+    candidate: &ReviewDeliveryFact,
+    saved: &ReviewDeliveryFact,
+) -> Result<()> {
+    let candidate_exception: ReviewDeliveryException =
+        serde_json::from_str(candidate.message.payload.content())?;
+    let saved_exception: ReviewDeliveryException =
+        serde_json::from_str(saved.message.payload.content())?;
+    ensure!(
+        candidate.message.id == saved.message.id
+            && candidate.terminal_sequence == saved.terminal_sequence
+            && candidate_exception.reviewer_id == saved_exception.reviewer_id
+            && candidate_exception.turn_id == saved_exception.turn_id
+            && candidate_exception.input_id == saved_exception.input_id
+            && candidate_exception.terminal_sequence == saved_exception.terminal_sequence
+            && candidate_exception.target_agent_id == saved_exception.target_agent_id
+            && candidate_exception.feedback_message_id == saved_exception.feedback_message_id
+            && candidate.message.payload.version() == saved.message.payload.version()
+            && candidate_exception.original_report_id == saved_exception.original_report_id,
+        "review delivery retry conflicts with its frozen identity or version"
+    );
+    Ok(())
+}
+
+async fn saved_review_delivery(
+    store: &crate::studio::StudioStore,
+    source: &str,
+    message_id: &str,
+) -> Result<Option<ReviewDeliveryFact>> {
+    let history = store.history(source).await?;
+    let reader = history.reader();
+    let event_id = format!("review_delivery:{message_id}");
+    let result = reader
+        .read_event(event_id.clone(), crate::history::HistoryDemand::default())
+        .await;
+    reader.close().await;
+    let event = match result {
+        Ok(event) => event,
+        Err(crate::history::HistoryError::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        event.event_id == event_id
+            && event.kind == crate::history::HistoryEventKind::ReviewDeliveryRecorded
+            && event.message_id.as_deref() == Some(message_id)
+            && event.source
+                == Some(crate::studio::history_delivery::source(
+                    source,
+                    "review_delivery",
+                )),
+        "saved review delivery History identity conflict"
+    );
+    let envelope: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    ensure!(
+        envelope["type"] == "review_delivery",
+        "saved review delivery History envelope mismatch"
+    );
+    let resources =
+        crate::resource_store::FileResourceStore::new(store.session_resources_dir(source)?);
+    let bytes =
+        crate::studio::history_resources::read_material(&resources, &envelope["deliveryRef"], None)
+            .await?
+            .context("saved review delivery payload is missing")?;
+    let payload: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
+    ensure!(
+        payload.format() == "pl.studio.review-delivery" && payload.version() == 1,
+        "unsupported saved review delivery History payload"
+    );
+    let fact: ReviewDeliveryFact = serde_json::from_str(payload.content())?;
+    let fact = ReviewDeliveryFact::decode(&fact.encode()?)?;
+    ensure!(
+        fact.message.id == message_id,
+        "saved review delivery message ID differs from its History key"
+    );
+    Ok(Some(fact))
 }
 
 #[derive(Clone, Copy)]
@@ -685,16 +795,17 @@ impl SessionRuntime {
                 &request.turn.turn_id,
                 request.turn.input_id.as_deref(),
                 request.terminal_sequence,
-                &request.original.id,
+                crate::studio::agent_close::terminal_report_run_id(&request.original)
+                    .is_some()
+                    .then_some(request.original.id.as_str()),
                 &target.agent_id,
                 request.source,
                 &forward,
             )
             .context("recovery exception identity missing")?
             .into_fact()?;
-            let fact = services
-                .persist_review_delivery(self, &request.reviewer.id, fact)
-                .await?;
+            let fact =
+                persist_or_reuse_review_delivery(self, &services, &request.reviewer, fact).await?;
             let parent = request
                 .reviewer
                 .parent_thread_id
@@ -924,19 +1035,21 @@ impl SessionRuntime {
                         &turn.turn_id,
                         turn.input_id.as_deref(),
                         sequence,
-                        &request.original.id,
+                        crate::studio::agent_close::terminal_report_run_id(&request.original)
+                            .is_some()
+                            .then_some(request.original.id.as_str()),
                         &target_id,
                         source,
                         &forward,
                     ) {
                         Some(exception) => Some(
-                            services
-                                .persist_review_delivery(
-                                    &owner,
-                                    &reviewer.id,
-                                    exception.into_fact()?,
-                                )
-                                .await?,
+                            persist_or_reuse_review_delivery(
+                                &owner,
+                                &services,
+                                &reviewer,
+                                exception.into_fact()?,
+                            )
+                            .await?,
                         ),
                         None => None,
                     };

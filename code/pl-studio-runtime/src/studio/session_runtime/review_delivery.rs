@@ -90,7 +90,7 @@ impl ReviewDeliveryException {
         turn: &str,
         input: Option<&str>,
         terminal_sequence: u64,
-        original_report_id: &str,
+        original_report_id: Option<&str>,
         target: &str,
         observation: ReviewDeliverySource,
         forward: &ReviewForward,
@@ -119,7 +119,7 @@ impl ReviewDeliveryException {
             terminal_sequence,
             target_agent_id: target.into(),
             feedback_message_id: message_id.clone(),
-            original_report_id: Some(original_report_id.to_owned()),
+            original_report_id: original_report_id.map(str::to_owned),
             observation: match observation {
                 ReviewDeliverySource::LiveTerminal => DeliveryObservation::LiveTerminal,
                 ReviewDeliverySource::Reconciliation => DeliveryObservation::Reconciliation,
@@ -149,7 +149,15 @@ impl ReviewDeliveryException {
                 id: self.message_id(),
                 kind: AgentMessageKind::Report,
                 source_id: format!("studio.review:{}", self.reviewer_id),
-                payload: OpaquePayload::new(MESSAGE_FORMAT, MESSAGE_VERSION, content.clone())?,
+                payload: OpaquePayload::new(
+                    MESSAGE_FORMAT,
+                    if self.original_report_id.is_some() {
+                        MESSAGE_VERSION
+                    } else {
+                        LEGACY_MESSAGE_VERSION
+                    },
+                    content.clone(),
+                )?,
                 context: vec![ContextContent::Text {
                     text: content.into(),
                 }],
