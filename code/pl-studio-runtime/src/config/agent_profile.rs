@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{PureError, Result};
 pub use pl_studio_config::current_document::UserAgentProfile;
 use pl_studio_config::current_document::{
-    ProfileStoreError, UserProfileDocument, validate_profile_id,
+    ProfileStoreError, SaveProfileError, UserProfileDocument, validate_profile_id,
 };
 
 use super::{
@@ -31,6 +31,15 @@ impl From<ProfileStoreError> for ConfigRuntimeError {
             ProfileStoreError::NotRegularFile(_) => {
                 Self::Core(PureError::ConfigError(error.to_string()))
             }
+        }
+    }
+}
+
+impl From<SaveProfileError<ConfigRuntimeError>> for ConfigRuntimeError {
+    fn from(error: SaveProfileError<ConfigRuntimeError>) -> Self {
+        match error {
+            SaveProfileError::Store(source) => source.into(),
+            SaveProfileError::Prepare(error) => error,
         }
     }
 }
@@ -370,8 +379,8 @@ pub fn save_user_agent_profile(
     .is_some())
 }
 
-/// 文档读写与修订核对由配置所有者完成；宿主只补用户配置准入、保留 ID 判定与
-/// 已提交文档的 Profile 物化。
+/// 文档读写、修订核对与落盘前物化由配置所有者在一次提交内完成；宿主只补用户
+/// 配置准入与保留 ID 判定。物化失败时文件保持原样。
 pub(super) fn save_profile(
     paths: &ConfigPaths,
     profile_id: &str,
@@ -381,20 +390,18 @@ pub(super) fn save_profile(
     save: ProfileSave<'_>,
 ) -> ResultWithConfig<Option<AgentProfile>> {
     paths.ensure_user_configuration()?;
-    let agents_dir = paths.agents_dir();
-    let path = pl_studio_config::current_document::profile_path(&agents_dir, profile_id);
-    let committed = pl_studio_config::current_document::save_profile(
-        &agents_dir,
-        profile_id,
+    let path = pl_studio_config::current_document::profile_path(&paths.agents_dir(), profile_id);
+    Ok(pl_studio_config::current_document::save_profile(
+        &path,
         profile,
         config,
         acp,
         save,
         &validate_user_agent_profile_id,
-    )?;
-    Ok(committed
-        .map(|document| materialize_user_profile(&path, document))
-        .transpose()?)
+        |path, document| -> ResultWithConfig<AgentProfile> {
+            materialize_user_profile(path, document).map_err(Into::into)
+        },
+    )?)
 }
 
 pub fn is_system_profile_id(profile_id: &str) -> Result<bool> {

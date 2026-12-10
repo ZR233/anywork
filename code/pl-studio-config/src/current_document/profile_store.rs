@@ -53,6 +53,15 @@ pub enum ProfileStoreError {
     Io(#[from] std::io::Error),
 }
 
+/// `save_profile` 的失败：文档存储错误，或落盘前的宿主准备错误；两者原样交回，互不改写。
+#[derive(Debug, thiserror::Error)]
+pub enum SaveProfileError<E> {
+    #[error(transparent)]
+    Store(#[from] ProfileStoreError),
+    #[error(transparent)]
+    Prepare(E),
+}
+
 /// 用户 Profile 文件路径：`<agents_dir>/<id>.toml`。
 pub fn profile_path(agents_dir: &Path, profile_id: &str) -> PathBuf {
     agents_dir.join(format!("{profile_id}.toml"))
@@ -96,22 +105,24 @@ pub fn read_user_profile(
     Ok(Some(UserProfileDocument { profile, revision }))
 }
 
-/// 原子创建或替换一份用户 Profile 文档，返回本次已提交的目标文档。
+/// 原子创建或替换 `path` 处的用户 Profile 文档，返回宿主准备结果的已提交值。
 ///
 /// 内容与现有文件相同返回 `None`，不触碰文件。`Checked` 先核对已打开修订；
-/// `OfflineRepair` 允许替换无法按当前 schema 解码的文件。
-pub fn save_profile(
-    agents_dir: &Path,
-    profile_id: &str,
+/// `OfflineRepair` 允许替换无法按当前 schema 解码的文件。确认有修改并完成校验、编码与
+/// 修订生成后、原子写入前调用 `prepare`（目标路径与本次已提交文档）：准备失败不落盘，
+/// 其错误原样交回，不并入文档存储错误。
+pub fn save_profile<P, E>(
+    path: &Path,
     profile: &UserAgentProfile,
     config: &StudioConfig,
     acp: &AcpDefinitionsSnapshot,
     save: ProfileSave<'_>,
     validate_id: &dyn Fn(&str) -> pl_protocol::Result<()>,
-) -> std::result::Result<Option<UserProfileDocument>, ProfileStoreError> {
-    validate_id(profile_id)?;
-    let path = profile_path(agents_dir, profile_id);
-    let existing = match read_user_profile(&path, validate_id) {
+    prepare: impl FnOnce(&Path, UserProfileDocument) -> std::result::Result<P, E>,
+) -> std::result::Result<Option<P>, SaveProfileError<E>> {
+    let profile_id = profile_file_id(path).map_err(ProfileStoreError::Invalid)?;
+    validate_id(profile_id).map_err(ProfileStoreError::Invalid)?;
+    let existing = match read_user_profile(path, validate_id) {
         Err(ProfileStoreError::Decode(_) | ProfileStoreError::Legacy(_))
             if matches!(save, ProfileSave::OfflineRepair) =>
         {
@@ -122,7 +133,7 @@ pub fn save_profile(
     if let ProfileSave::Checked(expected) = save
         && existing.as_ref().map(|document| document.revision.as_str()) != expected
     {
-        return Err(ProfileStoreError::Conflict(profile_id.to_owned()));
+        return Err(ProfileStoreError::Conflict(profile_id.to_owned()).into());
     }
     if existing
         .as_ref()
@@ -130,18 +141,27 @@ pub fn save_profile(
     {
         return Ok(None);
     }
-    validate_user_profile(profile_id, profile, config, acp)?;
+    validate_user_profile(profile_id, profile, config, acp).map_err(ProfileStoreError::Invalid)?;
     let content = profile_from_current(profile)
         .and_then(|document| document.encode())
         .map_err(|error| {
-            PureError::ConfigError(format!("failed to serialize Agent Profile: {error}"))
+            ProfileStoreError::Invalid(PureError::ConfigError(format!(
+                "failed to serialize Agent Profile: {error}"
+            )))
         })?;
-    let revision = profile_revision(profile)?;
-    pl_tool::workspace::write_file_atomically(&path, content.as_bytes())?;
-    Ok(Some(UserProfileDocument {
-        profile: profile.clone(),
-        revision,
-    }))
+    let revision = profile_revision(profile).map_err(ProfileStoreError::Invalid)?;
+    // 落盘前准备：宿主先确认本次已提交文档可用，失败则不写文件。
+    let prepared = prepare(
+        path,
+        UserProfileDocument {
+            profile: profile.clone(),
+            revision,
+        },
+    )
+    .map_err(SaveProfileError::Prepare)?;
+    pl_tool::workspace::write_file_atomically(path, content.as_bytes())
+        .map_err(ProfileStoreError::Io)?;
+    Ok(Some(prepared))
 }
 
 /// 规范化内容修订：领域 Profile TOML 序列化的 `sha256:` 摘要。

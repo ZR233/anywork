@@ -11,8 +11,8 @@ pub use profile::{
     validate_user_profile_fields,
 };
 pub use profile_store::{
-    ProfileSave, ProfileStoreError, UserProfileDocument, profile_path, read_user_profile,
-    save_profile,
+    ProfileSave, ProfileStoreError, SaveProfileError, UserProfileDocument, profile_path,
+    read_user_profile, save_profile,
 };
 
 pub const VERSION_KEY: &str = "schema_version";
