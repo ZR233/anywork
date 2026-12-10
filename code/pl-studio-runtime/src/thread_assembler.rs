@@ -309,7 +309,7 @@ pub(crate) struct State {
     pub(crate) child_factory: Option<children::ChildFactory>,
     pub(crate) child_wake_leases: pl_studio_session::wake_leases::ChildWakeLeases,
     pub(crate) parent_wake_gates:
-        BTreeMap<String, crate::studio::session_runtime::wake_gate::ParentWakeGate>,
+        BTreeMap<String, pl_studio_session::wake_gate::ParentWakeGate>,
 }
 
 pub(crate) use activation::ActivationCoordinator;
@@ -490,7 +490,7 @@ impl SessionRuntime {
         pending_children: std::collections::BTreeSet<String>,
     ) {
         let gate =
-            crate::studio::session_runtime::wake_gate::ParentWakeGate::arm_all(pending_children);
+            pl_studio_session::wake_gate::ParentWakeGate::arm_all(pending_children);
         let mut state = self.0.state();
         if gate.is_any() {
             state.parent_wake_gates.remove(parent_thread_id);
