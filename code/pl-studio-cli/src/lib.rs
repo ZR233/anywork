@@ -263,15 +263,15 @@ impl ExecutionReport {
 }
 
 /// A signal latches once. Initialization/admission/shutdown retain their original owner until return.
+/// Their large futures are allocated before entering this latch, so selection only pins a handle.
 async fn latch_during<F: Future, S: Future<Output = CancellationSignal>>(
-    work: F,
+    mut work: std::pin::Pin<Box<F>>,
     signal: std::pin::Pin<&mut S>,
     caught: &mut Option<CancellationSignal>,
 ) -> F::Output {
     if caught.is_some() {
         return work.await;
     }
-    let mut work = std::pin::pin!(work);
     tokio::select! { biased;
         value = signal => { *caught = Some(value); work.await }
         result = work.as_mut() => result,
@@ -359,7 +359,10 @@ async fn execute_observed(
 
     let init_start = Instant::now();
     let runtime = match latch_during(
-        StudioRuntime::initialize_with_observer(request.runtime, observer),
+        Box::pin(StudioRuntime::initialize_with_observer(
+            request.runtime,
+            observer,
+        )),
         signal.as_mut(),
         &mut report.signal,
     )
@@ -388,7 +391,7 @@ async fn execute_observed(
     let mut agent_start = None;
     if report.signal.is_none() {
         let project = latch_during(
-            runtime.open_project(&request.cwd),
+            Box::pin(runtime.open_project(&request.cwd)),
             signal.as_mut(),
             &mut report.signal,
         )
@@ -404,7 +407,7 @@ async fn execute_observed(
             && let Some(project) = project
         {
             agent_start = Some(Instant::now());
-            let operation = async {
+            let operation = Box::pin(async {
                 let route = request
                     .route
                     .resolve(&runtime, &request.mode)
@@ -441,7 +444,7 @@ async fn execute_observed(
                         }
                     })?;
                 Ok::<_, ExecutionError>(response.submission)
-            };
+            });
             match latch_during(operation, signal.as_mut(), &mut report.signal).await {
                 Ok(submission) => report.submission = Some(submission),
                 Err(error) => report.error = Some(error),
@@ -486,7 +489,7 @@ async fn execute_observed(
 
     let shutdown_start = Instant::now();
     report.shutdown = latch_during(
-        runtime.shutdown_runtime_for_exit(SHUTDOWN_BUDGET_MS, Vec::new()),
+        Box::pin(runtime.shutdown_runtime_for_exit(SHUTDOWN_BUDGET_MS, Vec::new())),
         signal.as_mut(),
         &mut report.signal,
     )
