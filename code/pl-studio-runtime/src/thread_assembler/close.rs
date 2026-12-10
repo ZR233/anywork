@@ -669,66 +669,58 @@ impl SessionRuntime {
     /// 失败留在 Closing，旧任务结束后才允许重试剩余义务。成功后对象进入 Closed，不能 reopen。
     pub(crate) async fn close_session(&self) -> SessionCloseReport {
         use futures::FutureExt;
+        use pl_studio_session::CloseAdmission;
         let completion = {
             let mut life = self.0.life();
-            if let Some(current) = &life.current
-                && current.peek().is_none()
-            {
-                current.clone()
-            } else if life.phase == crate::session::SessionPhase::Closed {
-                return life
-                    .last
-                    .clone()
-                    .expect("closed session retains its successful result");
-            } else {
-                life.phase = crate::session::SessionPhase::Closing;
-                self.0.state().close.closing = true;
-                let owner = self.clone();
-                let task = tokio::spawn(async move {
-                    let report = Arc::new(
+            match life.admit() {
+                // A close already runs: join its retained completion instead of a second run.
+                CloseAdmission::Running(completion) => completion,
+                CloseAdmission::Closed(report) => return report,
+                CloseAdmission::Start => {
+                    self.0.state().close.closing = true;
+                    let owner = self.clone();
+                    let task = tokio::spawn(async move {
+                        let report = Arc::new(
+                            owner
+                                .run_close_algorithm()
+                                .await
+                                .into_iter()
+                                .map(|(id, error)| (id, Arc::new(error)))
+                                .collect::<Vec<_>>(),
+                        );
+                        // Completing cleanup publishes its terminal phase even if every waiter left.
                         owner
-                            .run_close_algorithm()
-                            .await
-                            .into_iter()
-                            .map(|(id, error)| (id, Arc::new(error)))
-                            .collect::<Vec<_>>(),
-                    );
-                    // Completing cleanup publishes its terminal phase even if every waiter left.
-                    let mut life = owner.0.life();
-                    life.last = Some(Arc::clone(&report));
-                    if report.is_empty() {
-                        life.phase = crate::session::SessionPhase::Closed;
-                    }
-                    drop(life);
-                    report
-                });
-                let registry = Arc::downgrade(&self.0);
-                let id = self.id().as_str().to_owned();
-                let completion = async move {
-                    let report = match task.await {
-                        Ok(report) => report,
-                        Err(source) => Arc::new(vec![(
-                            id,
-                            Arc::new(ThreadAssemblyError::Resource {
-                                operation: "join session close task",
-                                source: Box::new(source),
-                            }),
-                        )]),
-                    };
-                    // JoinHandle has really finished before failure permits another run.
-                    if let Some(registry) = registry.upgrade() {
-                        let mut life = registry.life();
-                        life.last = Some(Arc::clone(&report));
-                        if report.is_empty() {
-                            life.phase = crate::session::SessionPhase::Closed;
+                            .0
+                            .life()
+                            .publish(Arc::clone(&report), report.is_empty());
+                        report
+                    });
+                    let registry = Arc::downgrade(&self.0);
+                    let id = self.id().as_str().to_owned();
+                    let completion = async move {
+                        let report = match task.await {
+                            Ok(report) => report,
+                            Err(source) => Arc::new(vec![(
+                                id,
+                                Arc::new(ThreadAssemblyError::Resource {
+                                    operation: "join session close task",
+                                    source: Box::new(source),
+                                }),
+                            )]),
+                        };
+                        // JoinHandle has really finished before failure permits another run.
+                        if let Some(registry) = registry.upgrade() {
+                            registry
+                                .life()
+                                .publish(Arc::clone(&report), report.is_empty());
                         }
+                        report
                     }
-                    report
+                    .boxed()
+                    .shared();
+                    life.install(completion.clone());
+                    completion
                 }
-                .boxed()
-                .shared();
-                life.current = Some(completion.clone());
-                completion
             }
         };
         completion.await

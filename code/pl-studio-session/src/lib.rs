@@ -21,6 +21,86 @@ pub enum SessionPhase {
     Closed,
 }
 
+/// 一个代次保留的关闭任务结果。`Shared` 让 JoinHandle 与结果在所有外部等待者取消后仍被保留。
+pub type CloseCompletion<R> = futures::future::Shared<futures::future::BoxFuture<'static, R>>;
+
+/// 关闭调用者持代次锁得到的裁决。
+pub enum CloseAdmission<R> {
+    /// 一次关闭仍在运行：加入它保留的 completion，不启动第二次。
+    Running(CloseCompletion<R>),
+    /// 代次已 Closed：返回它唯一的成功报告。
+    Closed(R),
+    /// 没有关闭在运行：调用者启动本次关闭，并用 [`CloseLife::install`] 登记其 completion。
+    Start,
+}
+
+/// 一个代次的关闭生命周期：Open → Closing → Closed，失败停在 Closing，旧代次不能 reopen。
+/// 它只保存状态与原关闭任务的 completion，不运行、不取消、不解释报告；关闭任务由代次
+/// 自己启动，并在真正结束时 [`Self::publish`] 终态。
+#[derive(Debug)]
+pub struct CloseLife<R> {
+    phase: SessionPhase,
+    last: Option<R>,
+    current: Option<CloseCompletion<R>>,
+}
+
+impl<R> CloseLife<R> {
+    pub fn open() -> Self {
+        Self {
+            phase: SessionPhase::Open,
+            last: None,
+            current: None,
+        }
+    }
+
+    pub fn phase(&self) -> SessionPhase {
+        self.phase
+    }
+
+    /// 进入 Closing 而不启动关闭。已 Closed 的代次不回退。
+    pub fn enter_closing(&mut self) {
+        if self.phase == SessionPhase::Open {
+            self.phase = SessionPhase::Closing;
+        }
+    }
+
+    /// 登记调用者启动的关闭任务的 completion。
+    pub fn install(&mut self, completion: CloseCompletion<R>) {
+        self.current = Some(completion);
+    }
+
+    /// 发布一次关闭的终态报告。成功进入 Closed；失败留在 Closing 供重试。
+    pub fn publish(&mut self, report: R, succeeded: bool) {
+        self.last = Some(report);
+        if succeeded {
+            self.phase = SessionPhase::Closed;
+        }
+    }
+}
+
+impl<R: Clone> CloseLife<R> {
+    /// 裁决一次关闭调用：运行中的关闭被加入，已 Closed 的返回成功报告，否则进入 Closing
+    /// 并要求调用者启动本次关闭。上一次失败的任务只有真正结束后才允许新的运行。
+    pub fn admit(&mut self) -> CloseAdmission<R> {
+        if let Some(current) = self
+            .current
+            .as_ref()
+            .filter(|current| current.peek().is_none())
+        {
+            return CloseAdmission::Running(current.clone());
+        }
+        if self.phase == SessionPhase::Closed {
+            return CloseAdmission::Closed(
+                self.last
+                    .clone()
+                    .expect("closed generation retains its successful report"),
+            );
+        }
+        self.phase = SessionPhase::Closing;
+        CloseAdmission::Start
+    }
+}
+
 /// 一次安装计划落到某个代次上的准入结果。
 pub enum AssignmentAdmission<E> {
     Ready,
