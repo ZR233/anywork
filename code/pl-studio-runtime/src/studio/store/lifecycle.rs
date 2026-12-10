@@ -66,15 +66,12 @@ impl StudioStore {
             .prefix("anywork-memory-store-")
             .tempdir()?;
         let paths = StudioPaths::resolve(Some(home.path().to_path_buf()))?;
-        let calls =
-            crate::studio::storage::calls::CallsStore::open(&paths.calls_database()).await?;
         // A brand-new in-memory store for tests starts from empty canonical documents and never
-        // reads the retired product tables.
+        // reads the retired product tables. The calls ledger is a separate statistics owner.
         let (catalog, settings, workspaces) =
             load_canonical_documents(&paths, InstallationState::Fresh).await?;
         let store = Self {
             db,
-            calls,
             catalog,
             settings,
             workspaces,
@@ -90,9 +87,7 @@ impl StudioStore {
     }
 
     pub(super) async fn open_database(path: &Path) -> Result<Self> {
-        let store = Self::prepare_database(path).await?;
-        store.calls.start().await;
-        Ok(store)
+        Self::prepare_database(path).await
     }
 
     pub(crate) async fn prepare_database(path: &Path) -> Result<Self> {
@@ -150,20 +145,8 @@ impl StudioStore {
             }
         };
         let (catalog, settings, workspaces) = documents;
-        let calls =
-            match crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database()).await
-            {
-                Ok(calls) => calls,
-                Err(error) => {
-                    db.close().await.context(
-                        "failed to close product database after calls preparation failed",
-                    )?;
-                    return Err(error);
-                }
-            };
         let store = Self {
             db,
-            calls,
             catalog,
             settings,
             workspaces,
@@ -179,10 +162,7 @@ impl StudioStore {
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
-        let (calls, product) = tokio::join!(self.calls.close(), self.db.close_by_ref());
-        calls?;
-        product?;
-        Ok(())
+        Ok(self.db.close_by_ref().await?)
     }
 }
 

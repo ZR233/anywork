@@ -2,6 +2,7 @@
 //! No test module, substitute saver, or accounting reducer is compiled into this fixture.
 
 use super::*;
+use crate::studio::storage::calls::CallsStore;
 use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 use crate::studio::thread_projection::LiveProjection;
 use any_agent::thread::{ThreadSnapshot, history_sink::HistorySink};
@@ -15,6 +16,7 @@ struct ActiveThread {
 
 pub(crate) struct WriterFixture {
     store: StudioStore,
+    calls: CallsStore,
     threads: Vec<ActiveThread>,
 }
 
@@ -25,8 +27,11 @@ impl WriterFixture {
             "a benchmark writer needs an active Thread"
         );
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
+        let calls = CallsStore::prepare(&store.paths().calls_database()).await?;
+        calls.start().await;
         let mut fixture = Self {
             store,
+            calls,
             threads: Vec::new(),
         };
         let setup = async {
@@ -91,7 +96,7 @@ impl WriterFixture {
     }
 
     pub(crate) fn calls(&self) -> &super::super::calls::CallsStore {
-        self.store.calls()
+        &self.calls
     }
 
     /// Admission -> real live projection -> append-only history commit and durable ACK.
@@ -139,7 +144,7 @@ impl WriterFixture {
         .await??;
         active.sequence = sequence;
         let elapsed = started.elapsed();
-        let calls = self.store.calls();
+        let calls = &self.calls;
         ensure!(
             calls.admitted_ticket() == 0 && calls.processed_ticket() == 0,
             "a material-free effect created a calls obligation"
@@ -177,11 +182,8 @@ impl WriterFixture {
                 failures.push(error.to_string());
             }
         }
-        if let Err(error) = crate::studio::benchmark::wait_calls(
-            self.store.calls(),
-            self.store.calls().admitted_ticket(),
-        )
-        .await
+        if let Err(error) =
+            crate::studio::benchmark::wait_calls(&self.calls, self.calls.admitted_ticket()).await
         {
             failures.push(error.to_string());
         }

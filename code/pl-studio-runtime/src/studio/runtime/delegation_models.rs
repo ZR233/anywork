@@ -124,10 +124,14 @@ mod projection {
         let config =
             ConfigRuntime::initialize_current_for_test(ConfigStore::transient(paths, config))
                 .expect("projection config initializes");
+        use super::statistics;
+        use crate::studio::storage::calls::CallsStore;
         let store = StudioStore::open_memory().await?;
         let events =
             StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
-        let statistics = StatisticsService::new(store.clone(), events, "projection-test".into());
+        let calls = CallsStore::open(store.paths().calls_database()).await?;
+        let statistics =
+            statistics::new_statistics_service(calls, events, "projection-test".into());
         Ok(Projection {
             models: DelegationModels {
                 config,

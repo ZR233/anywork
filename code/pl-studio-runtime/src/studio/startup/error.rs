@@ -94,28 +94,9 @@ impl StudioStartupError {
     }
 }
 
-/// Domain context around the official migrator error; the original cause remains in the chain.
-#[derive(Debug, thiserror::Error)]
-#[error("{storage} SQLite migration step {step} failed; existing data preserved")]
-struct StorageMigrationFailed {
-    storage: &'static str,
-    step: String,
-}
-
-pub(crate) fn migration_error(
-    storage: &'static str,
-    step: impl Into<String>,
-    error: impl Into<anyhow::Error>,
-) -> anyhow::Error {
-    error.into().context(StorageMigrationFailed {
-        storage,
-        step: step.into(),
-    })
-}
-
-pub(crate) fn data_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
-    PersistentDataError::mark(error.into())
-}
+pub(crate) use pl_studio_storage::migration_policy::{
+    StorageMigrationFailed, data_error, migration_error,
+};
 
 #[derive(Debug, thiserror::Error)]
 #[error("startup resource cleanup failed")]

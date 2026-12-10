@@ -205,14 +205,21 @@ enum Fixture {
 
 struct PublicationFixture {
     store: StudioStore,
+    calls: CallsStore,
     owner: GlobalStatisticsProjection,
 }
 
 impl PublicationFixture {
     async fn open(root: &Path) -> Result<Self> {
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
-        let owner = GlobalStatisticsProjection::new(store.clone(), "statistics-benchmark".into());
-        Ok(Self { store, owner })
+        let calls = CallsStore::prepare(&store.paths().calls_database()).await?;
+        calls.start().await;
+        let owner = GlobalStatisticsProjection::new(calls.clone(), "statistics-benchmark".into());
+        Ok(Self {
+            store,
+            calls,
+            owner,
+        })
     }
 
     async fn measure(&self) -> Result<(Duration, Vec<OperationSample>, Value)> {
@@ -292,7 +299,7 @@ impl PreparedCase {
         match self.fixture.as_ref().expect("open benchmark fixture") {
             Fixture::Calls(calls) => calls,
             Fixture::Writer(writer) => writer.calls(),
-            Fixture::Publication(fixture) => fixture.store.calls(),
+            Fixture::Publication(fixture) => &fixture.calls,
         }
     }
 

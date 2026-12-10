@@ -937,14 +937,6 @@ impl ThreadStorageSink {
             });
         }
         let sequence = write.effect.sequence;
-        #[cfg(feature = "benchmarks")]
-        if let Some(desktop) = &self.0.desktop {
-            desktop
-                .store
-                .calls()
-                .observation()
-                .increment(BenchMetric::EffectEncode);
-        }
         let bytes = encoded_bytes(&write.effect);
         let mut progress = lock_progress(&self.0);
         if progress.stopped {

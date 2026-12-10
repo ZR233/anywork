@@ -1,6 +1,9 @@
 //! Version-1 single-dimensional accounting, read only at a versioned receipt migration boundary.
 //! Raw number tokens and the snapshot are preserved; decoding does not classify historical money.
-use crate::model::UsageReport;
+use crate::model::{
+    CostAssessment, CostEvidence, CostUnknownReason, CostValue, UsageCosts, UsageReport,
+    ZeroCostReason,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -219,4 +222,59 @@ mod tests {
         let json = r#"{"currency":"USD","amount":"1.23"}"#;
         assert!(serde_json::from_str::<LegacyCostAmountV1>(json).is_err());
     }
+}
+
+/// An old estimate did not label the tariff as standard or actual. Leave the
+/// original amount in the immutable payload; absence of a label is not zero.
+pub fn legacy_receipt_costs(pricing: &LegacyPricingOutcomeV1) -> UsageCosts {
+    let reason = match pricing {
+        LegacyPricingOutcomeV1::Estimated { .. } | LegacyPricingOutcomeV1::NoCharge => {
+            CostUnknownReason::LegacyUnknown
+        }
+        LegacyPricingOutcomeV1::Disabled => CostUnknownReason::Disabled,
+        LegacyPricingOutcomeV1::Unpriced { reason } => match reason {
+            LegacyUnpricedReasonV1::MissingUsage => CostUnknownReason::MissingUsage,
+            LegacyUnpricedReasonV1::InvalidUsage => CostUnknownReason::InvalidUsage,
+            LegacyUnpricedReasonV1::MissingPrice => CostUnknownReason::MissingPrice,
+            LegacyUnpricedReasonV1::MissingCacheUsage => CostUnknownReason::MissingCacheUsage,
+            LegacyUnpricedReasonV1::UnsupportedServiceTier => {
+                CostUnknownReason::UnsupportedServiceTier
+            }
+        },
+    };
+    let standard = CostAssessment::unknown(reason);
+    let actual = if matches!(pricing, LegacyPricingOutcomeV1::NoCharge) {
+        CostAssessment {
+            value: CostValue::Zero {
+                currency: None,
+                reason: ZeroCostReason::NoCharge,
+                evidence: CostEvidence::BillingPolicy,
+            },
+            tariff_snapshot: None,
+            breakdown: None,
+        }
+    } else {
+        standard.clone()
+    };
+    UsageCosts { standard, actual }
+}
+
+/// A historic SQLite/JSONL amount, never used as a current billing dimension.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LegacyCostAmount {
+    pub currency: String,
+    #[serde(deserialize_with = "legacy_finite_number")]
+    pub amount: f64,
+}
+
+pub fn legacy_finite_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<f64, D::Error> {
+    use serde::Deserialize;
+    // A tagged legacy enum buffers arbitrary-precision JSON numbers.
+    // Number understands that representation; direct f64 deserialization does not.
+    serde_json::Number::deserialize(deserializer)?
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| serde::de::Error::custom("legacy number must be finite"))
 }

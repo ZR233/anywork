@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::super::StudioRuntime;
-use super::StatisticsService;
+use super::{StatisticsService, studio_error_from_statistics};
 use crate::studio::StudioDirectoryState;
 use crate::studio::storage::calls::{SessionCostProgressView, SessionCostSignal};
 use crate::{StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioResult};
@@ -91,7 +91,7 @@ impl StudioRuntime {
         cancellation: CancellationToken,
     ) -> TypedSessionCostsObservation {
         let events = self.agent_facility.directory_state.clone();
-        let calls = &self.statistics.inner.calls;
+        let calls = self.statistics.calls();
         let directory = events.subscribe_session_cost_directory(&session_id);
         let costs = calls.subscribe_session_costs(&session_id);
         let health = calls.subscribe_writer_health();
@@ -202,8 +202,10 @@ impl TypedSessionCostsObservation {
         &self,
         progress: &SessionCostProgressView,
     ) -> StudioResult<SessionCostsFrame> {
-        self.statistics.ensure_open().map_err(StudioError::from)?;
-        let calls = &self.statistics.inner.calls;
+        self.statistics
+            .ensure_open()
+            .map_err(studio_error_from_statistics)?;
+        let calls = self.statistics.calls();
         let directory_before = self
             .events
             .session_cost_directory_sample(&self.session_id)?;

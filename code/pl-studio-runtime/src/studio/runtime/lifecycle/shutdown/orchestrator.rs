@@ -10,6 +10,7 @@ use super::stages::{
     drain_stage_branches, ensure_service_stop, join_service_outcome, run_observer_stage,
     run_stage_owned, stage_order,
 };
+use crate::studio::runtime::statistics;
 use crate::studio::{
     StudioRuntime, StudioRuntimeCommand, StudioRuntimeSnapshot, StudioRuntimeStateKind,
     unix_seconds,
@@ -731,7 +732,9 @@ impl StudioRuntime {
                 if let Some(exporter) = &runtime.agent_facility.run_export {
                     exporter
                         .finalize_during_shutdown(
-                            std::sync::Arc::new(runtime.store.calls().clone()),
+                            std::sync::Arc::new(statistics::CallsRunLedgerSource(
+                                std::sync::Arc::new(runtime.statistics.calls().clone()),
+                            )),
                             pl_studio_protocol::run_capture::RunDrain {
                                 deadline: budget.deadline(),
                                 producers_stopped: agent_ok,
