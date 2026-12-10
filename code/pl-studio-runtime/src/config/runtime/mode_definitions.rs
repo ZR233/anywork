@@ -154,7 +154,7 @@ impl ConfigRuntime {
         }
         // 文档修订核对与原子写入由配置所有者完成；发布失败时恢复原文件。
         let change = mode_file_result(ModeFileChange::replace(
-            self.store.paths().modes_dir(),
+            &self.store.paths().modes_dir(),
             &mode_id,
             expected_revision,
             &bytes,
@@ -226,7 +226,7 @@ impl ConfigRuntime {
             return Err(thread_mode_not_found(mode_id));
         }
         let change = mode_file_result(ModeFileChange::remove(
-            self.store.paths().modes_dir(),
+            &self.store.paths().modes_dir(),
             mode_id,
             expected_revision,
             &validate_mode_json,

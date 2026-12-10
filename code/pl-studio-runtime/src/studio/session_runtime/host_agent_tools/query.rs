@@ -113,7 +113,12 @@ impl SessionRuntime {
         // An instance-frozen catalog cannot add evaluate after a later spawn. The
         // live Native catalog is rebuilt as member admission changes.
         let can_later_spawn_native = catalog_frozen
-            && host.spawn_enabled()?
+            && host
+                .spawn_enabled()
+                .map_err(|source| ThreadAssemblyError::Resource {
+                    operation: "read Agent spawn capability",
+                    source: Box::new(source),
+                })?
             && host
                 .spawn_profiles()
                 .iter()
