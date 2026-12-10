@@ -1099,3 +1099,193 @@ pub(crate) fn ensure_available(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        credential::MemoryCredentialStore,
+        ports::{AgentDefinitionCatalog, BuiltinChildAgent},
+    };
+    use pl_model::config::{AccountAuthenticationMethod, AccountId};
+    use pl_model_auth::chatgpt::{ChatGptAccountInfo, ChatGptCredentialRecord};
+    use std::{collections::BTreeSet, path::Path, sync::Arc};
+
+    struct EmptyAgents;
+
+    impl AgentDefinitionCatalog for EmptyAgents {
+        fn validate_startup_entries(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn child_ids(&self) -> Result<BTreeSet<String>> {
+            Ok(BTreeSet::new())
+        }
+
+        fn children(&self) -> Result<Vec<BuiltinChildAgent>> {
+            Ok(Vec::new())
+        }
+
+        fn child(&self, _agent_id: &str) -> Result<Option<BuiltinChildAgent>> {
+            Ok(None)
+        }
+
+        fn is_root_definition_id(&self, _agent_id: &str) -> bool {
+            false
+        }
+    }
+
+    fn recovery_allowed(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    fn record(generation: &str) -> ChatGptCredentialRecord {
+        ChatGptCredentialRecord {
+            schema_version: 1,
+            registration_id: generation.into(),
+            account: ChatGptAccountInfo {
+                issuer: "https://auth.openai.com".into(),
+                subject: "synthetic-oauth-subject".into(),
+                client_id: "synthetic-oauth-client".into(),
+                email: None,
+                plan_usage_enabled: true,
+                codex: None,
+            },
+            ext_agent_host_id: "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
+            access_token: format!("synthetic-access-{generation}"),
+            refresh_token: format!("synthetic-refresh-{generation}"),
+            id_token: format!("synthetic-id-{generation}"),
+            scopes: vec!["chatgpt.tokens.use.direct".into()],
+            expires_at: 4_102_444_800,
+            earliest_refresh_at: None,
+            refresh_in_flight: false,
+        }
+    }
+
+    fn owner(home: &Path, credentials: Arc<MemoryCredentialStore>) -> CredentialDocument {
+        CredentialDocument::new(
+            home.to_path_buf(),
+            true,
+            credentials,
+            Arc::new(EmptyAgents),
+            recovery_allowed,
+        )
+    }
+
+    fn persisted_config(generation: &str) -> Vec<u8> {
+        let record = record(generation);
+        let mut config = StudioConfig::default_config().expect("default config");
+        let mut account = pl_model::config::builtin_account_catalog()
+            .expect("builtin account catalog")
+            .templates
+            .into_iter()
+            .find(|entry| entry.id.as_str() == "openai")
+            .expect("OpenAI account template")
+            .account;
+        account.authentication = AccountAuthenticationMethod::ChatGpt;
+        account.chatgpt_account = Some(record.account.clone());
+        account.chatgpt_credentials = Some(record);
+        account.bearer_token = None;
+        account.bearer_token_env = None;
+        config
+            .models
+            .accounts
+            .insert(AccountId::new("prepared-recovery-test").unwrap(), account);
+        serialize_persisted_config(&config)
+            .expect("serialize persisted config")
+            .into_bytes()
+    }
+
+    #[test]
+    fn prepared_recovery_rolls_back_both_resources_and_rejects_external_conflicts() {
+        const ACCOUNT_ID: &str = "prepared-recovery-test";
+
+        let home = tempfile::tempdir().expect("temporary config home");
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let old = record("synthetic-old-generation");
+        let old_payload = serde_json::to_string(&old).expect("serialize old OAuth record");
+        credentials
+            .save_strict(ACCOUNT_ID, &old_payload)
+            .expect("seed old OAuth credential");
+        let original_config = persisted_config("synthetic-old-generation");
+        let candidate_config = persisted_config("synthetic-new-generation");
+        let first_owner = owner(home.path(), credentials.clone());
+        atomic(&first_owner.main_file, &original_config).expect("write original config");
+
+        let changes = [Change {
+            id: ACCOUNT_ID.into(),
+            old: Some(old_payload),
+            new: Some(
+                serde_json::to_string(&record("synthetic-new-generation"))
+                    .expect("serialize candidate OAuth record"),
+            ),
+            strict: true,
+        }];
+        let mut journal = first_owner
+            .stage(&changes, &candidate_config)
+            .expect("stage credential transaction");
+        first_owner
+            .prepare(&journal)
+            .expect("prepare credential transaction");
+        journal.phase = Phase::Prepared;
+        first_owner
+            .write_journal(&journal)
+            .expect("persist prepared transaction phase");
+        first_owner
+            .write_account(ACCOUNT_ID, changes[0].new.as_deref(), true)
+            .expect("write candidate OAuth credential");
+        atomic(&first_owner.main_file, &candidate_config).expect("write candidate config");
+        assert_eq!(
+            credentials
+                .load_strict(ACCOUNT_ID)
+                .unwrap()
+                .and_then(|payload| serde_json::from_str::<ChatGptCredentialRecord>(&payload).ok())
+                .map(|record| record.registration_id),
+            Some("synthetic-new-generation".into()),
+            "the failure case must start after the candidate OAuth record was installed"
+        );
+
+        let external_config =
+            [candidate_config.as_slice(), b"\n# external modification\n"].concat();
+        atomic(&first_owner.main_file, &external_config).expect("write external config change");
+        let recovery_owner = owner(home.path(), credentials.clone());
+        assert!(
+            recovery_owner.recover_credentials().is_err(),
+            "recovery must reject a config document changed by an external writer"
+        );
+        let retained: ChatGptCredentialRecord = serde_json::from_str(
+            &credentials
+                .load_strict(ACCOUNT_ID)
+                .unwrap()
+                .expect("candidate OAuth credential remains"),
+        )
+        .expect("parse retained candidate OAuth credential");
+        assert_eq!(retained.registration_id, "synthetic-new-generation");
+        assert!(recovery_owner.pending_path(ACCOUNT_ID).unwrap().exists());
+        assert_eq!(
+            fs::read(&recovery_owner.main_file).unwrap(),
+            external_config,
+            "a conflicting external document must not be overwritten"
+        );
+
+        atomic(&recovery_owner.main_file, &candidate_config)
+            .expect("restore the transaction's candidate document");
+        let reopened_owner = owner(home.path(), credentials.clone());
+        reopened_owner
+            .recover_credentials()
+            .expect("recover the prepared transaction");
+        let rolled_back: ChatGptCredentialRecord = serde_json::from_str(
+            &credentials
+                .load_strict(ACCOUNT_ID)
+                .unwrap()
+                .expect("restored old OAuth credential"),
+        )
+        .expect("parse restored OAuth credential");
+        assert_eq!(rolled_back.registration_id, "synthetic-old-generation");
+        assert_eq!(
+            fs::read(&reopened_owner.main_file).unwrap(),
+            original_config
+        );
+        assert!(!reopened_owner.pending_path(ACCOUNT_ID).unwrap().exists());
+    }
+}
