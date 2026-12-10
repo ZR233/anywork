@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 const MODEL: &str = "standalone-model";
 
-pub(super) fn configuration(provider: &FixtureServer) -> Result<crate::config::StudioConfig> {
+pub(in crate::studio) fn configuration(
+    provider: &FixtureServer,
+) -> Result<crate::config::StudioConfig> {
     let mut model = ModelDefinition::compatible(MODEL);
     model
         .extra

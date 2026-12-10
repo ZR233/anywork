@@ -1,6 +1,6 @@
 use super::*;
 use crate::studio::runtime::StudioRuntime;
-use crate::studio::runtime::thread_service::test_support::{configure, options};
+use crate::studio::runtime::{configure, test_native_configuration, test_options as options};
 use any_agent::thread::ThreadLifecycle;
 use futures::poll;
 use pl_studio_session::thread_projection::LiveProjection;
@@ -16,7 +16,6 @@ pub(super) struct SourceSelectionPause {
 async fn terminal_history_and_current_close_while_display_and_statistics_are_failed() -> Result<()>
 {
     use crate::config::{ConfigPaths, ConfigStore};
-    use crate::studio::runtime::discovery_fixture;
     use crate::studio::runtime::statistics::CallReadControl;
     use any_agent::context::ContextContent;
     use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
@@ -36,7 +35,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
         )),
     )])
     .await?;
-    let config = discovery_fixture::configuration(&endpoint)?;
+    let config = test_native_configuration(&endpoint)?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
         crate::config::test_config_environment(),
@@ -154,7 +153,6 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
 #[tokio::test]
 async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() -> Result<()> {
     use crate::config::{ConfigPaths, ConfigStore};
-    use crate::studio::runtime::discovery_fixture;
     use any_agent::context::ContextContent;
     use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
@@ -175,7 +173,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
         )),
     )])
     .await?;
-    let config = discovery_fixture::configuration(&endpoint)?;
+    let config = test_native_configuration(&endpoint)?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
         crate::config::test_config_environment(),
@@ -270,10 +268,12 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
     Ok(())
 }
 
+#[path = "terminal_archive.rs"]
+mod terminal_archive;
+
 #[tokio::test]
 async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()> {
     use crate::config::{ConfigPaths, ConfigStore, UserAgentProfile};
-    use crate::studio::runtime::discovery_fixture;
     use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
     use pl_tool::collaboration::control::AgentCallContext;
@@ -319,13 +319,15 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         ),
     ])
     .await?;
-    let config = discovery_fixture::configuration(&endpoint)?;
+    let config = test_native_configuration(&endpoint)?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
         crate::config::test_config_environment(),
     )
     .save(&config)?;
-    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let (archive, mut archive_entered) = terminal_archive::ArchiveGate::new();
+    let runtime =
+        StudioRuntime::initialize(options(&home).with_run_export(archive.clone())).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         runtime.save_user_agent_profile(
             "save-terminal-fixture".into(),
@@ -409,7 +411,20 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             .probe()
             .fail_terminal_display
             .store(true, Ordering::Relaxed);
+        let persistence = runtime.store.thread_persistence();
+        archive.target(
+            id.to_owned(),
+            runtime.ensure_thread_owner(id).await?.runtime_epoch(),
+            &persistence.history_channel(id),
+            &persistence
+                .shared_history(id)
+                .context("original child History")?,
+        )?;
         terminal.release();
+        let report_id = archive_entered
+            .recv()
+            .await
+            .context("original terminal batch never reached archive admission")??;
         while parent_updates
             .next_shared()
             .await
@@ -417,6 +432,8 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             .inbox_sequence
             <= inbox_before
         {}
+        assert_eq!(parent.snapshot_shared().inbox_sequence, inbox_before + 1);
+        archive.release();
         session.close(id).await?;
         assert!(
             observer
@@ -442,14 +459,15 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         assert!(progress.finished && progress.error.is_none());
         let status = observer.history_channel().subscribe();
         assert!(status.borrow().committed_sequence >= progress.handoff);
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>(report_id)
     })
     .await;
     terminal.release();
+    archive.release();
     let shutdown = runtime.shutdown_runtime().await;
     let requests = endpoint.finish().await;
-    result.context(
-        "child terminal report or close did not finish while display publication failed",
+    let report_id = result.context(
+        "child terminal report did not reach the parent before archive was released, or close did not finish",
     )??;
     shutdown?;
     let requests = requests?;
@@ -479,7 +497,11 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             body.len()
         );
         assert_eq!(input.to_string().matches("# child report body").count(), 1);
-        assert!(header.contains("reportRef=studio.child."));
+        assert!(
+            header
+                .lines()
+                .any(|line| line == format!("reportRef={report_id}"))
+        );
         assert!(!header.contains("messages=") && !header.contains("lastTool="));
         observed = true;
     }

@@ -6,7 +6,7 @@ use anyhow::Result;
 use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig};
 use pl_model::model::ModelDefinition;
 
-pub(in crate::studio::runtime) fn options(home: &Path) -> StudioRuntimeOptions {
+pub(in crate::studio) fn options(home: &Path) -> StudioRuntimeOptions {
     StudioRuntimeOptions {
         studio_home: Some(home.to_owned()),
         host: StudioHostKind::Test,
@@ -14,7 +14,7 @@ pub(in crate::studio::runtime) fn options(home: &Path) -> StudioRuntimeOptions {
     }
 }
 
-pub(in crate::studio::runtime) async fn configure(
+pub(in crate::studio) async fn configure(
     home: &Path,
 ) -> Result<pl_provider_fixture::FixtureServer> {
     // Discovery uses the fixture catalog. The empty inference script rejects any model call.

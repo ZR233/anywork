@@ -490,7 +490,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store =
             crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+        let statistics = crate::studio::runtime::open_statistics_service(
             &store,
             "connector-history-fault-test".into(),
         )
@@ -595,7 +595,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store =
             crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+        let statistics = crate::studio::runtime::open_statistics_service(
             &store,
             "connector-session-test".into(),
         )

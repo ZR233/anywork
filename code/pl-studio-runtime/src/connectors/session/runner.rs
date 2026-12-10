@@ -169,7 +169,7 @@ mod tests {
             },
         )?;
         let studio = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+        let statistics = crate::studio::runtime::open_statistics_service(
             &studio,
             "connector-runner-test".into(),
         )

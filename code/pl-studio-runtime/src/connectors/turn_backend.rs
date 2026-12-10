@@ -365,7 +365,7 @@ impl StudioConnectorLane {
 #[cfg(test)]
 mod tests {
     // The connector fixture now lives with the connector owner; see the unified test list.
-    use crate::agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile};
+    use crate::agent_host::current_file::CURRENT_FILE_NAME;
     use crate::connectors::test_support::Fixture;
     #[cfg(feature = "history-migration")]
     use crate::history::{HistoryDemand, HistoryEventKind, HistoryStore};
