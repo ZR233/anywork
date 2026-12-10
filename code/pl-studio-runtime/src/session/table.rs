@@ -22,6 +22,7 @@ pub(crate) type WeakSessionTable = pl_studio_session::WeakSessionTable<SessionRu
 impl SessionGeneration for SessionRuntime {
     type Assignment = SessionAssignment;
     type Error = ThreadAssemblyError;
+    type Slot<'a> = AssignmentGuard<'a>;
 
     fn open(id: SessionId) -> Self {
         SessionRuntime::open(id)
@@ -35,8 +36,8 @@ impl SessionGeneration for SessionRuntime {
         SessionRuntime::phase(self)
     }
 
-    fn slot(&self) -> Box<dyn AssignmentSlot<Self::Assignment, Self::Error> + '_> {
-        Box::new(self.lock_assignment())
+    fn slot(&self) -> Self::Slot<'_> {
+        self.lock_assignment()
     }
 
     fn hosts(&self, thread_id: &str) -> bool {

@@ -41,12 +41,16 @@ pub trait SessionGeneration: Clone + Send + Sync + 'static {
     /// 登记到表上的安装计划；表只保存并按顺序应用，不解释其内容。
     type Assignment: Clone;
     type Error;
+    /// 一次持锁的安装槽位；表在同一次持锁内完成检查与提交，不额外分配。
+    type Slot<'a>: AssignmentSlot<Self::Assignment, Self::Error>
+    where
+        Self: 'a;
 
     fn open(id: SessionId) -> Self;
     /// 代次身份：同一 SessionId 的不同代次必须给出不同值。
     fn incarnation(&self) -> usize;
     fn phase(&self) -> SessionPhase;
-    fn slot(&self) -> Box<dyn AssignmentSlot<Self::Assignment, Self::Error> + '_>;
+    fn slot(&self) -> Self::Slot<'_>;
     fn hosts(&self, thread_id: &str) -> bool;
     fn observed_threads(&self) -> Vec<(String, AgentHost)>;
     /// 汇合该代次自己的关闭任务；表不代它取消或收束。
