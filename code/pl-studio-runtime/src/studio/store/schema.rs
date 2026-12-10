@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 use sea_orm_migration::{MigrationName, MigrationTrait, MigratorTrait, SchemaManager};
 
-pub(in crate::studio) const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 27;
+pub(in crate::studio) const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 28;
 
 async fn admit(db: &DatabaseConnection) -> Result<()> {
     let version = version(db).await?;
@@ -17,7 +17,7 @@ async fn admit(db: &DatabaseConnection) -> Result<()> {
         );
     } else {
         ensure!(
-            (22..=27).contains(&version),
+            (22..=STUDIO_DATABASE_SCHEMA_VERSION).contains(&version),
             crate::studio::startup::migration_error(
                 "Studio product",
                 "preflight",
@@ -31,13 +31,18 @@ async fn admit(db: &DatabaseConnection) -> Result<()> {
         for table in [
             "studio_objects",
             "agent_evaluations",
+            "agent_evaluation_watermarks",
+            "agent_evaluation_retention",
             "threads",
             "projects",
             "app_settings",
         ] {
-            // The marker proves which tables this generation owns. Current format 27 has
-            // retired directory mirrors; v2 must still contain them before any migration writes.
+            // Validate the tables owned by the source generation before making any changes.
             if (table == "agent_evaluations" && version < 24)
+                || (matches!(
+                    table,
+                    "agent_evaluation_watermarks" | "agent_evaluation_retention"
+                ) && version < 28)
                 || (matches!(table, "threads" | "projects" | "app_settings") && version >= 27)
             {
                 continue;
@@ -123,6 +128,7 @@ impl MigratorTrait for Migrator {
             Box::new(ExplicitClose),
             Box::new(AgentCloseBinding),
             Box::new(RemoveDirectoryMirrors),
+            Box::new(AgentEvaluationGroups),
         ]
     }
 }
@@ -139,7 +145,7 @@ impl MigrationTrait for RemoveDirectoryMirrors {
         Some(true)
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        if version(manager.get_connection()).await? >= STUDIO_DATABASE_SCHEMA_VERSION {
+        if version(manager.get_connection()).await? >= 27 {
             // The current schema was validated before opening the writer. SeaORM may be
             // enrolling a current file whose migration records are absent, not upgrading v2.
             return Ok(());
@@ -264,6 +270,28 @@ impl MigrationTrait for AgentCloseBinding {
             .await
             .map_err(|error| DbErr::Migration(format!("{error:#}")))?;
         db.execute_unprepared("PRAGMA user_version=26").await?;
+        Ok(())
+    }
+}
+
+struct AgentEvaluationGroups;
+impl MigrationName for AgentEvaluationGroups {
+    fn name(&self) -> &str {
+        "m20261028_000007_agent_evaluation_groups"
+    }
+}
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for AgentEvaluationGroups {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        if version(db).await? < 28 {
+            db.execute_unprepared(include_str!("agent_evaluation_groups.sql"))
+                .await?;
+            db.execute_unprepared("PRAGMA user_version=28").await?;
+        }
         Ok(())
     }
 }

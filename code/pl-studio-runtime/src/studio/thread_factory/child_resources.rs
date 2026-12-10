@@ -308,7 +308,7 @@ impl StudioThreadFactory {
             }],
             tool_calls: Vec::new(),
         });
-        let initial_extensions = BTreeMap::from([
+        let mut initial_extensions = BTreeMap::from([
             (
                 crate::studio::delegation::EXTENSION.into(),
                 crate::studio::delegation::encode(request.delegation)
@@ -339,6 +339,30 @@ impl StudioThreadFactory {
                     .map_err(|error| resource_error("freeze initial child plan state", error))?,
             ),
         ]);
+        let account = profile
+            .config
+            .models
+            .accounts
+            .get(&profile.route.account_id)
+            .ok_or_else(|| {
+                resource_error(
+                    "freeze child evaluation identity",
+                    anyhow::anyhow!("resolved account missing"),
+                )
+            })?;
+        if let Some(group) = crate::studio::evaluation_identity::EvaluationGroup::for_binding(
+            account,
+            &profile.route.model,
+        )
+        .map_err(|error| resource_error("freeze child evaluation identity", error))?
+        {
+            initial_extensions.insert(
+                crate::studio::evaluation_identity::EXTENSION.into(),
+                group
+                    .encode()
+                    .map_err(|error| resource_error("encode child evaluation identity", error))?,
+            );
+        }
         if let Some(worktree) = worktree {
             self.confirm_native_worktree(
                 &worktree.lease,

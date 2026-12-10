@@ -19,6 +19,7 @@ pub(crate) mod attachment;
 pub(in crate::studio) mod catalog;
 pub(in crate::studio) mod directory;
 mod error;
+mod evaluation_retention;
 pub(in crate::studio) mod host_execution;
 mod lifecycle;
 pub(in crate::studio) mod object;
@@ -36,6 +37,7 @@ pub(in crate::studio) mod workspaces;
 #[derive(Clone)]
 pub struct StudioStore {
     db: DatabaseConnection,
+    evaluation_retention: Arc<evaluation_retention::EvaluationRetention>,
     calls: CallsStore,
     catalog: crate::studio::catalog::CatalogStore,
     settings: settings::SettingsStore,

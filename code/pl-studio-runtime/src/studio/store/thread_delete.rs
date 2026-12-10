@@ -261,12 +261,14 @@ impl StudioStore {
             let Some(agent) = self.catalog().agent_by_thread(id) else {
                 continue;
             };
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Sqlite,
-                "DELETE FROM agent_evaluations WHERE agent_id=? OR parent_agent_id=?",
-                [agent.agent_id.clone().into(), agent.agent_id.into()],
-            ))
-            .await?;
+            for table in ["agent_evaluations", "agent_evaluation_watermarks"] {
+                tx.execute_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    format!("DELETE FROM {table} WHERE agent_id=? OR parent_agent_id=?"),
+                    [agent.agent_id.clone().into(), agent.agent_id.clone().into()],
+                ))
+                .await?;
+            }
         }
         tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
             "DELETE FROM studio_objects WHERE owner_kind='archive' AND owner_id=? AND object_kind='threadArchive'",
