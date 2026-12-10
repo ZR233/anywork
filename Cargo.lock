@@ -4501,6 +4501,7 @@ dependencies = [
 name = "pl-studio-config"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
  "dirs 7.0.0",
  "fs4",
@@ -4511,6 +4512,7 @@ dependencies = [
  "pl-protocol",
  "pl-studio-protocol",
  "pl-tool",
+ "schemars 1.2.3",
  "semver",
  "serde",
  "serde_json",
@@ -4520,6 +4522,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
+ "tracing",
  "uuid",
  "version-migrate",
  "windows-sys 0.61.2",

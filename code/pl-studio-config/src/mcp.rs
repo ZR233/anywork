@@ -204,30 +204,3 @@ impl BuiltinMcpServerDefinition {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::StudioConfig;
-
-    #[test]
-    fn required_builtin_without_credential_keeps_enabled_intent() {
-        let config = StudioConfig::default_config().unwrap();
-        let effective =
-            build_builtin_effective_config(ZHIPU_SEARCH_MCP_ID, true, true, None, &config.models)
-                .unwrap();
-        assert_eq!(
-            effective.status_kind,
-            McpServerStatusKind::MissingCredential
-        );
-        assert!(effective.config.enabled);
-        assert!(effective.config.required);
-
-        let disabled =
-            build_builtin_effective_config(ZHIPU_SEARCH_MCP_ID, false, true, None, &config.models)
-                .unwrap();
-        assert_eq!(disabled.status_kind, McpServerStatusKind::Disabled);
-        assert!(!disabled.config.enabled);
-        assert!(disabled.config.required);
-    }
-}

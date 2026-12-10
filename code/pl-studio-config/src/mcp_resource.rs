@@ -81,7 +81,7 @@ pub struct ResolvedThreadMcpServer {
 }
 
 /// One configuration-owner snapshot. The authority is process-local and never serialized.
-pub(crate) struct ResolvedThreadMcpSnapshot {
+pub struct ResolvedThreadMcpSnapshot {
     pub servers: BTreeMap<String, ResolvedThreadMcpServer>,
     pub authorization: any_agent::tool::opaque::ToolAuthorization,
     pub catalog_revision: u64,
@@ -146,7 +146,7 @@ pub struct McpCatalogResource {
 
 impl McpCatalogResource {
     #[cfg(test)]
-    pub(crate) fn with_scanner(&self, scan: Arc<ScopeScanner>) -> Self {
+    pub fn with_scanner(&self, scan: Arc<ScopeScanner>) -> Self {
         Self {
             scopes: self.scopes.clone(),
             write_lock: self.write_lock.clone(),
@@ -169,7 +169,7 @@ impl McpCatalogResource {
         self.with_scope(paths, models, scope, |state| state.snapshot(scope))
     }
 
-    pub(super) fn watch_catalog(
+    pub fn watch_catalog(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
@@ -190,7 +190,7 @@ impl McpCatalogResource {
     }
 
     /// Observe commits that replace or revoke the effective authority for a loaded scope.
-    pub(crate) fn subscribe_authority(&self, scope: &McpScope) -> Option<watch::Receiver<u64>> {
+    pub fn subscribe_authority(&self, scope: &McpScope) -> Option<watch::Receiver<u64>> {
         self.scopes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -274,7 +274,7 @@ impl McpCatalogResource {
         let _ = self.adopt_scopes(paths, models, &McpScope::Host, self.tracked_scopes(), None);
     }
 
-    pub(super) fn reload_thread_scope(
+    pub fn reload_thread_scope(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
@@ -455,7 +455,7 @@ impl McpCatalogResource {
         })
     }
 
-    pub(crate) fn configuration_authorization(
+    pub fn configuration_authorization(
         &self,
         scope: &McpScope,
     ) -> Option<(any_agent::tool::opaque::ToolAuthorization, u64)> {
@@ -485,7 +485,7 @@ impl McpCatalogResource {
         )
     }
 
-    pub(crate) fn resolve_thread_mcp_snapshot(
+    pub fn resolve_thread_mcp_snapshot(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
@@ -813,7 +813,7 @@ fn read_document_error(error: DocumentReadError, document: &McpDocumentRef) -> M
 
 pub fn canonical_mcp_filename(id: &str) -> Result<String> {
     validate_mcp_identifier(id, "MCP server id")?;
-    let key = crate::studio::paths::storage_key(id, "MCP server")
+    let key = crate::paths::storage_key(id, "MCP server")
         .map_err(|error| PureError::ConfigError(error.to_string()))?;
     Ok(format!("{key}.toml"))
 }
@@ -823,7 +823,7 @@ pub fn canonical_document_ref(scope: &McpScope, id: &str) -> Result<McpDocumentR
     let relative_path = match scope {
         McpScope::Host => format!("mcp/host/{filename}"),
         McpScope::Ssh { ssh_alias } => {
-            let ssh_key = crate::studio::paths::storage_key(ssh_alias, "SSH server")
+            let ssh_key = crate::paths::storage_key(ssh_alias, "SSH server")
                 .map_err(|error| PureError::ConfigError(error.to_string()))?;
             format!("mcp/ssh/{ssh_key}/{filename}")
         }
@@ -846,7 +846,7 @@ pub fn resolve_document_path(
                     "SSH alias must not be empty".to_owned(),
                 ));
             }
-            let ssh_key = crate::studio::paths::storage_key(ssh_alias, "SSH server")
+            let ssh_key = crate::paths::storage_key(ssh_alias, "SSH server")
                 .map_err(|error| McpDocumentError::ValidationFailed(error.to_string()))?;
             format!("mcp/ssh/{ssh_key}/")
         }
@@ -1249,7 +1249,7 @@ fn scan_ssh_directory_with_host(
     let scope = McpScope::Ssh {
         ssh_alias: ssh_alias.to_owned(),
     };
-    let ssh_key = crate::studio::paths::storage_key(ssh_alias, "SSH server")
+    let ssh_key = crate::paths::storage_key(ssh_alias, "SSH server")
         .map_err(|error| PureError::ConfigError(error.to_string()))?;
     let ssh_dir = paths.mcp_ssh_dir(ssh_alias)?;
     let scope_path = format!("mcp/ssh/{ssh_key}");
@@ -1821,558 +1821,4 @@ fn host_id_exists_in_other_file(
         }
     }
     Ok(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{StudioConfig, document_revision};
-
-    #[test]
-    fn document_revisions_fit_desktop_integers_and_distinguish_edits() {
-        let path = "mcp/host/fixture.toml";
-        let before = document_revision(path, b"previous contents");
-        let after = document_revision(path, b"new contents");
-        assert!((1..=i64::MAX as u64).contains(&before));
-        assert!((1..=i64::MAX as u64).contains(&after));
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn host_and_ssh_use_the_same_scan_and_publish_only_changed_scopes() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let paths = ConfigPaths::from_config_dir(directory.path());
-        let models = StudioConfig::default_config()?.models;
-        let resource = McpCatalogResource::new(&paths, &models);
-        let ssh = McpScope::Ssh {
-            ssh_alias: "fixture".into(),
-        };
-        let (_, mut ssh_updates) = resource.subscribe(&paths, &models, &ssh)?;
-        let mut host_updates = resource.watch_catalog(&paths, &models, &McpScope::Host)?;
-        let (receipt, changed) = resource.create_document(
-            &paths,
-            &models,
-            &CreateMcpDocumentRequest {
-                scope: McpScope::Host,
-                id: "shared".into(),
-                raw_toml: "schema_version = 1\nid = \"shared\"\nkind = \"server\"\ntransport = \"streamableHttp\"\nurl = \"https://example.com/mcp\"\n".into(),
-            },
-        ).unwrap();
-        assert_eq!(&changed, &[McpScope::Host, ssh.clone()]);
-        let ssh_revision = resource.read_catalog(&paths, &models, &ssh)?.revision;
-        assert_eq!(*ssh_updates.borrow_and_update(), ssh_revision);
-        assert_eq!(*host_updates.borrow_and_update(), receipt.snapshot.revision);
-        let (_, changed) =
-            resource.adopt_scan_with_inheritance(&paths, &models, &McpScope::Host)?;
-        assert_eq!(changed, [McpScope::Host]);
-        assert!(!host_updates.has_changed().unwrap());
-        assert!(!ssh_updates.has_changed().unwrap());
-
-        let mut prepared_host = None;
-        let original = scan_with_host(&paths, &models, &McpScope::Host, &mut prepared_host)?;
-        let document = receipt.document.unwrap();
-        fs::remove_file(resolve_document_path(&paths, &document).unwrap())?;
-        let inherited = scan_with_host(&paths, &models, &ssh, &mut prepared_host)?;
-        assert!(original.effective_servers.contains_key("shared"));
-        assert!(inherited.effective_servers.contains_key("shared"));
-        assert!(
-            !scan_scope_catalog(&paths, &models, &ssh)?
-                .effective_servers
-                .contains_key("shared")
-        );
-        assert!(!ssh_updates.has_changed().unwrap());
-        Ok(())
-    }
-
-    #[test]
-    fn thread_host_reload_publishes_other_registered_catalogs_without_granting_authority()
-    -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let paths = ConfigPaths::from_config_dir(temp.path());
-        let models = StudioConfig::default_config()?.models;
-        fs::create_dir_all(paths.mcp_host_dir())?;
-        let resource = McpCatalogResource::new(&paths, &models);
-        let a = McpScope::Ssh {
-            ssh_alias: "a".into(),
-        };
-        let b = McpScope::Ssh {
-            ssh_alias: "b".into(),
-        };
-        // Only a directory subscription exists for b, with no Thread or reconnect owner.
-        let (mut before, mut updates) = resource.subscribe(&paths, &models, &b)?;
-        let authority = resource.configuration_authorization(&b).unwrap().0;
-        let path = paths.mcp_host_dir().join("shared.toml");
-        let document = |url: &str| {
-            format!(
-                "schema_version = 1\nid = \"shared\"\nkind = \"server\"\ntransport = \"streamableHttp\"\nurl = \"{url}\"\n"
-            )
-        };
-        for url in [
-            Some("https://original.example/mcp"),
-            Some("https://replacement.example/mcp"),
-            None,
-        ] {
-            match url {
-                Some(url) => fs::write(&path, document(url))?,
-                None => fs::remove_file(&path)?,
-            }
-            resource.reload_thread_scope(&paths, &models, &a)?;
-            let after = resource.read_catalog(&paths, &models, &b)?;
-            assert_eq!(after.scope, b);
-            assert_eq!(after.revision, before.revision + 1);
-            assert!(after.diagnostics.is_empty());
-            if let Some(url) = url {
-                assert_eq!(after.entries.len(), 1);
-                assert_eq!(after.entries[0].id, "shared");
-                assert!(after.entries[0].inherited_from_host);
-                assert_eq!(after.entries[0].endpoint_summary.as_deref(), Some(url));
-            } else {
-                assert!(after.entries.is_empty());
-            }
-            assert!(updates.has_changed().unwrap());
-            assert_eq!(*updates.borrow_and_update(), after.revision);
-            // A later directory reader must see the same already-updated cache.
-            let (later, later_updates) = resource.subscribe(&paths, &models, &b)?;
-            assert_eq!(later, after);
-            assert_eq!(*later_updates.borrow(), after.revision);
-            // Directory publication never renews b's execution authority.
-            assert_eq!(
-                resource.configuration_authorization(&b).unwrap().0,
-                authority
-            );
-            assert!(!authority.is_active());
-
-            if let Some(url) = url {
-                fs::write(&path, format!("{}# comment only\n", document(url)))?;
-            }
-            resource.reload_thread_scope(&paths, &models, &a)?;
-            assert_eq!(resource.read_catalog(&paths, &models, &b)?, after);
-            assert!(!updates.has_changed().unwrap());
-            before = after;
-        }
-        assert_eq!(
-            resource.tracked_scopes(),
-            BTreeSet::from([McpScope::Host, a, b])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn thread_host_reload_publishes_inherited_read_diagnostics_without_effective_servers()
-    -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let paths = ConfigPaths::from_config_dir(temp.path());
-        let models = StudioConfig::default_config()?.models;
-        let host_dir = paths.mcp_host_dir();
-        fs::create_dir_all(&host_dir)?;
-        let resource = McpCatalogResource::new(&paths, &models);
-        let a = McpScope::Ssh {
-            ssh_alias: "a".into(),
-        };
-        let b = McpScope::Ssh {
-            ssh_alias: "b".into(),
-        };
-        let (baseline, mut updates) = resource.subscribe(&paths, &models, &b)?;
-        let authority = resource.configuration_authorization(&b).unwrap().0;
-        let authority_updates = resource.subscribe_authority(&b).unwrap();
-        assert!(baseline.entries.is_empty() && baseline.diagnostics.is_empty());
-
-        // A deterministic directory read failure, without permissions or network.
-        fs::remove_dir(&host_dir)?;
-        fs::write(&host_dir, "not a directory")?;
-        resource.reload_thread_scope(&paths, &models, &a)?;
-        let failed = resource.read_catalog(&paths, &models, &b)?;
-        assert!(failed.entries.is_empty());
-        assert_eq!(failed.revision, baseline.revision + 1);
-        assert_eq!(failed.diagnostics.len(), 1);
-        assert_eq!(failed.diagnostics[0].document.scope, McpScope::Host);
-        assert_eq!(failed.diagnostics[0].code, "scope_read_error");
-        assert!(failed.diagnostics[0].message.contains("not a directory"));
-        assert!(updates.has_changed().unwrap());
-        assert_eq!(*updates.borrow_and_update(), failed.revision);
-        assert_eq!(
-            resource
-                .read_catalog(&paths, &models, &McpScope::Host)?
-                .entries,
-            baseline.entries
-        );
-        assert_eq!(
-            resource.configuration_authorization(&b).unwrap().0,
-            authority
-        );
-        assert!(authority.is_active());
-        assert!(!authority_updates.has_changed().unwrap());
-
-        resource.reload_thread_scope(&paths, &models, &a)?;
-        assert_eq!(resource.read_catalog(&paths, &models, &b)?, failed);
-        assert!(!updates.has_changed().unwrap());
-
-        fs::remove_file(&host_dir)?;
-        fs::create_dir(&host_dir)?;
-        resource.reload_thread_scope(&paths, &models, &a)?;
-        let recovered = resource.read_catalog(&paths, &models, &b)?;
-        assert!(recovered.entries.is_empty() && recovered.diagnostics.is_empty());
-        assert_eq!(recovered.revision, failed.revision + 1);
-        assert!(updates.has_changed().unwrap());
-        assert_eq!(*updates.borrow_and_update(), recovered.revision);
-        assert!(authority.is_active());
-        assert!(!authority_updates.has_changed().unwrap());
-        Ok(())
-    }
-
-    #[test]
-    fn configuration_authority_tracks_effective_scopes_not_catalog_noise() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let paths = ConfigPaths::from_config_dir(temp.path());
-        let config = StudioConfig::default_config()?;
-        let resource = McpCatalogResource::new(&paths, &config.models);
-        let document = |url: &str| {
-            format!(
-                "schema_version = 1\nid = \"shared\"\nkind = \"server\"\ntransport = \"streamableHttp\"\nurl = \"{url}\"\n"
-            )
-        };
-        let (receipt, _) = resource
-            .create_document(
-                &paths,
-                &config.models,
-                &CreateMcpDocumentRequest {
-                    scope: McpScope::Host,
-                    id: "shared".into(),
-                    raw_toml: document("https://original.example/mcp"),
-                },
-            )
-            .unwrap();
-        let inherited = McpScope::Ssh {
-            ssh_alias: "inherits".into(),
-        };
-        let overridden = McpScope::Ssh {
-            ssh_alias: "overrides".into(),
-        };
-        resource.read_catalog(&paths, &config.models, &inherited)?;
-        resource
-            .create_document(
-                &paths,
-                &config.models,
-                &CreateMcpDocumentRequest {
-                    scope: overridden.clone(),
-                    id: "shared".into(),
-                    raw_toml: document("https://independent.example/mcp"),
-                },
-            )
-            .unwrap();
-        let authority = |scope: &McpScope| resource.configuration_authorization(scope).unwrap().0;
-        let old_host = authority(&McpScope::Host);
-        let old_inherited = authority(&inherited);
-        let independent = authority(&overridden);
-        let mut host_updates = resource.subscribe_authority(&McpScope::Host).unwrap();
-        let mut inherited_updates = resource.subscribe_authority(&inherited).unwrap();
-        let independent_updates = resource.subscribe_authority(&overridden).unwrap();
-        let host_revision = *host_updates.borrow_and_update();
-        let inherited_revision = *inherited_updates.borrow_and_update();
-        let path = resolve_document_path(&paths, receipt.document.as_ref().unwrap()).unwrap();
-
-        fs::write(
-            &path,
-            format!(
-                "{}# comment only\n",
-                document("https://original.example/mcp")
-            ),
-        )?;
-        resource.adopt_scan(&paths, &config.models, &McpScope::Host)?;
-        assert_eq!(authority(&McpScope::Host), old_host);
-        assert!(old_host.is_active() && old_inherited.is_active() && independent.is_active());
-        assert!(!host_updates.has_changed().unwrap());
-        assert!(!inherited_updates.has_changed().unwrap());
-        assert!(!independent_updates.has_changed().unwrap());
-
-        // Only adopt Host here: inherited authority must expire before its own later scan.
-        fs::write(&path, document("https://replacement.example/mcp"))?;
-        resource.adopt_scan(&paths, &config.models, &McpScope::Host)?;
-        assert!(!old_host.is_active() && !old_inherited.is_active());
-        assert!(independent.is_active());
-        assert_eq!(authority(&overridden), independent);
-        assert!(host_updates.has_changed().unwrap());
-        assert!(inherited_updates.has_changed().unwrap());
-        assert!(!independent_updates.has_changed().unwrap());
-        assert_eq!(*host_updates.borrow_and_update(), host_revision + 1);
-        assert_eq!(
-            *inherited_updates.borrow_and_update(),
-            inherited_revision + 1
-        );
-
-        resource.adopt_scan(&paths, &config.models, &inherited)?;
-        let snapshot = resource.resolve_thread_mcp_snapshot(
-            &paths,
-            &config.models,
-            &inherited,
-            temp.path(),
-            temp.path(),
-            None,
-        )?;
-        assert!(snapshot.authorization.is_active());
-        assert_ne!(snapshot.authorization, old_inherited);
-        assert_eq!(
-            *inherited_updates.borrow_and_update(),
-            inherited_revision + 2
-        );
-        assert!(!host_updates.has_changed().unwrap());
-        assert!(!independent_updates.has_changed().unwrap());
-        assert_eq!(
-            snapshot.servers["shared"].server.config.url.as_deref(),
-            Some("https://replacement.example/mcp")
-        );
-        assert_eq!(
-            snapshot.catalog_revision,
-            resource
-                .read_catalog(&paths, &config.models, &inherited)?
-                .revision
-        );
-
-        fs::remove_file(path)?;
-        resource.adopt_scan(&paths, &config.models, &McpScope::Host)?;
-        assert!(!snapshot.authorization.is_active());
-        assert!(independent.is_active());
-        Ok(())
-    }
-
-    #[test]
-    fn ssh_scope_inherits_overrides_disables_and_fails_closed_without_fallback() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = ConfigPaths::from_config_dir(temp.path());
-        let config = StudioConfig::default_config().unwrap();
-        let resource = McpCatalogResource::new(&paths, &config.models);
-
-        // 1. Create two Host MCP servers: `shared_git` and `shared_http`.
-        let (git_receipt, _) = resource
-            .create_document(
-                &paths,
-                &config.models,
-                &CreateMcpDocumentRequest {
-                    scope: McpScope::Host,
-                    id: "shared_git".to_owned(),
-                    raw_toml: r#"schema_version = 1
-id = "shared_git"
-kind = "server"
-enabled = true
-required = true
-transport = "stdio"
-command = "uvx"
-args = ["mcp-server-git"]
-cwd = "tools/git"
-"#
-                    .to_owned(),
-                },
-            )
-            .unwrap();
-        assert!(git_receipt.document.is_some());
-
-        let (_http_receipt, _) = resource
-            .create_document(
-                &paths,
-                &config.models,
-                &CreateMcpDocumentRequest {
-                    scope: McpScope::Host,
-                    id: "shared_http".to_owned(),
-                    raw_toml: r#"schema_version = 1
-id = "shared_http"
-kind = "server"
-enabled = true
-transport = "streamableHttp"
-url = "https://host.example.com/mcp"
-"#
-                    .to_owned(),
-                },
-            )
-            .unwrap();
-
-        let ssh_scope = McpScope::Ssh {
-            ssh_alias: "gpu-box".to_owned(),
-        };
-
-        // T18: Unoverridden Host servers are inherited in SSH scope and execute on Host.
-        let ssh_initial = resource
-            .read_catalog(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        let inherited_git = ssh_initial
-            .entries
-            .iter()
-            .find(|e| e.id == "shared_git")
-            .unwrap();
-        assert_eq!(
-            inherited_git.effective_source,
-            McpEffectiveSource::InheritedHostServer
-        );
-        assert_eq!(
-            inherited_git.execution_location,
-            Some(McpExecutionLocation::HostLocal)
-        );
-        assert!(inherited_git.inherited_from_host);
-        assert!(inherited_git.can_override_in_ssh);
-        assert!(inherited_git.can_disable_in_ssh);
-        let inherited_servers = resource
-            .effective_servers_for_scope(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        assert!(inherited_servers["shared_git"].server.config.required);
-
-        // Inherited stdio cwd resolves against host_base_cwd, NOT remote workspace_root.
-        let resolved_inherited_cwd = resolve_stdio_cwd(
-            Some("tools/git"),
-            &ssh_scope,
-            McpEffectiveSource::InheritedHostServer,
-            Path::new("/remote/workspace"),
-            Path::new("/host/home"),
-        )
-        .unwrap();
-        assert_eq!(
-            resolved_inherited_cwd,
-            Path::new("/host/home").join("tools/git").to_string_lossy()
-        );
-
-        // T19: Override `shared_git` in SSH scope -> executes on SshRemote and resolves cwd against remote workspace_root.
-        let (override_receipt, _) = resource
-            .create_document(
-                &paths,
-                &config.models,
-                &CreateMcpDocumentRequest {
-                    scope: ssh_scope.clone(),
-                    id: "shared_git".to_owned(),
-                    raw_toml: r#"schema_version = 1
-id = "shared_git"
-kind = "server"
-enabled = true
-transport = "stdio"
-command = "/usr/local/bin/mcp-git-remote"
-cwd = "sub/remote"
-"#
-                    .to_owned(),
-                },
-            )
-            .unwrap();
-        let overridden_git = override_receipt
-            .snapshot
-            .entries
-            .iter()
-            .find(|e| e.id == "shared_git")
-            .unwrap();
-        assert_eq!(
-            overridden_git.effective_source,
-            McpEffectiveSource::SshOverrideServer
-        );
-        assert_eq!(
-            overridden_git.execution_location,
-            Some(McpExecutionLocation::SshRemote {
-                ssh_alias: "gpu-box".to_owned()
-            })
-        );
-        assert!(overridden_git.overridden_in_scope);
-        assert!(overridden_git.can_restore_inheritance);
-        let overridden_servers = resource
-            .effective_servers_for_scope(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        assert!(!overridden_servers["shared_git"].server.config.required);
-
-        let resolved_remote_cwd = resolve_stdio_cwd(
-            Some("sub/remote"),
-            &ssh_scope,
-            McpEffectiveSource::SshOverrideServer,
-            Path::new("/remote/workspace"),
-            Path::new("/host/home"),
-        )
-        .unwrap();
-        assert_eq!(resolved_remote_cwd, "/remote/workspace/sub/remote");
-
-        // T20: Disable `shared_http` in SSH scope via `kind = "disabled"` tombstone -> suppressed from effective servers,
-        // and deleting the tombstone restores Host inheritance.
-        let (tombstone_receipt, _) = resource
-            .create_document(
-                &paths,
-                &config.models,
-                &CreateMcpDocumentRequest {
-                    scope: ssh_scope.clone(),
-                    id: "shared_http".to_owned(),
-                    raw_toml: r#"schema_version = 1
-id = "shared_http"
-kind = "disabled"
-"#
-                    .to_owned(),
-                },
-            )
-            .unwrap();
-        let tombstone_entry = tombstone_receipt
-            .snapshot
-            .entries
-            .iter()
-            .find(|e| e.id == "shared_http")
-            .unwrap();
-        assert_eq!(
-            tombstone_entry.effective_source,
-            McpEffectiveSource::SshDisabledTombstone
-        );
-        assert_eq!(
-            tombstone_entry.config_status,
-            McpConfigStatusKind::ShadowedDisable
-        );
-        let effective_with_tombstone = resource
-            .effective_servers_for_scope(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        assert!(!effective_with_tombstone.contains_key("shared_http"));
-
-        let (after_delete_tombstone, _) = resource
-            .delete_document(
-                &paths,
-                &config.models,
-                &DeleteMcpDocumentRequest {
-                    document: tombstone_receipt.document.unwrap(),
-                    expected_revision: tombstone_receipt.revision,
-                },
-            )
-            .unwrap();
-        let restored_http = after_delete_tombstone
-            .snapshot
-            .entries
-            .iter()
-            .find(|e| e.id == "shared_http")
-            .unwrap();
-        assert_eq!(
-            restored_http.effective_source,
-            McpEffectiveSource::InheritedHostServer
-        );
-        let effective_after_restore = resource
-            .effective_servers_for_scope(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        assert!(effective_after_restore.contains_key("shared_http"));
-
-        // T21: Invalid SSH override file occupies the `shared_http` id slot and fails closed without falling back to Host.
-        let invalid_ssh_doc = canonical_document_ref(&ssh_scope, "shared_http").unwrap();
-        let invalid_ssh_path = resolve_document_path(&paths, &invalid_ssh_doc).unwrap();
-        fs::create_dir_all(invalid_ssh_path.parent().unwrap()).unwrap();
-        fs::write(
-            &invalid_ssh_path,
-            "schema_version = 1\nid = \"shared_http\"\nkind = \"server\"\ntransport = \"stdio\"\n",
-        )
-        .unwrap();
-        let (corrupted_snapshot, _) = resource
-            .adopt_scan(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        let corrupted_entry = corrupted_snapshot
-            .entries
-            .iter()
-            .find(|e| e.id == "shared_http")
-            .unwrap();
-        assert_eq!(
-            corrupted_entry.config_status,
-            McpConfigStatusKind::InvalidDocument
-        );
-        assert_eq!(
-            corrupted_entry.effective_source,
-            McpEffectiveSource::InvalidFile
-        );
-        let effective_with_corrupted_override = resource
-            .effective_servers_for_scope(&paths, &config.models, &ssh_scope)
-            .unwrap();
-        assert!(
-            !effective_with_corrupted_override.contains_key("shared_http"),
-            "invalid SSH override must fail closed and never fall back to Host server"
-        );
-    }
 }

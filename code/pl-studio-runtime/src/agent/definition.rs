@@ -191,25 +191,9 @@ impl ResolvedAgentDefinition {
         &self.display_name
     }
 
-    pub(crate) fn display_name(&self) -> &str {
-        &self.display_name
-    }
-
-    pub(crate) fn description(&self) -> &str {
-        &self.description
-    }
-
-    pub(crate) fn when_to_use(&self) -> &str {
-        &self.when_to_use
-    }
-
     /// 角色正文；空正文表示该定义不追加角色提示词。
     pub(crate) fn instructions(&self) -> &str {
         &self.instructions
-    }
-
-    pub(crate) fn workspace_mode(&self) -> Option<AgentWorkspaceMode> {
-        self.workspace_mode
     }
 }
 

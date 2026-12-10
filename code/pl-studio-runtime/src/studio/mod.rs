@@ -29,7 +29,6 @@ pub(crate) mod store;
 pub(crate) mod thread;
 pub(crate) mod thread_factory;
 pub(crate) mod thread_projection;
-mod toml_store;
 pub(crate) mod transfer;
 pub(crate) mod workspace_receipt;
 

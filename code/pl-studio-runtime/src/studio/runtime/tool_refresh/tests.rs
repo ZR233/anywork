@@ -35,7 +35,11 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         .unwrap()
         .0
         .clone();
-    ConfigStore::new(ConfigPaths::from_config_dir(home.path())).save(&settings)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(home.path()),
+        crate::config::config_environment(),
+    )
+    .save(&settings)?;
     let runtime = StudioRuntime::initialize_acp_cli(crate::StudioRuntimeOptions {
         host: crate::StudioHostKind::Cli,
         ..options(home.path())
@@ -478,7 +482,11 @@ async fn discovery_host(home: &std::path::Path) -> anyhow::Result<(StudioRuntime
     let provider = FixtureServer::start(Vec::new()).await?;
     let mut config = discovery_fixture::configuration(&provider)?;
     config.skills.enabled = false;
-    ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     Ok((StudioRuntime::initialize(options(home)).await?, provider))
 }
 
@@ -597,7 +605,11 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
         .accounts
         .insert(other.clone(), model.clone());
     let home = root.path().join("home");
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&settings)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::config_environment(),
+    )
+    .save(&settings)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
 
     let result = async {

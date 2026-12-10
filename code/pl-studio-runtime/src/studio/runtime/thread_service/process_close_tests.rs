@@ -43,8 +43,11 @@ async fn configure_provider(home: &std::path::Path) -> Result<FixtureServer> {
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     let config = test_support::standalone_config(provider.base_url(), model)?;
-    crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(home))
-        .save(&config)?;
+    crate::config::ConfigStore::new(
+        crate::config::ConfigPaths::from_config_dir(home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     Ok(provider)
 }
 

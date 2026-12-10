@@ -3,39 +3,13 @@ use super::{
     ConfigRuntime, ConfigRuntimeResult, ConfigRuntimeSnapshot, ResolvedAgentProfile,
     config_runtime_poisoned,
 };
-use crate::studio::runtime::latest_observation::LatestObservation;
-use crate::{PureError, studio::unix_seconds};
-use pl_lifecycle::CancellationToken;
+use crate::PureError;
+use crate::paths::unix_seconds;
 
 impl ConfigRuntime {
-    pub(crate) fn observe_agent_profiles(
-        &self,
-        owner_epoch: &str,
-        cancellation: CancellationToken,
-        runtime_cancellation: CancellationToken,
-    ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
-        let signal = self.subscribe_agent_profiles();
-        let owner = self.clone();
-        LatestObservation::open(
-            signal,
-            owner_epoch,
-            cancellation,
-            runtime_cancellation,
-            move |_| {
-                std::future::ready(
-                    owner
-                        .agent_profiles_snapshot()
-                        .map(|value| Some(crate::StudioAgentProfilesStateSnapshot::from(value)))
-                        .map_err(|error| crate::studio_error_from_anyhow(error.into())),
-                )
-            },
-            |value| value.state.revision(),
-        )
-    }
-
     /// 从已发布缓存取得启用 Profile 的执行视图；不扫描文件。
     #[cfg(test)]
-    pub(crate) fn agent_profiles(&self) -> ConfigRuntimeResult<config::AgentProfileCatalog> {
+    pub fn agent_profiles(&self) -> ConfigRuntimeResult<config::AgentProfileCatalog> {
         Ok(self
             .profiles
             .read()
@@ -55,7 +29,7 @@ impl ConfigRuntime {
 
     /// Resolves an enabled Profile and its model from the same published snapshot.
     #[cfg(test)]
-    pub(super) fn resolve_agent_profile(
+    pub fn resolve_agent_profile(
         &self,
         profile_id: &str,
     ) -> ConfigRuntimeResult<ResolvedAgentProfile> {
@@ -63,7 +37,7 @@ impl ConfigRuntime {
     }
 
     /// Resolves role and model together, before allocating workspaces or provider resources.
-    pub(crate) fn resolve_acp_child_profile(
+    pub fn resolve_acp_child_profile(
         &self,
         profile_id: &str,
     ) -> ConfigRuntimeResult<(crate::AgentProfile, config::AcpServiceDefinition)> {
@@ -71,7 +45,7 @@ impl ConfigRuntime {
             .command_lock
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
-        ensure_dispatchable_profile_id(profile_id)?;
+        ensure_dispatchable_profile_id(profile_id, self.store.agents())?;
         let profile = self
             .profiles
             .read()
@@ -113,7 +87,7 @@ impl ConfigRuntime {
             .command_lock
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
-        ensure_dispatchable_profile_id(profile_id)?;
+        ensure_dispatchable_profile_id(profile_id, self.store.agents())?;
         let snapshot = self.read()?;
         // Resolve the actual frozen/selected route below rather than replacing its diagnostic
         // with a generic "missing Profile" from the model-visible availability filter.
@@ -154,13 +128,12 @@ impl ConfigRuntime {
                 native.route = Some(selection);
                 let mut identity = profile.freeze_native()?;
                 identity.content_hash.clear();
-                profile.definition.content_hash = crate::canonical_content_hash(
+                profile.definition.content_hash = any_agent::context::content_hash(
                     &serde_json::to_vec(&identity).map_err(PureError::from)?,
                 );
             }
         }
-        let route =
-            crate::studio::delegation::resolve_current_child_route(&snapshot.config, &profile)?;
+        let route = crate::delegation::resolve_current_child_route(&snapshot.config, &profile)?;
         Ok(ResolvedAgentProfile {
             config: snapshot.config,
             revision: snapshot.revision,
@@ -190,6 +163,7 @@ impl ConfigRuntime {
             &current.config,
             &current.acp,
             config::agent_profile::ProfileSave::Checked(expected_revision),
+            self.store.agents(),
         )?
         else {
             return Ok((current, false));
@@ -220,15 +194,18 @@ impl ConfigRuntime {
     }
 }
 
-fn ensure_dispatchable_profile_id(id: &str) -> ConfigRuntimeResult<()> {
-    if id == config::ROOT_AGENT_ROUTE_KEY {
+fn ensure_dispatchable_profile_id(
+    id: &str,
+    agents: &dyn crate::ports::AgentDefinitionCatalog,
+) -> ConfigRuntimeResult<()> {
+    if id == crate::desired::ROOT_AGENT_ROUTE_KEY {
         return Err(PureError::ConfigError(
             "planner is reserved for the main agent; this child role is retired and cannot resume"
                 .into(),
         )
         .into());
     }
-    if crate::agent::definition::is_root_definition_id(id) {
+    if agents.is_root_definition_id(id) {
         return Err(PureError::ConfigError(format!(
             "root Agent definition `{id}` cannot be dispatched as a child agent"
         ))

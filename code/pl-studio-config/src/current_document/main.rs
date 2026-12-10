@@ -62,7 +62,7 @@ pub fn decode_main(path: &Path, content: &str) -> Result<MainDocument> {
 impl MainDocument {
     pub fn into_desired_config(
         self,
-        system_profile_ids: impl FnOnce() -> pl_protocol::Result<std::collections::BTreeSet<String>>,
+        system_profile_ids: impl Fn() -> pl_protocol::Result<std::collections::BTreeSet<String>>,
     ) -> Result<StudioConfig> {
         let mut value = toml::Value::try_from(self)?;
         value
@@ -97,7 +97,7 @@ pub fn main_from_config(config: &StudioConfig) -> Result<MainDocument> {
 
 pub fn parse_current_config(
     content: &str,
-    system_profile_ids: impl FnOnce() -> pl_protocol::Result<std::collections::BTreeSet<String>>,
+    system_profile_ids: impl Fn() -> pl_protocol::Result<std::collections::BTreeSet<String>>,
 ) -> pl_protocol::Result<StudioConfig> {
     let document = decode_main(Path::new(crate::STUDIO_CONFIG_FILE_NAME), content)
         .map_err(|error| pl_protocol::PureError::ConfigError(error.to_string()))?;

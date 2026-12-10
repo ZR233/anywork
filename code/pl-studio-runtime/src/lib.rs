@@ -140,7 +140,6 @@ pub use pl_protocol::{
 };
 pub(crate) use pl_protocol::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentWorktreeSnapshot,
-    LabeledEnum,
 };
 pub use pl_studio_statistics::{
     AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot, CostGroup, CostGroupBy, CostGroupKey,

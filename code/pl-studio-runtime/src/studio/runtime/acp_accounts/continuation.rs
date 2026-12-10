@@ -291,7 +291,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         let home = tempfile::tempdir()?;
         let config = StudioConfig::default_config()?;
         let paths = ConfigPaths::from_config_dir(home.path());
-        ConfigStore::new(paths.clone()).save(&config)?;
+        ConfigStore::new(paths.clone(), crate::config::config_environment()).save(&config)?;
         std::fs::create_dir_all(paths.acp_dir())?;
         std::fs::write(
             paths.acp_dir().join("account.toml"),
@@ -434,7 +434,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         let home = tempfile::tempdir()?;
         let config = StudioConfig::default_config()?;
         let paths = ConfigPaths::from_config_dir(home.path());
-        ConfigStore::new(paths.clone()).save(&config)?;
+        ConfigStore::new(paths.clone(), crate::config::config_environment()).save(&config)?;
         std::fs::create_dir_all(paths.acp_dir())?;
         std::fs::write(
             paths.acp_dir().join("account.toml"),

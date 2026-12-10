@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn windows_codex_account_commit_reopens_large_protected_credentials() -> crate::Result<()> {
         let home = tempfile::tempdir()?;
-        let store = ConfigStore::for_studio_home(home.path());
+        let store = ConfigStore::for_studio_home(home.path(), crate::config::config_environment());
         let id = format!("codex-commit-test-{}", uuid::Uuid::new_v4());
         let previous_id = format!("other-home-test-{}", uuid::Uuid::new_v4());
         let baseline_id = AccountId::new(format!("baseline-test-{}", uuid::Uuid::new_v4()))?;
@@ -252,7 +252,9 @@ mod tests {
             .accounts
             .insert(account_id.clone(), account);
         store.commit_config(&baseline, &candidate, &replacement(&id))?;
-        let reopened = ConfigStore::for_studio_home(home.path()).load()?;
+        let reopened =
+            ConfigStore::for_studio_home(home.path(), crate::config::config_environment())
+                .load()?;
         let saved = &reopened.models.accounts[&account_id];
         assert_eq!(saved.chatgpt_account.as_ref(), Some(&record.account));
         assert_eq!(saved.chatgpt_credentials.as_ref(), Some(&record));

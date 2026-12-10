@@ -1,6 +1,6 @@
-pub(super) use pl_studio_config::credential::{
-    CredentialStore, MemoryCredentialStore, SystemCredentialStore,
-};
+pub(super) use pl_studio_config::credential::CredentialStore;
+#[cfg(test)]
+pub(super) use pl_studio_config::credential::{MemoryCredentialStore, SystemCredentialStore};
 
 #[cfg(test)]
 pub(super) use pl_studio_config::credential::BotProtectedCredentialStore;

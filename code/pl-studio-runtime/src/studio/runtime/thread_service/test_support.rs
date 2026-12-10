@@ -23,7 +23,11 @@ pub(in crate::studio::runtime) async fn configure(
         endpoint.base_url(),
         ModelDefinition::compatible("standalone-model"),
     )?;
-    ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     Ok(endpoint)
 }
 

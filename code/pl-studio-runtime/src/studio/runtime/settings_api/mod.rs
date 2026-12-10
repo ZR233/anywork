@@ -835,7 +835,10 @@ mod tests {
     #[tokio::test]
     async fn ui_language_commands_publish_persist_and_survive_restart() -> Result<()> {
         let home = tempfile::tempdir()?;
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(home.path()));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(home.path()),
+            crate::config::config_environment(),
+        );
         let mut config = StudioConfig::default_config()?;
         config.ui.compact_timeline = true;
         config.ui.sidebar_width = Some(400);

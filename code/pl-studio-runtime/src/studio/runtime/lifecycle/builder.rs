@@ -18,6 +18,8 @@ use super::super::{
 pub(super) struct RuntimeAssemblyParts {
     pub(super) store: StudioStore,
     pub(super) config_runtime: ConfigRuntime,
+    /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
+    pub(super) thread_modes: crate::mode::ThreadModeManager,
     pub(super) system_skills_dir: std::path::PathBuf,
     pub(super) helper_source: crate::worker_assets::RemoteHelperSource,
     pub(super) host_mcp_source: crate::host_mcp_assets::HostMcpSource,
@@ -32,6 +34,7 @@ impl StudioRuntime {
         let RuntimeAssemblyParts {
             store,
             config_runtime,
+            thread_modes,
             system_skills_dir,
             helper_source,
             host_mcp_source,
@@ -81,8 +84,8 @@ impl StudioRuntime {
         );
         let updater = StudioUpdateRuntime::new()?;
         let lsp_state = LspStateRuntime::new();
-        // The configuration owner established and loaded the one canonical Mode manager.
-        let thread_modes = config_runtime.thread_mode_manager();
+        // The instance owns the one canonical Mode manager; the configuration owner
+        // publishes user Mode documents through the registry port.
         let mcp_connector = McpConnector::default().with_executor(local_executor.clone());
         let lsp = pl_lsp::runtime::LspRuntimeRegistry::new();
         let skills =

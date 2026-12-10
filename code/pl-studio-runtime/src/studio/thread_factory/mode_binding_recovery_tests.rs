@@ -54,7 +54,11 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     {
         *selected = route.clone();
     }
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     let options = || StudioRuntimeOptions {
         studio_home: Some(home.clone()),
         host: StudioHostKind::Test,

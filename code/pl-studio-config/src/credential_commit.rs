@@ -3,6 +3,7 @@
 use crate::credential::CredentialStore;
 use crate::current_document::main::{parse_current_config, serialize_persisted_config};
 use crate::desired::StudioConfig;
+use crate::ports::AgentDefinitionCatalog;
 use pl_model::config::AccountAuthenticationMethod;
 use pl_model_auth::chatgpt::ChatGptCredentialRecord;
 use pl_protocol::{PureError, Result};
@@ -206,7 +207,7 @@ pub struct CredentialDocument {
     writable: bool,
     pub(crate) credentials: Arc<dyn CredentialStore>,
     observed: Arc<Mutex<Option<Baseline>>>,
-    system_profile_ids: fn() -> Result<BTreeSet<String>>,
+    agents: Arc<dyn AgentDefinitionCatalog>,
     check_recovery_home: fn(&Path) -> Result<()>,
 }
 
@@ -215,7 +216,7 @@ impl CredentialDocument {
         home: PathBuf,
         writable: bool,
         credentials: Arc<dyn CredentialStore>,
-        system_profile_ids: fn() -> Result<BTreeSet<String>>,
+        agents: Arc<dyn AgentDefinitionCatalog>,
         check_recovery_home: fn(&Path) -> Result<()>,
     ) -> Self {
         Self {
@@ -224,7 +225,7 @@ impl CredentialDocument {
             writable,
             credentials,
             observed: Arc::new(Mutex::new(None)),
-            system_profile_ids,
+            agents,
             check_recovery_home,
         }
     }
@@ -436,7 +437,7 @@ impl CredentialDocument {
         self.ensure_writable()?;
         self.recover_credentials_with(replace)
             .map_err(|_| recovery_required())?;
-        candidate.validate_declarations(self.system_profile_ids)?;
+        candidate.validate_declarations(|| self.agents.child_ids())?;
         let content = serialize_persisted_config(candidate)?.into_bytes();
         fs::create_dir_all(&self.home)?;
         let ids = baseline
@@ -621,7 +622,8 @@ impl CredentialDocument {
         if let Some(original) = &original {
             // Reject inline secrets/abnormal source documents before copying any ordinary file.
             let text = std::str::from_utf8(original).map_err(|_| recovery_required())?;
-            parse_current_config(text, self.system_profile_ids).map_err(|_| recovery_required())?;
+            parse_current_config(text, || self.agents.child_ids())
+                .map_err(|_| recovery_required())?;
         }
         let mut journal = Journal {
             schema_version: 1,
