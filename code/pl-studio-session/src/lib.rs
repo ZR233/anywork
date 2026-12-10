@@ -6,6 +6,8 @@
 //! （[`OperationGates`]）也只保存状态，不运行、不取消、不解释业务结果。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
+pub mod execution_commit;
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::future::Future;

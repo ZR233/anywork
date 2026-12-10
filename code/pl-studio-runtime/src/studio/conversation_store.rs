@@ -325,11 +325,11 @@ impl ConversationStore {
             .pending
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no retained handoff"))?;
-        if !pending.admitted {
+        if pending.batch.stage() == pl_studio_session::execution_commit::BatchStage::Prepared {
             binding
                 .channel
                 .accept_prepared(Some(&pending.write), pending.prepared.clone())?;
-            pending.admitted = true;
+            pending.batch.accepted_by_writer();
         }
         Ok(())
     }

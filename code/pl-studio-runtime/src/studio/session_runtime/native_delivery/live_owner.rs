@@ -15,6 +15,7 @@ use crate::thread_assembler::agent_review::ReviewDeliverySource;
 use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
+use pl_studio_session::execution_commit::{BatchStage, CommitBatch};
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -110,40 +111,14 @@ pub(super) struct DisplayInputs<'a> {
 pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) write: Arc<HistoryExport>,
     pub(in crate::studio) prepared: Arc<crate::studio::thread_projection::PreparedEffect>,
-    pub(in crate::studio) admitted: bool,
-    /// 准入那一刻记录的首次准入事实；重入不重算。
-    newly_admitted: bool,
     terminal: Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>,
     pub(super) mode: HandoffMode,
-    /// 可重入顺序的阶段与冻结事实；一笔批次只前进、只冻结一次。
-    stage: HandoffStage,
-    frozen: Option<FrozenFacts>,
-}
-
-/// 一个 retained handoff 的可重入阶段。只前进不回退；重入从当前阶段继续，
-/// 不重复冻结，也不越过未完成的阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum HandoffStage {
-    /// 已准备，尚未准入。
-    Prepared,
-    /// 已准入，事实尚未冻结。
-    Admitted,
-    /// 事实已冻结；固定窗口可能仍未签发。
-    Frozen,
-    /// 原批本地 handoff 已完成。
-    Staged,
-    /// 实际 terminal transfer 明确成功。
-    Transferred,
-    /// 显示 feed 已发。
-    Displayed,
-    /// RunCapture 已送。
-    Exported,
+    pub(in crate::studio) batch: CommitBatch<FrozenFacts>,
 }
 
 /// 一笔批次只冻结一次的最小不可变事实与原窗口。
-struct FrozenFacts {
+pub(in crate::studio) struct FrozenFacts {
     recorded_at: i64,
-    display_eligible: bool,
     export: bool,
     usage: UsageSummary,
     /// 基线来源：owner snapshot 的 commit 序号，不与本批 effect 序号合并。
@@ -285,7 +260,7 @@ impl LiveOwner {
                 .retained
                 .pending
                 .as_ref()
-                .filter(|pending| !pending.admitted)
+                .filter(|pending| pending.batch.stage() == BatchStage::Prepared)
                 .map(|pending| PendingProjectionRetention {
                     sequence: pending.prepared.sequence,
                     prepared_bytes: pending.prepared.retained_bytes(),
@@ -326,14 +301,11 @@ impl LiveOwner {
             }
         };
         self.retained.pending = Some(PendingHandoff {
-            admitted: false,
-            newly_admitted: false,
             write: Arc::clone(write),
             prepared,
             terminal: None,
             mode,
-            stage: HandoffStage::Prepared,
-            frozen: None,
+            batch: CommitBatch::prepared(),
         });
         let result = self.finish_pending(services, snapshot).await;
         tracing::debug!(
@@ -357,21 +329,15 @@ impl LiveOwner {
             .retained
             .pending
             .as_ref()
-            .is_some_and(|pending| pending.stage == HandoffStage::Prepared)
+            .is_some_and(|pending| pending.batch.stage() == BatchStage::Prepared)
         {
             self.publish_retained()?;
             self.prepare_parent_report()?;
             self.prepare_terminal_delivery(services)?;
             self.prepare_handoff(services, snapshot)?;
-            let newly_admitted = self
-                .retained
-                .pending
-                .as_ref()
-                .is_some_and(|pending| !pending.admitted);
             self.binding
                 .conversation
                 .admit_prepared(&self.binding, &mut self.retained)?;
-            self.mark_admitted(newly_admitted);
         }
         // 可重入顺序：同一 retained handoff 只前进不回退，重入从当前阶段继续；
         // 本批未结清前不会处理下一批（advance 要求 pending 为空）。
@@ -389,16 +355,6 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// 准入成功后立即记录本批是否首次准入并推进到 `Admitted`；重入不再重算。
-    fn mark_admitted(&mut self, newly_admitted: bool) {
-        if let Some(pending) = self.retained.pending.as_mut()
-            && pending.stage == HandoffStage::Prepared
-        {
-            pending.newly_admitted = newly_admitted;
-            pending.stage = HandoffStage::Admitted;
-        }
-    }
-
     /// 阶段一：冻结本批事实（只一次）。时间戳换算失败时阶段仍为 `Admitted`，下一遍重试。
     fn freeze_pending(
         &mut self,
@@ -408,7 +364,7 @@ impl LiveOwner {
         let Some(pending) = self.retained.pending.as_ref() else {
             return Ok(());
         };
-        if pending.stage != HandoffStage::Admitted {
+        if pending.batch.stage() != BatchStage::Admitted {
             return Ok(());
         }
         let recorded_at = crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?;
@@ -424,7 +380,6 @@ impl LiveOwner {
             .to_owned();
         let facts = FrozenFacts {
             recorded_at,
-            display_eligible: pending.newly_admitted,
             export,
             usage: snapshot.usage_summary.clone(),
             current_revision: snapshot.commit_sequence,
@@ -432,8 +387,7 @@ impl LiveOwner {
             window: None,
         };
         if let Some(pending) = self.retained.pending.as_mut() {
-            pending.frozen = Some(facts);
-            pending.stage = HandoffStage::Frozen;
+            pending.batch.freeze(facts);
         }
         Ok(())
     }
@@ -443,10 +397,10 @@ impl LiveOwner {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
-        if pending.stage != HandoffStage::Frozen {
+        if pending.batch.stage() != BatchStage::Frozen {
             return;
         }
-        let Some(frozen) = pending.frozen.as_ref() else {
+        let Some(frozen) = pending.batch.facts() else {
             return;
         };
         if !frozen.export || frozen.window.is_some() {
@@ -457,7 +411,7 @@ impl LiveOwner {
         };
         let window = history.issue_window().await;
         if let Some(pending) = self.retained.pending.as_mut()
-            && let Some(frozen) = pending.frozen.as_mut()
+            && let Some(frozen) = pending.batch.facts_before_staging()
         {
             frozen.window = Some(window);
         }
@@ -468,10 +422,10 @@ impl LiveOwner {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
-        if pending.stage != HandoffStage::Frozen {
+        if pending.batch.stage() != BatchStage::Frozen {
             return;
         }
-        let Some(frozen) = pending.frozen.as_ref() else {
+        let Some(frozen) = pending.batch.facts() else {
             return;
         };
         if frozen.export && frozen.window.is_none() {
@@ -495,7 +449,7 @@ impl LiveOwner {
             *transfer = Some(terminal);
         }
         if let Some(pending) = self.retained.pending.as_mut() {
-            pending.stage = HandoffStage::Staged;
+            pending.batch.stage_terminal();
         }
     }
 
@@ -504,12 +458,12 @@ impl LiveOwner {
         let Some(pending) = self.retained.pending.as_ref() else {
             return Ok(());
         };
-        if pending.stage != HandoffStage::Staged {
+        if pending.batch.stage() != BatchStage::Staged {
             return Ok(());
         }
         super::worker::transfer_terminal(services, &self.state).await?;
         if let Some(pending) = self.retained.pending.as_mut() {
-            pending.stage = HandoffStage::Transferred;
+            pending.batch.transferred_terminal();
         }
         Ok(())
     }
@@ -519,21 +473,19 @@ impl LiveOwner {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
-        if pending.stage != HandoffStage::Transferred {
+        if pending.batch.stage() != BatchStage::Transferred {
             return;
         }
-        let Some(frozen) = pending.frozen.as_ref() else {
+        let Some(frozen) = pending.batch.facts() else {
             return;
         };
-        if frozen.display_eligible {
-            self.bus.observe_effect(
-                pending.write.effect.turn.as_ref(),
-                &pending.prepared.history_events,
-                frozen.recorded_at,
-            );
-        }
+        self.bus.observe_effect(
+            pending.write.effect.turn.as_ref(),
+            &pending.prepared.history_events,
+            frozen.recorded_at,
+        );
         if let Some(pending) = self.retained.pending.as_mut() {
-            pending.stage = HandoffStage::Displayed;
+            pending.batch.presented();
         }
     }
 
@@ -542,10 +494,10 @@ impl LiveOwner {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
-        if pending.stage != HandoffStage::Displayed {
+        if pending.batch.stage() != BatchStage::Displayed {
             return;
         }
-        let Some(frozen) = pending.frozen.as_ref() else {
+        let Some(frozen) = pending.batch.facts() else {
             return;
         };
         if frozen.export {
@@ -581,7 +533,7 @@ impl LiveOwner {
                 .await;
         }
         if let Some(pending) = self.retained.pending.as_mut() {
-            pending.stage = HandoffStage::Exported;
+            pending.batch.exported();
         }
     }
 
@@ -591,7 +543,7 @@ impl LiveOwner {
             .retained
             .pending
             .as_ref()
-            .is_some_and(|pending| pending.stage == HandoffStage::Exported)
+            .is_some_and(|pending| pending.batch.stage() == BatchStage::Exported)
         {
             self.retained.pending = None;
         }
