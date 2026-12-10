@@ -15,6 +15,7 @@ pub(crate) fn scan(paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
 mod tests {
     use super::*;
     use crate::config::{AcpLaunch, ConfigRuntime, ConfigRuntimeError, ConfigStore};
+    use std::{collections::BTreeMap, fs};
 
     fn command(id: &str) -> AcpServiceDefinition {
         AcpServiceDefinition {
@@ -77,10 +78,13 @@ mod tests {
     fn queries_are_pure_and_only_explicit_reload_reads_user_directory() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
-        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(&home),
-            crate::config::test_config_environment(),
-        ))
+        let runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(&home),
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .unwrap();
         let mut changes = runtime.subscribe_acp_definitions();
         let initial = runtime.read_acp_definitions();
@@ -118,10 +122,13 @@ mod tests {
     #[test]
     fn document_cas_connection_identity_and_frozen_admission_are_independent() {
         let temp = tempfile::tempdir().unwrap();
-        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(temp.path()),
-            crate::config::test_config_environment(),
-        ))
+        let runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(temp.path()),
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .unwrap();
         let first = command("stable");
         let saved = runtime.save_acp_definition(&first, None).unwrap();
@@ -253,10 +260,10 @@ mod tests {
             fs::write(&b_path, b.encode().unwrap()).unwrap();
             let diagnostic_path = paths.acp_dir().join("repair-later.toml");
             fs::write(&diagnostic_path, "invalid TOML [").unwrap();
-            let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-                paths.clone(),
-                crate::config::test_config_environment(),
-            ))
+            let runtime = ConfigRuntime::initialize_current_for_test(
+                ConfigStore::new(paths.clone(), crate::config::test_config_environment()),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
             .unwrap();
             let original = runtime.read_acp_definitions();
             let b_entry = original.definitions["b"].clone();

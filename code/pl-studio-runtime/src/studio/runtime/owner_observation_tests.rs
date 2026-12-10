@@ -89,6 +89,44 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
 }
 
 #[tokio::test]
+async fn closing_mcp_catalog_observation_preserves_execution_authority() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+        studio_home: Some(temp.path().to_owned()),
+        host: StudioHostKind::Test,
+        ..StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let scope = crate::McpScope::Ssh {
+        ssh_alias: "b".into(),
+    };
+    let cancellation = CancellationToken::new();
+    let reader = runtime.open_mcp_catalog_observation(scope.clone(), cancellation.clone())?;
+    let baseline = reader.next().await?.context("MCP catalog baseline")?;
+    assert_eq!(baseline.value.scope, scope);
+    assert_eq!(baseline.stamp.revision, baseline.value.revision);
+
+    let execution = runtime.config_runtime.resolve_thread_mcp_snapshot(
+        &scope,
+        temp.path(),
+        temp.path(),
+        None,
+    )?;
+    let authority_updates = runtime
+        .config_runtime
+        .subscribe_mcp_authority(&scope)
+        .expect("loaded MCP scope");
+    assert!(execution.authorization.is_active());
+
+    cancellation.cancel();
+    assert!(reader.next().await?.is_none());
+    assert!(execution.authorization.is_active());
+    assert!(!authority_updates.has_changed()?);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn child_interactions_observation_tracks_projection_without_activating_child() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
