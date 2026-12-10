@@ -157,7 +157,7 @@ pub(crate) async fn history_parent_report(
     terminal: u64,
 ) -> Result<Option<any_agent::thread::inbox::ThreadMessage>> {
     let reader = history.reader();
-    let id = crate::studio::agent_close::terminal_report_id(thread, terminal);
+    let id = crate::studio::agent_close::legacy_terminal_report_id(thread, terminal.try_into()?);
     let event = match reader
         .read_event(
             format!("parent_report:{id}"),

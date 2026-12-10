@@ -541,7 +541,7 @@ Authorization、完整系统提示词或操作者正文。最终 fixture 原请�
 ## 6. delegation-review-feedback：结构化审查与受限自动回送
 
 **第六版消费者契约**：原报告按 `pl.studio.turn-report` v3 消费，独立投递异常按
-`pl.studio.review-delivery-exception` v1 消费；工作树 reviewer 使用限定物理范围的结构化
+`pl.studio.review-delivery-exception` v2 消费（历史 v1 按原身份恢复）；工作树 reviewer 使用限定物理范围的结构化
 提交和公开全文读取。消费者迁移与静态检查不等于生产全链或本次原生组合已经通过，仍需
 root 运行两受控 native 与必要门禁，再由人工判定。原报告没有 `forward`，不保留旧结构兜底。
 原 GUI01–05 失败与 GUI06 在旧组合上的 first/reopen 通过均保留，不外推为本次整合通过。

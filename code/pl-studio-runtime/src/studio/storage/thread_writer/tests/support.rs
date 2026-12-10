@@ -299,12 +299,40 @@ pub(crate) async fn save_terminal_report_with_finish(
     sink.0.channel.stop_and_join().await
 }
 
+pub(crate) async fn save_terminal_report_with_run_id(
+    store: &StudioStore,
+    thread: &crate::Thread,
+    message: any_agent::thread::inbox::ThreadMessage,
+    run_id: RuntimeEpoch,
+) -> Result<()> {
+    let (sink, terminal, handed) =
+        stage_terminal_report_with_run_id(store, thread, message, None, Some(run_id)).await?;
+    let sequence = terminal.effect.sequence;
+    sink.admit(&thread.id, terminal)?;
+    sink.0.channel.accept_prepared(None, handed)?;
+    sink.0
+        .channel
+        .await_handoff_durable(&thread.id, sequence)
+        .await?;
+    sink.0.channel.stop_and_join().await
+}
+
 /// Freeze a real writer batch without admitting its prepared handoff yet.
 pub(in crate::studio) async fn stage_terminal_report(
     store: &StudioStore,
     thread: &crate::Thread,
     message: any_agent::thread::inbox::ThreadMessage,
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+) -> Result<(ThreadStorageSink, Arc<HistoryExport>, Arc<PreparedEffect>)> {
+    stage_terminal_report_with_run_id(store, thread, message, finish, None).await
+}
+
+pub(in crate::studio) async fn stage_terminal_report_with_run_id(
+    store: &StudioStore,
+    thread: &crate::Thread,
+    message: any_agent::thread::inbox::ThreadMessage,
+    finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+    run_id: Option<RuntimeEpoch>,
 ) -> Result<(ThreadStorageSink, Arc<HistoryExport>, Arc<PreparedEffect>)> {
     let saved = saved_current(store, thread).await?;
     // This is a new History producer incarnation. Its handoff sequence starts at one;
@@ -317,7 +345,9 @@ pub(in crate::studio) async fn stage_terminal_report(
         });
     snapshot.commit_sequence = sequence;
     let turn = TurnRecord {
-        turn_id: "original-terminal-turn".into(),
+        turn_id: run_id
+            .map(|_| format!("terminal-report:{}", message.id))
+            .unwrap_or_else(|| "original-terminal-turn".into()),
         input_id: None,
         state: TurnState::Finished(TurnOutcome::Completed),
         model_steps: 0,
@@ -340,7 +370,7 @@ pub(in crate::studio) async fn stage_terminal_report(
     let mut projection = crate::studio::thread_projection::LiveProjection::new();
     projection.bind_execution(
         sink.0.channel.order_index(),
-        RuntimeEpoch::new(),
+        run_id.unwrap_or_default(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
     let prepared =

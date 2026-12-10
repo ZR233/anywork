@@ -5,7 +5,7 @@ use crate::Thread;
 use crate::studio::thread_projection::TurnResult;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
-    thread::{ThreadSnapshot, TurnRecord, TurnState},
+    thread::{ThreadSnapshot, TurnRecord, TurnState, current::RuntimeEpoch},
 };
 use anyhow::Result;
 use pl_tool::finish_turn::ReviewDisposition;
@@ -15,6 +15,7 @@ use pl_tool::finish_turn::ReviewDisposition;
 struct TurnReport<'a> {
     child_id: &'a str,
     commit_sequence: u64,
+    runtime_epoch: String,
     turn: Cow<'a, TurnRecord>,
     turn_id: &'a str,
     input_id: Option<&'a str>,
@@ -74,6 +75,7 @@ pub(super) fn terminal_message(
     thread: &Thread,
     snapshot: &ThreadSnapshot,
     turn: &TurnRecord,
+    run_id: RuntimeEpoch,
     sequence: u64,
     result: &TurnResult,
 ) -> Result<any_agent::thread::inbox::ThreadMessage> {
@@ -86,6 +88,7 @@ pub(super) fn terminal_message(
         .or_else(|| final_text.as_deref().filter(|body| !body.trim().is_empty()));
     let mut report = report(thread, turn, snapshot, result, final_text.as_deref())?;
     report.commit_sequence = sequence;
+    report.runtime_epoch = run_id.to_string();
     let assignment = crate::studio::workspace_receipt::from_snapshot(snapshot)?;
     let profile = crate::studio::model_route::saved_profile(snapshot)?.map(|(profile, _)| profile);
     let is_review = assignment
@@ -156,7 +159,7 @@ pub(super) fn terminal_message(
             },
         });
     }
-    encode_message(thread, sequence, &report, body)
+    encode_message(thread, run_id, sequence, &report, body)
 }
 
 /// Child facts of one terminal Native Turn that decide which wake leases it settles.
@@ -210,12 +213,16 @@ fn trigger_message_sequence(turn: &TurnRecord) -> Option<u64> {
 
 fn encode_message(
     thread: &Thread,
+    run_id: RuntimeEpoch,
     sequence: u64,
     report: &TurnReport<'_>,
     body: Option<&str>,
 ) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let content = serde_json::to_string(report)?;
-    let id = crate::studio::agent_close::terminal_report_id(&thread.id, sequence);
+    let Some(sequence) = std::num::NonZeroU64::new(sequence) else {
+        anyhow::bail!("terminal effect sequence must be nonzero");
+    };
+    let id = crate::studio::agent_close::terminal_report_id(&thread.id, run_id, sequence);
     let context_text = format_report_context(report, &id, body);
     Ok(any_agent::thread::inbox::ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
@@ -393,6 +400,7 @@ fn report<'a>(
     Ok(TurnReport {
         child_id: &thread.id,
         commit_sequence: snapshot.commit_sequence,
+        runtime_epoch: String::new(),
         turn: turn_summary,
         turn_id: &turn.turn_id,
         input_id: turn.input_id.as_deref(),
@@ -617,7 +625,7 @@ mod tests {
             )),
         ));
 
-        let msg = terminal_message(&thread, &snapshot, &turn, 9, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 9, &result)?;
         assert_eq!(msg.payload.format(), "pl.studio.turn-report");
         assert_eq!(msg.payload.version(), 3);
         let payload_json: serde_json::Value = serde_json::from_str(msg.payload.content())?;
@@ -738,7 +746,7 @@ mod tests {
                 )),
             )),
         ));
-        let msg = terminal_message(&thread, &snapshot, &turn, 3, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 3, &result)?;
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };
@@ -839,7 +847,7 @@ mod tests {
             }),
             feedback_message: None,
         });
-        let msg = terminal_message(&thread, &snapshot, &turn, 5, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 5, &result)?;
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };

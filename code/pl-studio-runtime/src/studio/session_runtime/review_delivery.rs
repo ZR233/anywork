@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const FACT_FORMAT: &str = "pl.studio.review-delivery-fact";
 pub(crate) const MESSAGE_FORMAT: &str = "pl.studio.review-delivery-exception";
+pub(crate) const LEGACY_MESSAGE_VERSION: u32 = 1;
+pub(crate) const MESSAGE_VERSION: u32 = 2;
 pub(crate) const EXTENSION_PREFIX: &str = "studio.review-delivery:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -20,6 +22,10 @@ pub(crate) struct ReviewDeliveryException {
     pub terminal_sequence: u64,
     pub target_agent_id: String,
     pub feedback_message_id: String,
+    /// Exact source terminal report whose native History obligation this exception settles.
+    /// Absent only on the legacy v1 exception wire payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_report_id: Option<String>,
     pub observation: DeliveryObservation,
     pub outcome: DeliveryExceptionOutcome,
 }
@@ -83,11 +89,12 @@ impl ReviewDeliveryException {
         reviewer: &str,
         turn: &str,
         input: Option<&str>,
-        terminal_sequence: u64,
+        source_terminal: (u64, Option<&str>),
         target: &str,
         observation: ReviewDeliverySource,
         forward: &ReviewForward,
     ) -> Option<Self> {
+        let (terminal_sequence, original_report_id) = source_terminal;
         let (message_id, outcome) = match forward {
             ReviewForward::Rejected { message_id, reason } => (
                 message_id,
@@ -112,6 +119,7 @@ impl ReviewDeliveryException {
             terminal_sequence,
             target_agent_id: target.into(),
             feedback_message_id: message_id.clone(),
+            original_report_id: original_report_id.map(str::to_owned),
             observation: match observation {
                 ReviewDeliverySource::LiveTerminal => DeliveryObservation::LiveTerminal,
                 ReviewDeliverySource::Reconciliation => DeliveryObservation::Reconciliation,
@@ -141,7 +149,15 @@ impl ReviewDeliveryException {
                 id: self.message_id(),
                 kind: AgentMessageKind::Report,
                 source_id: format!("studio.review:{}", self.reviewer_id),
-                payload: OpaquePayload::new(MESSAGE_FORMAT, 1, content.clone())?,
+                payload: OpaquePayload::new(
+                    MESSAGE_FORMAT,
+                    if self.original_report_id.is_some() {
+                        MESSAGE_VERSION
+                    } else {
+                        LEGACY_MESSAGE_VERSION
+                    },
+                    content.clone(),
+                )?,
                 context: vec![ContextContent::Text {
                     text: content.into(),
                 }],
@@ -168,7 +184,11 @@ impl ReviewDeliveryFact {
         );
         let fact: Self = serde_json::from_str(payload.content())?;
         ensure!(
-            fact.message.payload.format() == MESSAGE_FORMAT && fact.message.payload.version() == 1,
+            fact.message.payload.format() == MESSAGE_FORMAT
+                && matches!(
+                    fact.message.payload.version(),
+                    LEGACY_MESSAGE_VERSION | MESSAGE_VERSION
+                ),
             "unsupported review delivery exception"
         );
         let exception: ReviewDeliveryException =
@@ -176,6 +196,14 @@ impl ReviewDeliveryFact {
         ensure!(
             exception.message_id() == fact.message.id
                 && exception.terminal_sequence == fact.terminal_sequence
+                && ((fact.message.payload.version() == LEGACY_MESSAGE_VERSION
+                    && exception.original_report_id.is_none())
+                    || (fact.message.payload.version() == MESSAGE_VERSION
+                        && exception.original_report_id.is_some()))
+                && exception
+                    .original_report_id
+                    .as_ref()
+                    .is_none_or(|id| !id.is_empty())
                 && exception.terminal_sequence > 0
                 && !exception.reviewer_id.is_empty()
                 && !exception.turn_id.is_empty()
