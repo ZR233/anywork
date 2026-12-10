@@ -56,8 +56,15 @@ impl StudioRuntime {
         };
         let state = thread.snapshot();
         let changed_at = crate::studio::unix_seconds();
-        let application =
-            prepare_mode_application(thread_id, &state, &mode, &config, model, changed_at)?;
+        let application = prepare_mode_application(
+            thread_id,
+            &state,
+            &mode,
+            &config,
+            model,
+            changed_at,
+            self.instructions(),
+        )?;
         let prepared = PreparedModeInstallation {
             application,
             settings_revision,
@@ -221,6 +228,7 @@ fn prepare_mode_application(
     config: &crate::StudioConfig,
     model: crate::config::ModelRouteConfig,
     now: i64,
+    catalog: &crate::instruction::InstructionCatalog,
 ) -> Result<PreparedModeApplication> {
     let mode_id = &mode.descriptor().id;
     let saved_route = crate::studio::model_route::saved(state)?;
@@ -246,6 +254,7 @@ fn prepare_mode_application(
     let mode_changed =
         instructions.set_mode_instruction(&mode.descriptor().display_name, mode.prompt())?;
     let base_changed = instructions.rebind_model_base(
+        catalog,
         &route.model.base.model_messages.instructions_template,
         route.model.extra.binding.transport.protocol,
     );

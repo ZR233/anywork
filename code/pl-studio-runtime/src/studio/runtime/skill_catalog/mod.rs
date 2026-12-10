@@ -2,7 +2,6 @@
 
 mod discovery;
 mod query;
-mod system;
 mod types;
 
 pub use types::{SkillCatalogRuntime, SkillSearchResult, SkillsStateData, SkillsStateSnapshot};

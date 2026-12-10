@@ -122,13 +122,6 @@ pub fn resolve_local_readonly_skill_sources(
     Ok(sources)
 }
 
-/// Static instruction for using the host-owned Skills tools.
-///
-/// The catalog is discovered on demand and must not be copied into resident model
-/// instructions. Candidate summaries are supplied per task and full content is loaded
-/// only through `skill_view`.
-pub const SKILLS_USAGE_INSTRUCTION: &str = "# Skills\n按当前任务需要调用 `skills_list` 查找候选；使用某项技能前，必须先用精确名称调用 `skill_view` 读取正文。目录会按需查询，不能假定常驻提示中包含技能清单。";
-
 pub fn build_skill_suggestions_from_catalog(
     catalog: &SkillCatalog,
     query: &str,

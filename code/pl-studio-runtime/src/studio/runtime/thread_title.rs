@@ -274,7 +274,8 @@ async fn generate_title(
 ) -> Result<String> {
     let owner = runtime.ensure_thread_owner(thread_id).await?;
     let config = runtime.config_runtime.read()?;
-    let explorer = crate::config::system_agent_profile(&config.config, "explorer")?;
+    let explorer =
+        crate::config::system_agent_profile(&config.config, "explorer", runtime.builtin_agents())?;
     let mut route = crate::config::resolve_profile_route(&config.config, &explorer)?;
     if let pl_model::model::ModelProtocolOptions::Responses(options) =
         &mut route.model.extra.binding.request.protocol

@@ -83,8 +83,9 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     };
     use std::sync::Arc;
 
+    let instructions = Arc::new(crate::instruction::load_builtin_catalog());
     let manager = ThreadModeManager::default();
-    let registry = crate::studio::thread::register_builtins(&manager)?;
+    let registry = crate::studio::thread::register_builtins(&manager, &instructions)?;
     let mode = registry
         .mode(&crate::mode::ThreadModeId::auto())
         .context("built-in auto Mode")?;
@@ -110,6 +111,8 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         service_tier: None,
     };
     let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
+    let protocol = route.model.extra.binding.transport.protocol;
+    let backend = crate::instruction::BackendKind::Native;
     let snapshot = InstructionSnapshot {
         agent: agent_identity(
             "root:main",
@@ -124,8 +127,20 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             InstructionSourceKind::ModelBase,
             "model base",
             None,
-            "frozen migration base",
+            &instructions.render_base(
+                backend,
+                Some(protocol),
+                Some("frozen migration base"),
+                false,
+            ),
         ),
+        base_meta: crate::instruction::InstructionBaseMetadata {
+            config_base_override: None,
+            delegation_available: false,
+            backend,
+            protocol: Some(protocol),
+            catalog_revision: Some(instructions.revision().to_owned()),
+        },
         developer: vec![
             expected_block(
                 InstructionSourceKind::AgentDefinition,
@@ -286,6 +301,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             OpenAiCompactionMode::Local,
             Some(manager),
             &Default::default(),
+            instructions,
         )))
         .await?;
 

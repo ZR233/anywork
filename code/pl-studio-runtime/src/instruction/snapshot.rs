@@ -1,9 +1,10 @@
 use crate::{PureError, Result};
 use any_agent::context::OpaquePayload;
+use pl_model::protocol::WireApi;
 
 use super::{
-    AgentInstructionShape, InstructionBlock, InstructionSnapshot, InstructionSourceKind,
-    SNAPSHOT_FORMAT, SNAPSHOT_VERSION,
+    AgentInstructionShape, InstructionBlock, InstructionCatalog, InstructionSnapshot,
+    InstructionSourceKind, SNAPSHOT_FORMAT, SNAPSHOT_VERSION,
 };
 use crate::agent::definition::{
     AgentDefinitionOrigin, AgentDefinitionScope, AgentUsageBinding, FEISHU_ROOT_ID,
@@ -40,6 +41,32 @@ pub(crate) fn encode_snapshot(snapshot: &InstructionSnapshot) -> Result<OpaquePa
         .map_err(|error| PureError::ConfigError(error.to_string()))
 }
 
+impl InstructionSnapshot {
+    /// Re-renders the Native base using the frozen host settings and the current model binding.
+    /// The return value tracks changes to the base block, not metadata-only changes.
+    pub(crate) fn rebind_model_base(
+        &mut self,
+        catalog: &InstructionCatalog,
+        model_instructions_template: &str,
+        wire_api: WireApi,
+    ) -> bool {
+        let next_base = super::assembler::render_native_base(
+            catalog,
+            self.base_meta.config_base_override.as_deref(),
+            model_instructions_template,
+            wire_api,
+            self.base_meta.delegation_available,
+        );
+        self.base_meta.protocol = Some(wire_api);
+        self.base_meta.catalog_revision = Some(catalog.revision().to_owned());
+        if self.base == next_base {
+            return false;
+        }
+        self.base = next_base;
+        true
+    }
+}
+
 /// Structural validation shared by the snapshot codec and the recovery migration.
 ///
 /// Current snapshots freeze the Agent-source shape, content hash, usage binding and scope. A new
@@ -60,6 +87,7 @@ pub(super) fn validate(snapshot: &InstructionSnapshot) -> Result<()> {
     reject_misplaced_role_sources(snapshot)?;
     let agents = role_blocks(snapshot, InstructionSourceKind::AgentDefinition)?;
     let modes = role_blocks(snapshot, InstructionSourceKind::ModeDefinition)?;
+    role_blocks(snapshot, InstructionSourceKind::RoleGuidance)?;
     match (&snapshot.agent.scope, &snapshot.agent_shape) {
         (AgentDefinitionScope::Root, AgentInstructionShape::Present { content_hash }) => {
             if snapshot.agent.origin != AgentDefinitionOrigin::Builtin {
@@ -196,7 +224,9 @@ fn role_blocks(
 fn is_role_source(kind: InstructionSourceKind) -> bool {
     matches!(
         kind,
-        InstructionSourceKind::AgentDefinition | InstructionSourceKind::ModeDefinition
+        InstructionSourceKind::AgentDefinition
+            | InstructionSourceKind::ModeDefinition
+            | InstructionSourceKind::RoleGuidance
     )
 }
 

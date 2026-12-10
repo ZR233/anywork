@@ -2,24 +2,7 @@ use pl_skill_core::SkillCoreError;
 use std::path::PathBuf;
 
 pub fn validate_name(name: &str) -> Result<(), SkillCoreError> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(SkillCoreError::new("skill name must not be empty"));
-    }
-    if name.chars().count() > 64 {
-        return Err(SkillCoreError::new(
-            "skill name must be at most 64 characters",
-        ));
-    }
-    if !name
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    {
-        return Err(SkillCoreError::new(format!(
-            "skill name contains unsupported characters: {name}"
-        )));
-    }
-    Ok(())
+    pl_skill_core::validate_document_name(name)
 }
 pub fn category_path(category: &str) -> Result<PathBuf, SkillCoreError> {
     let path = pl_skill_core::safe_relative_path(category.trim())?;

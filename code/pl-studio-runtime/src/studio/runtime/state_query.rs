@@ -13,7 +13,11 @@ impl StudioRuntime {
         let settings_config = self
             .config_runtime
             .with_consistent_snapshot(|settings, _| {
-                super::settings_api::read_settings_config_state(&self.acp_accounts, settings)
+                super::settings_api::read_settings_config_state(
+                    &self.acp_accounts,
+                    settings,
+                    self.builtin_agents(),
+                )
             })??;
         Ok(StudioBootstrapSnapshot {
             owner_epoch: self.owner_epoch.clone(),

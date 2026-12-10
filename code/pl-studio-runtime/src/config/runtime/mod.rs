@@ -51,6 +51,10 @@ pub struct ConfigRuntime {
     mode_updates: Arc<watch::Sender<()>>,
     /// 文件定义的完整编辑文档；查询只读该缓存，不扫描目录。
     mode_documents: Arc<RwLock<BTreeMap<ThreadModeId, ThreadModeDocument>>>,
+    /// 本进程已安装的指令资源；Mode 与委派正文只从它渲染。
+    instructions: Arc<crate::instruction::InstructionCatalog>,
+    /// 由同一份指令资源构建的内置 Agent 声明目录。
+    builtin_agents: Arc<crate::agent::catalog::BuiltinAgentCatalog>,
 }
 
 type NativeModelKey = pl_model::config::AccountModelKey;
@@ -329,6 +333,38 @@ pub enum ConfigRuntimeError {
 
 type ConfigRuntimeResult<T> = std::result::Result<T, ConfigRuntimeError>;
 
+/// 测试专用：直接读取随 crate 发布的指令资源目录，构造真实 `InstructionCatalog`。
+///
+/// 它读取的是与产品相同的磁盘资产，不提供任何编译期正文后备。
+#[cfg(test)]
+pub(crate) fn test_instructions() -> Arc<crate::instruction::InstructionCatalog> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/instructions");
+    Arc::new(
+        crate::instruction::InstructionCatalog::load_from_dir(&directory)
+            .expect("bundled instruction assets must load"),
+    )
+}
+
+/// 测试专用：由真实指令资源构建内置 Agent 声明目录。
+#[cfg(test)]
+pub(crate) fn test_builtin_agents() -> Arc<crate::agent::catalog::BuiltinAgentCatalog> {
+    Arc::new(
+        crate::agent::catalog::BuiltinAgentCatalog::from_instructions(test_instructions())
+            .expect("bundled Agent declarations must validate"),
+    )
+}
+
+#[cfg(test)]
+impl ConfigRuntime {
+    pub(crate) fn initialize_for_test(store: ConfigStore) -> ConfigRuntimeResult<Self> {
+        Self::initialize_with_resources(store, test_instructions(), test_builtin_agents())
+    }
+
+    pub(crate) fn initialize_for_acp_for_test(store: ConfigStore) -> ConfigRuntimeResult<Self> {
+        Self::initialize_for_acp_with_resources(store, test_instructions(), test_builtin_agents())
+    }
+}
+
 impl From<ConfigRuntimeError> for PureError {
     fn from(error: ConfigRuntimeError) -> Self {
         match error {
@@ -358,19 +394,53 @@ impl From<ConfigRuntimeError> for PureError {
 
 impl ConfigRuntime {
     /// 从磁盘加载并校验初始 desired config。
-    pub fn initialize(store: ConfigStore) -> ConfigRuntimeResult<Self> {
-        Self::initialize_with_native_check(store, NativeProfileCheck::OnScan)
+    ///
+    /// 内置 Agent 声明与 Mode/委派正文全部来自调用方已安装的指令资源；本 owner 不持有任何
+    /// 编译期正文后备。
+    pub fn initialize_with_resources(
+        store: ConfigStore,
+        instructions: Arc<crate::instruction::InstructionCatalog>,
+        builtin_agents: Arc<crate::agent::catalog::BuiltinAgentCatalog>,
+    ) -> ConfigRuntimeResult<Self> {
+        Self::initialize_with_native_check(
+            store,
+            NativeProfileCheck::OnScan,
+            instructions,
+            builtin_agents,
+        )
     }
 
-    pub(crate) fn initialize_for_acp(store: ConfigStore) -> ConfigRuntimeResult<Self> {
-        Self::initialize_with_native_check(store, NativeProfileCheck::OnDispatch)
+    pub(crate) fn initialize_for_acp_with_resources(
+        store: ConfigStore,
+        instructions: Arc<crate::instruction::InstructionCatalog>,
+        builtin_agents: Arc<crate::agent::catalog::BuiltinAgentCatalog>,
+    ) -> ConfigRuntimeResult<Self> {
+        Self::initialize_with_native_check(
+            store,
+            NativeProfileCheck::OnDispatch,
+            instructions,
+            builtin_agents,
+        )
+    }
+
+    /// 本 owner 使用的内置 Agent 声明目录。
+    pub fn builtin_agents(&self) -> &Arc<crate::agent::catalog::BuiltinAgentCatalog> {
+        &self.builtin_agents
+    }
+
+    /// 本 owner 使用的已安装指令资源。
+    pub fn instructions(&self) -> &Arc<crate::instruction::InstructionCatalog> {
+        &self.instructions
     }
 
     fn initialize_with_native_check(
         store: ConfigStore,
         native_check: NativeProfileCheck,
+        instructions: Arc<crate::instruction::InstructionCatalog>,
+        builtin_agents: Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     ) -> ConfigRuntimeResult<Self> {
-        crate::agent::catalog::validate_startup_entries()
+        builtin_agents
+            .validate_startup_entries()
             .map_err(|error| ConfigRuntimeError::BundledAgentCatalog(anyhow::Error::new(error)))?;
         let desired = store.load_for_startup()?;
         let observations = model_catalog::reconcile(store.paths(), &desired, &BTreeMap::new(), 1)?;
@@ -386,11 +456,13 @@ impl ConfigRuntime {
                 &config,
                 &acp_snapshot,
                 native_check,
+                &builtin_agents,
             ),
             native_check,
+            builtin_agents.clone(),
         );
         let mcp_catalog = McpCatalogResource::new(store.paths(), &config.models);
-        let (modes, mode_documents) = mode_definitions::initialize(store.paths())
+        let (modes, mode_documents) = mode_definitions::initialize(store.paths(), &instructions)
             .map_err(ConfigRuntimeError::ModeDefinitions)?;
         Ok(Self {
             store,
@@ -437,6 +509,8 @@ impl ConfigRuntime {
             modes,
             mode_updates: Arc::new(watch::Sender::new(())),
             mode_documents: Arc::new(RwLock::new(mode_documents)),
+            instructions,
+            builtin_agents,
         })
     }
 
@@ -610,6 +684,7 @@ impl ConfigRuntime {
         runtime_cancellation: CancellationToken,
     ) -> LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
         let signal = EitherSignal(self.subscribe_settings(), acp.subscribe_state());
+        let builtin_agents = self.builtin_agents.clone();
         let owner = self.clone();
         LatestObservation::open(
             signal,
@@ -623,7 +698,7 @@ impl ConfigRuntime {
                             if last == Some(settings.revision) {
                                 return Ok(None);
                             }
-                            read_settings_config_state(&acp, settings).map(Some)
+                            read_settings_config_state(&acp, settings, &builtin_agents).map(Some)
                         })
                         .map_err(anyhow::Error::from)
                         .and_then(|value| value)
@@ -1375,7 +1450,8 @@ mod tests {
             std::fs::write(directory.path().join(folder).join(file), "broken resource")?;
         }
         let config = StudioConfig::default_config()?;
-        let runtime = ConfigRuntime::initialize(ConfigStore::transient(paths.clone(), config))?;
+        let runtime =
+            ConfigRuntime::initialize_for_test(ConfigStore::transient(paths.clone(), config))?;
         assert!(!runtime.uses_user_configuration());
         assert!(runtime.read_acp_definitions().definitions.is_empty());
         let profiles = runtime.agent_profiles_snapshot()?;
@@ -1406,7 +1482,8 @@ mod tests {
     fn runtime() -> (tempfile::TempDir, ConfigRuntime) {
         let directory = tempfile::tempdir().expect("isolated config directory");
         let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
-        let runtime = ConfigRuntime::initialize(store).expect("default config initializes");
+        let runtime =
+            ConfigRuntime::initialize_for_test(store).expect("default config initializes");
         (directory, runtime)
     }
 
@@ -1456,14 +1533,15 @@ mod tests {
             })
         };
         save("native-configured")?;
-        let desktop = ConfigRuntime::initialize(ConfigStore::new(paths.clone()))?;
+        let desktop = ConfigRuntime::initialize_for_test(ConfigStore::new(paths.clone()))?;
         assert!(has_diagnostic(
             &desktop.agent_profiles_snapshot()?,
             "native-configured"
         ));
 
-        let acp =
-            ConfigRuntime::initialize_for_acp(ConfigStore::new(paths.clone()).require_existing())?;
+        let acp = ConfigRuntime::initialize_for_acp_for_test(
+            ConfigStore::new(paths.clone()).require_existing(),
+        )?;
         let startup = acp.agent_profiles_snapshot()?;
         assert!(!has_diagnostic(&startup, "native-configured"));
         save("native-reloaded")?;

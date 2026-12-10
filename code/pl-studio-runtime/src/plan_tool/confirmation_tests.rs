@@ -362,6 +362,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
             pl_model::completion::OpenAiCompactionMode::Local,
             None,
             &Default::default(),
+            crate::config::test_instructions(),
         )))
         .await?;
     let cancellation = tokio_util::sync::CancellationToken::new();

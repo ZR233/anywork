@@ -88,6 +88,8 @@ pub use runtime::{
     ConfigRuntime, ConfigRuntimeError, ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot,
     ResolvedAgentProfile,
 };
+#[cfg(test)]
+pub(crate) use runtime::{test_builtin_agents, test_instructions};
 pub use store::{ConfigPaths, ConfigStore};
 
 pub use pl_studio_migration::config::{

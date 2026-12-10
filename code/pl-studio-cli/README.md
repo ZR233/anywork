@@ -19,6 +19,19 @@ anywk exec --account my-account --model vendor/model --prompt-file ./prompt.txt
 
 同一 Studio home 下，anywk 和桌面端共用同一把运行锁，合计只能有一个运行时；占用时立即失败。不同 home 可独立运行。CLI 不自动连接用户配置中的机器人或启动 ACP 包版本后台检查。
 
+## 调试内置提示词与技能（`--keep-builtin-resources`）
+
+默认启动会将二进制内置的提示词与系统技能完整镜像发布到 `<studio_home>/studio/builtin/{instructions,skills}/`，自动覆盖本地改动。开发调优提示词时，可以先正常启动一次生成资源目录，编辑磁盘上的 `SKILL.md` / `manifest.toml`，再传入 `--keep-builtin-resources` 重启验证，无需重新编译：
+
+```sh
+anywk exec --studio-home /tmp/anywork-dev --keep-builtin-resources "测试提示词"
+anywk exec-acp --studio-home /tmp/anywork-dev --keep-builtin-resources --account <ACP_ID> "测试提示词"
+# 桌面端同样支持（-- 之前的参数生效）：
+anywork --keep-builtin-resources
+```
+
+`--keep-builtin-resources` 不写盘、不清理也不回退嵌入正文；资源缺失或校验失败时直接启动失败并提示修复或正常启动复原。不带该参数正常启动一次即可还原全部内置资源。
+
 ## 临时直连
 
 使用 `--no-user-config` 跳过 Studio 用户配置与凭据，无须创建账号或 `config.toml`：

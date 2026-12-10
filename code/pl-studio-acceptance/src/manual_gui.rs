@@ -2575,8 +2575,22 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
     // Run the normal protected startup migration on the isolated copy. ConfigStore::new uses an
     // in-memory credential store, so this does not hydrate or rewrite system credentials.
     {
-        let runtime =
-            ConfigRuntime::initialize(ConfigStore::new(ConfigPaths::from_config_dir(home)))?;
+        // Prepare the real bundled instruction/skill resources in this isolated home; the
+        // configuration owner never falls back to compiled-in prompt text.
+        let paths = pl_studio_runtime::StudioPaths::resolve(Some(home.to_path_buf()))?;
+        let builtin = pl_studio_runtime::BuiltinResources::prepare(
+            &paths,
+            pl_studio_runtime::BuiltinResourcePolicy::Refresh,
+        )?;
+        let instructions = builtin.instructions().clone();
+        let builtin_agents = std::sync::Arc::new(
+            pl_studio_runtime::BuiltinAgentCatalog::from_instructions(instructions.clone())?,
+        );
+        let runtime = ConfigRuntime::initialize_with_resources(
+            ConfigStore::new(ConfigPaths::from_config_dir(home)),
+            instructions,
+            builtin_agents,
+        )?;
         // Disable copied executable definitions through their owner. Never launch
         // a source account, and keep its isolated document rather than deleting it.
         let definitions = runtime.read()?.acp.definitions;

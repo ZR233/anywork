@@ -35,16 +35,28 @@ use super::acp_business::{
     AcpInteractionRun, AcpPlanConfirmation, AcpResources, InteractionStatus,
 };
 use crate::{
-    agent::catalog::MAIN_ROLE_INSTRUCTIONS,
+    agent::definition::STUDIO_ROOT_ID,
     config::ConfigRuntime,
-    instruction::{render_default_base, trim_agent_skill_guidance},
+    instruction::{
+        AcpHostToolSlot, BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog,
+    },
     thread_assembler::{SessionRuntime, StudioAgentHost},
 };
 use interactions::{Disposition, InteractionCalls};
 
 const SERVER_NAME: &str = "anywork";
-const ACP_INSTRUCTIONS: &str = include_str!("../../prompts/acp.md");
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
+
+pub(crate) struct HostMcpLaunch {
+    pub(crate) host: StudioAgentHost,
+    pub(crate) caller: crate::AgentId,
+    pub(crate) is_root: bool,
+    pub(crate) frontend: Option<crate::host_mcp_assets::HostMcpAsset>,
+    pub(crate) instructions: String,
+    pub(crate) history: crate::history::HistoryStore,
+    pub(crate) catalog: Arc<InstructionCatalog>,
+}
+
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
     identity: &crate::AgentThreadIdentity,
@@ -54,12 +66,14 @@ pub(crate) async fn prepare_open(
     cwd: &str,
     selection: crate::DelegationSettings,
 ) -> Result<PrepareOpen> {
+    let catalog = Arc::clone(config.instructions());
     let snapshot = config.read()?;
     let profiles = config.agent_profiles_snapshot()?;
     let host = owner.acp_agent_host(identity, resources, &profiles, selection)?;
     let delegation_available = host.spawn_enabled()? && !host.spawn_profiles().is_empty();
     let instructions = if let Some(tools) = resources.workspace_tools.get() {
         workspace_instructions(
+            &catalog,
             &snapshot.config.instructions,
             identity,
             cwd,
@@ -69,6 +83,7 @@ pub(crate) async fn prepare_open(
         .await?
     } else {
         instructions(
+            &catalog,
             &snapshot.config.instructions,
             identity,
             cwd,
@@ -87,6 +102,7 @@ pub(crate) async fn prepare_open(
         let caller = caller.clone();
         let instructions = instructions.clone();
         let history = history.clone();
+        let catalog = catalog.clone();
         Box::pin(async move {
             let resources = resources.upgrade().ok_or(pl_acp::session::Error::Closed)?;
             let frontend = if capabilities.mcp_capabilities.http {
@@ -100,7 +116,15 @@ pub(crate) async fn prepare_open(
                 )
             };
             resources
-                .prepare_host_mcp(host, caller, is_root, frontend, instructions, history)
+                .prepare_host_mcp(HostMcpLaunch {
+                    host,
+                    caller,
+                    is_root,
+                    frontend,
+                    instructions,
+                    history,
+                    catalog,
+                })
                 .await
                 .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))
         })
@@ -108,12 +132,13 @@ pub(crate) async fn prepare_open(
 }
 
 fn instructions(
+    catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
     delegation_available: bool,
 ) -> Result<String> {
-    let mut text = instruction_base(config, identity, cwd, None, delegation_available);
+    let mut text = instruction_base(catalog, config, identity, cwd, None, delegation_available);
     let path = std::path::Path::new(cwd);
     let documents = pl_tool::workspace::load_workspace_instruction_documents(
         path,
@@ -126,6 +151,7 @@ fn instructions(
 }
 
 fn instruction_base(
+    catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
@@ -133,24 +159,47 @@ fn instruction_base(
     delegation_available: bool,
 ) -> String {
     let mut text = format!(
-        "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n{}",
+        "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n",
         identity.agent_id,
         if identity.parent_agent_id.is_some() {
             "child"
         } else {
             "root"
         },
-        render_default_base(ACP_INSTRUCTIONS, delegation_available),
     );
+    // ACP 只尊重非空 config.base_override > base.default；绝不注入 Native 模型模板。
+    let base_override =
+        (!config.base_override.trim().is_empty()).then_some(config.base_override.as_str());
+    text.push_str(&catalog.render_base(
+        BackendKind::Acp,
+        None,
+        base_override,
+        delegation_available,
+    ));
     if identity.parent_agent_id.is_none() {
         text.push_str("\n\n");
-        text.push_str(&trim_agent_skill_guidance(
-            MAIN_ROLE_INSTRUCTIONS,
-            skill_catalog,
+        text.push_str(&catalog.role_body(BuiltinRoleKey::RootMain));
+        let model_can_invoke = |name: &str| {
+            skill_catalog
+                .and_then(|catalog| catalog.find(name))
+                .is_some_and(|skill| skill.invocation.model_invocable)
+        };
+        let caps = InstructionCapabilities {
             delegation_available,
-        ));
+            skills_enabled: skill_catalog.is_some(),
+            // ACP 没有 Native 根会话的 skill_view 指引。
+            main_native_skill: false,
+            main_subagent_skill: model_can_invoke("subagent-workflow"),
+            main_communication_skill: model_can_invoke("project-communication"),
+            non_interactive: false,
+        };
+        if let Some(guidance) = catalog.render_role_guidance(BackendKind::Acp, STUDIO_ROOT_ID, caps)
+        {
+            text.push_str("\n\n");
+            text.push_str(&guidance);
+        }
     }
-    for block in [&config.base_override, &config.developer, &config.user] {
+    for block in [&config.developer, &config.user] {
         if !block.trim().is_empty() {
             text.push_str("\n\n");
             text.push_str(block);
@@ -170,6 +219,7 @@ fn append_documents(text: &mut String, documents: pl_tool::workspace::WorkspaceI
 }
 
 async fn workspace_instructions(
+    catalog: &InstructionCatalog,
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
@@ -181,7 +231,14 @@ async fn workspace_instructions(
         .skills
         .as_ref()
         .map(|(catalog, _)| catalog.snapshot());
-    let mut text = instruction_base(config, identity, cwd, skill_catalog, delegation_available);
+    let mut text = instruction_base(
+        catalog,
+        config,
+        identity,
+        cwd,
+        skill_catalog,
+        delegation_available,
+    );
     let environment = &binding.environment;
     let files = binding
         .workspace
@@ -224,7 +281,7 @@ async fn workspace_instructions(
             "\nDiscover skills_list and skill_view for host skills, including support files. \
             Use skill_manage in Lua only when present.\n",
         );
-        text.push_str(pl_tool::skill::SKILLS_USAGE_INSTRUCTION);
+        text.push_str(&catalog.skills_usage());
     }
     Ok(text)
 }
@@ -396,6 +453,8 @@ pub(crate) struct HostMcp {
     domain_closed: CancellationToken,
     pub(super) tools: Arc<BTreeMap<String, HostBinding>>,
     interactions: Arc<InteractionCalls>,
+    /// 本进程已安装的指令资源；Host 工具说明与委派偏好正文只从它渲染。
+    instructions: Arc<InstructionCatalog>,
 }
 
 pub(super) struct HostProgram {
@@ -411,6 +470,7 @@ impl HostMcp {
         host: StudioAgentHost,
         caller: crate::AgentId,
         domain_closed: CancellationToken,
+        instructions: Arc<InstructionCatalog>,
     ) -> Self {
         Self {
             transport: HostTransport {
@@ -432,6 +492,7 @@ impl HostMcp {
             domain_closed,
             tools: Arc::new(BTreeMap::new()),
             interactions: Arc::new(InteractionCalls::default()),
+            instructions,
         }
     }
 
@@ -633,70 +694,24 @@ impl HostMcp {
     }
 
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
-        instructions.push_str(
-            "\nUse anywork_discover_tools to find authorized tools and their exact Lua calls. \
-             For work that depends on the result, call anywork_run_code in its default auto mode \
-             with Lua in input and a stable clientRequestId. Consume the returned result directly. \
-             Expected duration alone is not a reason to detach, poll, or park, even for tasks taking several minutes. \
-             Detach only when you have independent work to do while the Program runs. If a Program \
-             is already detached, use the default observe mode of anywork_wait with its exact taskId. \
-             Set timeoutMs only for a genuine observation deadline. Observation timeout or disconnect does not stop a Program.\n\
-             After a lost response, recover the accepted Program with the same clientRequestId and source \
-             (use detach if you need the task ID); do not replay side effects. Pass the last cursor \
-             you actually received to the next anywork_run_code or anywork_wait.\n\n\
-             One Program can dispatch multiple host-managed children. Keep each accepted runRef; \
-             when all must finish, call anywork_wait once with until=all and those exact runRefs. \
-             Handle urgent events first, then wait for the remaining targets. Do not poll list_agents or task.\n\n\
-             Use mode=park with exact targets only when a known or observed client hard timeout prevents \
-             sustained observation, or the user or task explicitly requires ending this prompt and resuming \
-             from a later host event. Do not infer a hard timeout from duration, a detached receipt, or lack of progress. \
-             If the Host returns parked, end this prompt normally without further waiting or queries. \
-             Do not claim the task is complete. On host continuation, consume the original result, \
-             finish the remaining work, and give the final answer.\n\n\
-             Use anywork_task to recover original results, unavailable details or request cancellation. \
-             For truncated Inbox content use op=readEvent with its messageRef and follow nextCursor. \
-             Use read_agent_session with target and reportRef for exact report evidence, or \
-             list_agents/get_agent_detail to reconcile a cursor gap. In Lua, absent optional fields are nil.\n",
-        );
+        instructions.push_str(&self.instructions.acp_host_tool(AcpHostToolSlot::RunCode));
         if self.tools.contains_key("anywork_plan_current") {
-            instructions.push_str(
-                "\nUse `anywork_plan_current`, `anywork_plan_next`, and `anywork_plan_history` \
-                 to inspect your own Plan.\n",
-            );
+            instructions.push_str(&self.instructions.acp_host_tool(AcpHostToolSlot::PlanRead));
         }
         if self.tools.contains_key("anywork_refresh_mcp") {
-            instructions.push_str(
-                "\nThis Thread's registered MCP tools are discovered with \
-                 `anywork_discover_tools` and called inside a Program with \
-                 `mcp.call(name, json_text)`. Only structured output reaches Lua: a tool that \
-                 answers with plain text or media returns nil. Read that original result from \
-                 the parent Program with `anywork_task` op=read, take the call ID from \
-                 `details.nestedCallIds`, and read the child with `anywork_task` op=get or op=read \
-                 and an id prefixed with `task:`. Use `anywork_refresh_mcp` after a configuration \
-                 change and `anywork_reconnect_mcp` after a transport failure; neither replays a \
-                 business call.\n",
-            );
+            instructions.push_str(&self.instructions.acp_host_tool(AcpHostToolSlot::Mcp));
         }
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
-                "\nFor a necessary local question, call `anywork_request_user_input`. \
-                 To request overall Plan approval, call `anywork_plan_transition` with \
-                 `targetState=\"awaitingConfirmation\"`, `force=false`, Markdown `content` \
-                 starting with a concise `# ` title, and \
-                 the current `expectedRevision`. Use `targetState=\"drafting\"` for an internal \
-                 draft. Submit each interaction once, on its own. If submission times out before \
-                 returning an ID, call `anywork_interaction_status` without an ID before \
-                 submitting again. A pending receipt means Studio is showing the card; end this \
-                 turn and wait for Studio to notify this session when the user responds. On \
-                 notification, read `anywork_interaction_status` with the interaction ID, and \
-                 continue work that requires Plan approval only once `anywork_plan_current` shows \
-                 the submitted version approved.\n",
+                &self
+                    .instructions
+                    .acp_host_tool(AcpHostToolSlot::PlanInteraction),
             );
         }
         if let Some(preference) =
-            crate::studio::delegation::preference_prompt(self.host.delegation())
+            crate::studio::delegation::preference_prompt(&self.instructions, self.host.delegation())
         {
-            instructions.push_str(preference);
+            instructions.push_str(&preference);
         }
     }
 
@@ -2052,7 +2067,12 @@ mod tests {
             workspace: Option<Arc<WorkspaceTools>>,
             workflow_plan: Option<Arc<crate::studio::runtime::acp_business::AcpWorkflowPlanOwner>>,
         ) -> Result<(Self, schema::McpServer)> {
-            let mut service = Self::pending(host, caller, domain_closed);
+            let mut service = Self::pending(
+                host,
+                caller,
+                domain_closed,
+                crate::config::test_instructions(),
+            );
             match service
                 .launch(is_root, frontend, workspace, workflow_plan, None, None)
                 .await
@@ -2808,6 +2828,7 @@ LSP_FIXTURE_HOVER = '{label}'
                     let mut peer = workspace.start_default().await?;
                     let (service, tools) = workspace.services.last().context("Host MCP service")?;
                     let instructions = workspace_instructions(
+                        &crate::config::test_instructions(),
                         &workspace.config.instructions,
                         &workspace.host.identity,
                         workspace.root.to_str().context("business root")?,

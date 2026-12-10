@@ -89,8 +89,9 @@ impl AgentProfileCatalog {
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
         native_check: NativeProfileCheck,
+        builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
     ) -> Self {
-        let mut catalog = system_profiles(config, true, native_check);
+        let mut catalog = system_profiles(config, true, native_check, builtin_agents);
         for profile in profiles {
             catalog.push_profile(profile, config, acp, native_check);
         }
@@ -195,8 +196,17 @@ impl AgentProfileCatalog {
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
+        builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
     ) -> Self {
-        Self::discover_with_disabled(paths, config, acp, false, NativeProfileCheck::OnScan, None)
+        Self::discover_with_disabled(
+            paths,
+            config,
+            acp,
+            false,
+            NativeProfileCheck::OnScan,
+            None,
+            builtin_agents,
+        )
     }
 
     /// 设置页保留被禁用的系统与用户 Profile；执行目录仍只返回启用项。
@@ -204,8 +214,16 @@ impl AgentProfileCatalog {
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
+        builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
     ) -> Self {
-        Self::discover_for_settings_with_check(paths, config, acp, NativeProfileCheck::OnScan, None)
+        Self::discover_for_settings_with_check(
+            paths,
+            config,
+            acp,
+            NativeProfileCheck::OnScan,
+            None,
+            builtin_agents,
+        )
     }
 
     pub(super) fn discover_for_settings_with_check(
@@ -214,8 +232,17 @@ impl AgentProfileCatalog {
         acp: &super::AcpDefinitionsSnapshot,
         native_check: NativeProfileCheck,
         committed: Option<AgentProfile>,
+        builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
     ) -> Self {
-        Self::discover_with_disabled(paths, config, acp, true, native_check, committed)
+        Self::discover_with_disabled(
+            paths,
+            config,
+            acp,
+            true,
+            native_check,
+            committed,
+            builtin_agents,
+        )
     }
 
     fn discover_with_disabled(
@@ -225,8 +252,9 @@ impl AgentProfileCatalog {
         include_disabled: bool,
         native_check: NativeProfileCheck,
         committed: Option<AgentProfile>,
+        builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
     ) -> Self {
-        let mut catalog = system_profiles(config, include_disabled, native_check);
+        let mut catalog = system_profiles(config, include_disabled, native_check, builtin_agents);
         if !paths.reads_user_configuration() {
             return catalog;
         }
@@ -403,28 +431,18 @@ pub(super) fn save_profile(
 }
 
 pub fn is_system_profile_id(profile_id: &str) -> Result<bool> {
-    Ok(system_profile_ids()?.contains(profile_id))
+    Ok(crate::agent::catalog::BUILTIN_CHILD_IDS.contains(&profile_id))
 }
 
 fn system_profiles(
     config: &StudioConfig,
     include_disabled: bool,
     native_check: NativeProfileCheck,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
 ) -> AgentProfileCatalog {
     let mut catalog = AgentProfileCatalog::default();
-    let definitions = match crate::agent::catalog::definitions() {
-        Ok(definitions) => definitions,
-        Err(error) => {
-            let message = format!("bundled Agent catalog is unavailable: {error}");
-            catalog.directory_error = Some(message.clone());
-            catalog.diagnostics.push(AgentProfileDiagnostic {
-                path: PathBuf::from("studio-builtin"),
-                message,
-            });
-            return catalog;
-        }
-    };
-    for definition in definitions
+    for definition in builtin_agents
+        .definitions()
         .iter()
         .filter(|definition| {
             definition.identity.scope == crate::agent::definition::AgentDefinitionScope::Child
@@ -436,7 +454,7 @@ fn system_profiles(
                     .contains(&definition.identity.id)
         })
     {
-        match system_profile(definition, config) {
+        match system_profile(definition, config, builtin_agents) {
             Ok(profile) => catalog.push_profile(
                 profile,
                 config,
@@ -461,8 +479,9 @@ fn system_profiles(
 fn system_profile(
     definition: &crate::agent::catalog::BuiltinAgentDefinition,
     config: &StudioConfig,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
 ) -> Result<AgentProfile> {
-    let route = effective_system_profile_route(config, &definition.identity.id)?;
+    let route = effective_system_profile_route(config, &definition.identity.id, builtin_agents)?;
     let agent = crate::agent::definition::ResolvedAgentDefinition::from_builtin(definition);
     let snapshot = AgentProfileSnapshot {
         profile_id: agent.identity().id.clone(),
@@ -494,24 +513,30 @@ fn system_profile(
 pub(crate) fn system_agent_profile(
     config: &StudioConfig,
     profile_id: &str,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
 ) -> Result<AgentProfile> {
-    let definition = crate::agent::catalog::definition(profile_id)?
+    let definition = builtin_agents
+        .definition(profile_id)
         .ok_or_else(|| PureError::ConfigError(format!("unknown bundled Agent `{profile_id}`")))?;
     if definition.identity.scope != crate::agent::definition::AgentDefinitionScope::Child {
         return Err(PureError::ConfigError(format!(
             "root Agent `{profile_id}` is not a configurable child Profile"
         )));
     }
-    system_profile(definition, config)
+    system_profile(definition, config, builtin_agents)
 }
 
-pub(crate) fn system_agent_profiles(config: &StudioConfig) -> Result<Vec<AgentProfile>> {
-    crate::agent::catalog::definitions()?
+pub(crate) fn system_agent_profiles(
+    config: &StudioConfig,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
+) -> Result<Vec<AgentProfile>> {
+    builtin_agents
+        .definitions()
         .iter()
         .filter(|definition| {
             definition.identity.scope == crate::agent::definition::AgentDefinitionScope::Child
         })
-        .map(|definition| system_profile(definition, config))
+        .map(|definition| system_profile(definition, config, builtin_agents))
         .collect()
 }
 
@@ -520,8 +545,10 @@ pub(crate) fn system_agent_profiles(config: &StudioConfig) -> Result<Vec<AgentPr
 pub(crate) fn effective_system_profile_route(
     config: &StudioConfig,
     profile_id: &str,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
 ) -> Result<ModelRouteConfig> {
-    let definition = crate::agent::catalog::definition(profile_id)?
+    let definition = builtin_agents
+        .definition(profile_id)
         .ok_or_else(|| PureError::ConfigError(format!("unknown bundled Agent `{profile_id}`")))?;
     if definition.identity.scope != crate::agent::definition::AgentDefinitionScope::Child {
         return Err(PureError::ConfigError(format!(
@@ -737,7 +764,10 @@ const fn default_true() -> bool {
 
 /// Returns the child-only view of the validated builtin declaration catalog.
 pub fn system_profile_ids() -> Result<BTreeSet<String>> {
-    crate::agent::catalog::child_ids()
+    Ok(crate::agent::catalog::BUILTIN_CHILD_IDS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect())
 }
 
 pub(crate) fn validate_user_agent_profile_id(profile_id: &str) -> Result<()> {
@@ -794,7 +824,9 @@ mod tests {
             AgentProfileCatalog::load_validated(&paths),
             Err(ConfigRuntimeError::Migration(_))
         ));
-        let catalog = AgentProfileCatalog::discover(&paths, &config, &Default::default());
+        let builtin_agents = crate::config::test_builtin_agents();
+        let catalog =
+            AgentProfileCatalog::discover(&paths, &config, &Default::default(), &builtin_agents);
         let automatic = catalog.executable(DelegationMode::Automatic)?;
         assert!(!automatic.profiles.is_empty());
         assert_eq!(automatic.diagnostics.len(), 1);

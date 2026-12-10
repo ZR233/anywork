@@ -675,7 +675,7 @@ workspace_mode = "directory"
             let account = config.models.accounts.values().next().unwrap().clone();
             config.models.accounts.insert(account_id.clone(), account);
             store.save(&config).unwrap();
-            let runtime = crate::config::ConfigRuntime::initialize(store.clone()).unwrap();
+            let runtime = crate::config::ConfigRuntime::initialize_for_test(store.clone()).unwrap();
             let mut profile = load_profile(Path::new("saved.toml"), IMPORT)
                 .unwrap()
                 .document
@@ -748,7 +748,7 @@ workspace_mode = "directory"
             let main_bytes = fs::read(paths.config_file()).unwrap();
             drop(runtime);
 
-            let restarted = crate::config::ConfigRuntime::initialize(store.clone())
+            let restarted = crate::config::ConfigRuntime::initialize_for_test(store.clone())
                 .expect("a current unavailable Profile does not block app startup");
             assert_unavailable(&restarted);
             assert_eq!(fs::read(paths.config_file()).unwrap(), main_bytes);

@@ -54,7 +54,9 @@ fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> R
     let dir = tempfile::tempdir()?;
     let project_rules = "Use the project-specific `tools.exec_command(args)` example";
     std::fs::write(dir.path().join("AGENTS.md"), project_rules)?;
+    let instructions = super::load_builtin_catalog();
     let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
+        catalog: &instructions,
         instructions: Some(&config),
         skills: None,
         skill_catalog: None,
@@ -72,7 +74,16 @@ fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> R
         snapshot.base.source.kind,
         InstructionSourceKind::ConfigBaseOverride
     );
-    assert_eq!(snapshot.base.content, config.base_override);
+    assert_eq!(
+        snapshot.base_meta.config_base_override.as_deref(),
+        Some(config.base_override.as_str())
+    );
+    assert!(
+        snapshot
+            .base
+            .content
+            .ends_with(config.base_override.as_str())
+    );
     assert!(snapshot.developer.iter().any(|block| block.source.kind
         == InstructionSourceKind::AgentDefinition
         && block.content == profile.system_instructions));
@@ -209,6 +220,13 @@ fn compliant_snapshot(
         agent,
         agent_shape,
         base: base_block(),
+        base_meta: crate::instruction::InstructionBaseMetadata {
+            config_base_override: None,
+            delegation_available: false,
+            backend: crate::instruction::BackendKind::Native,
+            protocol: None,
+            catalog_revision: None,
+        },
         developer,
         user: Vec::new(),
     }
@@ -275,7 +293,7 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
     ] {
         let mut state = current_instruction_state(agent_identity(id, scope, revision, origin))?;
         let before = state.extensions["studio.instructions"].clone();
-        crate::instruction::migrate_saved_representation(&mut state, &generic)?;
+        crate::instruction::migrate_saved_representation(&mut state, &generic, false)?;
         assert_eq!(
             state.extensions["studio.instructions"], before,
             "已保存身份不重写"
@@ -287,14 +305,14 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
         "7",
         AgentDefinitionOrigin::Builtin,
     ))?;
-    crate::instruction::migrate_saved_representation(&mut accepted, &child)?;
+    crate::instruction::migrate_saved_representation(&mut accepted, &child, false)?;
     let mut accepted = current_instruction_state(agent_identity(
         "reviewer",
         AgentDefinitionScope::Child,
         "legacy",
         AgentDefinitionOrigin::Migrated,
     ))?;
-    crate::instruction::migrate_saved_representation(&mut accepted, &child)?;
+    crate::instruction::migrate_saved_representation(&mut accepted, &child, false)?;
 
     for saved in [
         // 同 scope 但错 ID、错修订或非法来源。
@@ -351,7 +369,7 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
         let mut state = current_instruction_state(saved)?;
         let before = serde_json::to_vec(&state)?;
         assert!(
-            crate::instruction::migrate_saved_representation(&mut state, &generic).is_err(),
+            crate::instruction::migrate_saved_representation(&mut state, &generic, false).is_err(),
             "非法已保存身份必须失败"
         );
         assert_eq!(serde_json::to_vec(&state)?, before);
@@ -365,7 +383,7 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
             crate::agent::definition::AgentRootEntry::Studio,
         ),
     ))?;
-    crate::instruction::migrate_saved_representation(&mut future_root, &generic)?;
+    crate::instruction::migrate_saved_representation(&mut future_root, &generic, false)?;
     // child 快照不能作为根会话身份，反之亦然。
     let mut child_as_root = current_instruction_state(agent_identity(
         "reviewer",
@@ -374,7 +392,8 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
         AgentDefinitionOrigin::Migrated,
     ))?;
     assert!(
-        crate::instruction::migrate_saved_representation(&mut child_as_root, &generic).is_err()
+        crate::instruction::migrate_saved_representation(&mut child_as_root, &generic, false)
+            .is_err()
     );
     let mut root_as_child = current_instruction_state(agent_identity(
         "root:legacy",
@@ -382,7 +401,10 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
         "legacy",
         AgentDefinitionOrigin::Migrated,
     ))?;
-    assert!(crate::instruction::migrate_saved_representation(&mut root_as_child, &child).is_err());
+    assert!(
+        crate::instruction::migrate_saved_representation(&mut root_as_child, &child, false)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -504,6 +526,7 @@ fn missing_instruction_snapshot_fails_without_rewriting_or_defaulting() -> Resul
         crate::instruction::migrate_saved_representation(
             &mut state,
             &VerifiedAgentIdentity::GenericRoot,
+            false,
         )
         .is_err(),
         "缺必需指令身份不能通过"
@@ -518,7 +541,7 @@ fn missing_instruction_snapshot_fails_without_rewriting_or_defaulting() -> Resul
 }
 
 #[test]
-fn platform_upgrade_replaces_positional_facts_and_remote_project_snapshot() -> Result<()> {
+fn platform_upgrade_preserves_developer_and_replaces_old_positional_facts() -> Result<()> {
     use crate::instruction::InstructionSourceKind as Kind;
 
     let mut snapshot = compliant_snapshot(agent_identity(
@@ -536,11 +559,7 @@ fn platform_upgrade_replaces_positional_facts_and_remote_project_snapshot() -> R
         instruction_block(Kind::ConfigUser, "config user", "user preference"),
         instruction_block(Kind::ProjectDoc, "AGENTS.md", "obsolete remote rules"),
     ];
-    let payload = OpaquePayload::new(
-        "pl.studio.instructions",
-        3,
-        serde_json::to_string(&snapshot)?,
-    )?;
+    let payload = metadata_less_payload(&snapshot, 3)?;
     let mut state = instruction_state(payload);
     let mut records = state.context.records.to_vec();
     for (index, mut record) in snapshot.context_records("legacy").into_iter().enumerate() {
@@ -568,21 +587,13 @@ fn platform_upgrade_replaces_positional_facts_and_remote_project_snapshot() -> R
     crate::instruction::migrate_saved_representation(
         &mut state,
         &VerifiedAgentIdentity::GenericRoot,
+        false,
     )?;
     crate::instruction::discard_frozen_remote_project_documents(&mut state)?;
 
     let migrated =
         crate::instruction::decode_snapshot(&state.extensions["studio.instructions"].payload)?;
-    assert!(
-        !migrated
-            .developer
-            .iter()
-            .any(|block| block.source.kind == Kind::Platform)
-    );
-    assert!(migrated.developer.iter().any(|block| {
-        block.source.kind == Kind::SessionInteractivity
-            && block.content == "Session interactivity: non-interactive CLI"
-    }));
+    assert_eq!(migrated.developer, snapshot.developer);
     assert_eq!(migrated.user.len(), 1);
     assert_eq!(migrated.user[0].content, "user preference");
     assert_eq!(state.runtime_facts.len(), 1);
@@ -612,14 +623,113 @@ fn platform_upgrade_replaces_positional_facts_and_remote_project_snapshot() -> R
         .collect::<Vec<_>>()
         .join("\n");
     assert!(texts.contains("user preference"));
-    assert!(!texts.contains("old SSH"));
+    assert!(texts.contains("old SSH"));
     assert!(!texts.contains("obsolete remote rules"));
     let before = serde_json::to_vec(&state)?;
     crate::instruction::migrate_saved_representation(
         &mut state,
         &VerifiedAgentIdentity::GenericRoot,
+        false,
     )?;
     crate::instruction::discard_frozen_remote_project_documents(&mut state)?;
     assert_eq!(serde_json::to_vec(&state)?, before);
+    Ok(())
+}
+
+fn metadata_less_payload(
+    snapshot: &super::InstructionSnapshot,
+    version: u32,
+) -> Result<OpaquePayload> {
+    let mut value = serde_json::to_value(snapshot)?;
+    value
+        .as_object_mut()
+        .expect("snapshot object")
+        .remove("baseMeta");
+    Ok(OpaquePayload::new(
+        super::SNAPSHOT_FORMAT,
+        version,
+        serde_json::to_string(&value)?,
+    )?)
+}
+
+#[test]
+fn v4_migration_freezes_only_explicit_base_metadata_and_preserves_role_and_user_bytes() -> Result<()>
+{
+    use super::InstructionSourceKind as Kind;
+    use pl_model::protocol::WireApi;
+
+    let catalog = super::load_builtin_catalog();
+    let mut snapshot = compliant_snapshot(agent_identity(
+        "root:main",
+        AgentDefinitionScope::Root,
+        "1",
+        AgentDefinitionOrigin::Builtin,
+    ));
+    snapshot.user.push(instruction_block(
+        Kind::ConfigUser,
+        "user",
+        "frozen user text",
+    ));
+    for (kind, content, delegation_available, expected_override) in [
+        (
+            Kind::BuiltInBase,
+            "old built-in text with delegation guidance",
+            false,
+            None,
+        ),
+        (Kind::ModelBase, "old model template", true, None),
+        (
+            Kind::ConfigBaseOverride,
+            " \n explicit override  ",
+            true,
+            Some(" \n explicit override  "),
+        ),
+        (Kind::ConfigBaseOverride, " \n ", false, None),
+    ] {
+        snapshot.base = instruction_block(kind, "frozen base", content);
+        let payload = metadata_less_payload(&snapshot, 4)?;
+        assert_eq!(
+            super::saved_mode_instruction(&payload)?,
+            Some(("保留的模式名称".into(), "保存的模式 Prompt".into())),
+        );
+        let mut state = instruction_state(payload);
+        let original_records = state.context.records.clone();
+        super::migrate_saved_representation(
+            &mut state,
+            &VerifiedAgentIdentity::GenericRoot,
+            delegation_available,
+        )?;
+        let payload = &state.extensions[super::INSTRUCTIONS_EXTENSION].payload;
+        assert_eq!(payload.version(), 5);
+        let mut migrated = super::decode_snapshot(payload)?;
+        assert_eq!(migrated.agent, snapshot.agent);
+        assert_eq!(migrated.agent_shape, snapshot.agent_shape);
+        assert_eq!(migrated.developer, snapshot.developer);
+        assert_eq!(migrated.user, snapshot.user);
+        assert_eq!(migrated.base, snapshot.base);
+        assert_eq!(state.context.records, original_records);
+        assert_eq!(
+            migrated.base_meta.config_base_override.as_deref(),
+            expected_override
+        );
+        assert_eq!(
+            migrated.base_meta.delegation_available,
+            delegation_available
+        );
+        assert_eq!(migrated.base_meta.backend, super::BackendKind::Native);
+        assert!(migrated.base_meta.protocol.is_none());
+        assert!(migrated.base_meta.catalog_revision.is_none());
+        assert!(migrated.rebind_model_base(&catalog, "current model", WireApi::Responses));
+        assert_eq!(
+            migrated.base.content,
+            catalog.render_base(
+                super::BackendKind::Native,
+                Some(WireApi::Responses),
+                expected_override.or(Some("current model")),
+                delegation_available,
+            )
+        );
+        assert_eq!(migrated.developer, snapshot.developer);
+    }
     Ok(())
 }

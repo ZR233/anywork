@@ -5,6 +5,7 @@ pub use tools::*;
 
 mod catalog;
 mod provider;
+mod raw;
 mod scanning;
 mod selection;
 mod util;
@@ -15,7 +16,7 @@ use pl_protocol::{PureError, Result};
 use serde::{Deserialize, Serialize};
 
 pub use catalog::build_skill_suggestions_from_catalog;
-pub use catalog::{SKILLS_USAGE_INSTRUCTION, resolve_local_readonly_skill_sources};
+pub use catalog::resolve_local_readonly_skill_sources;
 pub use provider::{
     ExecutorSkillProvider, FileSystemSkillProvider, FrozenSkillCatalog, SkillCandidate,
     SkillDefinition, SkillDirectorySource, SkillDirectoryTarget, SkillDiscoveryReport,
@@ -24,6 +25,9 @@ pub use provider::{
     SkillProviderRegistration, SkillProviderRequest, SkillRegistry, SkillResourceBase,
     SkillSummary, SkillUserInvocationLoad, SkillWinnerSummary, discover_local_skills,
     local_skill_registry,
+};
+pub use raw::{
+    RawDocument, content_revision, read_raw_document_at, scan_raw_document_dirs, scan_raw_documents,
 };
 pub use scanning::{
     list_support_files, project_skill_dir_for_create, read_skill_file, support_file_path,
@@ -239,7 +243,7 @@ pub fn project_skills_dir(workspace_root: &Path, config: &SkillsConfig) -> Resul
 }
 
 pub fn validate_skill_name(name: &str) -> Result<()> {
-    pl_tool_skill::support::validate_name(name)
+    pl_skill_core::validate_document_name(name)
         .map_err(|source| PureError::ConfigError(source.into_message()))
 }
 

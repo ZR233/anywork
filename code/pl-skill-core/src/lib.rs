@@ -84,6 +84,70 @@ pub fn parse_skill_frontmatter(content: &str) -> SkillCoreResult<SkillFrontmatte
     Ok(parse_skill_document(content)?.frontmatter)
 }
 
+/// Validates a document name that doubles as a single directory segment.
+///
+/// This is the shared Skill name rule: 1..=64 ASCII alphanumeric characters or
+/// `-`, `_` and `.`, with no path separators and never the relative components
+/// `.` or `..`. Surrounding whitespace is ignored by the check. This is pure
+/// validation; it carries no filesystem, activation or permission semantics.
+pub fn validate_document_name(name: &str) -> SkillCoreResult<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(SkillCoreError::new("skill name must not be empty"));
+    }
+    if name.chars().count() > 64 {
+        return Err(SkillCoreError::new(
+            "skill name must be at most 64 characters",
+        ));
+    }
+    if matches!(name, "." | "..") {
+        return Err(SkillCoreError::new(format!(
+            "skill name must be a single path segment: {name}"
+        )));
+    }
+    if !name
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(SkillCoreError::new(format!(
+            "skill name contains unsupported characters: {name}"
+        )));
+    }
+    Ok(())
+}
+
+/// Parses one `SKILL.md` document and validates it as a complete raw document.
+///
+/// On top of [`parse_skill_document`] this requires a valid
+/// [`validate_document_name`], an exact `expected_name` match when one is
+/// given, a non-empty `description` and a non-empty body. The returned
+/// `description` and `body` are trimmed. This is pure validation; it carries no
+/// filesystem, activation or permission semantics.
+pub fn parse_validated_document(
+    content: &str,
+    expected_name: Option<&str>,
+) -> SkillCoreResult<SkillDocument> {
+    let mut document = parse_skill_document(content)?;
+    validate_document_name(&document.frontmatter.name)?;
+    if let Some(expected) = expected_name
+        && document.frontmatter.name != expected
+    {
+        return Err(SkillCoreError::new(format!(
+            "skill frontmatter name '{}' does not match target '{expected}'",
+            document.frontmatter.name
+        )));
+    }
+    if document.frontmatter.description.trim().is_empty() {
+        return Err(SkillCoreError::new("skill description must not be empty"));
+    }
+    if document.body.trim().is_empty() {
+        return Err(SkillCoreError::new("skill body must not be empty"));
+    }
+    document.frontmatter.description = document.frontmatter.description.trim().to_string();
+    document.body = document.body.trim().to_string();
+    Ok(document)
+}
+
 pub fn sanitize_single_line(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -204,5 +268,62 @@ fn normalize_platform(platform: &str) -> String {
         "mac" | "macos" | "darwin" => "macos".to_string(),
         "linux" => "linux".to_string(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &str =
+        "---\nname: host-contract\ndescription:  Host contract  \n---\n\n# Host\n\nBody.\n\n";
+
+    #[test]
+    fn document_name_follows_the_shared_skill_rule() {
+        for name in [
+            "host-contract",
+            "Role_Main",
+            "a.b",
+            "a".repeat(64).as_str(),
+            "  padded  ",
+        ] {
+            validate_document_name(name).unwrap();
+        }
+        for name in ["", "   ", "a/b", "a\\b", ".", "..", "a b", "技能"] {
+            assert!(validate_document_name(name).is_err(), "{name:?}");
+        }
+        assert!(validate_document_name(&"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn validated_document_trims_description_and_body() {
+        let document = parse_validated_document(DOCUMENT, Some("host-contract")).unwrap();
+        assert_eq!(document.frontmatter.name, "host-contract");
+        assert_eq!(document.frontmatter.description, "Host contract");
+        assert_eq!(document.body, "# Host\n\nBody.");
+        let bom = format!("\u{feff}{DOCUMENT}");
+        let document = parse_validated_document(&bom, Some("host-contract")).unwrap();
+        assert_eq!(document.frontmatter.name, "host-contract");
+    }
+
+    #[test]
+    fn validated_document_requires_exact_expected_name() {
+        parse_validated_document(DOCUMENT, None).unwrap();
+        parse_validated_document(DOCUMENT, Some("host-contract")).unwrap();
+        assert!(parse_validated_document(DOCUMENT, Some("Host-Contract")).is_err());
+        assert!(parse_validated_document(DOCUMENT, Some("other")).is_err());
+    }
+
+    #[test]
+    fn validated_document_rejects_invalid_name_description_and_body() {
+        assert!(
+            parse_validated_document("---\nname: Bad Name\ndescription: d\n---\nbody\n", None)
+                .is_err()
+        );
+        assert!(
+            parse_validated_document("---\nname: ok\ndescription:   \n---\nbody\n", None).is_err()
+        );
+        assert!(parse_validated_document("---\nname: ok\ndescription: d\n---\n \n", None).is_err());
+        assert!(parse_validated_document("# no frontmatter\n", None).is_err());
     }
 }

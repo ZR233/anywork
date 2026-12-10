@@ -293,6 +293,7 @@ impl StudioThreadFactory {
                 resources: &prepared_tools,
                 non_interactive: self.services.non_interactive,
                 delegation_available: false,
+                instructions: self.services.instructions.clone(),
             })
             .await?;
         initial_context.push(ContextRecord {

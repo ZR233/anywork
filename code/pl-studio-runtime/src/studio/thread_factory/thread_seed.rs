@@ -23,6 +23,8 @@ pub(super) struct ThreadInstructionSeed<'a> {
     pub resources: &'a PreparedThreadTools,
     pub non_interactive: bool,
     pub delegation_available: bool,
+    /// 本进程已安装的指令资源；Agent 正文、Mode 与委派正文都从它渲染。
+    pub instructions: std::sync::Arc<crate::instruction::InstructionCatalog>,
 }
 
 pub(super) async fn capture(
@@ -58,6 +60,10 @@ pub(super) async fn capture(
     let skills = seed.config.skills.clone();
     let non_interactive = seed.non_interactive;
     let delegation_available = seed.delegation_available;
+    let instructions = seed.instructions;
+    let delegation_preference = seed.delegation.and_then(|selection| {
+        crate::studio::delegation::preference_prompt(&instructions, selection)
+    });
     let snapshot = tokio::task::spawn_blocking(move || {
         let mode = mode
             .as_ref()
@@ -66,6 +72,7 @@ pub(super) async fn capture(
                 instructions,
             });
         InstructionAssembler::assemble(InstructionAssemblyRequest {
+            catalog: &instructions,
             instructions: Some(&config),
             skills: catalog.as_ref().map(|_| &skills),
             skill_catalog: catalog.as_ref().map(|catalog| catalog.snapshot()),
@@ -75,9 +82,7 @@ pub(super) async fn capture(
             workspace_root: &root,
             current_dir: &root,
             workspace_documents: Some(&documents),
-            delegation_preference: seed
-                .delegation
-                .and_then(crate::studio::delegation::preference_prompt),
+            delegation_preference: delegation_preference.as_deref(),
             non_interactive,
             delegation_available,
         })

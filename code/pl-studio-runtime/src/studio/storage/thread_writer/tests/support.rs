@@ -131,11 +131,11 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
     let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
-    let config = crate::config::ConfigRuntime::initialize(crate::config::ConfigStore::new(
-        crate::config::ConfigPaths::from_config_dir(
+    let config = crate::config::ConfigRuntime::initialize_for_test(
+        crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(
             store.paths().home().join("isolated-test-config"),
-        ),
-    ))?;
+        )),
+    )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
     let bots =
         crate::connectors::manager::ConnectorManager::new(store.paths().clone(), config.clone())?;
@@ -147,6 +147,8 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         recovery: crate::studio::StudioRecoveryRegistry::new(),
         directory_state: events.clone(),
         config_runtime: config.clone(),
+        instructions: config.instructions().clone(),
+        builtin_agents: config.builtin_agents().clone(),
         mcp_connector: pl_tool::mcp::McpConnector::default(),
         lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry::new(),
         local_executor: pl_remote_helper::Executor::local()?,

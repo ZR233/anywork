@@ -11,10 +11,11 @@ use super::{
     SkillCandidate, SkillDefinition, SkillProvider, SkillProviderId, SkillProviderObservation,
     SkillProviderRequest, cancelled_error,
 };
+use crate::skill::raw::{content_revision, require_real_directory};
 use crate::skill::scanning::{metadata_from_content, scan_skill_files};
 use crate::skill::util::platform_matches;
 use crate::skill::{SkillMetadata, SkillResourceBase, SkillSourceKind, SkillSummary};
-use crate::workspace::path_safety::{metadata_if_real, validate_existing_path};
+use crate::workspace::path_safety::validate_existing_path;
 
 const FILESYSTEM_PROVIDER_ID: &str = "local-filesystem";
 
@@ -55,15 +56,7 @@ impl FileSystemSkillLocator {
     }
 
     fn validate(&self, path: &std::path::Path) -> Result<()> {
-        if !metadata_if_real(&self.trusted_root)
-            .map_err(|error| PureError::ConfigError(error.to_string()))?
-            .is_some_and(|metadata| metadata.is_dir())
-        {
-            return Err(PureError::ConfigError(format!(
-                "Skill trust root is missing, linked or not a directory: {}",
-                self.trusted_root.display()
-            )));
-        }
+        require_real_directory(&self.trusted_root, "Skill trust root")?;
         validate_existing_path(&self.trusted_root, path)
             .and_then(|()| validate_existing_path(&self.source_root, path))
             .map_err(|error| PureError::ConfigError(error.to_string()))
@@ -355,10 +348,6 @@ fn list_local_skills(
         }
     }
     Ok(observation)
-}
-
-fn content_revision(content: &str) -> String {
-    hex::encode(Sha256::digest(content.as_bytes()))
 }
 
 #[cfg(test)]

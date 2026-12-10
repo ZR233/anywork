@@ -256,6 +256,10 @@ pub struct StudioRuntime {
     store: StudioStore,
     bots: crate::connectors::manager::ConnectorManager,
     config_runtime: ConfigRuntime,
+    /// 本进程已发布并校验的内置资源；指令与技能目录的唯一事实源。
+    builtin_resources: std::sync::Arc<crate::builtin_resources::BuiltinResources>,
+    /// 由同一份指令资源构建的内置 Agent 声明目录。
+    builtin_agents: std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
     residency: residency::ThreadResidency,
@@ -329,6 +333,21 @@ struct ProjectActivation {
 }
 
 impl StudioRuntime {
+    /// 本进程已发布并校验的内置资源。
+    pub fn builtin_resources(&self) -> &std::sync::Arc<crate::builtin_resources::BuiltinResources> {
+        &self.builtin_resources
+    }
+
+    /// 本进程已安装的指令资源。
+    pub fn instructions(&self) -> &std::sync::Arc<crate::instruction::InstructionCatalog> {
+        self.builtin_resources.instructions()
+    }
+
+    /// 本进程的内置 Agent 声明目录。
+    pub fn builtin_agents(&self) -> &std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog> {
+        &self.builtin_agents
+    }
+
     /// Refreshes committed performance materials and opens the native statistics feed.
     pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
         self.statistics.subscribe_global().await
