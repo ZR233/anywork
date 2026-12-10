@@ -2,6 +2,8 @@
 //!
 //! 应用只持有唯一的 [`SessionTable`]；每个代次实现 [`SessionGeneration`]，表只负责代次
 //! 生命周期、计划登记与「先检查、后提交」的安装顺序，不运行任何回调，也不持有成员资源。
+//! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`MemberIndex`]）与成员操作门
+//! （[`OperationGates`]）也只保存状态，不运行、不取消、不解释业务结果。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
 use std::collections::BTreeMap;
@@ -19,6 +21,71 @@ pub enum SessionPhase {
     Open,
     Closing,
     Closed,
+}
+
+/// 成员索引唯一依赖的成员身份合同。
+pub trait MemberIdentity {
+    fn agent_id(&self) -> &AgentId;
+    fn parent_agent_id(&self) -> Option<&AgentId>;
+}
+
+/// 一个代次内活动成员的唯一索引：按 Thread id 与按 Agent id。只保存索引、插入/移除与冻结
+/// 父解析；成员的生命周期、资源与关闭图都不在这里。
+#[derive(Debug, Default)]
+pub struct MemberIndex<E> {
+    pub entries: BTreeMap<String, E>,
+    pub by_agent: BTreeMap<AgentId, String>,
+}
+
+impl<E: MemberIdentity> MemberIndex<E> {
+    pub fn insert_entry(&mut self, id: String, entry: E) {
+        self.by_agent.insert(entry.agent_id().clone(), id.clone());
+        self.entries.insert(id, entry);
+    }
+
+    pub fn remove_entry(&mut self, id: &str) -> Option<E> {
+        let entry = self.entries.remove(id)?;
+        if self
+            .by_agent
+            .get(entry.agent_id())
+            .is_some_and(|current| current == id)
+        {
+            self.by_agent.remove(entry.agent_id());
+        }
+        Some(entry)
+    }
+
+    /// 成员树父 Thread。只用冻结 `parent_agent_id` 解析，不从运行时字段回退。
+    pub fn membership_parent<'a>(
+        by_agent: &'a BTreeMap<AgentId, String>,
+        entry: &'a E,
+    ) -> Option<&'a str> {
+        entry
+            .parent_agent_id()
+            .and_then(|parent| by_agent.get(parent))
+            .map(String::as_str)
+    }
+}
+
+/// 成员操作许可：每个 Thread id 一把真实的互斥门，让评估、冷激活、输入与关闭按成员串行。
+/// 只保存弱引用：最后一个持锁者释放后门即消失，不延长任何成员寿命。
+#[derive(Debug, Default)]
+pub struct OperationGates {
+    gates: BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+}
+
+impl OperationGates {
+    /// 返回该成员当前的活门；没有活门时先清理已消失的弱引用再新建。
+    pub fn operation_gate(&mut self, id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        if let Some(gate) = self.gates.get(id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+        self.gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        self.gates
+            .insert(id.to_owned(), std::sync::Arc::downgrade(&gate));
+        gate
+    }
 }
 
 /// 一个代次保留的关闭任务结果。`Shared` 让 JoinHandle 与结果在所有外部等待者取消后仍被保留。

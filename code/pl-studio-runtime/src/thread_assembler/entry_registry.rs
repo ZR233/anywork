@@ -1,44 +1,38 @@
 //! Canonical live member index and frozen membership lookup.
 use super::*;
+use pl_studio_session::{MemberIdentity, MemberIndex};
 
-#[derive(Debug, Default)]
-pub(crate) struct EntryRegistry {
-    pub(crate) entries: BTreeMap<String, AgentInstance>,
-    pub(crate) by_agent: BTreeMap<crate::AgentId, String>,
-}
+/// 索引本身属于 `pl-studio-session`；runtime 只给它配上成员身份与关闭图。
+pub(crate) type EntryRegistry = MemberIndex<AgentInstance>;
 
-impl EntryRegistry {
-    pub(crate) fn insert_entry(&mut self, id: String, entry: AgentInstance) {
-        self.by_agent
-            .insert(entry.identity.agent_id.clone(), id.clone());
-        self.entries.insert(id, entry);
+impl MemberIdentity for AgentInstance {
+    fn agent_id(&self) -> &crate::AgentId {
+        &self.identity.agent_id
     }
 
-    pub(crate) fn remove_entry(&mut self, id: &str) -> Option<AgentInstance> {
-        let entry = self.entries.remove(id)?;
-        if self
-            .by_agent
-            .get(&entry.identity.agent_id)
-            .is_some_and(|current| current == id)
-        {
-            self.by_agent.remove(&entry.identity.agent_id);
-        }
-        Some(entry)
-    }
-
-    /// 成员树父 Thread。只用冻结 `parent_agent_id` 解析，不从 Native 字段回退。
-    pub(crate) fn membership_parent<'a>(
-        by_agent: &'a BTreeMap<crate::AgentId, String>,
-        entry: &'a AgentInstance,
-    ) -> Option<&'a str> {
-        if let Some(parent) = entry.identity.parent_agent_id.as_ref() {
-            return by_agent.get(parent).map(String::as_str);
-        }
-        None
+    fn parent_agent_id(&self) -> Option<&crate::AgentId> {
+        self.identity.parent_agent_id.as_ref()
     }
 }
-impl EntryRegistry {
-    pub(crate) fn close_targets(
+
+/// 关闭图只属于 runtime：冻结成员、关闭目的与错误类型都在这里。
+pub(crate) trait MemberClosing {
+    fn close_targets(
+        &self,
+        root: &str,
+        members: &[crate::studio::store::thread_preparation::PreparationIdentity],
+    ) -> Result<Vec<(usize, String)>, ThreadAssemblyError>;
+    fn close_dependencies(
+        &self,
+        root: &str,
+        targets: &[(usize, String)],
+        members: &[crate::studio::store::thread_preparation::PreparationIdentity],
+        purpose: ClosePurpose,
+    ) -> Result<BTreeMap<String, Vec<String>>, ThreadAssemblyError>;
+}
+
+impl MemberClosing for EntryRegistry {
+    fn close_targets(
         &self,
         root: &str,
         members: &[crate::studio::store::thread_preparation::PreparationIdentity],
@@ -76,7 +70,8 @@ impl EntryRegistry {
         }
         Ok(targets)
     }
-    pub(crate) fn close_dependencies(
+
+    fn close_dependencies(
         &self,
         root: &str,
         targets: &[(usize, String)],

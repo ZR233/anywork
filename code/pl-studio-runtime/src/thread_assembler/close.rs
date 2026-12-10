@@ -3,7 +3,7 @@ use super::*;
 
 #[derive(Debug)]
 pub(crate) struct CloseCoordinator {
-    pub(crate) operation_gates: BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    pub(crate) operation_gates: pl_studio_session::OperationGates,
     pub(crate) sealed_agents: BTreeMap<String, usize>,
     pub(crate) closing: bool,
     pub(crate) attachment: Arc<dyn close_storage::StorageAttachment>,
@@ -17,24 +17,6 @@ impl Default for CloseCoordinator {
             closing: false,
             attachment: Arc::new(close_storage::NativeStorageAttachment),
         }
-    }
-}
-
-impl CloseCoordinator {
-    pub(crate) fn operation_gate(&mut self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        if let Some(gate) = self
-            .operation_gates
-            .get(id)
-            .and_then(std::sync::Weak::upgrade)
-        {
-            return gate;
-        }
-        self.operation_gates
-            .retain(|_, gate| gate.strong_count() > 0);
-        let gate = Arc::new(tokio::sync::Mutex::new(()));
-        self.operation_gates
-            .insert(id.to_owned(), Arc::downgrade(&gate));
-        gate
     }
 }
 

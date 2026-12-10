@@ -323,7 +323,7 @@ pub(crate) struct State {
 
 pub(crate) use activation::ActivationCoordinator;
 pub(crate) use close::CloseCoordinator;
-pub(crate) use entry_registry::EntryRegistry;
+pub(crate) use entry_registry::{EntryRegistry, MemberClosing};
 
 pub(crate) type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 
@@ -759,7 +759,7 @@ impl SessionRuntime {
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
     /// Never acquire a lifecycle lock while holding this permit. No model Turn is awaited here.
     pub(crate) async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = self.0.state().close.operation_gate(id);
+        let gate = self.0.state().close.operation_gates.operation_gate(id);
         gate.lock_owned().await
     }
 
