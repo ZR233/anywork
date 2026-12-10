@@ -500,7 +500,7 @@ impl BotOperationOwner {
             self.runtime.publish().await;
         }
         let dir = self.runtime.inner.paths.bot_dir(&self.bot_id);
-        let credentials = self.runtime.inner.config.bot_credentials();
+        let credentials = self.runtime.inner.credentials.clone();
         let expected_bot_id = self.bot_id.clone();
         let baseline = previous.cloned().unwrap_or_else(|| candidate.clone());
         let operation = operation_id.to_owned();
@@ -544,7 +544,7 @@ impl BotOperationOwner {
         let gate_rejection = self.gate_prepared(previous, &prepared.target).await.err();
         let accepted = gate_rejection.is_none();
         let dir = self.runtime.inner.paths.bot_dir(&self.bot_id);
-        let credentials = self.runtime.inner.config.bot_credentials();
+        let credentials = self.runtime.inner.credentials.clone();
         let committed = self
             .executor
             .run_blocking(&self.bot_id, move || {
@@ -901,7 +901,7 @@ impl BotOperationOwner {
         unverified: Option<BotCredentialOperation>,
     ) -> VerifiedDirectory {
         let dir = self.runtime.inner.paths.bot_dir(&self.bot_id);
-        let credentials = self.runtime.inner.config.bot_credentials();
+        let credentials = self.runtime.inner.credentials.clone();
         let expected_bot_id = self.bot_id.clone();
         let recovered = match self
             .executor
@@ -1140,7 +1140,7 @@ impl BotOperationOwner {
         &self,
         config: &BotConfigFile,
     ) -> Result<String, FeishuError> {
-        let credentials = self.runtime.inner.config.bot_credentials();
+        let credentials = self.runtime.inner.credentials.clone();
         let bot_id = config.id.clone();
         let app_id = config.feishu().app_id.clone();
         let selected = config.selected_ref.clone();

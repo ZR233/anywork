@@ -233,6 +233,10 @@ impl CredentialDocument {
         &self.home
     }
 
+    pub fn bot_credentials(&self) -> crate::bot_credentials::BotCredentialCapability {
+        crate::bot_credentials::BotCredentialCapability::new(self.credentials.clone())
+    }
+
     pub fn backend(&self) -> &Arc<dyn CredentialStore> {
         &self.credentials
     }

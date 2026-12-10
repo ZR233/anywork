@@ -2,8 +2,11 @@ pub(crate) use pl_studio_config::credential::{
     BotCredentialIoError, BotCredentialIoKind, BotProtectedPersist, BotProtectedRead,
 };
 pub(super) use pl_studio_config::credential::{
-    BotProtectedCredentialStore, CredentialStore, MemoryCredentialStore, SystemCredentialStore,
+    CredentialStore, MemoryCredentialStore, SystemCredentialStore,
 };
+
+#[cfg(test)]
+pub(super) use pl_studio_config::credential::BotProtectedCredentialStore;
 
 #[cfg(test)]
 mod startup_diagnostics {

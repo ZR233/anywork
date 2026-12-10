@@ -52,6 +52,7 @@ const PAIRING_UNREADABLE: &str =
 pub(crate) struct ConnectorManagerInner {
     pub(crate) paths: StudioPaths,
     pub(crate) config: ConfigRuntime,
+    pub(super) credentials: crate::config::BotCredentialCapability,
     pub(crate) http: FeishuHttp,
     pub(super) bots: Mutex<BotRegistry>,
     publication: BotPublication,
@@ -175,6 +176,7 @@ impl ConnectorManager {
         Ok(Self {
             inner: Arc::new(ConnectorManagerInner {
                 paths,
+                credentials: config.bot_credentials(),
                 config,
                 http,
                 bots: Mutex::new(BotRegistry::default()),

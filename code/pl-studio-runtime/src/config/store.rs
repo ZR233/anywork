@@ -208,7 +208,7 @@ impl ConfigStore {
     }
 
     pub(crate) fn bot_credentials(&self) -> crate::config::BotCredentialCapability {
-        crate::config::BotCredentialCapability::new(self.document.backend().clone())
+        self.document.bot_credentials()
     }
 
     /// Credential-commit recovery is part of the current format. A schema migration
