@@ -12,9 +12,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// One retained AttachCold request. Its inner future is lazy: until its first poll nothing was
-/// handed to the Core and no side effect exists. The first poll is the submission boundary, so
-/// an owner that must not start the request can prove that it never did.
+/// One retained attachment request. Until its first poll it cannot send a command to Core.
+/// After that the mailbox and writer determine what was actually accepted.
 #[derive(Clone)]
 pub(crate) struct AttachmentCompletion {
     completion: Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>,
@@ -67,6 +66,26 @@ pub(crate) enum CloseStorage {
     Attached(Arc<ThreadStorageBinding>),
 }
 
+impl CloseStorage {
+    pub(crate) fn execution(
+        attachment: Arc<dyn StorageAttachment>,
+        thread: AgentHost,
+        storage: crate::studio::storage::thread_writer::ThreadStorageSink,
+        attach_current: bool,
+    ) -> Self {
+        let binding = Arc::new(storage.binding());
+        let current = attach_current.then(|| binding.conversation.clone());
+        Self::Execution {
+            completion: retain_attachment(attachment, thread, storage, current),
+            binding: Some(binding),
+            preparation_storage: None,
+            observation_installed: false,
+            joined: false,
+            statistics: None,
+        }
+    }
+}
+
 impl std::fmt::Debug for CloseStorage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -109,7 +128,14 @@ impl StorageAttachment for NativeStorageAttachment {
                 current.attach_current(thread).await.map_err(|source| {
                     Arc::new(ThreadError::Storage(Arc::new(
                         any_agent::thread::cold::ColdStoreError {
-                            source: source.into_boxed_dyn_error(),
+                            source: if matches!(
+                                source.downcast_ref::<ThreadError>(),
+                                Some(ThreadError::Closed)
+                            ) {
+                                Box::new(ThreadError::Closed)
+                            } else {
+                                source.into_boxed_dyn_error()
+                            },
                         },
                     )))
                 })?;
@@ -163,7 +189,6 @@ impl SessionRuntime {
         workspace: &super::WorkspacePreparationOwner,
     ) -> Result<(), ThreadAssemblyError> {
         use crate::studio::store::thread_preparation::PreparationSave;
-        let purpose = self.operation_close_purpose(id, ClosePurpose::Preserve);
         if self.observed_thread(id).is_some() {
             self.close(id).await?;
         }
@@ -177,6 +202,7 @@ impl SessionRuntime {
         let Some(services) = services else {
             return Ok(());
         };
+        let purpose = self.operation_close_purpose(id, ClosePurpose::Preserve);
         let record = if purpose == ClosePurpose::Delete {
             services.store.thread_preparation_for_deletion(id).await
         } else {
@@ -295,7 +321,6 @@ impl SessionRuntime {
     pub(crate) async fn attach_execution_storage(
         &self,
         id: &str,
-        storage: crate::studio::storage::thread_writer::ThreadStorageSink,
     ) -> Result<(), ThreadAssemblyError> {
         let services = { self.0.state().agent_services.clone() };
         let preparation = match &services {
@@ -306,50 +331,37 @@ impl SessionRuntime {
                 .map_err(preparation_storage_error)?,
             None => None,
         };
-        let (thread, channel, identity) = {
+        let (thread, binding, identity, completion) = {
             let state = self.0.state();
             let entry = state
                 .members
                 .entries
                 .get(id)
                 .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
+            let native = entry.native()?;
+            let Some(CloseStorage::Execution {
+                binding: Some(binding),
+                completion,
+                ..
+            }) = native.close_storage.as_ref()
+            else {
+                return Err(ThreadAssemblyError::Identity(id.into()));
+            };
             (
-                entry.native()?.thread.clone(),
-                state
-                    .agent_services
-                    .as_ref()
-                    .map(|services| services.store.thread_persistence().history_channel(id)),
+                native.thread.clone(),
+                binding.clone(),
                 entry.identity.clone(),
+                completion.clone(),
             )
         };
-        let conversation = match services.as_ref() {
-            Some(services) => Some(
-                match &preparation {
-                    Some(preparation) => {
-                        services
-                            .store
-                            .conversation_store_for(&preparation.identity.workspace_id, id)
-                            .await
-                    }
-                    None => services.store.conversation_store(id).await,
-                }
-                .map_err(preparation_storage_error)?,
-            ),
-            None => None,
-        };
-        let binding = channel.zip(conversation).map(|(channel, conversation)| {
-            Arc::new(ThreadStorageBinding::new(
-                storage.clone(),
-                channel,
-                conversation,
-            ))
-        });
-        let current = binding.as_ref().map(|binding| binding.conversation.clone());
-        let attachment = self.0.state().close.attachment.clone();
         // 统计绑定先于模型安装：绑定 sink 交付原生回执入口，Live 订阅在执行开始前建立。
         // 它也先于持久的保存义务：这里的失败不留下任何无人拥有的 Required 检查点。
-        let statistics =
-            Self::bind_execution_statistics(services.as_ref(), &identity, &thread, &storage)?;
+        let statistics = Self::bind_execution_statistics(
+            services.as_ref(),
+            &identity,
+            &thread,
+            &binding.storage,
+        )?;
         let preparation_storage = if let Some(services) = &services
             && preparation.as_ref().is_some_and(|record| !record.published)
         {
@@ -369,26 +381,31 @@ impl SessionRuntime {
         } else {
             None
         };
-        // The durable obligation and the registration of its one original operation are not
-        // separated by any fallible or cancellable step. A Required record therefore always
-        // has either this registered request, whose real result its owner must join, or it is
-        // the residue of a crash that no later owner may discharge.
-        let completion = retain_attachment(attachment, thread, storage, current);
-        self.0
-            .state()
-            .members
-            .entries
-            .get_mut(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
-            .native_mut()?
-            .close_storage = Some(CloseStorage::Execution {
-            completion: completion.clone(),
-            binding,
-            preparation_storage,
-            observation_installed: false,
-            joined: false,
-            statistics,
-        });
+        {
+            // The entry already owns the original operation and History worker. Publish the
+            // private token into that slot before polling the operation.
+            let mut state = self.0.state();
+            let native = state
+                .members
+                .entries
+                .get_mut(id)
+                .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
+                .native_mut()?;
+            let Some(CloseStorage::Execution {
+                binding: Some(original),
+                preparation_storage: token,
+                statistics: execution,
+                ..
+            }) = native.close_storage.as_mut()
+            else {
+                return Err(ThreadAssemblyError::Identity(id.into()));
+            };
+            if !Arc::ptr_eq(original, &binding) {
+                return Err(ThreadAssemblyError::Identity(id.into()));
+            }
+            *token = preparation_storage;
+            *execution = statistics;
+        }
         completion
             .join()
             .await
@@ -461,15 +478,6 @@ impl SessionRuntime {
         if let (Some(statistics), Some(service)) = (statistics, service) {
             service.end_native_execution(&statistics).await;
         }
-    }
-
-    pub(crate) async fn confirm_preparation_close(
-        &self,
-        id: &str,
-        retired: bool,
-    ) -> Result<(), ThreadAssemblyError> {
-        self.confirm_preparation_close_for_purpose(id, retired, ClosePurpose::Preserve)
-            .await
     }
 
     pub(crate) async fn confirm_preparation_close_for_purpose(
@@ -583,15 +591,25 @@ impl SessionRuntime {
                         Err(source) => source,
                     };
                     if purpose == ClosePurpose::Delete {
-                        // Only the Core's own deletion seal may reject an already submitted
-                        // request. Keep its binding for the actual close/join.
-                        return match source.as_ref() {
-                            ThreadError::Closed => Ok(()),
-                            _ => Err(ThreadAssemblyError::Resource {
-                                operation: "confirm ordinary storage attachment",
-                                source: Box::new(source),
-                            }),
-                        };
+                        // Core can reject either History attachment or, after History accepted,
+                        // installation of the Current writer's process-observation port.
+                        // Keep the original binding for the actual close/join in both cases.
+                        if matches!(source.as_ref(), ThreadError::Closed)
+                            || matches!(
+                                source.as_ref(),
+                                ThreadError::Storage(error)
+                                    if matches!(
+                                        error.source.downcast_ref::<ThreadError>(),
+                                        Some(ThreadError::Closed)
+                                    )
+                            )
+                        {
+                            return Ok(());
+                        }
+                        return Err(ThreadAssemblyError::Resource {
+                            operation: "confirm ordinary storage attachment",
+                            source: Box::new(source),
+                        });
                     }
                     // Preserve keeps its baseline: every attachment failure fails the close, except
                     // for this slot's own private, unpublished obligation, which the join below
@@ -982,7 +1000,7 @@ impl SessionRuntime {
             let never_admitted = writer
                 .as_ref()
                 .is_some_and(|writer| writer.snapshot().runtime_epoch.is_none());
-            if settled == Settlement::Pending && writer.is_some() {
+            if settled == Settlement::Pending && writer.is_some() && !never_admitted {
                 services
                     .store
                     .target_preparation_save(id, token, through)
@@ -1152,7 +1170,7 @@ impl PrivateCheckpoint {
             && self
                 .writer
                 .as_ref()
-                .is_some_and(|writer| writer.is_joined())
+                .is_some_and(|writer| writer.joined_without_source())
             && self
                 .services
                 .store

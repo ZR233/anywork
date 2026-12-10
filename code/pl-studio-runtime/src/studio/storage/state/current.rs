@@ -106,19 +106,32 @@ impl StateStore {
             // owner has no writer to join; this does not acknowledge a save or invent data.
             return Ok(());
         };
+        if current.epoch != epoch {
+            // This attempt never registered that writer. An old registration can remain
+            // cached after retirement, but a live coordinator owner cannot be closed here.
+            return current
+                .coordinator
+                .require_current_writer_retired(&self.thread_id);
+        }
         let result = current.writer.close(epoch, purpose).await;
         // A failed final write keeps its lease and retained data for an explicit close retry.
         // Deletion releases it only after the actual worker join; stale closes release nothing.
-        if current.writer.is_joined()
-            && (result.is_ok()
-                || purpose == crate::thread_assembler::ClosePurpose::Delete
-                || current.writer.snapshot().runtime_epoch.is_none())
+        if !current.writer.is_joined()
+            || current
+                .writer
+                .snapshot()
+                .runtime_epoch
+                .is_some_and(|owner| owner != epoch)
         {
+            return result;
+        }
+        let deleting = purpose == crate::thread_assembler::ClosePurpose::Delete;
+        if result.is_ok() || deleting || current.writer.joined_without_source() {
             current
                 .coordinator
                 .release_current_writer(&self.thread_id, &current.writer);
         }
-        if purpose == crate::thread_assembler::ClosePurpose::Delete && current.writer.is_joined() {
+        if deleting {
             // Explicit deletion needs the original worker and every capture/observer joined, but
             // does not promise to repair or save data that the user has asked to remove.
             return Ok(());
