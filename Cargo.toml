@@ -129,7 +129,8 @@ sse-stream-rmcp = { package = "sse-stream", version = "0.2.6" }
 secrecy = "0.10"
 axum = "0.8"
 fs4 = "1.1.0"
-rmcp = { version = "3.9.0", default-features = false }
+# Includes upstream fixes for active HTTP calls and standalone SSE idle eviction (#1535, #1598).
+rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "14ebd2dd41cffcebb50b164baa2f4ae0ead8ad29", default-features = false }
 process-wrap = { version = "10.0.1", features = ["tokio1"] }
 lsp-server = "0.10"
 lsp-types = "0.97.0"

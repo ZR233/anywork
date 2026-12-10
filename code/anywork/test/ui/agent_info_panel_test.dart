@@ -55,6 +55,134 @@ const _hostState =
     '[Studio Host State]\n\n## Workflow state\n\n- Mode is `review`.';
 
 void main() {
+  test(
+    'ACP Agent Info Stop requires the parked snapshot and exact run identity',
+    () async {
+      final target = AcpSessionTargetView(
+        sessionId: 'session',
+        agentId: 'agent',
+        threadId: 'thread',
+        instance: BigInt.from(11),
+      );
+      final run = AcpRunIdView(instance: BigInt.from(77), sequence: BigInt.two);
+      final completed = AcpCompletedRunView(
+        run: run,
+        completionSequence: BigInt.two,
+        result: const AcpSuccessView(
+          AcpPromptResponseView(stopReason: AcpStopReasonView.endTurn),
+        ),
+        summary: '',
+        truncated: false,
+      );
+      final oldGenerationTarget = AcpSessionTargetView(
+        sessionId: 'session',
+        agentId: 'agent',
+        threadId: 'thread',
+        instance: BigInt.from(10),
+      );
+      AcpInterruptRequestView? request;
+      Future<void> interrupt(AcpInterruptRequestView value) async {
+        request = value;
+      }
+
+      expect(
+        acpAgentInfoStopOperation(
+          snapshot: _acp(connectionStatus: 'ready'),
+          target: oldGenerationTarget,
+          observedTarget: target,
+          activeRun: run,
+          completedRun: null,
+          interrupt: interrupt,
+        ),
+        isNull,
+      );
+      expect(
+        acpAgentInfoStopOperation(
+          snapshot: _acp(connectionStatus: 'parked'),
+          target: target,
+          observedTarget: target,
+          activeRun: AcpRunIdView(
+            instance: BigInt.from(77),
+            sequence: BigInt.from(3),
+          ),
+          completedRun: null,
+          interrupt: interrupt,
+        ),
+        isNull,
+      );
+      expect(
+        acpAgentInfoStopOperation(
+          snapshot: _acp(connectionStatus: 'parked'),
+          target: target,
+          observedTarget: target,
+          activeRun: AcpRunIdView(
+            instance: BigInt.from(19),
+            sequence: BigInt.one,
+          ),
+          completedRun: null,
+          interrupt: interrupt,
+        ),
+        isNull,
+      );
+      final stop = acpAgentInfoStopOperation(
+        snapshot: _acp(connectionStatus: 'parked'),
+        target: target,
+        observedTarget: target,
+        activeRun: null,
+        completedRun: completed,
+        interrupt: interrupt,
+      );
+      expect(stop, isNotNull);
+      await stop!();
+      expect(request?.target, target);
+      expect(request?.run, run);
+    },
+  );
+
+  testWidgets('parked Agent Info Stop keeps loading and invokes interrupt', (
+    tester,
+  ) async {
+    _window(tester);
+    final l10n = lookupAppLocalizations(const Locale('en'));
+    final snapshot = _acp(connectionStatus: 'parked');
+    var calls = 0;
+    final reply = Completer<void>();
+    var stopping = false;
+    await tester.pumpWidget(
+      acpTestApp(
+        StatefulBuilder(
+          builder: (context, setState) => AgentInfoPanelView(
+            data: acpAgentInfoViewData(snapshot, l10n),
+            stopInProgress: stopping,
+            onStop: () async {
+              if (stopping) return;
+              setState(() => stopping = true);
+              calls++;
+              await reply.future;
+              setState(() => stopping = false);
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final stop = find.byKey(StudioDriverKeys.agentInfoStopButton);
+    expect(stop, findsOneWidget);
+    expect(find.byIcon(Icons.stop), findsOneWidget);
+
+    await tester.tap(stop);
+    await tester.pump();
+    await tester.tap(stop);
+    await tester.pump();
+    expect(calls, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(tester.widget<IconButton>(stop).onPressed, isNull);
+
+    reply.complete();
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.stop), findsOneWidget);
+  });
+
   testWidgets('Native workspace demand, refresh and retired responses', (
     tester,
   ) async {
@@ -1196,6 +1324,7 @@ final _options = List.generate(
 
 AcpAgentInfoSnapshot _acp({
   bool cold = false,
+  String? connectionStatus,
   AcpHostInstructionsDelivery delivery =
       AcpHostInstructionsDelivery.systemPromptAppend,
   List<AcpConfigOptionDetail>? options,
@@ -1208,7 +1337,7 @@ AcpAgentInfoSnapshot _acp({
   isChild: false,
   accountId: 'acp-account',
   accountDisplayName: 'ACP fixture',
-  connectionStatus: cold ? 'cold' : 'ready',
+  connectionStatus: connectionStatus ?? (cold ? 'cold' : 'ready'),
   isLive: !cold,
   configOptions: options,
   hostMode: hostMode,

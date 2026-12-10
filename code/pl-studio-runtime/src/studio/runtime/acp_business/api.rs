@@ -12,6 +12,7 @@ mod open;
 
 use open::{MemberOpen, PendingOpen};
 
+use super::resources::ParkRegistration;
 use super::{AcpResources, AcpSessionCompletion, AcpSessionObservation, projection};
 use crate::studio::records::{
     AcpDirectoryTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
@@ -1397,12 +1398,20 @@ pub(super) enum AcpPrompt {
         expected_active_run: Option<AcpRunId>,
     },
     InteractionWakeup(Box<ContentBlock>),
+    ParkWakeup {
+        content: Box<ContentBlock>,
+        registration: Arc<ParkRegistration>,
+    },
 }
 
 pub(super) async fn submit_acp_prompt(
     resources: &AcpResources,
     prompt: AcpPrompt,
 ) -> Result<sdk::RunId, AcpBusinessFailure> {
+    let supersedes_park = matches!(
+        &prompt,
+        AcpPrompt::User(_) | AcpPrompt::Replace { .. } | AcpPrompt::PreparedUser { .. }
+    );
     let direct_admission = matches!(&prompt, AcpPrompt::User(_) | AcpPrompt::Replace { .. })
         .then(super::AcpUnsentPrompt::new);
     let direct_token = || direct_admission.as_ref().map(super::AcpUnsentPrompt::token);
@@ -1440,12 +1449,44 @@ pub(super) async fn submit_acp_prompt(
                 expected_active_run,
             ),
             AcpPrompt::InteractionWakeup(content) => {
+                let _publication = resources
+                    .try_hold_prompt_publication()
+                    .map_err(projection::failure)?;
+                let _admission = resources.prompt_admission.lock().await;
+                resources
+                    .ensure_input_ready()
+                    .map_err(projection::failure)?;
+                return session
+                    .submit_host_prompt(vec![*content], &resources.cancellation)
+                    .await
+                    .map_err(projection::failure);
+            }
+            AcpPrompt::ParkWakeup {
+                content,
+                registration,
+            } => {
+                let _publication = resources
+                    .try_hold_prompt_publication()
+                    .map_err(projection::failure)?;
+                let _admission = resources.prompt_admission.lock().await;
+                resources
+                    .ensure_input_ready()
+                    .map_err(projection::failure)?;
+                if !resources.continuation.is_claimed(&registration) {
+                    return Err(projection::failure(sdk::Error::Stale));
+                }
                 return session
                     .submit_host_prompt(vec![*content], &resources.cancellation)
                     .await
                     .map_err(projection::failure);
             }
         };
+    let _admission = resources.prompt_admission.lock().await;
+    if supersedes_park {
+        resources.revoke_park(
+            crate::studio::runtime::acp_business::resources::ParkRevokeReason::UserInput,
+        );
+    }
     let admitted = resources.retain_host_state_on_admission(host_state);
     if let Some(run) = expected_run {
         let run = sdk::RunId {

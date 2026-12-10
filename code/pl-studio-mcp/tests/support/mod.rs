@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -30,6 +30,7 @@ pub struct State {
     pub ended: Notify,
     pub wait_token: Mutex<Option<CancellationToken>>,
     pub echoes: Mutex<BTreeSet<u64>>,
+    pub delay_sequence: AtomicU64,
     records: Mutex<BTreeMap<String, HostCall>>,
 }
 
@@ -50,6 +51,8 @@ impl Backend {
         HostCallOutcome::Accepted(call)
     }
 
+    // Only the stdio and IPC scenarios settle a tracked call directly.
+    #[allow(dead_code)]
     pub fn settle(&self, call_id: &str, state: HostCallState) {
         let mut records = self.0.records.lock().unwrap();
         let call = records.get_mut(call_id).unwrap();
@@ -102,6 +105,20 @@ impl HostTools for Backend {
                 INTERACTION_CALL_ID.into(),
                 HostCallState::AwaitingInteraction(result),
             ));
+        }
+        if let Some(delay) = request.arguments.get("delayMs").and_then(Value::as_u64) {
+            // A host call that outlives transport idle windows. The wait
+            // ignores cancellation on purpose: once accepted, the call is
+            // owned by the host and a lost response must not re-run or abort
+            // it. The sequence is claimed up front so a replay would produce
+            // a second, distinguishable execution.
+            self.0.started.notify_one();
+            let sequence = self.0.delay_sequence.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            return Ok(HostCallOutcome::Direct(HostResult::json(
+                json!({"delayMs": delay, "sequence": sequence}),
+                false,
+            )));
         }
         if request.arguments.get("wait") == Some(&json!(true)) {
             *self.0.wait_token.lock().unwrap() = Some(cancellation.clone());
@@ -197,6 +214,8 @@ impl HostTools for Backend {
     }
 }
 
+// Only the stdio and IPC scenarios build protocol-typed invocations.
+#[allow(dead_code)]
 pub fn invocation(arguments: Value) -> HostInvocation {
     HostInvocation {
         tool_id: "anywork_fixture_echo".into(),

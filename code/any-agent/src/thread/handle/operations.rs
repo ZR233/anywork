@@ -217,6 +217,7 @@ impl AgentHost {
             snapshot: initial_view,
             binding: None,
         });
+        let (delivery, delivery_updates) = watch::channel(0u64);
         let (output_refusals, output_refusal_rx) =
             watch::channel::<Option<crate::model::OutputRefusal>>(None);
         let tools = crate::tool::opaque::ToolManager::default();
@@ -232,6 +233,7 @@ impl AgentHost {
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let call_events = super::super::model_calls::CallEvents::default();
         let wake_registry = Arc::new(super::super::wake::WakeRegistry::default());
+        let announced_inbox_sequence = state.inbox_sequence;
         let mut owner = Owner {
             driver_mode,
             validated_context: None,
@@ -346,6 +348,11 @@ impl AgentHost {
             resources: None,
             retry_plan: None,
             published,
+            delivery,
+            wake_keys: Default::default(),
+            wake_key_order: 0,
+            actionable_sequences: Default::default(),
+            announced_inbox_sequence: std::cell::Cell::new(announced_inbox_sequence),
         };
         owner.current_call = restored_current.and_then(|current| current.model_call);
         owner.publish()?;
@@ -368,6 +375,7 @@ impl AgentHost {
             api_stats,
             interrupt,
             snapshots,
+            delivery: delivery_updates,
             authorization_dirty,
             effect_window,
             wake_registry,

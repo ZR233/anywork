@@ -194,11 +194,12 @@ async fn exercise_stdio_codec(tool: &str) -> Result<String> {
 
 #[tokio::test]
 async fn mcp_response_is_private_in_diagnostics_with_debug_and_trace() -> Result<()> {
-    // Confirm that the real SDK leaks this marker with only a configured log level.
+    // The pinned SDK emits response metadata at debug and the raw payload at trace.
+    // Confirm the probe reaches that real payload event before checking Studio filtering.
     let unfiltered = DiagnosticCapture::default();
     {
         let _subscriber =
-            tracing::subscriber::set_default(unfiltered.subscriber("debug,rmcp::service=debug"));
+            tracing::subscriber::set_default(unfiltered.subscriber("debug,rmcp::service=trace"));
         ensure!(exercise_http(true, QUERY).await?.contains(SECRET));
     }
     ensure!(

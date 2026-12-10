@@ -2,6 +2,8 @@
 mod evidence;
 mod interactions;
 mod program;
+mod program_park;
+mod program_response;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -633,22 +635,28 @@ impl HostMcp {
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
         instructions.push_str(
             "\nUse anywork_discover_tools to find authorized tools and their exact Lua calls. \
-             Call anywork_run_code with the Lua source in input and a stable clientRequestId. \
-             It returns a Program id immediately. If the receipt is lost, retry with the same \
-             source and key. Wait for events with anywork_wait, and pass its cursor in the next \
-             wait only after receiving the events. An observation timeout does not stop a Program. \
-             Use anywork_task get/read for the original result and cancel to request cancellation. \
-             A truncated Inbox message includes a messageRef. Use anywork_task with op=readEvent \
-             and that id, following nextCursor to recover the original after ACK. \
-             A completed Program does not start a new prompt.\n",
-        );
-        instructions.push_str(
-            "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
-             tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance and returns the accepted `runRef`; use `anywork_wait` (and its returned cursor) to observe both \
-             Program completion and direct child agent completion, failure, or interaction reports, \
-             match terminal reports by their run references; use `read_agent_session` with `target` and `reportRef` for exact evidence, or `list_agents` / `get_agent_detail` to inspect agent state. In Lua, check \
-             optional result fields before use; absent optional fields are nil.\n",
+             For work that depends on the result, call anywork_run_code in its default auto mode \
+             with Lua in input and a stable clientRequestId. Consume the returned result directly. \
+             Expected duration alone is not a reason to detach, poll, or park, even for tasks taking several minutes. \
+             Detach only when you have independent work to do while the Program runs. If a Program \
+             is already detached, use the default observe mode of anywork_wait with its exact taskId. \
+             Set timeoutMs only for a genuine observation deadline. Observation timeout or disconnect does not stop a Program.\n\
+             After a lost response, recover the accepted Program with the same clientRequestId and source \
+             (use detach if you need the task ID); do not replay side effects. Pass the last cursor \
+             you actually received to the next anywork_run_code or anywork_wait.\n\n\
+             One Program can dispatch multiple host-managed children. Keep each accepted runRef; \
+             when all must finish, call anywork_wait once with until=all and those exact runRefs. \
+             Handle urgent events first, then wait for the remaining targets. Do not poll list_agents or task.\n\n\
+             Use mode=park with exact targets only when a known or observed client hard timeout prevents \
+             sustained observation, or the user or task explicitly requires ending this prompt and resuming \
+             from a later host event. Do not infer a hard timeout from duration, a detached receipt, or lack of progress. \
+             If the Host returns parked, end this prompt normally without further waiting or queries. \
+             Do not claim the task is complete. On host continuation, consume the original result, \
+             finish the remaining work, and give the final answer.\n\n\
+             Use anywork_task to recover original results, unavailable details or request cancellation. \
+             For truncated Inbox content use op=readEvent with its messageRef and follow nextCursor. \
+             Use read_agent_session with target and reportRef for exact report evidence, or \
+             list_agents/get_agent_detail to reconcile a cursor gap. In Lua, absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(
@@ -1726,14 +1734,33 @@ impl HostTools for Handler {
             cancellation,
         };
         // The raw arguments move into dispatch. Only allowlisted facts reach the trace.
-        let evidence = tracing::enabled!(
+        let mut evidence = tracing::enabled!(
             target: "pl_studio_runtime::acp_host_call_evidence",
             tracing::Level::TRACE
         )
         .then(|| {
+            let correlation = crate::studio::ids::new_id("mcp-evidence");
+            let resources = self.host.acp_host_resources().ok();
+            let runtime_instance = resources.as_ref().map(|resources| resources.instance);
+            // Sample the active SDK admission at the transport ingress. If no
+            // validated resources/run is active, leave the identity unknown.
+            // The Studio materialization instance is a separate identity.
+            let run = resources
+                .as_ref()
+                .and_then(|resources| resources.session().ok())
+                .and_then(|session| session.snapshot_with(|snapshot| snapshot.active_run).1);
+            let guard = evidence::LifecycleGuard::start(
+                correlation,
+                self.caller.to_string(),
+                runtime_instance,
+                run,
+                request.tool_id.clone(),
+                context.cancellation.clone(),
+            );
             (
                 evidence::arguments(&request.tool_id, &arguments, continued),
                 context.call_id.clone(),
+                guard,
             )
         });
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
@@ -1748,7 +1775,24 @@ impl HostTools for Handler {
         let outcome = tokio::select! {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(HostError::Closed),
-        }?;
+        };
+        if let Some((_, _, guard)) = evidence.as_mut() {
+            let outcome_kind = match &outcome {
+                Ok(HostCallOutcome::Direct(result)) if result.is_error => "protocol_error",
+                Ok(HostCallOutcome::Direct(_)) => "result",
+                Ok(HostCallOutcome::Accepted(call)) => match &call.state {
+                    HostCallState::Cancelled { .. } => "cancelled",
+                    HostCallState::Failed(_) | HostCallState::ExecutionFailed { .. } => {
+                        "protocol_error"
+                    }
+                    _ => "result",
+                },
+                Err(_) if guard.cancellation_is_cancelled() => "cancelled",
+                Err(_) => "unknown",
+            };
+            guard.finish(outcome_kind);
+        }
+        let outcome = outcome?;
         let (evidence_result, pending_task) = match &outcome {
             HostCallOutcome::Direct(result) => (Some(result), None),
             HostCallOutcome::Accepted(call) => match &call.state {
@@ -1761,7 +1805,7 @@ impl HostTools for Handler {
                 HostCallState::Failed(_) => (None, None),
             },
         };
-        if let Some((arguments, host_call_id)) = evidence
+        if let Some((arguments, host_call_id, guard)) = evidence
             && (evidence_result.is_some() || pending_task.is_some())
         {
             let content_summary: Vec<_> = evidence_result
@@ -1788,14 +1832,32 @@ impl HostTools for Handler {
                 },
                 |task_id| Some(serde_json::json!({"taskId": task_id, "status": "running"})),
             );
+            if request.tool_id == "anywork_wait"
+                && let Some(pairs) = evidence_result
+                    .and_then(|result| evidence::all_wait_settled(&arguments, result))
+            {
+                tracing::trace!(
+                    target: "pl_studio_runtime::acp_host_call_evidence",
+                    record_json = %serde_json::json!({
+                        "kind":"acp_wait_fact", "version":1, "fact":"allWaitSettled",
+                        "callerAgentId":guard.caller_agent_id(), "runtimeInstance":guard.runtime_instance(),
+                        "run":guard.run_identity(), "correlation":guard.correlation(), "settledTargets":pairs,
+                    }),
+                    "acp_wait_fact"
+                );
+            }
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
                     "kind": "acp_host_call_result",
                     "version": evidence::VERSION,
                     "pid": std::process::id(),
-                    "callerAgentId": self.caller.as_str(),
                     "hostCallId": host_call_id,
+                    "correlation": guard.correlation(),
+                    "callerAgentId": guard.caller_agent_id(),
+                    "origin": serde_json::Value::Null,
+                    "runtimeInstance": guard.runtime_instance(),
+                    "run": guard.run_identity(),
                     "toolId": request.tool_id,
                     "arguments": arguments,
                     "data": data,
@@ -1855,7 +1917,7 @@ impl Handler {
         let context = AgentCallContext {
             caller: self.caller.clone(),
             call_id: crate::studio::ids::new_id("acp-call"),
-            cancellation,
+            cancellation: cancellation.clone(),
         };
         self.host
             .authorize_workspace_call(&context)
@@ -2893,7 +2955,7 @@ return tools.transfer_file({
                 let source = r#"--! wake_ms=-1
 local pid = tools.exec({command="printf marker >> marker.txt; while [ ! -f release.txt ]; do sleep 0.02; done; printf output"})
 return proc.wait(pid)"#;
-                let args = json!({"input":source, "clientRequestId":"once"});
+                let args = json!({"input":source, "clientRequestId":"once", "mode":"detach"});
                 peer.discard_tool_response("anywork_run_code", args.clone())
                     .await?;
                 let mut reconnect = peer.clone();
@@ -2912,7 +2974,7 @@ return proc.wait(pid)"#;
                     let empty = peer.tool("anywork_wait", json!({
                         "cursor":cursor, "timeoutMs":100
                     })).await?;
-                    assert_eq!(empty["timedOut"], true);
+                    assert_eq!(empty["reason"], "observationDeadline");
                     assert_eq!(empty["events"], json!([]));
                     cursor = empty["cursor"].clone();
                     let running = peer.tool("anywork_task", json!({
@@ -2966,7 +3028,7 @@ return proc.wait(pid)"#;
                     .await?;
                 assert_eq!(empty["events"], json!([]));
                 assert_eq!(empty["cursor"], offered["cursor"]);
-                assert_eq!(empty["timedOut"], true);
+                assert_eq!(empty["reason"], "idle");
 
                 let original = reconnect
                     .tool("anywork_task", json!({"op":"read","id":receipt["id"],"toolSummary":"Read the original Program"}))
@@ -2981,6 +3043,56 @@ return proc.wait(pid)"#;
             })
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn dropping_an_auto_http_request_preserves_the_accepted_program() -> Result<()> {
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let peer = workspace.start_default().await?;
+                let mut reconnect = peer.clone();
+                reconnect.initialize().await?;
+                let args = json!({"clientRequestId":"disconnect-once","input": r#"
+local pid = tools.exec({command="printf once >> disconnect.txt; while [ ! -f finish.txt ]; do sleep 0.02; done; printf result"})
+return proc.wait(pid)"#});
+                let input = args.clone();
+                let abandoned = tokio::spawn(async move {
+                    let mut peer = peer;
+                    peer.tool("anywork_run_code", input).await
+                });
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !tokio::fs::try_exists(workspace.root.join("disconnect.txt")).await? {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Ok::<_, std::io::Error>(())
+                }).await??;
+                assert!(!abandoned.is_finished(), "auto response arrived before its Program finished");
+                abandoned.abort();
+                assert!(abandoned.await.unwrap_err().is_cancelled());
+
+                let mut detached = args;
+                detached["mode"] = json!("detach");
+                let receipt = reconnect.tool("anywork_run_code", detached).await?;
+                let tasks = reconnect.tool("anywork_task", json!({
+                    "op":"list","clientRequestId":"disconnect-once"
+                })).await?;
+                assert_eq!(tasks["tasks"].as_array().context("Program list")?.len(), 1);
+                assert_eq!(tasks["tasks"][0]["id"], receipt["id"]);
+                assert_eq!(tasks["tasks"][0]["status"], "running");
+
+                tokio::fs::write(workspace.root.join("finish.txt"), "").await?;
+                let observed = reconnect.tool("anywork_wait", json!({
+                    "until":"all","taskIds":[receipt["id"]],"timeoutMs":5000
+                })).await?;
+                assert_eq!(observed["reason"], "conditionMet");
+                let events = observed["events"].as_array().context("delivered events")?;
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["id"], receipt["id"]);
+                assert_eq!(events[0]["status"], "succeeded");
+                assert_eq!(tokio::fs::read_to_string(workspace.root.join("disconnect.txt")).await?, "once");
+                Ok(())
+            })
+        }).await
     }
 
     #[tokio::test]
@@ -3010,6 +3122,23 @@ return proc.wait(pid)"#;
                     delivery.output.data().context("creator output")?["output"].as_str()
                     .context("serialized PIDs")?
                 )?;
+
+                let detached_task = owner
+                    .snapshot()
+                    .tasks
+                    .values()
+                    .find(|task| {
+                        task.kind == any_agent::thread::task::TaskKind::Process
+                            && task.origin_program_id.as_deref() == Some(origin)
+                    })
+                    .context("independently owned Process task")?
+                    .id
+                    .clone();
+                let pending = peer.tool("anywork_wait", json!({
+                    "taskIds": [detached_task], "cursor": created["cursor"], "timeoutMs": 100
+                })).await?;
+                assert_eq!(pending["reason"], "observationDeadline");
+                assert_eq!(pending["events"], json!([]));
 
                 let source = pl_provider_fixture::source_with_args(r#"
                     local rows
@@ -3049,6 +3178,7 @@ return proc.wait(pid)"#;
                 }));
                 let id = peer.tool("anywork_run_code", json!({
                     "input": format!("--! timeout_ms=10000\n{source}"),
+                    "cursor": pending["cursor"],
                 })).await?;
                 let query = owner.wait_task(id["id"].as_str().context("query Program id")?, CancellationToken::new()).await?;
                 assert!(matches!(query.outcome, any_agent::thread::ToolOutcome::Succeeded), "{query:?}");
@@ -3109,7 +3239,7 @@ return proc.wait(pid)"#;
                     ),
                 ] {
                     let accepted = peer
-                        .tool("anywork_run_code", json!({"input":source}))
+                        .tool("anywork_run_code", json!({"input":source,"mode":"detach"}))
                         .await?;
                     let id = accepted["id"].as_str().context("Program receipt id")?;
                     if status == TaskStatus::Cancelled {
@@ -3202,10 +3332,10 @@ return proc.wait(pid)"#;
 local pid = tools.exec({command="printf ipc >> ipc-marker.txt; while [ ! -f ipc-release.txt ]; do sleep 0.02; done; printf original"})
 return proc.wait(pid)"#;
                 let receipt = tool(&peer, "anywork_run_code", json!({
-                    "input":source, "clientRequestId":"ipc-thread-once",
+                    "input":source, "clientRequestId":"ipc-thread-once", "mode":"detach",
                 })).await?;
                 let empty = tool(&peer, "anywork_wait", json!({"timeoutMs":100})).await?;
-                assert_eq!(empty["timedOut"], true);
+                assert_eq!(empty["reason"], "observationDeadline");
                 let before = counter.load(Ordering::Acquire);
                 let awaiting = peer.clone();
                 let cursor = empty["cursor"].clone();

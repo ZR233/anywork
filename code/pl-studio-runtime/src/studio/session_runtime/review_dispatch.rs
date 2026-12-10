@@ -267,7 +267,12 @@ impl SessionRuntime {
                         .await_handoff_durable(&terminal.thread.id, terminal.sequence)
                         .await?;
                 }
-                match owner.send_message(terminal.original.as_ref().clone()).await {
+                match super::run_ref::publish_native_report(
+                    owner,
+                    terminal.original.as_ref().clone(),
+                )
+                .await?
+                {
                     Ok(_) | Err(any_agent::thread::ThreadError::Closed) => {}
                     Err(error) => return Err(error.into()),
                 }

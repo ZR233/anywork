@@ -7,7 +7,7 @@ mod process;
 mod tests;
 
 pub use diagnostic::ProgramDiagnostic;
-pub use input::{DEFAULT_WAKE_INTERVAL_MS, ExecInput, ValidatedRunCodeInput};
+pub use input::{ExecInput, ValidatedRunCodeInput};
 pub use process::{ProcessCall, ProcessError, ProcessOutput, ReadEncoding};
 
 use forwarding::Forwarding;
@@ -213,7 +213,7 @@ fn input_schema() -> serde_json::Value {
     let properties = &mut schema["properties"];
     let wake = &mut properties["wakeIntervalMs"];
     wake["not"] = serde_json::json!({"const":0});
-    wake["default"] = serde_json::json!(DEFAULT_WAKE_INTERVAL_MS);
+    wake["default"] = serde_json::json!(-1);
     properties["maxOutputBytes"]["default"] = serde_json::json!(DEFAULT_MODEL_OUTPUT_BYTES);
     properties["timeoutMs"]
         .as_object_mut()
@@ -255,7 +255,7 @@ For stdin, start the process with tools.exec{{command=..., interactive=true}}, t
 Use proc.ps() or tools.list_commands{{}} to find commands opened by this agent, including their pid, original command, resolved cwd, interactive flag, and status. Both accept filters pid, domain, and activeOnly. proc.ps returns an array unless pid is supplied, then it returns one command.
 Pass the returned pid to proc.wait(pid,{{domain?,timeoutMs?}}?), proc.kill(pid,{{domain?}}?), proc.read(pid,fd,{{domain?,cursor?,limit?,encoding?}}?), proc.write(pid,0,data,{{domain?}}?), or proc.close(pid,0,{{domain?}}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
 Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
-The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level {task_tool} to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#
+Use top-level {task_tool} to read retained original results by task ID. No periodic model wakeups are scheduled by default. Optional leading directives: --! wake_ms=300000 (explicit periodic wakeups; -1 disables), --! timeout_ms=600000 (execution deadline), --! max_output_bytes=32768."#
     )
 }
 
@@ -263,7 +263,7 @@ The receipt identifies an asynchronous Program. The terminal result is delivered
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::text(
         TOOL_RUN_CODE,
-        run_code_description_for_entry("discover_tools", "task"),
+        format!("{}\n\nThe receipt identifies an asynchronous Program; its terminal result is delivered automatically.", run_code_description_for_entry("discover_tools", "task")),
     )
     .expect("static Lua declaration")
     .with_output_schema(serde_json::json!({"type":"object","properties":{

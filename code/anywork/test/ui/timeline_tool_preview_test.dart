@@ -41,7 +41,7 @@ const _expectedReadableText = <String, String>{
   'builtin.wait_agent@1': '子代理已完成报告。',
   'builtin.wait@1': '已成功',
   'builtin.sleep@1': '1.2 秒',
-  'builtin.view_image@1': 'chart.png',
+  'builtin.view_image@1': '已读取 1 张图片',
   'builtin.show_files@1': '搜索结果摘要附件',
   'builtin.lsp_query@1': 'code/pl-lsp/src/runtime/registry.rs',
   'builtin.lsp_capabilities@1': 'Dart 分析服务',
@@ -521,6 +521,13 @@ void main() {
           find.text(jsonEncode(value)),
           findsNothing,
           reason: '${fixture.contract} 应呈现结构化语义字段，而不是原始 toolData JSON',
+        );
+      }
+      if (fixture.contract == 'builtin.view_image@1') {
+        expect(
+          find.textContaining('chart.png'),
+          findsNothing,
+          reason: '紧凑读图卡片不重复显示原始文件名',
         );
       }
       final expected = _expectedReadableText[fixture.contract];

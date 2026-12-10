@@ -1,5 +1,5 @@
 
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, subprocess, sys, threading, time
 import urllib.request
 root = pathlib.Path(os.environ['ACP_FIXTURE_ROOT'])
 pid = os.getpid()
@@ -21,9 +21,11 @@ def format_config(current):
     return [{'id':'format','name':'Output format','type':'select',
         'currentValue':current,'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
 
+emit_lock = threading.Lock()
 def emit(value):
-    sys.stdout.write(json.dumps(value) + '\n')
-    sys.stdout.flush()
+    with emit_lock:
+        sys.stdout.write(json.dumps(value) + '\n')
+        sys.stdout.flush()
 def update(sid, text):
     emit({'jsonrpc':'2.0','method':'session/update','params':{
         'sessionId':sid,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}})
@@ -74,20 +76,15 @@ def run_mcp_program(server):
         'clientRequestId': 'first-acp-program',
     }}, 2)
     assert not receipt.get('isError'), 'Host MCP rejected the Program'
-    task_id = receipt['structuredContent']['id']
-    deadline = time.monotonic() + 5
-    for request_id in range(3, 1000):
-        result = request('tools/call', {'name': 'anywork_task', 'arguments': {
-            'op': 'read', 'id': task_id,
-        }}, request_id)
-        page = result.get('structuredContent') or {}
-        content = page.get('content')
-        if page.get('terminal') is True and isinstance(content, str) and 'ACP original Program result' in content:
-            return task_id
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.02)
-    raise AssertionError('Host MCP Program result was not readable during the prompt')
+    result = receipt['structuredContent']
+    assert result['reason'] == 'conditionMet' and result['status'] == 'succeeded', result
+    assert result['result']['data']['output'] == 'ACP original Program result', result
+    task_id = result['id']
+    events = result['events']
+    assert len(events) == 1 and events[0]['type'] == 'task_completed', events
+    assert events[0]['id'] == task_id and events[0]['status'] == 'succeeded', events
+    return task_id
+
 for line in sys.stdin:
     msg=json.loads(line)
     if 'method' not in msg and msg.get('id') in permission_prompts:
@@ -289,6 +286,21 @@ for line in sys.stdin:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
         prompt_mode = (root / 'mode').read_text()
+        if prompt_mode == 'mixed-report-join':
+            text = ' '.join(part.get('text', '') for part in msg['params']['prompt'])
+            marker = next(name for name in ('join-acp-0', 'join-acp-2', 'join-acp-4') if name in text)
+            def gated_report(sid, rid, marker):
+                deadline = time.monotonic() + 30
+                while not (root / marker).exists():
+                    if time.monotonic() >= deadline:
+                        emit({'jsonrpc':'2.0','id':rid,'error':{
+                            'code':-32603,'message':f'fixture release missing: {marker}'}})
+                        return
+                    time.sleep(0.01)
+                update(sid, 'actual answer')
+                emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':'end_turn'}})
+            threading.Thread(target=gated_report, args=(sid, rid, marker), daemon=True).start()
+            continue
         if prompt_mode == 'mcp-http-program':
             try:
                 task_id = run_mcp_program(mcp_http_sessions[sid])

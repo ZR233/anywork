@@ -22,6 +22,7 @@ final class AgyHostRecord {
     this.pid,
     this.caller,
     this.hostCallId,
+    this.correlation,
     this.toolId,
     this.arguments,
     this.data,
@@ -34,6 +35,7 @@ final class AgyHostRecord {
   final int pid;
   final String caller;
   final String hostCallId;
+  final String? correlation;
   final String toolId;
   final Map<String, dynamic> arguments;
   final dynamic data;
@@ -48,7 +50,7 @@ final class AgyHostRecord {
     String file,
     int line,
   ) {
-    const keys = {
+    const requiredKeys = {
       'kind',
       'version',
       'pid',
@@ -60,11 +62,14 @@ final class AgyHostRecord {
       'content',
       'isError',
     };
+    const optionalKeys = {'correlation', 'origin', 'runtimeInstance', 'run'};
     if (data is! Map<String, dynamic> ||
-        data.length != keys.length ||
-        !data.keys.every(keys.contains) ||
+        !requiredKeys.every(data.containsKey) ||
+        !data.keys.every(
+          (key) => requiredKeys.contains(key) || optionalKeys.contains(key),
+        ) ||
         data['kind'] != 'acp_host_call_result' ||
-        !const {2, 3}.contains(data['version']) ||
+        !const {2, 4}.contains(data['version']) ||
         data['version'] is! int ||
         data['pid'] is! int ||
         data['pid'] != expectedPid ||
@@ -80,6 +85,26 @@ final class AgyHostRecord {
         throw StateError('Missing directed Host identity');
       }
     }
+    if (data['correlation'] != null &&
+        (data['correlation'] is! String ||
+            (data['correlation'] as String).isEmpty)) {
+      throw StateError('Invalid Host evidence correlation');
+    }
+    if (data['origin'] != null && data['origin'] is! String) {
+      throw StateError('Invalid Host evidence origin');
+    }
+    if (data['runtimeInstance'] != null &&
+        (data['runtimeInstance'] is! int ||
+            data['runtimeInstance'] as int < 0)) {
+      throw StateError('Invalid Host runtime instance');
+    }
+    if (data['run'] != null &&
+        (data['run'] is! Map<String, dynamic> ||
+            !_exactFields(data['run'], const {'instance', 'sequence'}) ||
+            !agyIsUnsigned(data['run']['instance']) ||
+            !agyIsUnsigned(data['run']['sequence']))) {
+      throw StateError('Invalid Host SDK run identity');
+    }
     if (!data['toolId'].startsWith('anywork_')) {
       throw StateError('Host directory key is not an anywork_ tool');
     }
@@ -94,7 +119,7 @@ final class AgyHostRecord {
     final arguments = data['arguments'] as Map<String, dynamic>;
     final payload = data['data'];
     final version = data['version'] as int;
-    if (version == 3) {
+    if (version == 4) {
       if (!_validProgramEvidence(
         tool,
         arguments,
@@ -122,6 +147,7 @@ final class AgyHostRecord {
       expectedPid,
       data['callerAgentId'],
       data['hostCallId'],
+      data['correlation'] as String?,
       data['toolId'],
       _freeze(arguments) as Map<String, dynamic>,
       _freeze(payload),
@@ -137,6 +163,7 @@ final class AgyHostRecord {
     'pid': pid,
     'callerAgentId': caller,
     'hostCallId': hostCallId,
+    if (correlation != null) 'correlation': correlation,
     'toolId': toolId,
     'isError': isError,
     'file': file,
@@ -157,37 +184,71 @@ bool _validProgramEvidence(
   dynamic data,
   bool isError,
 ) {
-  final validArgs = switch (tool) {
-    'anywork_run_code' =>
-      _exactFields(args, {'sourceBytes', 'hasClientRequestId'}) &&
-          (args['sourceBytes'] == null || agyIsUnsigned(args['sourceBytes'])) &&
-          args['hasClientRequestId'] is bool,
-    'anywork_wait' =>
-      _exactFields(args, {'timeoutMs', 'hasCursor'}) &&
-          (args['timeoutMs'] == null || agyIsUnsigned(args['timeoutMs'])) &&
-          args['hasCursor'] is bool,
-    'anywork_task' =>
-      _exactFields(args, {'operation'}) &&
-          const {
-            null,
-            'list',
-            'get',
-            'read',
-            'cancel',
-          }.contains(args['operation']),
-    _ => args.isEmpty,
-  };
+  bool optionalUnsigned(dynamic value) => value == null || agyIsUnsigned(value);
+  final validArgs =
+      args.isEmpty ||
+      switch (tool) {
+        'anywork_run_code' =>
+          _exactFields(args, {
+                'sourceBytes',
+                'hasClientRequestId',
+                'mode',
+                'hasCursor',
+              }) &&
+              optionalUnsigned(args['sourceBytes']) &&
+              args['hasClientRequestId'] is bool &&
+              const {null, 'auto', 'detach'}.contains(args['mode']) &&
+              args['hasCursor'] is bool,
+        'anywork_wait' =>
+          _exactFields(args, {
+                'timeoutMs',
+                'mode',
+                'until',
+                'taskTargetCount',
+                'runTargetCount',
+                'hasCursor',
+              }) &&
+              optionalUnsigned(args['timeoutMs']) &&
+              optionalUnsigned(args['taskTargetCount']) &&
+              optionalUnsigned(args['runTargetCount']) &&
+              const {null, 'observe', 'park'}.contains(args['mode']) &&
+              const {null, 'any', 'all'}.contains(args['until']) &&
+              args['hasCursor'] is bool,
+        'anywork_task' =>
+          _exactFields(args, {'operation'}) &&
+              const {
+                null,
+                'list',
+                'get',
+                'read',
+                'cancel',
+              }.contains(args['operation']),
+        _ => args.isEmpty,
+      };
   if (!validArgs || (isError && data != null)) return false;
   if (data == null) return true;
   return switch (tool) {
-    'anywork_run_code' =>
-      _exactFields(data, {'id', 'status'}) &&
-          _isProgramId(data['id']) &&
-          _taskStatuses.contains(data['status']),
-    'anywork_wait' =>
-      _exactFields(data, {'timedOut', 'eventCount', 'programEvents'}) &&
-          data['timedOut'] is bool &&
+    'anywork_run_code' || 'anywork_wait' =>
+      _exactFields(data, {
+            'id',
+            'status',
+            'reason',
+            'eventCount',
+            'settledTargetCount',
+            'programEvents',
+          }) &&
+          (data['id'] == null || _isProgramId(data['id'])) &&
+          (data['status'] == null || _taskStatuses.contains(data['status'])) &&
+          const {
+            'conditionMet',
+            'actionableEvent',
+            'detached',
+            'observationDeadline',
+            'idle',
+            'parked',
+          }.contains(data['reason']) &&
           agyIsUnsigned(data['eventCount']) &&
+          agyIsUnsigned(data['settledTargetCount']) &&
           data['programEvents'] is List &&
           (data['programEvents'] as List).every(
             (event) =>
@@ -628,7 +689,7 @@ final class AgyHostEvidenceLog {
   List<AgyHostRecord> programCalls(String caller) => _records
       .where(
         (record) =>
-            record.version == 3 && record.caller == caller && !record.isError,
+            record.version == 4 && record.caller == caller && !record.isError,
       )
       .toList();
   Future<List<AgyHostRecord>> observePrograms(
@@ -817,6 +878,12 @@ final class AgyHostEvidenceLog {
     );
     final match = header.firstMatch(line);
     if (match == null) {
+      // Lifecycle evidence is an independent opt-in projection. The legacy
+      // reader deliberately ignores it and continues consuming V3/V4 results.
+      if (line.contains('$_target: host_mcp_call_start') ||
+          line.contains('$_target: host_mcp_call_terminal')) {
+        return null;
+      }
       if (line.contains('$_target: $_message')) {
         throw StateError('Unsupported directed Host log header');
       }

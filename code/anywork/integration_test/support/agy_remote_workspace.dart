@@ -87,7 +87,9 @@ final class AgyRemoteWorkspace {
       'Do not use built-in local tools, direct SSH, credentials, or files '
       'outside the workspace. Discover the Lua tools before submission. '
       'Submit each Program once, using the indicated clientRequestId. '
-      'Retain its id and pass the last received cursor to each anywork_wait. '
+      'Use the default auto mode unless detach is explicitly requested. '
+      'Retain the Program id; include exact taskIds when waiting for a detached '
+      'Program and pass the last received cursor to each anywork_wait. '
       'After completion, read that Program with anywork_task op=read, id, '
       'cursor=0. Keep reading only if nextCursor is present. ';
 
@@ -110,7 +112,7 @@ final class AgyRemoteWorkspace {
       'assert(proc.wait(process).code == 0)\n'
       'return "$marker-io"\n'
       '```\n'
-      'Then submit key $marker-cancel with this Lua exactly once.\n'
+      'Then submit key $marker-cancel in mode=detach with this Lua exactly once.\n'
       '```lua\n'
       '--! wake_ms=1000\n'
       '--! timeout_ms=240000\n'
@@ -139,17 +141,18 @@ final class AgyRemoteWorkspace {
         'local child = tools.spawn_agent({profileId=[=[$childProfile]=], '
         'taskSummary="Verify remote child Program", message=[=[$child]=]})\n'
         'assert(child.messageAccepted)\n'
-        'return {agentId=child.agentId}\n'
+        'return {agentId=child.agentId, runRef=child.runRef}\n'
         '```\n'
-        'Then use anywork_wait (passing the returned cursor) until both the spawn Program and the '
-        'direct child agent terminal report arrive. Next submit one Program to call '
+        'Take the accepted runRef from the completed spawn Program. Use anywork_wait '
+        'with runRefs containing that exact ref and pass the returned cursor until '
+        'the direct child agent terminal report arrives. Next submit one Program to call '
         'tools.close_agent({target=child.agentId}) and assert close.agents[1].executionClosed. '
         'Read the close Program result, then reply with $marker.';
   }
 
   String promptC(String marker) =>
       '$_boundaries'
-      'Submit one Program with key $marker-shutdown and the following Lua.\n'
+      'Submit one Program with key $marker-shutdown, mode=detach, and the following Lua.\n'
       '```lua\n'
       '--! wake_ms=1000\n'
       '--! timeout_ms=240000\n'

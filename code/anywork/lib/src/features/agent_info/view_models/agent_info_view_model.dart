@@ -28,6 +28,7 @@ typedef AcpAgentInfoMetadata = ({
   bool? disconnected,
   bool? observationEnded,
   AcpRunIdView? activeRun,
+  AcpCompletedRunView? completedRun,
   List<AcpSessionConfigOptionView>? configOptions,
   AcpSessionModeStateView? modes,
   int? completedTurns,
@@ -46,6 +47,7 @@ AcpAgentInfoMetadata acpAgentInfoMetadata(AcpConversationState? state) {
     disconnected: state?.disconnected,
     observationEnded: state?.observationEnded,
     activeRun: state?.activeRun,
+    completedRun: state?.lastCompleted,
     configOptions: state?.configOptions,
     modes: state?.modes,
     completedTurns: state?.completedTurns,
@@ -168,6 +170,7 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     status: switch (snapshot.connectionStatus) {
       'connecting' => l10n.acpStatusConnecting,
       'ready' => l10n.acpStatusReady,
+      'parked' => l10n.liveWorkKindWait,
       'running' => l10n.acpStatusRunning,
       'stopping' => l10n.acpStatusStopping,
       'disconnected' => l10n.acpStatusDisconnected,
