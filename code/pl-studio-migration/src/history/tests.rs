@@ -67,3 +67,37 @@ async fn current_history_admission_needs_no_migration_and_reads_committed_event(
     assert!(!directory.path().join("migration-backups").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn isolated_admission_does_not_initialize_missing_or_empty_history_with_pending_report()
+-> anyhow::Result<()> {
+    for empty_file_exists in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite");
+        let report = directory
+            .path()
+            .join(BACKUP_ROOT_SCHEMA27)
+            .join(PENDING_REPORT_FILE);
+        std::fs::create_dir_all(report.parent().unwrap())?;
+        let journal_bytes = b"unresolved migration must be preserved";
+        std::fs::write(&report, journal_bytes)?;
+        if empty_file_exists {
+            std::fs::File::create(&path)?;
+        }
+
+        let error = prepare_isolated_history(&path, "bot-session", directory.path())
+            .await
+            .expect_err("a pending report blocks even an uninitialized History");
+        assert!(
+            error.to_string().contains("unfinished migration report"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&report)?, journal_bytes);
+        if empty_file_exists {
+            assert!(std::fs::read(&path)?.is_empty());
+        } else {
+            assert!(!path.try_exists()?);
+        }
+    }
+    Ok(())
+}
