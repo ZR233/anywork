@@ -466,9 +466,7 @@ impl SessionRuntime {
             let state = self.0.state();
             let Some(entry) = state.members.entries.get(target_id).filter(|entry| {
                 entry.native().is_ok_and(|native| {
-                    native.ready
-                        && super::EntryRegistry::membership_parent(&state.members.by_agent, entry)
-                            == Some(parent.as_str())
+                    native.ready && state.members.membership_parent(entry) == Some(parent.as_str())
                 })
             }) else {
                 return reject(ReviewForwardReason::TargetUnavailable);

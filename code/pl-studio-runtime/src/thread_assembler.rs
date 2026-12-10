@@ -519,18 +519,10 @@ impl SessionRuntime {
         if state.close.closing {
             return Err(ThreadAssemblyError::Closed);
         }
-        if let Some(current) = state.members.by_agent.get(&identity.agent_id)
-            && current != identity.thread_id.as_str()
-        {
-            return Err(ThreadAssemblyError::Identity(
-                identity.thread_id.to_string(),
-            ));
-        }
         state
             .members
-            .by_agent
-            .insert(identity.agent_id.clone(), identity.thread_id.to_string());
-        Ok(())
+            .reserve_address(&identity.agent_id, identity.thread_id.as_str())
+            .map_err(|_| ThreadAssemblyError::Identity(identity.thread_id.to_string()))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

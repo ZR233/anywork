@@ -1,6 +1,6 @@
 //! Product-owned relationship checks and descendant shutdown over generic Thread handles.
 use super::observation::DeliveryDisposition;
-use super::{EntryRegistry, Registry, SessionRuntime, State, ThreadAssemblyError};
+use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
@@ -210,7 +210,7 @@ impl StudioAgentHost {
         let owner = self.owner()?;
         let state = owner.0.state();
         let agent = crate::AgentId::new(target).map_err(ControlError::service)?;
-        if let Some(id) = state.members.by_agent.get(&agent)
+        if let Some(id) = state.members.thread_of(&agent)
             && let Some(entry) = state.members.entries.get(id)
             && entry.identity.session_id == self.identity.session_id
         {
@@ -287,9 +287,8 @@ fn ancestry(state: &State, id: &str) -> Result<Vec<String>, ControlError> {
             Some(parent) => Some(
                 state
                     .members
-                    .by_agent
-                    .get(&parent)
-                    .cloned()
+                    .thread_of(&parent)
+                    .map(str::to_owned)
                     .or_else(|| {
                         state
                             .agent_services
@@ -1248,9 +1247,7 @@ impl AgentControlHost for StudioAgentHost {
                 .get(&message.target)
                 .filter(|entry| {
                     entry.native().is_ok_and(|native| {
-                        native.ready
-                            && EntryRegistry::membership_parent(&state.members.by_agent, entry)
-                                == Some(caller)
+                        native.ready && state.members.membership_parent(entry) == Some(caller)
                     })
                 })
                 .ok_or_else(|| ControlError::Relationship {
@@ -1360,7 +1357,7 @@ impl AgentControlHost for StudioAgentHost {
                             root,
                             &mut rows,
                             id,
-                            EntryRegistry::membership_parent(&state.members.by_agent, entry),
+                            state.members.membership_parent(entry),
                         )?;
                     }
                     continue;

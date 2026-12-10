@@ -44,9 +44,11 @@ impl SessionRuntime {
                                 && native.thread.snapshot().lifecycle != ThreadLifecycle::Closed
                         })
                     })
-                    || state.members.entries.values().any(|entry| {
-                        EntryRegistry::membership_parent(&state.members.by_agent, entry) == Some(id)
-                    })
+                    || state
+                        .members
+                        .entries
+                        .values()
+                        .any(|entry| state.members.membership_parent(entry) == Some(id))
                     || state
                         .activation
                         .creating
@@ -379,9 +381,12 @@ impl SessionRuntime {
         {
             return Err(ThreadAssemblyError::Preparing(child.clone()));
         }
-        if let Some((child, _)) = state.members.entries.iter().find(|(_, entry)| {
-            EntryRegistry::membership_parent(&state.members.by_agent, entry) == Some(id)
-        }) {
+        if let Some((child, _)) = state
+            .members
+            .entries
+            .iter()
+            .find(|(_, entry)| state.members.membership_parent(entry) == Some(id))
+        {
             return Err(ThreadAssemblyError::Descendant(child.clone()));
         }
         if let Some((child, _)) = state
@@ -871,8 +876,7 @@ impl SessionRuntime {
             if covered.contains(id) {
                 continue;
             }
-            let parent =
-                EntryRegistry::membership_parent(&state.members.by_agent, entry).map(str::to_owned);
+            let parent = state.members.membership_parent(entry).map(str::to_owned);
             let parent_present = parent
                 .as_deref()
                 .is_some_and(|parent| state.members.entries.contains_key(parent));
@@ -910,9 +914,7 @@ impl SessionRuntime {
                 continue;
             }
             for (child, entry) in state.members.entries.iter() {
-                if EntryRegistry::membership_parent(&state.members.by_agent, entry)
-                    == Some(id.as_str())
-                {
+                if state.members.membership_parent(entry) == Some(id.as_str()) {
                     stack.push(child.clone());
                 }
             }
@@ -1009,9 +1011,7 @@ impl SessionRuntime {
                     child_entries.extend(dependencies.get(&id).into_iter().flatten().cloned());
                 } else {
                     for (child, entry) in state.members.entries.iter() {
-                        if EntryRegistry::membership_parent(&state.members.by_agent, entry)
-                            == Some(id.as_str())
-                        {
+                        if state.members.membership_parent(entry) == Some(id.as_str()) {
                             child_entries.push(child.clone());
                         }
                     }

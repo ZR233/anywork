@@ -29,12 +29,52 @@ pub trait MemberIdentity {
     fn parent_agent_id(&self) -> Option<&AgentId>;
 }
 
-/// 一个代次内活动成员的唯一索引：按 Thread id 与按 Agent id。只保存索引、插入/移除与冻结
-/// 父解析；成员的生命周期、资源与关闭图都不在这里。
-#[derive(Debug, Default)]
+/// 一个代次内成员的唯一索引：按 Thread id 的成员条目，以及按 Agent id 保留的规范
+/// Thread 地址（活动成员或尚未物化的冷目录成员）。只保存索引、保留/移除与冻结父解析；
+/// 成员的生命周期、资源与关闭图都不在这里。两个索引的写入只经过本类型的方法：
+/// `entries` 暂供直读，Agent id 索引不对调用者开放。
+#[derive(Debug)]
 pub struct MemberIndex<E> {
     pub entries: BTreeMap<String, E>,
-    pub by_agent: BTreeMap<AgentId, String>,
+    by_agent: BTreeMap<AgentId, String>,
+}
+
+impl<E> Default for MemberIndex<E> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            by_agent: BTreeMap::new(),
+        }
+    }
+}
+
+impl<E> MemberIndex<E> {
+    /// 该 Agent id 当前保留的规范 Thread 地址。
+    pub fn thread_of(&self, agent: &AgentId) -> Option<&str> {
+        self.by_agent.get(agent).map(String::as_str)
+    }
+
+    /// 是否有 Agent id 保留的规范地址指向 `thread`。
+    pub fn retains_address_of(&self, thread: &str) -> bool {
+        self.by_agent.values().any(|current| current == thread)
+    }
+
+    /// 为尚未物化的成员保留规范 Thread 地址，不写入任何条目。同一 Agent id 已保留其它
+    /// 地址时不写入并返回该地址；检查与写入在同一方法内完成。
+    pub fn reserve_address(&mut self, agent: &AgentId, thread: &str) -> Result<(), &str> {
+        if let Some(current) = self.by_agent.get(agent)
+            && current != thread
+        {
+            return Err(current);
+        }
+        self.by_agent.insert(agent.clone(), thread.to_owned());
+        Ok(())
+    }
+
+    /// 只退役成员条目并保留其规范地址，让已物化的后代仍能解析父 Thread。
+    pub fn retire_entry_retaining_address(&mut self, id: &str) -> Option<E> {
+        self.entries.remove(id)
+    }
 }
 
 impl<E: MemberIdentity> MemberIndex<E> {
@@ -43,26 +83,20 @@ impl<E: MemberIdentity> MemberIndex<E> {
         self.entries.insert(id, entry);
     }
 
+    /// 移除成员条目及其规范地址；地址已被其它 Thread 保留时不动它。
     pub fn remove_entry(&mut self, id: &str) -> Option<E> {
         let entry = self.entries.remove(id)?;
-        if self
-            .by_agent
-            .get(entry.agent_id())
-            .is_some_and(|current| current == id)
-        {
+        if self.thread_of(entry.agent_id()) == Some(id) {
             self.by_agent.remove(entry.agent_id());
         }
         Some(entry)
     }
 
     /// 成员树父 Thread。只用冻结 `parent_agent_id` 解析，不从运行时字段回退。
-    pub fn membership_parent<'a>(
-        by_agent: &'a BTreeMap<AgentId, String>,
-        entry: &'a E,
-    ) -> Option<&'a str> {
+    pub fn membership_parent(&self, entry: &E) -> Option<&str> {
         entry
             .parent_agent_id()
-            .and_then(|parent| by_agent.get(parent))
+            .and_then(|parent| self.by_agent.get(parent))
             .map(String::as_str)
     }
 }

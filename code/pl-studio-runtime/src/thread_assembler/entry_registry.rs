@@ -59,7 +59,7 @@ impl MemberClosing for EntryRegistry {
                 cursor = self
                     .entries
                     .get(current)
-                    .and_then(|entry| EntryRegistry::membership_parent(&self.by_agent, entry))
+                    .and_then(|entry| self.membership_parent(entry))
                     .or_else(|| {
                         members
                             .iter()
@@ -97,7 +97,7 @@ impl MemberClosing for EntryRegistry {
                 let parent = self
                     .entries
                     .get(cursor)
-                    .and_then(|entry| EntryRegistry::membership_parent(&self.by_agent, entry))
+                    .and_then(|entry| self.membership_parent(entry))
                     .or_else(|| {
                         members
                             .iter()

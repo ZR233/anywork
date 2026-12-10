@@ -278,8 +278,7 @@ impl SessionRuntime {
         let retired = if state.members.entries.get(id).is_some_and(|entry| {
             matches!(&entry.runtime, AgentRuntime::Acp(current) if Arc::ptr_eq(current, acp))
         }) {
-            // Keep by_agent so a materialized descendant can still find its parent.
-            state.members.entries.remove(id);
+            state.members.retire_entry_retaining_address(id);
             state.child_wake_leases.take_all(id)
         } else if !state.members.entries.contains_key(id)
             && !state.activation.creating.contains_key(id)
@@ -313,8 +312,7 @@ impl SessionRuntime {
                 let state = self.0.state();
                 state
                     .members
-                    .by_agent
-                    .get(parent_agent)
+                    .thread_of(parent_agent)
                     .and_then(|thread| {
                         state
                             .members
