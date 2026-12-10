@@ -119,12 +119,22 @@ pub(in crate::studio) struct PendingHandoff {
 /// 已准入批次的显示与导出义务。
 ///
 /// 义务登记在 owner 上而不是函数局部：批次一旦准入，交接与真实交付仍可能失败或被取消，
-/// 这些义务必须留到真正结清为止，不能随一次返回而消失。
+/// 这些义务必须留到真正结清为止，不能随一次返回而消失。录入时冻结原 snapshot 的最小不可变
+/// 事实与原 owner ID，后续批次推进不会改写本批的导出内容。
 struct AdmittedObligations {
     write: Arc<HistoryExport>,
     prepared: Arc<crate::studio::thread_projection::PreparedEffect>,
     newly_admitted: bool,
     recorded_at: i64,
+    /// 显示 feed 已单独发出；重试不重发。
+    display_sent: bool,
+    /// 录入时冻结的导出资格。
+    export: bool,
+    usage: UsageSummary,
+    current_revision: u64,
+    owner_id: String,
+    /// 原合同位置签发的固定窗口；未签发（取消）时由下一遍补签。
+    history: Option<Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>>,
 }
 
 impl LiveOwner {
@@ -334,69 +344,124 @@ impl LiveOwner {
             .as_ref()
             .is_some_and(|pending| !pending.admitted);
         // 上一批已准入却尚未结清的显示/导出义务先结清，义务不会被新批次覆盖。
-        self.settle_owed(services, snapshot).await;
+        self.settle_owed(services).await;
         // 可靠提交到此属于执行/会话所有者：`admit_prepared` 把已准备批次交给持久通道，
         // `complete_handoff` 结束本次交接，随后立即启动真正的 session owner 交付。
         self.binding
             .conversation
             .admit_prepared(&self.binding, &mut self.retained)?;
-        if let Some(pending) = self.retained.pending.as_ref() {
-            // 时间戳换算仍留在交接之前：它失败时批次保持保留，下一遍沿原路径重试。
-            self.owed = Some(AdmittedObligations {
+        // 时间戳换算仍留在交接之前：它失败时批次保持保留，下一遍沿原路径重试。
+        let recorded_at = match self.retained.pending.as_ref() {
+            Some(pending) => Some(crate::history::milliseconds_from_seconds(
+                pending.prepared.committed_at,
+            )?),
+            None => None,
+        };
+        let owed = match (self.retained.pending.as_ref(), recorded_at) {
+            (Some(pending), Some(recorded_at)) => Some(AdmittedObligations {
                 write: Arc::clone(&pending.write),
                 prepared: Arc::clone(&pending.prepared),
                 newly_admitted,
-                recorded_at: crate::history::milliseconds_from_seconds(
-                    pending.prepared.committed_at,
-                )?,
-            });
-        }
+                recorded_at,
+                display_sent: false,
+                export: services.run_export.as_ref().is_some_and(|exporter| {
+                    exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
+                }),
+                usage: snapshot.usage_summary.clone(),
+                current_revision: snapshot.commit_sequence,
+                owner_id: self
+                    .retained
+                    .projection
+                    .owner_id()
+                    .unwrap_or(&self.thread.id)
+                    .to_owned(),
+                history: None,
+            }),
+            _ => None,
+        };
+        self.owed = owed;
+        // 原合同：per-effect 固定窗口先于交接与真实交付签发，跨批不混用。
+        self.issue_owed_window().await;
         self.complete_handoff();
         // 真正 session owner handoff：终端交付在此启动，不等显示与导出。
         super::worker::transfer_terminal(services, &self.state).await?;
         Ok(())
     }
 
+    /// 签发本批的固定 History 窗口；已签发或无需导出时不做任何事。
+    async fn issue_owed_window(&mut self) {
+        let Some(owed) = self.owed.as_ref() else {
+            return;
+        };
+        if !owed.export || owed.history.is_some() {
+            return;
+        }
+        let Some(history) = self.export_history.as_ref() else {
+            return;
+        };
+        let window = history.issue_window().await;
+        if let Some(owed) = self.owed.as_mut() {
+            owed.history = Some(window);
+        }
+    }
+
     /// 结清已准入批次的显示 feed 与可选 RunCapture。
     ///
     /// 它们排在可靠提交与真实交付之后，且不返回错误：显示订阅、等待与失败都不能延后或撤销
-    /// 一条已准入的报告。义务保存在 owner 上，交接或交付失败时下一遍仍会结清。
-    pub(super) async fn settle_owed(
-        &mut self,
-        services: &ObservationServices,
-        snapshot: &ThreadSnapshot,
-    ) {
-        let Some(owed) = self.owed.take() else {
+    /// 一条已准入的报告。槽位保留到原 sink 返回；取消时义务仍在，下一遍重试且不重发显示。
+    pub(super) async fn settle_owed(&mut self, services: &ObservationServices) {
+        let Some(owed) = self.owed.as_ref() else {
             return;
         };
-        if owed.newly_admitted {
+        if owed.newly_admitted && !owed.display_sent {
+            let write = Arc::clone(&owed.write);
+            let prepared = Arc::clone(&owed.prepared);
+            let recorded_at = owed.recorded_at;
             self.bus.observe_effect(
-                owed.write.effect.turn.as_ref(),
-                &owed.prepared.history_events,
-                owed.recorded_at,
+                write.effect.turn.as_ref(),
+                &prepared.history_events,
+                recorded_at,
             );
+            if let Some(owed) = self.owed.as_mut() {
+                owed.display_sent = true;
+            }
         }
-        if let (Some(exporter), Some(history)) = (&services.run_export, &self.export_history)
-            && exporter.should_admit_effect(&self.thread.id, owed.prepared.sequence)
-        {
-            let owner_id = self
-                .retained
-                .projection
-                .owner_id()
-                .unwrap_or(&self.thread.id);
-            let lifecycle = crate::history::capture_lifecycle(&owed.prepared.history_events);
-            exporter
-                .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
-                    thread_id: &self.thread.id,
-                    sequence: owed.prepared.sequence,
-                    lifecycle,
-                    usage: &snapshot.usage_summary,
-                    current_owner_id: owner_id,
-                    current_revision: snapshot.commit_sequence,
-                    history: history.issue_window().await,
-                })
-                .await;
+        let Some(owed) = self.owed.as_ref() else {
+            return;
+        };
+        if !owed.export {
+            self.owed = None;
+            return;
         }
+        // 此前在窗口签发处被取消时补签，仍先于任何新批次推进。
+        self.issue_owed_window().await;
+        let Some(owed) = self.owed.as_ref() else {
+            return;
+        };
+        let (Some(window), Some(exporter)) = (owed.history.clone(), services.run_export.as_ref())
+        else {
+            // 窗口仍不可用：义务保留到下一遍，不吞掉导出。
+            return;
+        };
+        let thread_id = self.thread.id.clone();
+        let sequence = owed.prepared.sequence;
+        let lifecycle = crate::history::capture_lifecycle(&owed.prepared.history_events);
+        let usage = owed.usage.clone();
+        let owner_id = owed.owner_id.clone();
+        let current_revision = owed.current_revision;
+        exporter
+            .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
+                thread_id: &thread_id,
+                sequence,
+                lifecycle,
+                usage: &usage,
+                current_owner_id: &owner_id,
+                current_revision,
+                history: window,
+            })
+            .await;
+        // 原 sink 已返回：此刻才清槽位。
+        self.owed = None;
     }
 
     /// Freezes the managed terminal-delivery authority beside the retained batch.

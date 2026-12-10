@@ -721,7 +721,7 @@ impl ProjectionWorker {
             newest_commit_at = newest_commit_at.max(write.effect.committed_at);
         }
         // 已准入批次的显示与导出义务在本次可靠处理全部完成后结清。
-        live.settle_owed(services, snapshot).await;
+        live.settle_owed(services).await;
         live.retained
             .projection
             .confirm_sources(display.history.committed_sequence);
