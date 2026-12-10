@@ -475,95 +475,102 @@ impl StudioRuntime {
             .await?
     }
 
-    pub async fn submit_session_draft(
+    pub fn submit_session_draft(
         &self,
         request: DraftStartRequest,
         observer: Option<ThreadPreparationObserver>,
-    ) -> Result<DraftStartState> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
-        start.set_scope_lock(self.draft_lock.clone());
-        let start = Arc::new(start);
-        let studio = self.clone();
-        self.run_first_input(start.clone(), async move {
-            let draft = match start
-                .update_preparation(|storage| {
-                    if let Some(journal) = storage.journal()?
-                        && !journal.can_prepare()
-                    {
-                        return Ok::<_, anyhow::Error>(Err(journal));
-                    }
-                    Ok(Ok(storage.read_draft()?))
-                })
-                .await?
-            {
-                Ok(draft) => draft,
-                Err(journal) => return studio.reconcile_draft_start(&start, journal).await,
-            };
-            if let Some(state) = studio
-                .recover_native_before_input(&start, &draft.identity)
-                .await?
-            {
-                return Ok(state);
-            }
-            let content = draft.content.clone();
-            let input = start.retained_input(draft);
-            let state = match content.backend.clone() {
-                DraftBackend::Acp { .. } => {
-                    studio
-                        .start_acp_draft(start.clone(), content, input, observer, Vec::new())
-                        .await?
-                }
-                DraftBackend::Native {
-                    route: Some(route),
-                    service_tier,
-                } => {
-                    let response = studio
-                        .start_native_thread(
-                            StudioStartNewThreadRequest {
-                                workspace_id: start.request().workspace_id.clone(),
-                                title: None,
-                                input,
-                                mode: content.mode,
-                                route,
-                                service_tier,
-                                delegation_mode: content.delegation_mode,
-                                delegation_preference: content.delegation_preference,
-                                workspace_mode: content.workspace_mode,
-                                options: StudioSubmitPromptOptions::default(),
-                                preparation_observer: observer,
-                            },
-                            start.clone(),
-                        )
-                        .await;
-                    match response {
-                        Ok(response) => {
-                            return Ok(DraftStartState::Settled {
-                                receipt: Box::new(response),
-                            });
+    ) -> impl Future<Output = Result<DraftStartState>> + Send + '_ {
+        // Callers may construct competing submissions together; keep this full lifecycle
+        // future off their inline frame before they store or poll it.
+        Box::pin(async move {
+            Self::validate_operation_id(&request.operation_id)?;
+            let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
+            start.set_scope_lock(self.draft_lock.clone());
+            let start = Arc::new(start);
+            let studio = self.clone();
+            self.run_first_input(start.clone(), async move {
+                let draft = match start
+                    .update_preparation(|storage| {
+                        if let Some(journal) = storage.journal()?
+                            && !journal.can_prepare()
+                        {
+                            return Ok::<_, anyhow::Error>(Err(journal));
                         }
-                        Err(error) => {
-                            let journal = start.clone();
-                            let state = tokio::task::spawn_blocking(move || journal.journal())
-                                .await??
-                                .map(|journal| journal.state);
-                            if let Some(state @ DraftStartState::NativeNeedsInput { .. }) = state {
-                                return Ok(state);
+                        Ok(Ok(storage.read_draft()?))
+                    })
+                    .await?
+                {
+                    Ok(draft) => draft,
+                    Err(journal) => return studio.reconcile_draft_start(&start, journal).await,
+                };
+                if let Some(state) = studio
+                    .recover_native_before_input(&start, &draft.identity)
+                    .await?
+                {
+                    return Ok(state);
+                }
+                let content = draft.content.clone();
+                let input = start.retained_input(draft);
+                let state = match content.backend.clone() {
+                    DraftBackend::Acp { .. } => {
+                        studio
+                            .start_acp_draft(start.clone(), content, input, observer, Vec::new())
+                            .await?
+                    }
+                    DraftBackend::Native {
+                        route: Some(route),
+                        service_tier,
+                    } => {
+                        let response = studio
+                            .start_native_thread(
+                                StudioStartNewThreadRequest {
+                                    workspace_id: start.request().workspace_id.clone(),
+                                    title: None,
+                                    input,
+                                    mode: content.mode,
+                                    route,
+                                    service_tier,
+                                    delegation_mode: content.delegation_mode,
+                                    delegation_preference: content.delegation_preference,
+                                    workspace_mode: content.workspace_mode,
+                                    options: StudioSubmitPromptOptions::default(),
+                                    preparation_observer: observer,
+                                },
+                                start.clone(),
+                            )
+                            .await;
+                        match response {
+                            Ok(response) => {
+                                return Ok(DraftStartState::Settled {
+                                    receipt: Box::new(response),
+                                });
                             }
-                            return Err(error);
+                            Err(error) => {
+                                let journal = start.clone();
+                                let state = tokio::task::spawn_blocking(move || journal.journal())
+                                    .await??
+                                    .map(|journal| journal.state);
+                                if let Some(state @ DraftStartState::NativeNeedsInput { .. }) =
+                                    state
+                                {
+                                    return Ok(state);
+                                }
+                                return Err(error);
+                            }
                         }
                     }
-                }
-                DraftBackend::Native { route: None, .. } => {
-                    return Err(
-                        StudioError::invalid_argument("a native model route is required").into(),
-                    );
-                }
-            };
-            let persisted = state.clone();
-            start.commit_state(persisted).await?;
-            Ok(state)
+                    DraftBackend::Native { route: None, .. } => {
+                        return Err(StudioError::invalid_argument(
+                            "a native model route is required",
+                        )
+                        .into());
+                    }
+                };
+                let persisted = state.clone();
+                start.commit_state(persisted).await?;
+                Ok(state)
+            })
+            .await
         })
-        .await
     }
 }
