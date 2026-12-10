@@ -139,6 +139,12 @@ impl PersistedStudioObject for ThreadPreparationRecord {
     fn from_persistence_dto(dto: Self) -> Result<Self> {
         Ok(dto)
     }
+    fn deletion_reason(error: &anyhow::Error) -> Option<&'static str> {
+        error
+            .downcast_ref::<PreparationObjectError>()
+            .map(PreparationObjectError::reason)
+    }
+
     fn validate_owner(&self, owner: &str) -> Result<()> {
         ensure!(
             self.identity.thread_id == owner

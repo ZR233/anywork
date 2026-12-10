@@ -7,6 +7,7 @@ pub mod history;
 pub mod records;
 pub mod resource_store;
 pub mod sqlite_file;
+pub mod studio_objects;
 pub mod toml_store;
 pub mod workspaces;
 
