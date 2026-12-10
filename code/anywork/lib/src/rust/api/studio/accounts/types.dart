@@ -288,6 +288,7 @@ class BridgeAccountSummary {
   final BridgeBillingPolicy? billingPolicyOverride;
   final bool? credentialReady;
   final BigInt? usageQueryRevision;
+  final bool? nativeEnabled;
 
   /// Configured availability only; absent for Native, not a connection/authentication result.
   final bool? acpEnabled;
@@ -309,6 +310,7 @@ class BridgeAccountSummary {
     this.billingPolicyOverride,
     this.credentialReady,
     this.usageQueryRevision,
+    this.nativeEnabled,
     this.acpEnabled,
     this.acpConnectionRevision,
     this.acpTemplate,
@@ -328,6 +330,7 @@ class BridgeAccountSummary {
       billingPolicyOverride.hashCode ^
       credentialReady.hashCode ^
       usageQueryRevision.hashCode ^
+      nativeEnabled.hashCode ^
       acpEnabled.hashCode ^
       acpConnectionRevision.hashCode ^
       acpTemplate.hashCode ^
@@ -349,6 +352,7 @@ class BridgeAccountSummary {
           billingPolicyOverride == other.billingPolicyOverride &&
           credentialReady == other.credentialReady &&
           usageQueryRevision == other.usageQueryRevision &&
+          nativeEnabled == other.nativeEnabled &&
           acpEnabled == other.acpEnabled &&
           acpConnectionRevision == other.acpConnectionRevision &&
           acpTemplate == other.acpTemplate &&
@@ -527,6 +531,7 @@ sealed class BridgeModelConnectionIntent with _$BridgeModelConnectionIntent {
 }
 
 class BridgePatchAccountInput {
+  final bool? enabled;
   final BridgeAccountAuthenticationIntent authentication;
   final BridgeAccountTextPatch name;
   final BridgeAccountTextPatch baseUrl;
@@ -536,6 +541,7 @@ class BridgePatchAccountInput {
   final BridgeAccountModelsPatch customModels;
 
   const BridgePatchAccountInput({
+    this.enabled,
     required this.authentication,
     required this.name,
     required this.baseUrl,
@@ -547,6 +553,7 @@ class BridgePatchAccountInput {
 
   @override
   int get hashCode =>
+      enabled.hashCode ^
       authentication.hashCode ^
       name.hashCode ^
       baseUrl.hashCode ^
@@ -560,6 +567,7 @@ class BridgePatchAccountInput {
       identical(this, other) ||
       other is BridgePatchAccountInput &&
           runtimeType == other.runtimeType &&
+          enabled == other.enabled &&
           authentication == other.authentication &&
           name == other.name &&
           baseUrl == other.baseUrl &&

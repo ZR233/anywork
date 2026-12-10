@@ -565,6 +565,7 @@ class FrbStudioTransport
           expectedSettingsRevision: BigInt.from(revision),
           accountId: command.identity.accountId,
           input: frb_accounts.BridgePatchAccountInput(
+            enabled: command.enabled,
             authentication: _accountAuthenticationIntentToFrb(
               command.authentication,
             ),

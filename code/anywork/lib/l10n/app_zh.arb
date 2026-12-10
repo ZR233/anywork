@@ -2565,6 +2565,7 @@
   "acpEnvironmentKey": "键",
   "acpEnvironmentValue": "值",
   "acpAddEnvironment": "添加环境变量",
+  "accountsEnableNativeAccount": "启用账号",
   "acpAccountEnabled": "启用账户",
   "acpDetectionIdle": "尚未检测",
   "acpDetectionChecking": "正在检测本机 agy",

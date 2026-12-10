@@ -67,6 +67,13 @@ class AccountListItem extends StatelessWidget {
     );
 
     final statusBadge = switch (value.content) {
+      NativeAccountRowContent(enabled: false) => AccountStatusBadge(
+        label: l10n.settingsStateDisabled,
+        foreground: scheme.onSurfaceVariant,
+        background: scheme.surfaceContainerHighest,
+        indicator: scheme.onSurfaceVariant,
+        labelLayout: AccountStatusLabelLayout.singleLine,
+      ),
       NativeAccountRowContent(:final billing) => AccountBillingBadge(
         billing: billing,
         labelLayout: AccountStatusLabelLayout.singleLine,

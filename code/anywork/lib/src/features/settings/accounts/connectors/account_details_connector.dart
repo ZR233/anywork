@@ -152,6 +152,8 @@ class _AccountDetailsConnectorState
           ).go(context),
           onDelete: () => deleteAccount(context, ref, widget.account),
           onSetDefault: () => accounts.setDefault(widget.account),
+          onEnabledChanged: (enabled) =>
+              accounts.setEnabled(widget.account, enabled),
           onRefreshUsage: owner.refreshUsage,
           onBillingChanged: owner.setBilling,
           onResetBilling: () => owner.setBilling(null),

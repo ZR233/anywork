@@ -118,7 +118,10 @@ List<ModelSelectionAccount> modelSelectionAccounts(
         name: account.name,
         brandKey: account.brandKey,
         billingKind: account.billingKind,
-        models: !accounts.stale && models.accounts[identity]?.loaded == true
+        models:
+            account.nativeEnabled != false &&
+                !accounts.stale &&
+                models.accounts[identity]?.loaded == true
             ? models.accounts[identity]?.value?.models ?? const []
             : const [],
       ),

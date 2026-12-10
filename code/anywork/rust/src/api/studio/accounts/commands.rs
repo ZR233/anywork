@@ -28,6 +28,7 @@ pub async fn patch_account(
                 operation_id,
                 expected_revision: expected_settings_revision,
                 account_id,
+                enabled: input.enabled,
                 authentication: input.authentication.into(),
                 name: text(input.name),
                 base_url: text(input.base_url),

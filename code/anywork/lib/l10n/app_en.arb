@@ -3198,6 +3198,7 @@
   "acpEnvironmentKey": "Key",
   "acpEnvironmentValue": "Value",
   "acpAddEnvironment": "Add environment variable",
+  "accountsEnableNativeAccount": "Enable account",
   "acpAccountEnabled": "Enable account",
   "acpDetectionIdle": "Not checked",
   "acpDetectionChecking": "Checking local agy",

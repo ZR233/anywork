@@ -58,7 +58,7 @@ final class AccountCardViewModelProvider
 }
 
 String _$accountCardViewModelHash() =>
-    r'4a1fafd76b0b8f288b0b35c2a1033e9e056f1a0a';
+    r'509ebfc14505c7649ee30e8bd705b905967337d0';
 
 /// One list member's read-only projection and refresh intent. Search never owns
 /// this resource; the visible list retains it independently of row widgets.

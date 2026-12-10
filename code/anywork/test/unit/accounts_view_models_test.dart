@@ -150,6 +150,7 @@ AccountSummary vmSummary(
   int? acpRevision = 1,
   bool? credentialReady,
   bool acpEnabled = true,
+  bool nativeEnabled = true,
   bool queryUsage = false,
   AcpProviderView? acpTemplate,
 }) => AccountSummary(
@@ -164,6 +165,7 @@ AccountSummary vmSummary(
   usageQueryRevision: 1,
   acpConnectionRevision: identity is AcpAccountIdentity ? acpRevision : null,
   acpEnabled: identity is AcpAccountIdentity ? acpEnabled : null,
+  nativeEnabled: identity is NativeAccountIdentity ? nativeEnabled : null,
   acpTemplate: identity is AcpAccountIdentity ? acpTemplate : null,
   credentialReady: credentialReady,
   capabilities: identity is NativeAccountIdentity
@@ -181,6 +183,7 @@ AccountSummary vmSummary(
 NativeAccountDetails vmNative({
   String id = 'native',
   String name = 'Saved name',
+  bool enabled = true,
   List<AccountModelCommand> manual = const [],
   bool hasBearerToken = true,
   account_domain.AccountAuthenticationMethod authentication =
@@ -188,6 +191,7 @@ NativeAccountDetails vmNative({
 }) => NativeAccountDetails(
   identity: NativeAccountIdentity(id),
   name: name,
+  enabled: enabled,
   authentication: authentication,
   protocol: 'open_ai',
   templateId: 'native',

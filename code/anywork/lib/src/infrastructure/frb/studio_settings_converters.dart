@@ -179,6 +179,7 @@ AccountSettingsView _accountSettingsFromFrb(
       catalog?.effectiveModels.map(accountModelFromCatalog).toList() ??
       const <AccountModelView>[];
   return AccountSettingsView(
+    enabled: value.enabled,
     modelCatalog: catalog == null
         ? const ModelCatalogStatusView()
         : _modelCatalogStatusFromFrb(catalog.modelCatalog),
