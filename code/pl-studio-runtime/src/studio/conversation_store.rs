@@ -233,6 +233,20 @@ impl ConversationStore {
             .await
     }
 
+    /// Whether a Current writer was registered for this exact Core. The registration precedes
+    /// the writer's own admission and is the provable side effect of `attach_current`: a refused
+    /// admission still leaves this owner's writer to close and join.
+    pub(crate) async fn has_registered_current_writer(
+        &self,
+        epoch: any_agent::thread::current::RuntimeEpoch,
+    ) -> bool {
+        self.state
+            .lock()
+            .await
+            .registered_current_writer_for(epoch)
+            .is_some()
+    }
+
     pub(crate) async fn wait_with_confirmed_current<T>(
         &self,
         handle: &any_agent::thread::AgentHost,

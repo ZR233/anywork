@@ -7,9 +7,38 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use pl_studio_statistics::{AgentExecutionKey, AgentKey};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-type AttachmentCompletion = Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>;
+/// One retained AttachCold request. Its inner future is lazy: until its first poll nothing was
+/// handed to the Core and no side effect exists. The first poll is the submission boundary, so
+/// an owner that must not start the request can prove that it never did.
+#[derive(Clone)]
+pub(crate) struct AttachmentCompletion {
+    completion: Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>,
+    submitted: Arc<AtomicBool>,
+}
+
+impl AttachmentCompletion {
+    /// Whether the actual attach was started. Only a submitted request can have installed the
+    /// Core's History sink or registered a Current writer that its owner must settle.
+    fn is_submitted(&self) -> bool {
+        self.submitted.load(Ordering::SeqCst)
+    }
+
+    /// Waits the request's real result. The Preserve owner may start it here; a Delete owner
+    /// checks `is_submitted` first, because starting a Preserve attachment is not its role.
+    async fn join(&self) -> Result<(), Arc<ThreadError>> {
+        self.completion.clone().await
+    }
+
+    #[cfg(test)]
+    fn peek(&self) -> Option<Result<(), Arc<ThreadError>>> {
+        self.completion.peek().cloned()
+    }
+}
 
 /// The Entry owns the binding until its real core/observation/writer joins and compare-remove.
 /// In particular, attachment success does not discard the writer incarnation.
@@ -98,9 +127,18 @@ fn retain_attachment(
 ) -> AttachmentCompletion {
     // Invocation is deferred until poll, outside the registration transaction. This future owns
     // the exact writer/core pair and its result survives cancellation of every external waiter.
-    async move { attachment.attach(thread, storage, current).await }
-        .boxed()
-        .shared()
+    let submitted = Arc::new(AtomicBool::new(false));
+    let submission = submitted.clone();
+    let completion = async move {
+        submission.store(true, Ordering::SeqCst);
+        attachment.attach(thread, storage, current).await
+    }
+    .boxed()
+    .shared();
+    AttachmentCompletion {
+        completion,
+        submitted,
+    }
 }
 
 impl SessionRuntime {
@@ -352,6 +390,7 @@ impl SessionRuntime {
             statistics,
         });
         completion
+            .join()
             .await
             .map_err(|source| ThreadAssemblyError::Resource {
                 operation: "attach ordinary execution storage",
@@ -529,18 +568,26 @@ impl SessionRuntime {
             }
             match storage {
                 Some(CloseStorage::Execution { completion, .. }) => {
-                    completion
-                        .await
-                        .or_else(|source| match (purpose, source.as_ref()) {
-                            // The original queued AttachCold was consumed and rejected by
-                            // deletion admission. Keep its binding for the actual close/join.
-                            (ClosePurpose::Delete, ThreadError::Closed) => Ok(()),
-                            _ => Err(source),
-                        })
-                        .map_err(|source| ThreadAssemblyError::Resource {
+                    if purpose == ClosePurpose::Delete && !completion.is_submitted() {
+                        // Deletion never starts the Preserve owner's unsubmitted request.
+                        // Nothing reached the Core, so no admission result exists to await;
+                        // the deletion join below still settles this binding.
+                        return Ok(());
+                    }
+                    if let Err(source) = completion.join().await
+                        && purpose == ClosePurpose::Delete
+                        && !matches!(source.as_ref(), ThreadError::Closed)
+                    {
+                        // Only the Core's own deletion seal may reject an already submitted
+                        // request. Keep that binding for the actual close/join.
+                        return Err(ThreadAssemblyError::Resource {
                             operation: "confirm ordinary storage attachment",
                             source: Box::new(source),
-                        })?;
+                        });
+                    }
+                    // Preserve: the owner has joined its request. Its error alone proves nothing
+                    // about admission, so the join decides from the Core's actual History sink
+                    // and registered Current writer whether to retract or settle.
                     return Ok(());
                 }
                 None => {
@@ -633,7 +680,11 @@ impl SessionRuntime {
                     binding,
                     completion,
                 }) => {
-                    if let Err(source) = completion.await {
+                    if purpose == ClosePurpose::Delete && !completion.is_submitted() {
+                        // Deletion never starts the Preserve owner's close-only request.
+                        return Ok(());
+                    }
+                    if let Err(source) = completion.join().await {
                         if purpose == ClosePurpose::Delete
                             && matches!(source.as_ref(), ThreadError::Closed)
                         {
@@ -828,34 +879,49 @@ impl SessionRuntime {
             }
             _ => None,
         };
-        if let Some((_, _, completion)) = &original {
-            // This private checkpoint's own request was submitted. Its real admission result
-            // decides: a later close of this Core can neither replace nor acknowledge it.
-            completion
-                .clone()
-                .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "join ordinary storage attachment",
-                    source: Box::new(source),
-                })?;
-        }
-        let through = if original.is_some() {
+        // The private checkpoint's owner joins its own request first. The actual attach installs
+        // the Core's History sink before the Current registration and may register a writer
+        // before that writer refuses the epoch, so the request's error alone proves neither that
+        // nothing was admitted nor that the settlement below can be skipped.
+        let mut checkpoint = None;
+        if let Some((services, token, completion)) = &original {
+            let _ = completion.join().await;
             let thread = self
                 .observed_thread(id)
                 .ok_or(ThreadAssemblyError::Closed)?;
             if thread.snapshot().lifecycle != ThreadLifecycle::Closed {
                 return Err(ThreadAssemblyError::Preparing(id.into()));
             }
-            thread.snapshot().commit_sequence
-        } else {
-            0
-        };
-        if let Some((services, token, _)) = &original {
-            services
-                .store
-                .target_preparation_save(id, token, through)
-                .await
-                .map_err(preparation_storage_error)?;
+            let binding = self.close_storage_binding(id)?;
+            // The obligation belongs to the Current writer this Core registered. Registration
+            // precedes the writer's own admission and stays with this owner until the close
+            // below, so its absence proves that nothing owes the checkpoint: the same request
+            // retracts the obligation and writes no receipt. A registered writer keeps its real
+            // close result; the History sink is drained by this join either way.
+            let registered = match &binding {
+                Some(binding) => {
+                    binding
+                        .conversation
+                        .has_registered_current_writer(thread.runtime_epoch())
+                        .await
+                }
+                None => false,
+            };
+            if !registered {
+                services
+                    .store
+                    .revoke_preparation_save(id, token)
+                    .await
+                    .map_err(preparation_storage_error)?;
+            } else {
+                let through = thread.snapshot().commit_sequence;
+                services
+                    .store
+                    .target_preparation_save(id, token, through)
+                    .await
+                    .map_err(preparation_storage_error)?;
+                checkpoint = Some((services.clone(), token.clone(), through));
+            }
         }
         if let Some(binding) = self.close_storage_binding(id)? {
             let thread = self
@@ -881,10 +947,10 @@ impl SessionRuntime {
                 }
             })?;
         }
-        if let Some((services, token, _)) = original {
+        if let Some((services, token, through)) = &checkpoint {
             services
                 .store
-                .confirm_preparation_save(id, &token, through)
+                .confirm_preparation_save(id, token, *through)
                 .await
                 .map_err(preparation_storage_error)?;
         }

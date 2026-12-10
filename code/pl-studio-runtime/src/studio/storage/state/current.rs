@@ -16,6 +16,9 @@ use crate::agent_host::{
 pub(super) struct CurrentRegistration {
     coordinator: ThreadPersistenceCoordinator,
     writer: Arc<CurrentWriter>,
+    /// The epoch this Core asked to register. Recorded before writer admission, so it names
+    /// the registration itself even when the writer refused the epoch.
+    epoch: RuntimeEpoch,
 }
 
 impl StateStore {
@@ -52,6 +55,7 @@ impl StateStore {
         self.current = Some(CurrentRegistration {
             coordinator,
             writer: writer.clone(),
+            epoch,
         });
         // Store the registration before await. Cancellation or failed admission leaves a handle
         // with which the caller can resume or explicitly close/join the registered writer.
@@ -79,6 +83,17 @@ impl StateStore {
 
     pub(crate) fn registered_current_writer(&self) -> Option<Arc<CurrentWriter>> {
         self.current.as_ref().map(|current| current.writer.clone())
+    }
+
+    /// The writer this owner registered for `epoch`, whether or not the writer admitted it.
+    pub(crate) fn registered_current_writer_for(
+        &self,
+        epoch: RuntimeEpoch,
+    ) -> Option<Arc<CurrentWriter>> {
+        self.current
+            .as_ref()
+            .filter(|current| current.epoch == epoch)
+            .map(|current| current.writer.clone())
     }
 
     pub(crate) async fn close_current(

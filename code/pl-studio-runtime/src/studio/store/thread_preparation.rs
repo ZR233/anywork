@@ -446,6 +446,34 @@ impl StudioStore {
         .await
     }
 
+    /// The original request provably never registered a Current writer for its Core, so nothing
+    /// owes the checkpoint it recorded. Only that same request, before any receipt, retracts its
+    /// own obligation; no closed receipt is written and no later owner may do this.
+    pub(crate) async fn revoke_preparation_save(&self, id: &str, incarnation: &str) -> Result<()> {
+        self.change_preparation(id, |value| {
+            ensure!(
+                !value.stopped,
+                "stopped private preparation keeps its original storage obligation"
+            );
+            let storage = value
+                .storage
+                .as_mut()
+                .context("missing original storage obligation")?;
+            ensure!(
+                storage.incarnation == incarnation,
+                "storage incarnation changed"
+            );
+            ensure!(
+                storage.closed_receipt.is_none(),
+                "original save is already confirmed"
+            );
+            value.save = PreparationSave::Unattached;
+            value.storage = None;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn set_preparation_disposition(
         &self,
         id: &str,
