@@ -1,11 +1,18 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
 pub mod main;
 pub mod profile;
+pub mod profile_store;
 pub mod store;
 
 pub use main::{MainDocument, decode_main, main_schema_version};
 pub use profile::{
-    ProfileAcp, ProfileBinding, ProfileDocument, decode_profile, profile_schema_version,
+    ProfileAcp, ProfileBinding, ProfileDocument, UserAgentProfile, decode_profile,
+    profile_from_current, profile_schema_version, validate_profile_id, validate_user_profile,
+    validate_user_profile_fields,
+};
+pub use profile_store::{
+    ProfileSave, ProfileStoreError, ProfileTarget, SaveProfileError, UserProfileDocument,
+    read_user_profile, save_profile,
 };
 
 pub const VERSION_KEY: &str = "schema_version";

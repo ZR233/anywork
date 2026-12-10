@@ -12,9 +12,7 @@ use super::{
     validate_profile_resource_path, write_protected,
 };
 use crate::config::credential::CredentialStore;
-use crate::config::current_document::{
-    MainDocumentExt as _, ProfileDocumentExt as _, main_from_config,
-};
+use crate::config::current_document::{MainDocumentExt as _, main_from_config};
 use crate::config::document_migration::{load_main, load_profile};
 use crate::config::{
     ConfigPaths, STUDIO_CONFIG_FILE_NAME, STUDIO_CONFIG_SCHEMA_VERSION, StudioConfig,
@@ -161,7 +159,7 @@ fn validate_profile(
     config: &StudioConfig,
     acp: &crate::config::AcpDefinitionsSnapshot,
     require_current: bool,
-) -> Result<LoadedDocument<crate::config::current_document::ProfileDocument>> {
+) -> Result<LoadedDocument<pl_studio_config::current_document::ProfileDocument>> {
     let loaded = load_profile(path, text(path, content, "agent-profile", 3)?)?;
     if require_current {
         ensure!(
@@ -178,9 +176,10 @@ fn validate_profile(
         .and_then(|name| name.to_str())
         .context("invalid Profile filename")?;
     crate::config::agent_profile::validate_user_agent_profile_id(profile_id)?;
-    crate::config::agent_profile::validate_user_profile_fields(profile_id, &profile).map_err(
-        |error| migration_error(path, "agent-profile", Some(source), 3, "validate", error),
-    )?;
+    pl_studio_config::current_document::validate_user_profile_fields(profile_id, &profile)
+        .map_err(|error| {
+            migration_error(path, "agent-profile", Some(source), 3, "validate", error)
+        })?;
     if loaded.migrated || require_current {
         let valid_references = match &profile.binding {
             crate::AgentBinding::Native(native) => {
@@ -200,9 +199,11 @@ fn validate_profile(
                     })
                     .map(|_| ())
             }
-            crate::AgentBinding::Acp(_) => crate::config::agent_profile::validate_user_profile(
-                profile_id, &profile, config, acp,
-            ),
+            crate::AgentBinding::Acp(_) => {
+                pl_studio_config::current_document::validate_user_profile(
+                    profile_id, &profile, config, acp,
+                )
+            }
         };
         valid_references.map_err(|error| {
             migration_error(path, "agent-profile", Some(source), 3, "references", error)

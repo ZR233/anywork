@@ -10,8 +10,6 @@ type ConfigResult<T> = std::result::Result<T, super::ConfigRuntimeError>;
 
 use super::credential::{CredentialStore, MemoryCredentialStore, SystemCredentialStore};
 use super::current_document::MainDocumentExt as _;
-#[cfg(all(test, feature = "config-document-migration"))]
-use super::current_document::ProfileDocumentExt as _;
 use super::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, StudioConfig};
 use pl_studio_config::credential_commit::{CredentialDocument, recovery_required};
 use pl_studio_config::current_document::store::DocumentReadError;

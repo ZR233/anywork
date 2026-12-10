@@ -2,10 +2,11 @@
 
 use crate::studio::runtime::latest_observation::LatestObservation;
 use pl_lifecycle::CancellationToken;
+use pl_studio_config::mode_document::{
+    MAX_MODE_DOCUMENT_BYTES, MAX_USER_MODES, ModeFileChange, StaleModeRevision, document_revision,
+    load as load_mode_documents,
+};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
 
 use crate::mode::{
     ThreadModeCatalogSnapshot, ThreadModeDefinitionSnapshot, ThreadModeDocument, ThreadModeId,
@@ -14,17 +15,15 @@ use crate::mode::{
 use crate::{StudioError, StudioErrorCode};
 use anyhow::{Context, Result};
 
-use crate::config::fs_util::{DocumentReadError, read_optional_file, read_regular_file_bounded};
 use crate::config::{ConfigPaths, ConfigRuntimeError};
 use crate::mode::{
-    MAX_MODE_DOCUMENT_BYTES, ThreadModeManager, ThreadModeSource, ThreadModeSourceId,
-    ThreadModeSourceKind, validate_mode_document,
+    ThreadModeManager, ThreadModeSource, ThreadModeSourceId, ThreadModeSourceKind,
+    validate_mode_document, validate_mode_json,
 };
 
 use super::ConfigRuntime;
 
 const USER_MODE_SOURCE_ID: &str = "studio.user-modes";
-const MAX_USER_MODES: usize = 128;
 
 /// One successful Mode command before the transport builds its owner receipt.
 pub(crate) struct ModeDefinitionCommandOutcome {
@@ -146,7 +145,6 @@ impl ConfigRuntime {
         }
         let unchanged = documents.get(&mode_id) == Some(&canonical);
         documents.insert(mode_id.clone(), canonical.clone());
-        let path = mode_path(self.store.paths(), &mode_id)?;
         let bytes = serde_json::to_vec_pretty(&canonical)
             .context("failed to serialize Thread Mode document")?;
         if bytes.len() > MAX_MODE_DOCUMENT_BYTES {
@@ -154,12 +152,14 @@ impl ConfigRuntime {
                 "Thread Mode document exceeds the {MAX_MODE_DOCUMENT_BYTES} byte limit"
             )));
         }
-        let previous = read_optional_file(&path)?;
-        fs::create_dir_all(self.store.paths().modes_dir())?;
-        check_document_version(&path, previous.as_deref(), expected_revision)?;
-        if previous.as_deref() != Some(bytes.as_slice()) {
-            pl_tool::workspace::write_file_atomically(&path, &bytes)?;
-        }
+        // 文档修订核对与原子写入由配置所有者完成；发布失败时恢复原文件。
+        let change = mode_file_result(ModeFileChange::replace(
+            self.store.paths().modes_dir(),
+            &mode_id,
+            expected_revision,
+            &bytes,
+            &validate_mode_json,
+        ))?;
         if unchanged {
             return Ok(ModeDefinitionCommandOutcome {
                 changed: false,
@@ -172,7 +172,7 @@ impl ConfigRuntime {
             });
         }
         if let Err(error) = self.replace_user_modes(&documents) {
-            if let Err(restore) = restore_file(&path, previous.as_deref()) {
+            if let Err(restore) = change.restore() {
                 return Err(restore.context(format!(
                     "failed to restore Thread Mode file after publish error: {error}"
                 )));
@@ -225,16 +225,14 @@ impl ConfigRuntime {
         if documents.remove(mode_id).is_none() {
             return Err(thread_mode_not_found(mode_id));
         }
-        let path = mode_path(self.store.paths(), mode_id)?;
-        let previous = read_optional_file(&path)?;
-        check_document_version(&path, previous.as_deref(), expected_revision)?;
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        let change = mode_file_result(ModeFileChange::remove(
+            self.store.paths().modes_dir(),
+            mode_id,
+            expected_revision,
+            &validate_mode_json,
+        ))?;
         if let Err(error) = self.replace_user_modes(&documents) {
-            if let Err(restore) = restore_file(&path, previous.as_deref()) {
+            if let Err(restore) = change.restore() {
                 return Err(restore.context(format!(
                     "failed to restore Thread Mode file after publish error: {error}"
                 )));
@@ -335,115 +333,26 @@ fn publish_documents(
     Ok(())
 }
 
+/// 瞬态运行没有用户配置目录，不读取任何 Mode 文档。
 fn load_documents(paths: &ConfigPaths) -> Result<BTreeMap<ThreadModeId, ThreadModeDocument>> {
     if !paths.reads_user_configuration() {
         return Ok(BTreeMap::new());
     }
-    let directory = paths.modes_dir();
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut paths = entries
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.retain(|path| path.extension().and_then(|value| value.to_str()) == Some("json"));
-    paths.sort();
-    anyhow::ensure!(
-        paths.len() <= MAX_USER_MODES,
-        "at most {MAX_USER_MODES} user Thread Mode files are supported"
-    );
-    let mut documents = BTreeMap::new();
-    for path in paths {
-        let bytes =
-            read_regular_file_bounded(&path, MAX_MODE_DOCUMENT_BYTES as u64).map_err(|error| {
-                match error {
-                    DocumentReadError::NotFound(error) | DocumentReadError::Io(error) => {
-                        anyhow::Error::new(error)
-                    }
-                    DocumentReadError::Symlink | DocumentReadError::NotRegularFile => {
-                        anyhow::anyhow!("Thread Mode path {} is not a regular file", path.display())
-                    }
-                    DocumentReadError::TooLarge { limit } => anyhow::anyhow!(
-                        "Thread Mode file {} exceeds the {limit} byte limit",
-                        path.display()
-                    ),
-                }
-            })?;
-        let json = String::from_utf8(bytes)?;
-        let crate::mode::ThreadModeValidationResult { document, issues } =
-            crate::mode::validate_mode_json(&json);
-        let document = document.ok_or_else(|| mode_file_validation_error(&path, issues))?;
-        let mode_id = document.id.clone();
-        let expected_name = mode_file_name(&mode_id)?;
-        anyhow::ensure!(
-            path.file_name().and_then(|value| value.to_str()) == Some(expected_name.as_str()),
-            "Thread Mode file {} must be named {expected_name} for `{mode_id}`",
-            path.display()
-        );
-        anyhow::ensure!(
-            documents.insert(mode_id.clone(), document).is_none(),
-            "duplicate Thread Mode `{mode_id}` in {}",
-            directory.display()
-        );
-    }
-    Ok(documents)
+    mode_file_result(load_mode_documents(&paths.modes_dir(), &validate_mode_json))
 }
 
-fn mode_path(paths: &ConfigPaths, mode_id: &ThreadModeId) -> Result<std::path::PathBuf> {
-    Ok(paths.modes_dir().join(mode_file_name(mode_id)?))
+/// 配置所有者报告的文档修订冲突沿原 `StaleRevision` 类别返回，供错误映射识别。
+fn mode_file_result<T>(result: Result<T>) -> Result<T> {
+    result.map_err(|error| match error.downcast::<StaleModeRevision>() {
+        Ok(stale) => anyhow::Error::new(ConfigRuntimeError::StaleRevision {
+            expected: stale.expected,
+            actual: stale.actual,
+        }),
+        Err(error) => error,
+    })
 }
 
-fn mode_file_name(mode_id: &ThreadModeId) -> Result<String> {
-    let id = ThreadModeId::new(mode_id.as_str())?;
-    anyhow::ensure!(
-        !id.as_str().contains('/')
-            && !id.as_str().contains('\\')
-            && id.as_str() != "."
-            && id.as_str() != "..",
-        "Thread Mode ID cannot be used as a file name"
-    );
-    Ok(format!("{}.json", id.as_str()))
-}
-
-fn restore_file(path: &Path, previous: Option<&[u8]>) -> Result<()> {
-    match previous {
-        Some(bytes) => pl_tool::workspace::write_file_atomically(path, bytes)?,
-        None => match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        },
-    }
-    Ok(())
-}
-
-fn document_revision(document: &ThreadModeDocument) -> Result<u64> {
-    // The JSON API also serves JavaScript clients. Keep the opaque version exactly representable.
-    Ok(
-        (crate::config::document_revision(document.id.as_str(), &serde_json::to_vec(document)?)
-            & ((1_u64 << 53) - 1))
-            .max(1),
-    )
-}
-
-fn check_document_version(path: &Path, previous: Option<&[u8]>, expected: u64) -> Result<()> {
-    let actual = match previous {
-        None => 0,
-        Some(bytes) => {
-            let json = std::str::from_utf8(bytes)?;
-            let result = crate::mode::validate_mode_json(json);
-            document_revision(
-                &result
-                    .document
-                    .ok_or_else(|| mode_file_validation_error(path, result.issues))?,
-            )?
-        }
-    };
-    ensure_mode_revision(expected, actual)
-}
-
+/// 注册表目录修订只用于观察已应用定义；重载命令核对该修订。
 fn ensure_mode_revision(expected: u64, actual: u64) -> Result<()> {
     if expected == actual {
         return Ok(());
@@ -475,19 +384,4 @@ fn thread_mode_not_found(mode_id: &ThreadModeId) -> anyhow::Error {
 
 fn mode_config_error(message: impl Into<String>) -> anyhow::Error {
     crate::PureError::ConfigError(message.into()).into()
-}
-
-fn mode_file_validation_error(
-    path: &Path,
-    issues: Vec<ThreadModeValidationIssue>,
-) -> anyhow::Error {
-    let summary = issues
-        .iter()
-        .map(|issue| format!("{} at {}: {}", issue.code, issue.path, issue.message))
-        .collect::<Vec<_>>()
-        .join("; ");
-    mode_config_error(format!(
-        "invalid Thread Mode file {}: {summary}",
-        path.display()
-    ))
 }

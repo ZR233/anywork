@@ -8,25 +8,40 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 use crate::{PureError, Result};
+pub use pl_studio_config::current_document::UserAgentProfile;
+use pl_studio_config::current_document::{
+    ProfileStoreError, ProfileTarget, SaveProfileError, UserProfileDocument, validate_profile_id,
+};
 
-use super::current_document::ProfileDocumentExt as _;
-use super::fs_util::{DocumentReadError, read_regular_file};
 use super::{
     AccountId, AgentRoleId, ConfigPaths, ConfigRuntimeError, ModelRouteConfig, ReasoningEffort,
     StudioConfig,
 };
 
-/// 单个用户 Agent TOML 的 canonical 格式。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserAgentProfile {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub display_name: String,
-    pub description: String,
-    pub when_to_use: String,
-    pub binding: AgentBinding,
-    #[serde(default)]
-    pub workspace_mode: AgentWorkspaceMode,
+pub(super) use pl_studio_config::current_document::ProfileSave;
+
+impl From<ProfileStoreError> for ConfigRuntimeError {
+    fn from(error: ProfileStoreError) -> Self {
+        match error {
+            ProfileStoreError::Conflict(profile_id) => Self::ProfileConflict(profile_id),
+            ProfileStoreError::Legacy(source) => Self::MaintenanceRequired(source.into()),
+            ProfileStoreError::Decode(source) => Self::Migration(source),
+            ProfileStoreError::Invalid(source) => Self::Core(source),
+            ProfileStoreError::Io(source) => Self::Core(PureError::Io(source)),
+            ProfileStoreError::NotRegularFile(_) => {
+                Self::Core(PureError::ConfigError(error.to_string()))
+            }
+        }
+    }
+}
+
+impl From<SaveProfileError<ConfigRuntimeError>> for ConfigRuntimeError {
+    fn from(error: SaveProfileError<ConfigRuntimeError>) -> Self {
+        match error {
+            SaveProfileError::Store(source) => source.into(),
+            SaveProfileError::Prepare(error) => error,
+        }
+    }
 }
 
 /// 单文件诊断只排除对应 Profile，不阻断其余系统或用户 Profile。
@@ -364,12 +379,8 @@ pub fn save_user_agent_profile(
     .is_some())
 }
 
-pub(super) enum ProfileSave<'a> {
-    Checked(Option<&'a str>),
-    /// Offline setup can replace malformed TOML without a prior published revision.
-    OfflineRepair,
-}
-
+/// 文档读写、修订核对与落盘前物化由配置所有者在一次提交内完成；宿主只补用户
+/// 配置准入与保留 ID 判定（先按原样校验调用方 ID）。物化失败时文件保持原样。
 pub(super) fn save_profile(
     paths: &ConfigPaths,
     profile_id: &str,
@@ -379,41 +390,21 @@ pub(super) fn save_profile(
     save: ProfileSave<'_>,
 ) -> ResultWithConfig<Option<AgentProfile>> {
     paths.ensure_user_configuration()?;
-    validate_user_agent_profile_id(profile_id)?;
-    let path = paths.agents_dir().join(format!("{profile_id}.toml"));
-    let existing = match read_user_profile(&path) {
-        Err(ConfigRuntimeError::Migration(_) | ConfigRuntimeError::MaintenanceRequired(_))
-            if matches!(save, ProfileSave::OfflineRepair) =>
-        {
-            None
-        }
-        result => result?,
-    };
-    if let ProfileSave::Checked(expected) = save
-        && existing.as_ref().map(|document| document.revision.as_str()) != expected
-    {
-        return Err(ConfigRuntimeError::ProfileConflict(profile_id.into()));
-    }
-    if existing
-        .as_ref()
-        .is_some_and(|document| document.profile == *profile)
-    {
-        return Ok(None);
-    }
-    validate_user_profile(profile_id, profile, config, acp)?;
-    let content = super::current_document::profile_from_current(profile)
-        .and_then(|document| document.encode())
-        .map_err(|error| {
-            PureError::ConfigError(format!("failed to serialize Agent Profile: {error}"))
-        })?;
-    let document = CurrentUserProfile {
-        profile: profile.clone(),
-        revision: profile_revision(profile)?,
-    };
-    let published = materialize_user_profile(&path, document)?;
-    pl_tool::workspace::write_file_atomically(&path, content.as_bytes())
-        .map_err(PureError::from)?;
-    Ok(Some(published))
+    let agents_dir = paths.agents_dir();
+    Ok(pl_studio_config::current_document::save_profile(
+        ProfileTarget {
+            agents_dir: &agents_dir,
+            profile_id,
+        },
+        profile,
+        config,
+        acp,
+        save,
+        &validate_user_agent_profile_id,
+        |path, document| -> ResultWithConfig<AgentProfile> {
+            materialize_user_profile(path, document).map_err(Into::into)
+        },
+    )?)
 }
 
 pub fn is_system_profile_id(profile_id: &str) -> Result<bool> {
@@ -552,67 +543,21 @@ pub(crate) fn effective_system_profile_route(
 
 type ResultWithConfig<T> = std::result::Result<T, ConfigRuntimeError>;
 
-struct CurrentUserProfile {
-    profile: UserAgentProfile,
-    revision: String,
+/// 读取一份已校验的用户 Profile 文档；解码、修订与字段规则由配置所有者持有，
+/// 保留 ID 仍由内置目录判定。
+fn read_user_profile(path: &Path) -> ResultWithConfig<Option<UserProfileDocument>> {
+    Ok(pl_studio_config::current_document::read_user_profile(
+        path,
+        &validate_user_agent_profile_id,
+    )?)
 }
 
-fn read_user_profile(path: &Path) -> ResultWithConfig<Option<CurrentUserProfile>> {
-    let bytes = match read_regular_file(path) {
-        Ok(bytes) => bytes,
-        Err(DocumentReadError::NotFound(_)) => return Ok(None),
-        Err(DocumentReadError::Io(error)) => return Err(PureError::from(error).into()),
-        Err(_) => {
-            return Err(PureError::ConfigError(format!(
-                "Agent Profile must be a regular file: {}",
-                path.display()
-            ))
-            .into());
-        }
-    };
-    let schema_error = |source, stage, error| {
-        ConfigRuntimeError::Migration(pl_studio_config::toml_schema::migration_error(
-            path,
-            "agent-profile",
-            source,
-            3,
-            stage,
-            error,
-        ))
-    };
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|error| schema_error(None, "UTF-8", anyhow::Error::new(error)))?;
-    let document = super::current_document::decode_profile(path, text)
-        .map_err(super::current_document::read_error)?;
-    let profile = document
-        .into_profile()
-        .map_err(|error| schema_error(Some(3), "validate", error))?;
-    let id = profile_file_id(path);
-    id.and_then(|id| {
-        validate_user_agent_profile_id(id)?;
-        validate_user_profile_fields(id, &profile)
-    })
-    .map_err(|error| schema_error(Some(3), "validate", error.into()))?;
-    let revision = profile_revision(&profile)?;
-    Ok(Some(CurrentUserProfile { profile, revision }))
-}
-
-fn profile_revision(profile: &UserAgentProfile) -> Result<String> {
-    let content = toml::to_string(profile).map_err(|error| {
-        PureError::ConfigError(format!("failed to serialize Profile revision: {error}"))
-    })?;
-    Ok(any_agent::context::content_hash(content.as_bytes()))
-}
-
-fn profile_file_id(path: &Path) -> Result<&str> {
-    path.file_stem()
+fn materialize_user_profile(path: &Path, document: UserProfileDocument) -> Result<AgentProfile> {
+    let UserProfileDocument { profile, revision } = document;
+    let profile_id = path
+        .file_stem()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| PureError::ConfigError("Agent Profile filename is not UTF-8".into()))
-}
-
-fn materialize_user_profile(path: &Path, document: CurrentUserProfile) -> Result<AgentProfile> {
-    let CurrentUserProfile { profile, revision } = document;
-    let profile_id = profile_file_id(path)?;
+        .ok_or_else(|| PureError::ConfigError("Agent Profile filename is not UTF-8".into()))?;
     let mut current = AgentProfile {
         definition: AgentDefinitionSnapshot {
             definition_id: profile_id.to_string(),
@@ -637,105 +582,6 @@ fn materialize_user_profile(path: &Path, document: CurrentUserProfile) -> Result
     Ok(current)
 }
 
-pub(super) fn validate_user_profile(
-    profile_id: &str,
-    profile: &UserAgentProfile,
-    config: &StudioConfig,
-    definitions: &super::AcpDefinitionsSnapshot,
-) -> Result<()> {
-    validate_user_profile_fields(profile_id, profile)?;
-    match &profile.binding {
-        AgentBinding::Native(native) => {
-            let route = native.route.as_ref().ok_or_else(|| {
-                PureError::ConfigError("child Native Profile has no model route".into())
-            })?;
-            config
-                .models
-                .resolve_route(
-                    AgentRoleId::new(profile_id)?,
-                    &ModelRouteConfig {
-                        account_id: AccountId::new(route.account_id.clone())?,
-                        model_id: route.model_id.clone(),
-                        effort: route.effort.clone().map(ReasoningEffort::new),
-                    },
-                )
-                .map(|_| ())
-        }
-        AgentBinding::Acp(acp) => {
-            let entry = definitions
-                .definitions
-                .get(&acp.account_id)
-                .ok_or_else(|| {
-                    PureError::ConfigError(format!("unknown ACP account `{}`", acp.account_id))
-                })?;
-            entry.definition.validate()
-        }
-    }
-}
-
-pub(super) fn validate_user_profile_fields(
-    profile_id: &str,
-    profile: &UserAgentProfile,
-) -> Result<()> {
-    validate_user_profile_metadata(profile_id, profile)?;
-    match &profile.binding {
-        AgentBinding::Native(native) => {
-            let route = native.route.as_ref().ok_or_else(|| {
-                PureError::ConfigError("child Native Profile has no model route".into())
-            })?;
-            AccountId::new(route.account_id.clone())?;
-            if route.model_id.trim().is_empty()
-                || native
-                    .system_instructions
-                    .as_deref()
-                    .is_none_or(|value| value.trim().is_empty())
-            {
-                return Err(PureError::ConfigError(format!(
-                    "Agent Profile `{profile_id}` requires Native model and instructions"
-                )));
-            }
-        }
-        AgentBinding::Acp(acp) => super::acp::validate_acp_account_id(&acp.account_id)?,
-    }
-    Ok(())
-}
-
-pub(super) fn validate_user_profile_metadata(
-    profile_id: &str,
-    profile: &UserAgentProfile,
-) -> Result<()> {
-    for (field, value) in [
-        ("display_name", profile.display_name.as_str()),
-        ("description", profile.description.as_str()),
-        ("when_to_use", profile.when_to_use.as_str()),
-    ] {
-        if value.trim().is_empty() {
-            return Err(PureError::ConfigError(format!(
-                "Agent Profile `{profile_id}` has empty {field}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// 校验 Agent Profile 稳定 ID：1..=64 个小写 ASCII 字母/数字/`-`/`_`。
-///
-/// 该函数由配置校验与配置迁移共用同一规则；不复制第二套命名约束，也不放宽到其它字符。
-pub(super) fn validate_profile_id(profile_id: &str) -> Result<()> {
-    let valid = !profile_id.is_empty()
-        && profile_id.len() <= 64
-        && profile_id.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(PureError::ConfigError(format!(
-            "invalid Agent Profile id `{profile_id}`; use 1-64 lowercase ASCII letters, digits, '-' or '_'"
-        )))
-    }
-}
-
 fn with_content_hash(mut snapshot: AgentProfileSnapshot) -> AgentProfileSnapshot {
     let mut hashable = snapshot.clone();
     hashable.content_hash.clear();
@@ -745,15 +591,12 @@ fn with_content_hash(mut snapshot: AgentProfileSnapshot) -> AgentProfileSnapshot
     snapshot
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 /// Returns the child-only view of the validated builtin declaration catalog.
 pub fn system_profile_ids() -> Result<BTreeSet<String>> {
     crate::agent::catalog::child_ids()
 }
 
+/// 可写的用户 Profile ID：格式规则由配置所有者持有，内置与根 ID 由本目录排除。
 pub(crate) fn validate_user_agent_profile_id(profile_id: &str) -> Result<()> {
     validate_profile_id(profile_id)?;
     if profile_id == super::ROOT_AGENT_ROUTE_KEY
