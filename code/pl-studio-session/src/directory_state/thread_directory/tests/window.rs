@@ -1,14 +1,14 @@
 use super::*;
 
-use crate::{StudioError, StudioErrorCode, ThreadDirectoryFilter};
+use pl_studio_protocol::{StudioError, StudioErrorCode, ThreadDirectoryFilter};
 
 #[tokio::test]
 async fn acp_root_activity_changes_filtered_membership_without_persisting_status() -> Result<()> {
-    use crate::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
+    use pl_studio_protocol::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
     let mut external = row("acp", "p1", 20);
     external.mode = None;
-    external.backend = crate::AgentBackend::Acp {
-        reference: crate::AcpSessionReference {
+    external.backend = pl_studio_protocol::AgentBackend::Acp {
+        reference: pl_studio_protocol::AcpSessionReference {
             account_id: "peer".into(),
             acp_session_id: "remote".into(),
             cwd: "/workspace/alpha".into(),
@@ -81,7 +81,7 @@ async fn off_window_metadata_and_project_changes_recompute_membership_order_and_
 
     let mut changed = c;
     changed.title = "Needle renamed".into();
-    set_status(&mut changed, crate::ThreadStatus::Running);
+    set_status(&mut changed, pl_studio_protocol::ThreadStatus::Running);
     changed.workspace_id = "p2".into();
     changed.last_user_message_at = Some(40);
     changed.updated_at = 40;

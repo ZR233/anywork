@@ -21,7 +21,6 @@ pub(crate) mod interaction_router;
 pub(crate) mod user_input;
 pub use interaction_key::{InteractionKeyError, decode_interaction_key};
 pub use interaction_router::StudioInteractionError;
-pub(crate) use interaction_router::project_pending_child_interactions;
 pub(crate) mod approval;
 pub(crate) mod permission_projection;
 pub(crate) mod plan_confirmation;

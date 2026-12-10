@@ -1,11 +1,12 @@
-use crate::studio::directory_state::thread_directory::tests::{fixture, project};
+use crate::directory_state::thread_directory::tests::{fixture, project};
 use anyhow::Result;
 
 #[tokio::test]
 async fn project_observation_wakes_only_when_the_directory_changes() -> Result<()> {
     let (_temp, events) = fixture(vec![], vec![]).await?;
     let mut updates = events.subscribe_project_directory();
-    let mut entry = crate::WorkspaceRecord::from(&project("project", "Workspace", "/workspace"));
+    let mut entry =
+        pl_studio_protocol::WorkspaceRecord::from(&project("project", "Workspace", "/workspace"));
     entry.updated_at = 1;
     assert!(events.apply_project_snapshot_delta(std::slice::from_ref(&entry), &[]));
     updates.changed().await?;

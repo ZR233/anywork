@@ -75,7 +75,7 @@ pub struct StudioStorage {
 }
 
 impl StudioStorage {
-    fn database(&self) -> &DatabaseConnection {
+    pub(crate) fn database(&self) -> &DatabaseConnection {
         self.db.connection()
     }
 

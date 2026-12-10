@@ -1,6 +1,6 @@
 use super::*;
-use crate::studio::store::agent_close::AgentCloseRecord;
 use futures::poll;
+use pl_studio_storage::agent_close::AgentCloseRecord;
 use pl_tool::collaboration::control::AgentWorktreeCleanup;
 
 #[tokio::test]
@@ -27,7 +27,7 @@ async fn hot_patch_and_query_do_not_wait_for_the_catalog_write_lock() -> Result<
         let value = (|| -> Result<ThreadMetadataFrame> {
             worker_events.patch_thread_runtime(
                 worker_events.begin_native_observation("root").as_ref(),
-                crate::ThreadStatus::Running,
+                pl_studio_protocol::ThreadStatus::Running,
                 2,
                 &any_agent::thread::ThreadSnapshot::default(),
                 None,
@@ -44,7 +44,7 @@ async fn hot_patch_and_query_do_not_wait_for_the_catalog_write_lock() -> Result<
     let frame = result.expect("metadata must not wait for the Catalog I/O lock")?;
     assert_eq!(
         frame.row.unwrap().native_status().unwrap(),
-        crate::ThreadStatus::Running
+        pl_studio_protocol::ThreadStatus::Running
     );
     events.writer.shutdown().await?;
     Ok(())
@@ -67,7 +67,7 @@ async fn update_uses_the_request_baseline_not_a_later_runtime_row() -> Result<()
     requested.title = "Manual title".into();
     events.patch_thread_runtime(
         events.begin_native_observation("root").as_ref(),
-        crate::ThreadStatus::Running,
+        pl_studio_protocol::ThreadStatus::Running,
         2,
         &any_agent::thread::ThreadSnapshot::default(),
         None,
@@ -78,7 +78,7 @@ async fn update_uses_the_request_baseline_not_a_later_runtime_row() -> Result<()
     events
         .commit_observed_thread_mode(
             "root",
-            crate::mode::ThreadModeId::new("mode.custom").unwrap(),
+            pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap(),
             3,
         )
         .await?;
@@ -87,10 +87,13 @@ async fn update_uses_the_request_baseline_not_a_later_runtime_row() -> Result<()
         .row
         .unwrap();
     assert_eq!(row.title, "Manual title");
-    assert_eq!(row.native_status().unwrap(), crate::ThreadStatus::Running);
+    assert_eq!(
+        row.native_status().unwrap(),
+        pl_studio_protocol::ThreadStatus::Running
+    );
     assert_eq!(
         row.mode,
-        Some(crate::mode::ThreadModeId::new("mode.custom").unwrap())
+        Some(pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap())
     );
     events.writer.flush().await?;
     let session = events.store.catalog().get_session("root").unwrap();
@@ -153,7 +156,10 @@ async fn closing_child() -> Result<(tempfile::TempDir, StudioDirectoryState, Age
         error: None,
     };
     // save_agent_close validates the real persisted domain fact and its owner.
-    events.store.save_agent_close(&close).await?;
+    events
+        .store
+        .save_agent_close(&close, crate::directory_state::test_support::validate_lease)
+        .await?;
     events.commit_explicit_close("child").await?;
     Ok((temp, events, close))
 }
@@ -164,7 +170,7 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
     let (_temp, events, _) = closing_child().await?;
     events.patch_thread_runtime(
         events.begin_native_observation("child").as_ref(),
-        crate::ThreadStatus::Running,
+        pl_studio_protocol::ThreadStatus::Running,
         3,
         &any_agent::thread::ThreadSnapshot::default(),
         None,
@@ -172,10 +178,10 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
     let (_, baseline_agent) = events.directory_facts("child").expect("facts");
     assert_eq!(
         baseline_agent.native_status().unwrap(),
-        crate::ThreadStatus::Closing
+        pl_studio_protocol::ThreadStatus::Closing
     );
     let mut closed_agent = baseline_agent.clone();
-    closed_agent.set_native_status(crate::ThreadStatus::Closed);
+    closed_agent.set_native_status(pl_studio_protocol::ThreadStatus::Closed);
     let (saving, release_save, before_checkpoint) = checkpoint();
     let mut bases = DirectoryBaselines::default();
     bases
@@ -199,7 +205,7 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
         events
             .commit_observed_thread_mode(
                 "child",
-                crate::mode::ThreadModeId::new("mode.custom").unwrap(),
+                pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap(),
                 5
             )
             .await
@@ -208,7 +214,7 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
     events
         .commit_observed_thread_mode(
             "root",
-            crate::mode::ThreadModeId::new("mode.custom").unwrap(),
+            pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap(),
             5,
         )
         .await?;
@@ -220,7 +226,7 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
         .unwrap();
     assert_eq!(
         projected.native_status().unwrap(),
-        crate::ThreadStatus::Closing,
+        pl_studio_protocol::ThreadStatus::Closing,
         "a generic raw Closed candidate cannot acknowledge permanent execution closure"
     );
     assert_eq!(projected.updated_at, 3);
@@ -236,7 +242,7 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
     assert_eq!(session.last_user_message_at, Some(4));
     assert_eq!(
         session.native_mode,
-        Some(crate::mode::ThreadModeId::new("mode.custom").unwrap())
+        Some(pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap())
     );
     Ok(())
 }
@@ -244,7 +250,14 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
 #[tokio::test]
 async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses() -> Result<()> {
     let (_temp, events, mut close) = closing_child().await?;
-    let stale = events.store.agent_close("child").await?.unwrap();
+    let stale = events
+        .store
+        .agent_close(
+            "child",
+            crate::directory_state::test_support::validate_lease,
+        )
+        .await?
+        .unwrap();
     assert!(!stale.execution_closed);
     let directory_command = events.directory_commands.lock().await;
     let queued = events.commit_explicit_close("child");
@@ -256,9 +269,18 @@ async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses()
     close.execution_closed = true;
     close.worktree_cleanup = AgentWorktreeCleanup::NotApplicable;
     close.changed()?;
-    events.store.save_agent_close(&close).await?;
+    events
+        .store
+        .save_agent_close(&close, crate::directory_state::test_support::validate_lease)
+        .await?;
     assert_eq!(
-        events.store.agent_close("child").await?,
+        events
+            .store
+            .agent_close(
+                "child",
+                crate::directory_state::test_support::validate_lease
+            )
+            .await?,
         Some(close.clone())
     );
     drop(directory_command);
@@ -269,7 +291,7 @@ async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses()
         .unwrap();
     assert_eq!(
         acknowledged.native_status(),
-        Some(crate::ThreadStatus::Closed)
+        Some(pl_studio_protocol::ThreadStatus::Closed)
     );
     assert_eq!(acknowledged.updated_at, 2);
     assert_eq!(acknowledged.mode, None);
@@ -280,7 +302,7 @@ async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses()
             .get_agent("child-agent")
             .unwrap()
             .native_status(),
-        Some(crate::ThreadStatus::Closed),
+        Some(pl_studio_protocol::ThreadStatus::Closed),
         "the queued publication must read the new true ACK, not its old false observation"
     );
     events.commit_explicit_close("child").await?;
@@ -290,12 +312,12 @@ async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses()
             .row
             .unwrap()
             .native_status(),
-        Some(crate::ThreadStatus::Closed),
+        Some(pl_studio_protocol::ThreadStatus::Closed),
         "repeated close restoration must not regress the acknowledged stage"
     );
     events.patch_thread_runtime(
         events.begin_native_observation("child").as_ref(),
-        crate::ThreadStatus::Idle,
+        pl_studio_protocol::ThreadStatus::Idle,
         6,
         &any_agent::thread::ThreadSnapshot::default(),
         None,
@@ -307,14 +329,14 @@ async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses()
             .unwrap()
             .native_status()
             .unwrap(),
-        crate::ThreadStatus::Closed
+        pl_studio_protocol::ThreadStatus::Closed
     );
     events.writer.shutdown().await?;
     let saved_agent = events.store.catalog().get_agent("child-agent").unwrap();
     assert!(saved_agent.explicitly_closed);
     assert_eq!(
         saved_agent.native_status().unwrap(),
-        crate::ThreadStatus::Closed
+        pl_studio_protocol::ThreadStatus::Closed
     );
     assert_eq!(saved_agent.updated_at, 6);
     Ok(())
@@ -330,8 +352,8 @@ async fn acp_explicit_close_preserves_external_backend_and_distinct_member_ident
     child.parent_agent_id = Some(root.agent_id.clone());
     child.mode = None;
     child.last_user_message_at = None;
-    child.backend = crate::AgentBackend::Acp {
-        reference: crate::AcpSessionReference {
+    child.backend = pl_studio_protocol::AgentBackend::Acp {
+        reference: pl_studio_protocol::AcpSessionReference {
             account_id: "account".into(),
             acp_session_id: "external-session".into(),
             cwd: "/workspace/project".into(),
@@ -359,7 +381,10 @@ async fn acp_explicit_close_preserves_external_backend_and_distinct_member_ident
     for execution_closed in [false, true] {
         close.execution_closed = execution_closed;
         close.changed()?;
-        events.store.save_agent_close(&close).await?;
+        events
+            .store
+            .save_agent_close(&close, crate::directory_state::test_support::validate_lease)
+            .await?;
         events.commit_explicit_close(&child.thread_id).await?;
         let mut updated = stale_agent.clone();
         updated.title = Some(format!(
@@ -380,12 +405,10 @@ async fn acp_explicit_close_preserves_external_backend_and_distinct_member_ident
         assert_eq!(row.backend, child.backend);
         let error = events.thread_snapshot(&child.thread_id).unwrap_err();
         assert!(matches!(
-            error.downcast_ref::<crate::thread_assembler::ThreadAssemblyError>(),
-            Some(
-                crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                    backend: crate::AgentBackendKind::Acp
-                }
-            )
+            error.downcast_ref::<crate::ThreadAssemblyError>(),
+            Some(crate::ThreadAssemblyError::UnsupportedBackend {
+                backend: pl_studio_protocol::AgentBackendKind::Acp
+            })
         ));
     }
     events.writer.shutdown().await?;

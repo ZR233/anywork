@@ -162,7 +162,7 @@ mod tests {
     use super::*;
     use crate::api::studio::types::BridgeErrorCode;
     use std::sync::atomic::AtomicUsize;
-    use tokio::sync::{watch, Notify};
+    use tokio::sync::{Notify, watch};
 
     // A controllable source with a real receiver. Cancellation wakes next, but the drain
     // handshake keeps it admitted until the test permits it to finish.

@@ -1,7 +1,7 @@
 use super::*;
-use crate::StudioAgentActivity;
-use crate::studio::store::agent_close::AgentCloseRecord;
 use futures::FutureExt;
+use pl_studio_protocol::StudioAgentActivity;
+use pl_studio_storage::agent_close::AgentCloseRecord;
 use pl_tool::collaboration::control::AgentWorktreeCleanup;
 
 #[tokio::test]
@@ -70,8 +70,8 @@ async fn cold_scheduling_checks_identity_and_cannot_overwrite_a_live_observer() 
 
 fn acp(mut row: SessionDirectoryRow) -> SessionDirectoryRow {
     row.mode = None;
-    row.backend = crate::AgentBackend::Acp {
-        reference: crate::AcpSessionReference {
+    row.backend = pl_studio_protocol::AgentBackend::Acp {
+        reference: pl_studio_protocol::AcpSessionReference {
             account_id: "account".into(),
             acp_session_id: format!("external-{}", row.agent_id),
             cwd: "/workspace/project".into(),
@@ -305,11 +305,11 @@ async fn cold_roots_and_children_preserve_backend_and_distinct_identities() -> R
         assert_ne!(actual.session_id, actual.thread_id);
         let json = serde_json::to_value(actual)?;
         match expected.backend {
-            crate::AgentBackend::Native { .. } => {
+            pl_studio_protocol::AgentBackend::Native { .. } => {
                 assert!(matches!(
                     actual.activity,
                     StudioAgentActivity::Native {
-                        state: crate::AgentState::Idle(_),
+                        state: pl_studio_protocol::AgentState::Idle(_),
                         execution: None,
                         can_stop: false,
                         awaiting_scheduling: false,
@@ -317,7 +317,7 @@ async fn cold_roots_and_children_preserve_backend_and_distinct_identities() -> R
                 ));
                 assert_eq!(json["activity"]["kind"], "native");
             }
-            crate::AgentBackend::Acp { .. } => {
+            pl_studio_protocol::AgentBackend::Acp { .. } => {
                 assert_eq!(
                     actual.activity,
                     StudioAgentActivity::Acp {
@@ -383,7 +383,10 @@ async fn acp_only_directory_add_close_ack_and_delete_publish_actual_changes() ->
         worktree_cleanup: AgentWorktreeCleanup::Pending,
         error: None,
     };
-    events.store.save_agent_close(&close).await?;
+    events
+        .store
+        .save_agent_close(&close, crate::directory_state::test_support::validate_lease)
+        .await?;
     events.commit_explicit_close(&child.thread_id).await?;
     let intent = events.read_agent_directory().await;
     assert_eq!(intent.state.revision(), added.state.revision() + 1);
@@ -401,7 +404,10 @@ async fn acp_only_directory_add_close_ack_and_delete_publish_actual_changes() ->
     // Completion ACK is a different close-owner fact; it does not change ACP directory intent.
     close.execution_closed = true;
     close.changed()?;
-    events.store.save_agent_close(&close).await?;
+    events
+        .store
+        .save_agent_close(&close, crate::directory_state::test_support::validate_lease)
+        .await?;
     events.commit_explicit_close(&child.thread_id).await?;
     assert_eq!(events.read_agent_directory().await, intent);
     assert!(changes.changed().now_or_never().is_none());
@@ -446,21 +452,21 @@ async fn native_hot_facts_keep_current_metadata_and_deduplicate_identical_projec
     let active = events.read_agent_directory().await;
     assert_eq!(active.state.revision(), initial.state.revision() + 1);
     assert!(
-        matches!(&entries(&active)[0].activity, StudioAgentActivity::Native { state: crate::AgentState::Running(_), execution: Some(execution), can_stop: true, .. }
-        if execution.id() == "execution:1" && execution.phase() == crate::AgentExecutionPhase::Running)
+        matches!(&entries(&active)[0].activity, StudioAgentActivity::Native { state: pl_studio_protocol::AgentState::Running(_), execution: Some(execution), can_stop: true, .. }
+        if execution.id() == "execution:1" && execution.phase() == pl_studio_protocol::AgentExecutionPhase::Running)
     );
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     let (session, mut agent) = events.directory_facts(&root.thread_id).unwrap();
     let mut renamed = session.clone();
     renamed.title = "Renamed by current directory".into();
-    renamed.delegation_preference = crate::DelegationPreference::Fast;
+    renamed.delegation_preference = pl_studio_protocol::DelegationPreference::Fast;
     agent.role = "renamed-profile".into();
-    let route = crate::NewThreadModelRoute {
+    let route = pl_studio_protocol::NewThreadModelRoute {
         account_id: "new-account".into(),
         model_id: "new-model".into(),
         effort: None,
     };
-    let crate::AgentBackend::Native { config, .. } = &mut agent.backend else {
+    let pl_studio_protocol::AgentBackend::Native { config, .. } = &mut agent.backend else {
         unreachable!()
     };
     config.route = Some(route.clone());
@@ -477,7 +483,7 @@ async fn native_hot_facts_keep_current_metadata_and_deduplicate_identical_projec
     assert_eq!(entries(&renamed)[0].frozen_model, Some(route));
     assert_eq!(
         entries(&renamed)[0].delegation_preference,
-        crate::DelegationPreference::Fast
+        pl_studio_protocol::DelegationPreference::Fast
     );
     assert_eq!(entries(&renamed)[0].activity, entries(&active)[0].activity);
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
@@ -670,19 +676,22 @@ async fn close_recovery_publishes_missing_members_without_replacing_current_comm
     );
     events
         .store
-        .save_agent_close(&AgentCloseRecord {
-            agent_id: "child".into(),
-            parent_id: "root".into(),
-            root_id: "root".into(),
-            workspace_id: "p1".into(),
-            revision: 1,
-            force: false,
-            worktree: None,
-            git: None,
-            execution_closed: false,
-            worktree_cleanup: pl_tool::collaboration::control::AgentWorktreeCleanup::Pending,
-            error: None,
-        })
+        .save_agent_close(
+            &AgentCloseRecord {
+                agent_id: "child".into(),
+                parent_id: "root".into(),
+                root_id: "root".into(),
+                workspace_id: "p1".into(),
+                revision: 1,
+                force: false,
+                worktree: None,
+                git: None,
+                execution_closed: false,
+                worktree_cleanup: pl_tool::collaboration::control::AgentWorktreeCleanup::Pending,
+                error: None,
+            },
+            crate::directory_state::test_support::validate_lease,
+        )
         .await?;
     events.commit_explicit_close("child").await?;
     events.commit_explicit_close("child").await?;

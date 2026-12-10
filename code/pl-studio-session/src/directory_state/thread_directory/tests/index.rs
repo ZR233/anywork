@@ -217,7 +217,7 @@ async fn session_cost_exhaustion_preserves_durable_mutations_and_only_wakes_its_
             other_before
         );
         let error = events.session_cost_directory_sample(&id).unwrap_err();
-        assert_eq!(error.code, crate::StudioErrorCode::Internal);
+        assert_eq!(error.code, pl_studio_protocol::StudioErrorCode::Internal);
         assert!(!error.retryable);
         assert!(events.store.catalog().get_session("root").unwrap().archived);
 
@@ -226,7 +226,7 @@ async fn session_cost_exhaustion_preserves_durable_mutations_and_only_wakes_its_
         events.commit_session_update(baseline, archived).await?;
         assert_eq!(
             events.session_cost_directory_sample(&id).unwrap_err().code,
-            crate::StudioErrorCode::Internal
+            pl_studio_protocol::StudioErrorCode::Internal
         );
         assert!(!events.store.catalog().get_session("root").unwrap().archived);
         assert_eq!(
@@ -350,7 +350,7 @@ fn workspace_search_pages_global_pins_and_current_projects_without_projecting_ro
         })
         .collect();
     let mut standalone = project("standalone", "Needle", "/standalone");
-    standalone.kind = crate::WorkspaceKind::Standalone;
+    standalone.kind = pl_studio_protocol::WorkspaceKind::Standalone;
     let empty = workspace(&project("empty", "Needle project", "/empty"));
     let mut rows: Vec<_> = (0..36)
         .map(|n| row(&format!("conversation-{n:02}"), &format!("p-{n:02}"), n))
@@ -402,7 +402,7 @@ fn workspace_search_pages_global_pins_and_current_projects_without_projecting_ro
     index.insert_session(session_from_row(&rows[35]));
     assert!(index.matching_workspaces(&query, None, 12).0.is_empty());
 
-    let removed = crate::studio::store::directory::ProjectRemoval {
+    let removed = pl_studio_storage::studio_store::directory::ProjectRemoval {
         workspace_id: empty.id.clone(),
         session_ids: vec![],
         closed_at: 100,
@@ -588,7 +588,7 @@ fn pin_filters_follow_current_metadata_outside_the_ordinary_window() {
     let mut index = memory_index(&rows);
     let pinned = ThreadDirectoryQuery {
         thread_ids: Some(vec!["row-000".into(), "row-001".into()]),
-        filter: crate::ThreadDirectoryFilter::Running,
+        filter: pl_studio_protocol::ThreadDirectoryFilter::Running,
         ..Default::default()
     };
     assert!(index.query(&pinned, None, 64).0.is_empty());

@@ -161,7 +161,7 @@ impl BridgeStatisticsReadScope {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::{ensure, Result};
+    use anyhow::{Result, ensure};
     use pl_lifecycle::ScopeOwner;
     use std::time::Duration;
 
@@ -200,10 +200,12 @@ mod tests {
 
             feed.acknowledge(header.delivery_sequence)?;
             feed.close().await?;
-            ensure!(scope
-                .close(tokio::time::Instant::now() + Duration::from_secs(5))
-                .await
-                .is_clean());
+            ensure!(
+                scope
+                    .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                    .await
+                    .is_clean()
+            );
             Ok(())
         }
         .await;

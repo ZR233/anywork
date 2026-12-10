@@ -16,6 +16,7 @@ mod assembly_contract;
 pub mod chat;
 pub mod chat_item;
 pub mod conversation_store;
+pub mod directory_state;
 pub mod interaction_router;
 pub mod mode;
 pub mod native_delivery;

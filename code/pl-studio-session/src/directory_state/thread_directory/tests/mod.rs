@@ -1,7 +1,6 @@
 use super::*;
-use crate::studio::StudioStore;
-use crate::studio::records::{AgentDirectoryRecord, SessionDirectoryRecord, row_projection};
-use crate::studio::store::directory::ProjectDirectoryRecord;
+use crate::records::{AgentDirectoryRecord, SessionDirectoryRecord, row_projection};
+use pl_studio_storage::studio_store::directory::ProjectDirectoryRecord;
 use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 use tokio::sync::oneshot;
 
@@ -43,18 +42,18 @@ pub(super) fn row(id: &str, workspace_id: &str, sort_time: i64) -> SessionDirect
         thread_id: id.into(),
         workspace_id: workspace_id.into(),
         title: format!("Thread {id}"),
-        mode: Some(crate::mode::ThreadModeId::auto()),
-        workspace_mode: crate::ThreadWorkspaceMode::Local,
+        mode: Some(pl_studio_protocol::ThreadModeId::auto()),
+        workspace_mode: pl_studio_protocol::ThreadWorkspaceMode::Local,
         delegation_mode: Default::default(),
         delegation_preference: Default::default(),
         workspace_path: format!("/tmp/{id}"),
-        role: crate::config::ROOT_AGENT_ROUTE_KEY.into(),
-        backend: crate::AgentBackend::Native {
-            config: crate::NativeAgentConfig {
+        role: pl_studio_config::ROOT_AGENT_ROUTE_KEY.into(),
+        backend: pl_studio_protocol::AgentBackend::Native {
+            config: pl_studio_protocol::NativeAgentConfig {
                 route: None,
                 system_instructions: None,
             },
-            status: crate::ThreadStatus::Idle,
+            status: pl_studio_protocol::ThreadStatus::Idle,
         },
         acp_activity: None,
         created_at: sort_time,
@@ -72,7 +71,7 @@ pub(super) fn session_from_row(row: &SessionDirectoryRow) -> SessionDirectoryRec
         root_agent_id: row.agent_id.clone(),
         workspace_id: row.workspace_id.clone(),
         title: row.title.clone(),
-        acp_title: matches!(&row.backend, crate::AgentBackend::Acp { .. }).then_some(
+        acp_title: matches!(&row.backend, pl_studio_protocol::AgentBackend::Acp { .. }).then_some(
             AcpDirectoryTitle {
                 label: AcpTitleLabel::Legacy,
                 peer: None,
@@ -105,19 +104,21 @@ pub(super) fn agent_from_row(row: &SessionDirectoryRow) -> AgentDirectoryRecord 
     }
 }
 
-pub(super) fn set_status(row: &mut SessionDirectoryRow, next: crate::ThreadStatus) {
-    let crate::AgentBackend::Native { status, .. } = &mut row.backend else {
+pub(super) fn set_status(row: &mut SessionDirectoryRow, next: pl_studio_protocol::ThreadStatus) {
+    let pl_studio_protocol::AgentBackend::Native { status, .. } = &mut row.backend else {
         panic!("Native fixture required");
     };
     *status = next;
 }
 
-pub(in crate::studio::directory_state) async fn fixture(
+pub async fn fixture(
     rows: Vec<SessionDirectoryRow>,
     projects: Vec<ProjectDirectoryRecord>,
 ) -> Result<(tempfile::TempDir, StudioDirectoryState)> {
     let temp = tempfile::tempdir()?;
-    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+    let store =
+        crate::directory_state::test_support::open_storage(&temp.path().join("data/studio.sqlite"))
+            .await?;
     if !rows.is_empty() || !projects.is_empty() {
         let mut sessions = Vec::new();
         let mut agents = Vec::new();
@@ -136,20 +137,20 @@ pub(in crate::studio::directory_state) async fn fixture(
             })
             .await?;
     }
-    let writer = ThreadWriteBehindWriter::new(store.product().clone());
-    let events = StudioDirectoryState::new(store, writer);
+    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let events = StudioDirectoryState::new(
+        store,
+        writer,
+        crate::directory_state::test_support::validate_lease,
+    );
     events.initialize_directories().await?;
     Ok((temp, events))
 }
 
-pub(in crate::studio::directory_state) fn project(
-    id: &str,
-    name: &str,
-    path: &str,
-) -> ProjectDirectoryRecord {
+pub fn project(id: &str, name: &str, path: &str) -> ProjectDirectoryRecord {
     ProjectDirectoryRecord {
         id: id.into(),
-        kind: crate::WorkspaceKind::Project,
+        kind: pl_studio_protocol::WorkspaceKind::Project,
         name: name.into(),
         path: path.into(),
         ssh_alias: None,
@@ -160,8 +161,8 @@ pub(in crate::studio::directory_state) fn project(
     }
 }
 
-pub(super) fn workspace(project: &ProjectDirectoryRecord) -> crate::WorkspaceRecord {
-    crate::WorkspaceRecord::from(project)
+pub(super) fn workspace(project: &ProjectDirectoryRecord) -> pl_studio_protocol::WorkspaceRecord {
+    pl_studio_protocol::WorkspaceRecord::from(project)
 }
 
 pub(super) fn query(
@@ -193,7 +194,7 @@ mod agent_publication;
 mod index;
 
 impl StudioDirectoryState {
-    pub(crate) fn notify_thread_metadata_for_test(&self, thread_id: &str) {
+    pub fn notify_thread_metadata_for_test(&self, thread_id: &str) {
         let index = self
             .thread_index
             .lock()
@@ -203,13 +204,13 @@ impl StudioDirectoryState {
             .notify(THREAD_METADATA.at(thread_id.to_owned()));
     }
 
-    pub(in crate::studio) fn has_metadata_subscribers(&self, thread_id: &str) -> bool {
+    pub fn has_metadata_subscribers(&self, thread_id: &str) -> bool {
         self.directory_updates
             .has_subscribers(&THREAD_METADATA.at(thread_id.to_owned()))
     }
 
     /// 应用一次目录增量并发布目录 patch（纯内存维护）。
-    pub(crate) async fn apply_thread_delta(
+    pub async fn apply_thread_delta(
         &self,
         upserted: Vec<SessionDirectoryRow>,
         removed: Vec<String>,
@@ -353,13 +354,13 @@ impl StudioDirectoryState {
         row: &mut SessionDirectoryRow,
     ) {
         if index.explicitly_closed.contains(&row.agent_id)
-            && let crate::AgentBackend::Native { status, .. } = &mut row.backend
+            && let pl_studio_protocol::AgentBackend::Native { status, .. } = &mut row.backend
         {
             let agent = index
                 .get_agent(&row.agent_id)
                 .expect("explicit close retains its directory agent");
             if let Some(current) = agent.native_status() {
-                *status = pl_studio_session::records::directory_status(current, true);
+                *status = crate::records::directory_status(current, true);
             }
         }
     }

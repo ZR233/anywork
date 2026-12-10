@@ -1,7 +1,7 @@
 //! Single-row ACP activity from the resident instance, independent of directory membership.
 
 use super::*;
-use crate::{AcpDirectoryActivity, AcpSessionReference, AgentBackend};
+use pl_studio_protocol::{AcpDirectoryActivity, AcpSessionReference, AgentBackend};
 
 #[derive(Clone, PartialEq, Eq)]
 struct AcpActivitySource {
@@ -34,14 +34,14 @@ impl AcpActivityProjection {
 }
 
 /// Owns admission for one published instance. Driver exit, cancellation, and task drop retire it.
-pub(in crate::studio) struct AcpActivityObservation {
+pub struct AcpActivityObservation {
     events: StudioDirectoryState,
     thread_id: String,
     source: AcpActivitySource,
 }
 
 impl StudioDirectoryState {
-    pub(in crate::studio) fn attach_acp_activity(
+    pub fn attach_acp_activity(
         &self,
         agent: &AgentDirectoryRecord,
         instance: u64,
@@ -104,7 +104,7 @@ impl StudioDirectoryState {
 }
 
 impl AcpActivityObservation {
-    pub(in crate::studio) fn update(&self, activity: Option<AcpDirectoryActivity>) {
+    pub fn update(&self, activity: Option<AcpDirectoryActivity>) {
         let mut index = self
             .events
             .thread_index

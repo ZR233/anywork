@@ -10,8 +10,8 @@ use super::types::agent::{
 };
 use crate::api::studio::bridge_runtime::active_bridge;
 use crate::api::studio::subscription::factory::BridgeObservationFactory;
-use crate::api::studio::types::cost::BridgeCostSummary;
 use crate::api::studio::types::BridgeError;
+use crate::api::studio::types::cost::BridgeCostSummary;
 use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_runtime::{AgentStatisticsEvent, AgentStatisticsFeed, StudioRuntime};
 
@@ -182,7 +182,7 @@ mod tests {
     };
     use crate::api::studio::subscription::factory::tests::Environment;
     use crate::api::studio::types::BridgeErrorCode;
-    use anyhow::{ensure, Context, Result};
+    use anyhow::{Context, Result, ensure};
     use pl_lifecycle::ScopeOwner;
     use std::time::Duration;
 
@@ -200,8 +200,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_queries_return_the_runtime_statistics_and_reject_unknown_identities(
-    ) -> Result<()> {
+    async fn agent_queries_return_the_runtime_statistics_and_reject_unknown_identities()
+    -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
             let agent = root_agent(&env).await?;
@@ -225,7 +225,7 @@ mod tests {
             ensure!(cost.standard.coverage.native_attempts.unknown_records <= succeeded);
 
             use super::super::costs::{
-                query_usage_costs_on, BridgeCostGroupBy, BridgeCostScope, BridgeCostTimeRange,
+                BridgeCostGroupBy, BridgeCostScope, BridgeCostTimeRange, query_usage_costs_on,
             };
             use crate::api::studio::types::cost::BridgeCostGroupKey;
             let read_costs = |start_utc, end_utc| {
@@ -324,8 +324,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_feed_starts_from_a_baseline_and_close_releases_only_this_subscription(
-    ) -> Result<()> {
+    async fn agent_feed_starts_from_a_baseline_and_close_releases_only_this_subscription()
+    -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
             let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());

@@ -1,6 +1,7 @@
 //! Studio 持久化事实的存储所有者。
 
 pub mod acp_file_display;
+pub mod agent_close;
 pub mod agent_evaluations;
 pub mod attachments;
 pub mod catalog;
