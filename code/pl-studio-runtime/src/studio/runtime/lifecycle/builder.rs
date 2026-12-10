@@ -17,6 +17,7 @@ use pl_studio_session::residency::ThreadResidency;
 /// Owners and sources required to assemble one [`StudioRuntime`].
 pub(super) struct RuntimeAssemblyParts {
     pub(super) store: StudioStore,
+    pub(super) calls: crate::studio::storage::calls::CallsStore,
     pub(super) config_runtime: ConfigRuntime,
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
     pub(super) thread_modes: crate::mode::ThreadModeManager,
@@ -33,10 +34,10 @@ pub(super) struct RuntimeAssemblyParts {
 impl StudioRuntime {
     pub(super) async fn assemble(parts: RuntimeAssemblyParts) -> Result<Self> {
         use crate::studio::runtime::statistics;
-        use crate::studio::storage::calls::CallsStore;
 
         let RuntimeAssemblyParts {
             store,
+            calls,
             config_runtime,
             thread_modes,
             builtin,
@@ -60,9 +61,7 @@ impl StudioRuntime {
         )?;
 
         // 唯一的统计服务持有全局性能/费用投影；runtime 与 session 服务只保留同一投影的句柄，
-        // 不存在第二个 owner 或第二套 cache。calls 账本是统计 owner 的独立数据库：产品库
-        // 文档落盘后按原顺序准备，失败时启动层按同一迁移标记分类。
-        let calls = CallsStore::prepare(&store.paths().calls_database()).await?;
+        // 不存在第二个 owner 或第二套 cache。calls 账本已在启动 prepare 阶段打开并验证。
         calls.start().await;
         let statistics =
             statistics::new_statistics_service(calls, directory_state.clone(), owner_epoch.clone());
