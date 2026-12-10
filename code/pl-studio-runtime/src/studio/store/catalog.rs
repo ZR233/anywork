@@ -45,7 +45,29 @@ impl StudioStore {
             })
             .await?;
         }
-        self.workspaces().apply_delta(delta).await?;
+        let workspace_rows = delta
+            .project_upserts
+            .iter()
+            .map(|row| super::workspaces::WorkspaceEntry {
+                id: row.id.clone(),
+                kind: row.kind,
+                name: row.name.clone(),
+                path: row.path.clone(),
+                ssh_alias: row.ssh_alias.clone(),
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                last_opened_at: row.last_opened_at,
+                closed: row.closed,
+            })
+            .collect();
+        let workspace_removals = delta
+            .project_removals
+            .iter()
+            .map(|row| (row.workspace_id.clone(), row.closed_at))
+            .collect();
+        self.workspaces()
+            .apply_delta(workspace_rows, workspace_removals)
+            .await?;
         let catalog = self.catalog();
         let deletions = Self::thread_deletes_on(db).await?;
         let mut delta = delta.clone();

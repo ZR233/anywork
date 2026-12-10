@@ -9,7 +9,9 @@ publish = false
 doctest = false
 
 [dependencies]
+pl-studio-config = { workspace = true }
 pl-studio-protocol = { workspace = true }
+version-migrate = { workspace = true }
 anyhow = { workspace = true }
 futures = { workspace = true }
 hmac = { workspace = true }

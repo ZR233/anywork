@@ -148,3 +148,9 @@ pub fn integer_header(table: &toml::Table, version_key: &str) -> Option<u32> {
         _ => None,
     }
 }
+
+pub struct LoadedDocument<D> {
+    pub document: D,
+    pub source_version: u32,
+    pub migrated: bool,
+}

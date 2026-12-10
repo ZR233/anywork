@@ -1,1 +1,1 @@
-pub(super) use pl_studio_migration::toml_store::*;
+pub(super) use pl_studio_storage::toml_store::*;

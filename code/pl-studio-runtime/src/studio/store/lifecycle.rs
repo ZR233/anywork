@@ -248,7 +248,11 @@ async fn load_canonical_documents(
     }
     let catalog = CatalogStore::load(paths.catalog_file()).await?;
     let settings = SettingsStore::load(paths.settings_file()).await?;
-    let workspaces = WorkspaceStore::load(paths.workspaces_file()).await?;
+    let workspaces = WorkspaceStore::load(
+        paths.workspaces_file(),
+        pl_studio_migration::workspaces::schema::load_document,
+    )
+    .await?;
     catalog
         .validate_workspace_references(&workspaces)
         .map_err(crate::studio::startup::data_error)?;

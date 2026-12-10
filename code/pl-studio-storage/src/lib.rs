@@ -5,6 +5,8 @@ pub mod current_writer;
 pub mod history;
 pub mod resource_store;
 pub mod sqlite_file;
+pub mod toml_store;
+pub mod workspaces;
 
 /// Deletion releases the same owners without creating a final preservation obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

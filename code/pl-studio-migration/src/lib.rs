@@ -16,6 +16,6 @@ pub mod resource;
 pub mod session_layout;
 pub mod settings;
 pub mod toml_schema;
-pub mod toml_store;
+pub use pl_studio_storage::toml_store;
 pub mod tool_result;
 pub mod workspaces;

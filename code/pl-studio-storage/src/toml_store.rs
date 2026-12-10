@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use version_migrate::Versioned;
 
-use crate::toml_schema::LoadedDocument;
+use pl_studio_config::toml_schema::LoadedDocument;
 
 pub async fn write_file_atomically_async(path: PathBuf, contents: String) -> Result<()> {
     tokio::task::spawn_blocking(move || {
@@ -36,7 +36,7 @@ pub trait RevisionedDocument: Clone + Serialize + Versioned + Send + 'static {
 fn encode<D: RevisionedDocument>(document: &D) -> Result<String> {
     // `Versioned` also declares `VERSION_KEY` (library default "version"); the
     // Studio documents name the project-level schema key explicitly.
-    crate::toml_schema::encode(document, <D as RevisionedDocument>::VERSION_KEY)
+    pl_studio_config::toml_schema::encode(document, <D as RevisionedDocument>::VERSION_KEY)
         .with_context(|| format!("failed to serialize {}", D::KIND))
 }
 

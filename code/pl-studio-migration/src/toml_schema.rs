@@ -18,11 +18,7 @@ pub use pl_studio_config::toml_schema::{
     parse,
 };
 
-pub struct LoadedDocument<D> {
-    pub document: D,
-    pub source_version: u32,
-    pub migrated: bool,
-}
+pub use pl_studio_config::toml_schema::LoadedDocument;
 
 /// Strict admission precedes the library loader, which otherwise accepts unknown versions.
 /// `First` is the first *formal* DTO, never the Profile's unversioned import DTO.

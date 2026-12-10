@@ -4756,6 +4756,7 @@ dependencies = [
  "libsqlite3-sys",
  "pl-model",
  "pl-remote-helper",
+ "pl-studio-config",
  "pl-studio-protocol",
  "pl-tool",
  "sea-orm",
@@ -4769,6 +4770,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "version-migrate",
 ]
 
 [[package]]
