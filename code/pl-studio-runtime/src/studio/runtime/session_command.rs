@@ -32,7 +32,7 @@ pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) residency: super::residency::ThreadResidency,
     pub(in crate::studio::runtime) workspace_recovery: Arc<super::lifecycle::WorkspaceRecovery>,
     pub(in crate::studio::runtime) thread_observations:
-        super::thread_observation::ThreadObservations,
+        crate::studio::session_runtime::native_delivery::ThreadObservations,
     pub(in crate::studio::runtime) worktrees:
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
     pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,

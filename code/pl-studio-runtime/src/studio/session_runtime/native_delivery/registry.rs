@@ -12,6 +12,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 #[cfg(test)]
+#[path = "../../runtime/thread_observation/registry/tests.rs"]
 mod tests;
 
 pub(crate) struct Observation {
@@ -83,17 +84,16 @@ impl Observation {
     }
 }
 #[derive(Clone)]
-pub(in crate::studio::runtime) struct ObservationServices {
-    pub(in crate::studio::runtime) config: crate::config::ConfigRuntime,
-    pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
+pub(in crate::studio) struct ObservationServices {
+    pub(in crate::studio) config: crate::config::ConfigRuntime,
+    pub(in crate::studio) recovery: crate::studio::StudioRecoveryRegistry,
     /// 唯一统计服务：线程实时用量只从它的 Agent 快照映射，GUI 侧不再有第二个 reducer。
-    pub(in crate::studio::runtime) statistics: crate::studio::runtime::StatisticsService,
-    pub(in crate::studio::runtime) store: StudioStore,
-    pub(in crate::studio::runtime) events: StudioDirectoryState,
-    pub(in crate::studio::runtime) sessions: crate::session::WeakSessionTable,
-    pub(in crate::studio::runtime) writer:
-        crate::studio::storage::write_behind::ThreadWriteBehindWriter,
-    pub(in crate::studio::runtime) run_export:
+    pub(in crate::studio) statistics: crate::studio::runtime::StatisticsService,
+    pub(in crate::studio) store: StudioStore,
+    pub(in crate::studio) events: StudioDirectoryState,
+    pub(in crate::studio) sessions: crate::session::WeakSessionTable,
+    pub(in crate::studio) writer: crate::studio::storage::write_behind::ThreadWriteBehindWriter,
+    pub(in crate::studio) run_export:
         Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
 impl ObservationServices {
@@ -119,65 +119,121 @@ struct Shared {
     live: Mutex<BTreeMap<String, Arc<ObservationSlot>>>,
 }
 #[derive(Clone)]
-pub(in crate::studio::runtime) struct ThreadObservations(Arc<Shared>);
+pub(in crate::studio) struct ThreadObservations(Arc<Shared>);
 
-impl ThreadObservations {
-    fn observations(&self, id: Option<&str>) -> Vec<(String, Arc<Observation>)> {
+/// A generation leases the app's delivery services without keeping the Runtime alive.
+#[derive(Clone)]
+pub(crate) struct WeakNativeDelivery(std::sync::Weak<Shared>);
+
+impl WeakNativeDelivery {
+    fn require(&self) -> Result<ThreadObservations, crate::thread_assembler::ThreadAssemblyError> {
         self.0
-            .observations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(key, _)| id.is_none_or(|id| key.as_str() == id))
-            .flat_map(|(id, entries)| {
-                entries
-                    .iter()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .map(|entry| (id.clone(), entry))
-            })
-            .collect()
+            .upgrade()
+            .map(ThreadObservations)
+            .ok_or(crate::thread_assembler::ThreadAssemblyError::Closed)
     }
 
-    pub(in crate::studio::runtime) fn new(projector: ObservationServices) -> Self {
-        Self(Arc::new(Shared {
-            delivery_closed: Default::default(),
-            projector,
-            observations: Mutex::new(BTreeMap::new()),
-            #[cfg(test)]
-            source_selection_pause: Mutex::default(),
-            live: Mutex::new(BTreeMap::new()),
-        }))
+    pub(crate) fn attach(
+        &self,
+        id: String,
+        thread: AgentHost,
+        resources: Arc<crate::session::NativeResources>,
+    ) {
+        if let Some(owner) = self.0.upgrade() {
+            ThreadObservations(owner).observe(id, thread, resources);
+        }
     }
 
-    /// The live `MetaEventBus` of one observed Thread, if its projection owner was installed.
-    pub(in crate::studio::runtime) fn meta_bus(
+    pub(crate) fn seal(&self, id: &str, purpose: crate::thread_assembler::ClosePurpose) {
+        if let Some(owner) = self.0.upgrade().map(ThreadObservations) {
+            owner.close_delivery(id);
+            if purpose == crate::thread_assembler::ClosePurpose::Delete {
+                owner.cancel_for_deletion(id);
+            }
+        }
+    }
+
+    pub(crate) async fn drain(
         &self,
         id: &str,
-    ) -> Option<crate::timeline::MetaEventBus> {
+        purpose: crate::thread_assembler::ClosePurpose,
+    ) -> Result<(), crate::thread_assembler::ThreadAssemblyError> {
+        use crate::thread_assembler::{ClosePurpose, ThreadAssemblyError};
+        let owner = self.require()?;
+        if purpose == ClosePurpose::Preserve {
+            owner
+                .synchronize(Some(id))
+                .await
+                .map_err(|source| ThreadAssemblyError::Resource {
+                    operation: "drain Thread product observation",
+                    source: source.into_boxed_dyn_error(),
+                })?;
+        }
+        owner
+            .drain_for_purpose(id, purpose)
+            .await
+            .map_err(|source| ThreadAssemblyError::Resource {
+                operation: "join Thread storage and observation workers",
+                source: source.into_boxed_dyn_error(),
+            })
+    }
+
+    pub(crate) async fn synchronize(
+        &self,
+        id: &str,
+    ) -> Result<(), crate::thread_assembler::ThreadAssemblyError> {
+        self.require()?
+            .synchronize(Some(id))
+            .await
+            .map_err(
+                |source| crate::thread_assembler::ThreadAssemblyError::Resource {
+                    operation: "acknowledge parent report handoff",
+                    source: source.into_boxed_dyn_error(),
+                },
+            )
+    }
+
+    pub(crate) fn current_turn(&self, id: &str) -> Option<Arc<crate::Turn>> {
+        ThreadObservations(self.0.upgrade()?)
+            .observation_slot(id)
+            .last_turn()
+    }
+}
+
+/// Read-side handle for the existing display feed. Observers do not keep the
+/// execution services alive and cannot request history or terminal reconciliation.
+#[derive(Clone)]
+pub(in crate::studio) struct ConversationSource(std::sync::Weak<Shared>);
+
+impl ConversationSource {
+    fn owner(&self) -> Result<ThreadObservations> {
         self.0
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .and_then(|slot| slot.meta_bus())
+            .upgrade()
+            .map(ThreadObservations)
+            .context("Thread observation delivery closed")
+    }
+
+    pub(in crate::studio) fn observation_slot(&self, id: &str) -> Result<Arc<ObservationSlot>> {
+        Ok(self.owner()?.observation_slot(id))
     }
 
     /// Borrows the registered projection's source without activating execution or waiting for disk.
-    pub(in crate::studio::runtime) async fn ready_bus(
+    pub(in crate::studio) async fn ready_bus(
         &self,
         id: &str,
         bus: &mut watch::Receiver<Option<crate::timeline::MetaEventBus>>,
     ) -> Result<Option<crate::timeline::MetaEventBus>> {
+        let owner = self.owner()?;
         let mut display_requested = None;
         loop {
             anyhow::ensure!(
-                !self.0.delivery_closed.is_cancelled(),
+                !owner.0.delivery_closed.is_cancelled(),
                 "Thread observation delivery closed"
             );
-            let observation = self.observations(Some(id)).pop().map(|(_, owner)| owner);
+            let observation = owner.observations(Some(id)).pop().map(|(_, owner)| owner);
             #[cfg(test)]
             {
-                let pause = self
+                let pause = owner
                     .0
                     .source_selection_pause
                     .lock()
@@ -192,7 +248,7 @@ impl ThreadObservations {
             // A reader's old Arc does not prevent close and a new incarnation. Do not apply the
             // old owner's finished/error state to a source published while sampling the bus.
             let same_observation = {
-                let all = self
+                let all = owner
                     .0
                     .observations
                     .lock()
@@ -256,7 +312,7 @@ impl ThreadObservations {
             }
             tokio::select! {
                 biased;
-                () = self.0.delivery_closed.cancelled() => bail!("Thread observation delivery closed"),
+                () = owner.0.delivery_closed.cancelled() => bail!("Thread observation delivery closed"),
                 () = observation.state.deletion.cancelled() => bail!("Thread observation deleted"),
                 changed = bus.changed() => changed.context("Thread observation source closed")?,
                 changed = failed.changed() => changed.context("Thread display attempts closed")?,
@@ -265,21 +321,64 @@ impl ThreadObservations {
             }
         }
     }
+}
+
+impl ThreadObservations {
+    fn observations(&self, id: Option<&str>) -> Vec<(String, Arc<Observation>)> {
+        self.0
+            .observations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(key, _)| id.is_none_or(|id| key.as_str() == id))
+            .flat_map(|(id, entries)| {
+                entries
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .map(|entry| (id.clone(), entry))
+            })
+            .collect()
+    }
+
+    pub(in crate::studio) fn new(projector: ObservationServices) -> Self {
+        Self(Arc::new(Shared {
+            delivery_closed: Default::default(),
+            projector,
+            observations: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            source_selection_pause: Mutex::default(),
+            live: Mutex::new(BTreeMap::new()),
+        }))
+    }
+
+    /// The live `MetaEventBus` of one observed Thread, if its projection owner was installed.
+    pub(in crate::studio) fn meta_bus(&self, id: &str) -> Option<crate::timeline::MetaEventBus> {
+        self.0
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .and_then(|slot| slot.meta_bus())
+    }
+
+    pub(in crate::studio) fn conversation_source(&self) -> ConversationSource {
+        ConversationSource(Arc::downgrade(&self.0))
+    }
 
     /// End outward delivery before joining producers; their original save
     /// responsibility continues independently of an idle external receiver.
-    pub(in crate::studio::runtime) fn close_deliveries(&self) {
+    pub(in crate::studio) fn close_deliveries(&self) {
         self.0.delivery_closed.cancel();
     }
 
-    fn close_delivery(&self, id: &str, _thread: &AgentHost) {
+    fn close_delivery(&self, id: &str) {
         if let Some(bus) = self.meta_bus(id) {
             self.observation_slot(id).retire_bus(&bus);
         }
     }
 
     /// Register the passive source before asynchronous reads without activating execution.
-    pub(in crate::studio::runtime) fn observation_slot(&self, id: &str) -> Arc<ObservationSlot> {
+    pub(in crate::studio) fn observation_slot(&self, id: &str) -> Arc<ObservationSlot> {
         self.0
             .live
             .lock()
@@ -289,7 +388,7 @@ impl ThreadObservations {
             .clone()
     }
 
-    pub(in crate::studio::runtime) fn install(&self) -> Result<()> {
+    pub(in crate::studio) fn install(&self) -> Result<()> {
         self.0
             .projector
             .sessions
@@ -300,79 +399,9 @@ impl ThreadObservations {
     }
 
     fn session_assignment(&self) -> crate::thread_assembler::SessionAssignment {
-        let owner = Arc::downgrade(&self.0);
-        let draining = owner.clone();
-        let synchronizing = owner.clone();
-        let closing = owner.clone();
-        let terminal = owner.clone();
-        crate::thread_assembler::SessionAssignment::observation(
-            move |id, thread, resources| {
-                if let Some(owner) = owner.upgrade() {
-                    ThreadObservations(owner).observe(id, thread, resources);
-                }
-            },
-            move |id, purpose| {
-                let owner = draining.clone();
-                Box::pin(async move {
-                    let owner = owner
-                        .upgrade()
-                        .ok_or(crate::thread_assembler::ThreadAssemblyError::Closed)?;
-                    let observations = ThreadObservations(owner);
-                    if purpose == crate::thread_assembler::ClosePurpose::Preserve {
-                        observations
-                            .synchronize(Some(&id))
-                            .await
-                            .map_err(|source| {
-                                crate::thread_assembler::ThreadAssemblyError::Resource {
-                                    operation: "drain Thread product observation",
-                                    source: source.into_boxed_dyn_error(),
-                                }
-                            })?;
-                    }
-                    observations
-                        .drain_for_purpose(&id, purpose)
-                        .await
-                        .map_err(|source| {
-                            crate::thread_assembler::ThreadAssemblyError::Resource {
-                                operation: "join Thread storage and observation workers",
-                                source: source.into_boxed_dyn_error(),
-                            }
-                        })?;
-                    Ok(())
-                })
-            },
-            Some(Arc::new(move |id: &str| {
-                let owner = terminal.upgrade()?;
-                ThreadObservations(owner).observation_slot(id).last_turn()
-            })),
-            move |id, thread, purpose| {
-                if let Some(owner) = closing.upgrade() {
-                    let observations = ThreadObservations(owner);
-                    observations.close_delivery(&id, &thread);
-                    if purpose == crate::thread_assembler::ClosePurpose::Delete {
-                        observations.cancel_for_deletion(&id);
-                    }
-                }
-                Box::pin(async { Ok(()) })
-            },
-            move |id| {
-                let owner = synchronizing.clone();
-                Box::pin(async move {
-                    let owner = owner
-                        .upgrade()
-                        .ok_or(crate::thread_assembler::ThreadAssemblyError::Closed)?;
-                    ThreadObservations(owner)
-                        .synchronize(Some(&id))
-                        .await
-                        .map_err(
-                            |source| crate::thread_assembler::ThreadAssemblyError::Resource {
-                                operation: "acknowledge parent report handoff",
-                                source: source.into_boxed_dyn_error(),
-                            },
-                        )
-                })
-            },
-        )
+        crate::thread_assembler::SessionAssignment::native_delivery(WeakNativeDelivery(
+            Arc::downgrade(&self.0),
+        ))
     }
 
     fn cancel_for_deletion(&self, id: &str) {
@@ -551,7 +580,7 @@ impl ThreadObservations {
         previous.push(Arc::downgrade(&observation));
     }
 
-    pub(in crate::studio::runtime) async fn synchronize(&self, id: Option<&str>) -> Result<()> {
+    pub(in crate::studio) async fn synchronize(&self, id: Option<&str>) -> Result<()> {
         self.0.projector.writer.retry_now();
         let observations = self.observations(id);
         for (id, observation) in observations {
@@ -594,7 +623,7 @@ impl ThreadObservations {
 
     /// Explicit parent continuation repairs only Current-backed pending Native deliveries even for
     /// unloaded children. It may prepare storage, but opens no child model, tool or workspace.
-    pub(in crate::studio::runtime) async fn reconcile_children(&self, parent: &str) -> Result<()> {
+    pub(in crate::studio) async fn reconcile_children(&self, parent: &str) -> Result<()> {
         let services = &self.0.projector;
         let parent_record = services
             .store
@@ -671,7 +700,7 @@ impl ThreadObservations {
         Ok(())
     }
 
-    pub(in crate::studio::runtime) async fn finish(&self) -> Result<()> {
+    pub(in crate::studio) async fn finish(&self) -> Result<()> {
         // 执行实例更换保留内容资格；整个运行时结束则封闭旧资格并等待在途读取。
         self.close_deliveries();
         let slots = self

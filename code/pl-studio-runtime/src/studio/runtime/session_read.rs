@@ -16,7 +16,7 @@ use anyhow::Result;
 use crate::config::ConfigRuntime;
 use crate::session::{SessionRuntime, WeakSessionTable};
 use crate::studio::runtime::session_entry::locate_session;
-use crate::studio::runtime::thread_observation::ThreadObservations;
+use crate::studio::session_runtime::native_delivery::ConversationSource;
 use crate::studio::{StudioDirectoryState, StudioRecoveryRegistry, StudioStore};
 use crate::{StudioThreadDirectoryPage, ThreadDirectoryQuery};
 use pl_studio_storage::resource_store::FileResourceStore;
@@ -27,7 +27,7 @@ pub(crate) struct SessionReadOwner {
     pub(in crate::studio::runtime) store: StudioStore,
     pub(in crate::studio::runtime) sessions: WeakSessionTable,
     pub(in crate::studio::runtime) recovery: StudioRecoveryRegistry,
-    pub(in crate::studio::runtime) observations: ThreadObservations,
+    pub(in crate::studio::runtime) observations: ConversationSource,
     pub(in crate::studio::runtime) config: ConfigRuntime,
 }
 

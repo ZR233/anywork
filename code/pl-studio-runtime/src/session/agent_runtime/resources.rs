@@ -2,9 +2,8 @@
 use any_agent::thread::RuntimeBindingReader;
 use std::sync::{Arc, Mutex};
 
-use crate::studio::runtime::{
-    rejected_tools::NativeToolCandidates, thread_observation::Observation,
-};
+use crate::studio::runtime::rejected_tools::NativeToolCandidates;
+use crate::studio::session_runtime::native_delivery::Observation;
 use crate::studio::thread_factory::{mcp_index::ThreadMcpSlot, tool_bindings::ToolBinding};
 
 #[derive(Default)]

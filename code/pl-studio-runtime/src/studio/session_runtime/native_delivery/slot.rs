@@ -11,7 +11,7 @@ struct SlotState {
 
 /// Passive per-thread handle slot linking resident `MetaEventBus` instances and active
 /// `ConversationFeed` handles for seamless cold->live attachment, deletion, and shutdown.
-pub(in crate::studio::runtime) struct ObservationSlot {
+pub(in crate::studio) struct ObservationSlot {
     #[cfg(test)]
     pub(super) fail_initial_display: std::sync::atomic::AtomicBool,
     state: Mutex<SlotState>,
@@ -35,10 +35,7 @@ impl Default for ObservationSlot {
 }
 
 impl ObservationSlot {
-    pub(in crate::studio::runtime) fn register_feed(
-        &self,
-        handle: crate::timeline::FeedCloseHandle,
-    ) {
+    pub(in crate::studio) fn register_feed(&self, handle: crate::timeline::FeedCloseHandle) {
         let mut state = self
             .state
             .lock()
@@ -52,7 +49,7 @@ impl ObservationSlot {
         }
     }
 
-    pub(in crate::studio::runtime) async fn close_readers(&self) -> anyhow::Result<()> {
+    pub(in crate::studio) async fn close_readers(&self) -> anyhow::Result<()> {
         let feeds = self
             .state
             .lock()
@@ -66,7 +63,7 @@ impl ObservationSlot {
         Ok(())
     }
 
-    pub(in crate::studio::runtime) fn install_bus(&self, bus: crate::timeline::MetaEventBus) {
+    pub(in crate::studio) fn install_bus(&self, bus: crate::timeline::MetaEventBus) {
         let mut state = self
             .state
             .lock()
@@ -75,7 +72,7 @@ impl ObservationSlot {
         self.bus_tx.send_replace(Some(bus));
     }
 
-    pub(in crate::studio::runtime) fn retire_bus(&self, bus: &crate::timeline::MetaEventBus) {
+    pub(in crate::studio) fn retire_bus(&self, bus: &crate::timeline::MetaEventBus) {
         let mut state = self
             .state
             .lock()
@@ -90,7 +87,7 @@ impl ObservationSlot {
         }
     }
 
-    pub(in crate::studio::runtime) fn meta_bus(&self) -> Option<crate::timeline::MetaEventBus> {
+    pub(in crate::studio) fn meta_bus(&self) -> Option<crate::timeline::MetaEventBus> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -98,7 +95,7 @@ impl ObservationSlot {
             .clone()
     }
 
-    pub(in crate::studio::runtime) fn subscribe_bus(
+    pub(in crate::studio) fn subscribe_bus(
         &self,
     ) -> watch::Receiver<Option<crate::timeline::MetaEventBus>> {
         self.bus_tx.subscribe()
@@ -116,7 +113,7 @@ impl ObservationSlot {
         true
     }
 
-    pub(in crate::studio::runtime) fn last_turn(&self) -> Option<Arc<crate::Turn>> {
+    pub(in crate::studio) fn last_turn(&self) -> Option<Arc<crate::Turn>> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

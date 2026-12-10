@@ -129,18 +129,19 @@ impl StudioRuntime {
             recovery.clone(),
             acp_business.clone(),
         ))?;
-        let thread_observations = super::super::thread_observation::ThreadObservations::new(
-            super::super::thread_observation::ObservationServices {
-                config: config_runtime.clone(),
-                store: store.clone(),
-                events: directory_state.clone(),
-                sessions: sessions.downgrade(),
-                writer: persistence.clone(),
-                recovery: recovery.clone(),
-                statistics: statistics.clone(),
-                run_export: run_export.clone(),
-            },
-        );
+        let thread_observations =
+            crate::studio::session_runtime::native_delivery::ThreadObservations::new(
+                crate::studio::session_runtime::native_delivery::ObservationServices {
+                    config: config_runtime.clone(),
+                    store: store.clone(),
+                    events: directory_state.clone(),
+                    sessions: sessions.downgrade(),
+                    writer: persistence.clone(),
+                    recovery: recovery.clone(),
+                    statistics: statistics.clone(),
+                    run_export: run_export.clone(),
+                },
+            );
         let rejected_tools =
             super::super::rejected_tools::RejectedToolOwners::new(sessions.downgrade());
         thread_observations.install()?;
@@ -173,7 +174,7 @@ impl StudioRuntime {
             store: store.clone(),
             sessions: sessions.downgrade(),
             recovery: recovery.clone(),
-            observations: thread_observations.clone(),
+            observations: thread_observations.conversation_source(),
             config: config_runtime.clone(),
         });
         // Interaction decisions lease the same owners the runtime composes; the residency and

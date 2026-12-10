@@ -45,7 +45,7 @@ fn live_usage(
 }
 
 #[derive(Clone, Default)]
-pub(in crate::studio::runtime) struct Progress {
+pub(in crate::studio) struct Progress {
     pub(super) initialized: bool,
     pub(super) applied: u64,
     /// Newest commit this projection owner had handed over when it applied `applied`.

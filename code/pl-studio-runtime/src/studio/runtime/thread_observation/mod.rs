@@ -1,21 +1,7 @@
-//! Owned, retryable product projections of the Thread's committed effect stream.
-//!
-//! Observation consumes the Thread's reliable admission queue and is its **single realtime
-//! projection owner**: it projects every admitted fact and the streaming overlay once, publishes the
-//! content into the shared session and broadcasts the same typed changes on a bounded feed that
-//! subscriptions only read. Billing, directory and terminal facts come from the same in-memory
-//! projection, so an ordinary commit neither parks this observer behind the owner's command queue
-//! nor waits for the disk. Installation seeds the projection from the current Core owner and the
-//! channel's RAM identity/index; it never reads History to rebuild execution or report material.
-mod directory;
-mod live_owner;
-mod registry;
-mod reports;
-mod slot;
-mod worker;
-pub(in crate::studio) use live_owner::RetainedProjection;
-pub(crate) use registry::Observation;
-pub(super) use registry::{ObservationServices, ThreadObservations};
+//! Public observation synchronization command. Execution owns the producer and durability.
+
+#[cfg(test)]
+pub(in crate::studio) use crate::studio::session_runtime::native_delivery::RetainedProjection;
 
 use super::StudioRuntime;
 use anyhow::Result;

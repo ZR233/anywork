@@ -103,7 +103,7 @@ impl SessionReadOwner {
         prepare_saved_history: bool,
     ) -> Result<ConversationFeed> {
         let thread_id = thread.id.as_str();
-        let slot = self.observations.observation_slot(thread_id);
+        let slot = self.observations.observation_slot(thread_id)?;
         let mut bus_rx = slot.subscribe_bus();
         let bus = self.observations.ready_bus(thread_id, &mut bus_rx).await?;
         let (reader, initial_meta) = if let Some(bus) = bus {
@@ -145,7 +145,7 @@ impl SessionReadOwner {
     ) -> Result<SessionMetaSnapshot> {
         let thread = self.read_protocol_thread(thread_id).await?;
         self.check_thread_read_access(&thread)?;
-        let slot = self.observations.observation_slot(thread_id);
+        let slot = self.observations.observation_slot(thread_id)?;
         let mut bus_rx = slot.subscribe_bus();
         if let Some(bus) = self.observations.ready_bus(thread_id, &mut bus_rx).await? {
             return Ok((*bus.latest_meta().expect("published observation metadata")).clone());

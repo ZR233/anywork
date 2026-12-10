@@ -262,18 +262,18 @@ pub(crate) struct AgentStatisticsSubscription {
     last_revision: Option<u64>,
 }
 
-pub(in crate::studio::runtime) struct ThreadStatisticsObservation {
+pub(in crate::studio) struct ThreadStatisticsObservation {
     receiver: tokio::sync::watch::Receiver<Publication>,
     demand: Arc<ThreadUsageDemand>,
 }
 
-pub(in crate::studio::runtime) struct ThreadStatisticsFrame {
-    pub(in crate::studio::runtime) statistics: Arc<AgentStatisticsSnapshot>,
-    pub(in crate::studio::runtime) usage: Option<Arc<any_agent::thread::UsageSummary>>,
+pub(in crate::studio) struct ThreadStatisticsFrame {
+    pub(in crate::studio) statistics: Arc<AgentStatisticsSnapshot>,
+    pub(in crate::studio) usage: Option<Arc<any_agent::thread::UsageSummary>>,
 }
 
 impl ThreadStatisticsObservation {
-    pub(in crate::studio::runtime) async fn next(&mut self) -> Option<ThreadStatisticsFrame> {
+    pub(in crate::studio) async fn next(&mut self) -> Option<ThreadStatisticsFrame> {
         self.receiver.changed().await.ok()?;
         match &*self.receiver.borrow_and_update() {
             Publication::Snapshot(statistics, usage) => Some(ThreadStatisticsFrame {
@@ -844,7 +844,7 @@ impl StatisticsService {
     }
 
     /// 通过目录绑定订阅已有统计槽。首读和重试由统计所有者完成，执行观察只借用快照。
-    pub(in crate::studio::runtime) fn observe_thread(
+    pub(in crate::studio) fn observe_thread(
         &self,
         thread_id: &str,
     ) -> Result<Option<ThreadStatisticsObservation>, StatisticsQueryError> {

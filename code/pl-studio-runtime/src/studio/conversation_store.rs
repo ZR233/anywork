@@ -1,6 +1,6 @@
 //! Per-Thread execution, Current publication and archive-admission lifetime.
 //! Current has no history cursor or completion publication allocator.
-use super::runtime::thread_observation::RetainedProjection;
+use super::session_runtime::native_delivery::RetainedProjection;
 use super::storage::{
     state::StateStore,
     thread_writer::{HistoryChannel, ThreadStorageBinding},

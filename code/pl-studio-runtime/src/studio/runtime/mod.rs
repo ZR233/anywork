@@ -75,7 +75,7 @@ mod shutdown_progress;
 mod skill_catalog;
 mod ssh;
 mod state_query;
-mod statistics;
+pub(in crate::studio) mod statistics;
 mod thread_mode;
 mod thread_service;
 mod thread_snapshot_api;
@@ -238,7 +238,7 @@ pub struct StudioRuntime {
     owner_epoch: String,
     startup_recovery: Option<crate::StudioStartupRecovery>,
     observations: std::sync::Arc<observation_lifecycle::RuntimeObservationOwner>,
-    thread_observations: thread_observation::ThreadObservations,
+    thread_observations: super::session_runtime::native_delivery::ThreadObservations,
     model_catalog_tasks: model_catalog::ModelCatalogTasks,
     tool_refresh: tool_refresh::ToolRefresh,
     rejected_tools: rejected_tools::RejectedToolOwners,
