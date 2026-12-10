@@ -15,6 +15,8 @@ pub mod catalog;
 pub mod config;
 pub mod current;
 pub mod history;
+#[cfg(feature = "current-migration")]
+pub mod instruction;
 pub mod legacy_bot_ownership;
 pub use pl_studio_storage::records;
 pub mod resource;

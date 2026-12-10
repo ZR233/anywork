@@ -13,11 +13,13 @@ use super::catalog::{self, BuiltinAgentDefinition};
 /// 旧快照迁移边界上的普通根身份；正常恢复不依赖这些 ID。
 pub(crate) const STUDIO_ROOT_ID: &str = "root:main";
 /// 旧快照迁移边界上的机器人根身份；正常恢复不依赖这些 ID。
+#[cfg(feature = "current-migration")]
 pub(crate) const FEISHU_ROOT_ID: &str = "root:feishu";
 /// 迁移专用的渠道未指定根身份。
 ///
 /// 旧通用根会话没有可验证的渠道归属时使用：它保留原正文，明确表示渠道未指定，既不能用于
 /// 新建，也不能被派发，更不是正常运行的后备身份。
+#[cfg(any(test, feature = "current-migration"))]
 pub(crate) const LEGACY_ROOT_ID: &str = "root:legacy";
 /// 旧版混用来源迁移后的修订：明确区别于任何当前内置或 Profile 修订。
 const MIGRATED_REVISION: &str = "legacy";
@@ -246,6 +248,7 @@ impl VerifiedAgentIdentity {
     }
 
     /// 旧版快照迁移后要冻结的身份：保留原正文，来源与修订明确标为迁移。
+    #[cfg(any(test, feature = "current-migration"))]
     pub(crate) fn migrated_identity(&self) -> AgentDefinitionIdentity {
         match self {
             Self::GenericRoot => migrated_root_identity(
@@ -325,6 +328,7 @@ impl VerifiedAgentIdentity {
     }
 
     /// Validates the version-2 identity contract before its Agent block shape is upgraded.
+    #[cfg(feature = "current-migration")]
     pub(crate) fn validate_v2(&self, saved: &AgentDefinitionIdentity) -> Result<(), PureError> {
         if saved.id.trim().is_empty()
             || saved.id.trim() != saved.id
@@ -433,6 +437,7 @@ fn valid_agent_id(id: &str) -> bool {
         })
 }
 
+#[cfg(any(test, feature = "current-migration"))]
 pub(crate) fn migrated_root_identity(
     id: &str,
     usage_binding: AgentUsageBinding,
