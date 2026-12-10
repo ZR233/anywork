@@ -1,5 +1,8 @@
 use super::*;
 use pl_model::runtime::ModelSubAttemptReceipt;
+use pl_studio_statistics::ledger::terminal::{
+    NativeTerminalEntry, insert_native_terminal, write_cost_assessments,
+};
 
 /// 不可重试的批量失败；保留消息用于错误上报与诊断。
 #[derive(Debug)]
@@ -313,71 +316,28 @@ async fn apply_billing(
         ),
     };
     terminal.validate()?;
-    let inserted = db
-        .execute_raw(statement(
-            "INSERT INTO api_call_ledger(
-                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
-                session_id,agent_id,instance_id,effective_cost_account,effective_cost_at)
-             VALUES('native',?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
-            vec![
-                record.call_id.clone().into(),
-                root.into(),
-                record.thread_id.clone().into(),
-                run_id.into(),
-                record.recorded_at.into(),
-                hash.into(),
-                billing.into(),
-                record
-                    .identity
-                    .as_ref()
-                    .map(|identity| identity.agent.session_id.clone())
-                    .into(),
-                record
-                    .identity
-                    .as_ref()
-                    .map(|identity| identity.agent.agent_id.clone())
-                    .into(),
-                record
-                    .identity
-                    .as_ref()
-                    .map(|identity| identity.instance_id.clone())
-                    .into(),
-                terminal.account_id.clone().into(),
-                terminal.completed_at.into(),
-            ],
-        ))
-        .await?;
-    if inserted.rows_affected() == 0 {
-        let existing = db
-            .query_one_raw(statement(
-                "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id
-                 FROM api_call_ledger WHERE kind='native' AND inference_id=?",
-                vec![record.call_id.clone().into()],
-            ))
-            .await?
-            .context("conflicting inference is missing from the ledger")?;
-        ensure!(
-            existing.try_get::<String>("", "content_hash")? == hash
-                && existing.try_get::<String>("", "root_thread_id")? == root
-                && existing.try_get::<String>("", "thread_id")? == record.thread_id
-                && existing.try_get::<Option<String>>("", "run_id")?.as_deref() == run_id
-                && existing.try_get::<Option<String>>("", "session_id")?
-                    == record
-                        .identity
-                        .as_ref()
-                        .map(|identity| identity.agent.session_id.clone())
-                && existing.try_get::<Option<String>>("", "agent_id")?
-                    == record
-                        .identity
-                        .as_ref()
-                        .map(|identity| identity.agent.agent_id.clone()),
-            "model call {} conflicts with the durable call record",
-            record.call_id
-        );
+    // 账本行的字段、身份与重放比对由统计账本持有；重放 no-op 不推进任何材料。
+    let inserted = insert_native_terminal(
+        db,
+        &NativeTerminalEntry {
+            inference_id: &record.call_id,
+            root_thread_id: root,
+            thread_id: &record.thread_id,
+            run_id,
+            recorded_at: record.recorded_at,
+            content_hash: hash,
+            billing_json: billing,
+            identity: record.identity.as_ref(),
+            effective_cost_account: terminal.account_id.as_deref(),
+            effective_cost_at: terminal.completed_at,
+        },
+    )
+    .await?;
+    if !inserted {
         return Ok(MaterialChanges::default());
     }
     let identity = record.identity.as_ref();
-    dual_costs::record(db, "native", &record.call_id, 0, &terminal.costs).await?;
+    write_cost_assessments(db, "native", &record.call_id, 0, &terminal.costs).await?;
     let usage = match receipt {
         Some(receipt) => native::add_thread_usage(db, &record.thread_id, receipt, identity).await?,
         None => None,
