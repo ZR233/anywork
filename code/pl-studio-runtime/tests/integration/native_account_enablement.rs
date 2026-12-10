@@ -299,6 +299,7 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
             .runtime
             .get_delegation_models(GetDelegationModelsRequest {
                 models: vec![model(CHILD), model(ROOT)],
+                evaluation_page: None,
             })
             .await?;
         assert_eq!(batch.catalog_revision, list.catalog_revision);

@@ -1655,6 +1655,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
                     account_id: updated.evaluation.model.account_id.to_string(),
                     model_id: updated.evaluation.model.model_id.clone(),
                 }],
+                evaluation_page: None,
             },
         )
         .await?;
@@ -1722,6 +1723,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
                     account_id: updated.evaluation.model.account_id.to_string(),
                     model_id: updated.evaluation.model.model_id.clone(),
                 }],
+                evaluation_page: None,
             },
         )
         .await?;
@@ -2703,7 +2705,11 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
             0,
             "service B never executed the child"
         );
-        let saved = reopened.store.recent_agent_evaluations(&frozen).await?;
+        let saved = reopened
+            .store
+            .agent_evaluation_page(&frozen, std::num::NonZeroU32::MIN)
+            .await?
+            .evaluations;
         assert_eq!(saved, [evaluation]);
         let read = serde_json::from_value(
             serde_json::json!({"target":child.agent_id, "evaluationOnly":true}),

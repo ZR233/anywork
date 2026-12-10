@@ -99,7 +99,10 @@ async fn product_queries_share_confirmed_supplier_model_across_accounts_only() -
             .write_agent_evaluation(&request, candidate, group)
             .await?;
     }
-    let shared = store.recent_agent_evaluations(&coding).await?;
+    let shared = store
+        .agent_evaluation_page(&coding, std::num::NonZeroU32::MIN)
+        .await?
+        .evaluations;
     assert_eq!(
         shared
             .iter()
@@ -111,10 +114,17 @@ async fn product_queries_share_confirmed_supplier_model_across_accounts_only() -
         ]
     );
     assert_eq!(
-        store.recent_agent_evaluations(&other).await?[0].agent_id,
+        store
+            .agent_evaluation_page(&other, std::num::NonZeroU32::MIN)
+            .await?
+            .evaluations[0]
+            .agent_id,
         "other-supplier"
     );
-    let isolated = store.recent_agent_evaluations(&custom).await?;
+    let isolated = store
+        .agent_evaluation_page(&custom, std::num::NonZeroU32::MIN)
+        .await?
+        .evaluations;
     assert_eq!(isolated.len(), 1);
     assert_eq!(isolated[0].agent_id, "recreated");
     store.close().await
@@ -223,7 +233,10 @@ async fn retention_keeps_each_latest_thousand_and_resumes_the_last_pending_batch
             ),
         ]
     );
-    let recent = store.recent_agent_evaluations(&group).await?;
+    let recent = store
+        .agent_evaluation_page(&group, std::num::NonZeroU32::MIN)
+        .await?
+        .evaluations;
     assert_eq!(recent.len(), 10);
     assert_eq!(recent[0].agent_id, "a-1000");
     assert_eq!(recent[9].agent_id, "a-0991");

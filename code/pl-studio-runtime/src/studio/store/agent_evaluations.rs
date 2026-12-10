@@ -1,9 +1,12 @@
 //! Indexed, transactionally updated final-task evaluations in the existing product database.
+
+use std::num::NonZeroU32;
+
 use super::{StudioStore, evaluation_retention};
 use crate::studio::evaluation_identity::EvaluationGroup;
 use crate::{
-    AgentEvaluation, AgentEvaluationSummary, AgentEvaluationWrite, EvaluateAgentReceipt,
-    EvaluateAgentRequest, LabeledEnum,
+    AGENT_EVALUATION_WINDOW, AgentEvaluation, AgentEvaluationSummary, AgentEvaluationWrite,
+    EvaluateAgentReceipt, EvaluateAgentRequest, LabeledEnum,
 };
 use anyhow::{Result, ensure};
 use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
@@ -141,15 +144,42 @@ impl StudioStore {
         replay_receipt(saved, request)
     }
 
-    pub(crate) async fn recent_agent_evaluations(
+    /// Reads one page of a confirmed group's evaluations from the existing group index.
+    ///
+    /// The statement binds the page offset and returns at most one page plus one probe row, so
+    /// answering a page never loads the rest of the history.
+    pub(crate) async fn agent_evaluation_page(
         &self,
         group: &EvaluationGroup,
-    ) -> Result<Vec<AgentEvaluation>> {
-        let rows = self.db.query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
-            format!("SELECT {COLUMNS} FROM agent_evaluations WHERE evaluation_scope=? AND evaluation_model_id=? ORDER BY updated_at DESC,agent_id DESC LIMIT 10"),
-            [group.scope.clone().into(), group.model_id.clone().into()])).await?;
-        rows.into_iter().map(decode).collect()
+        page: NonZeroU32,
+    ) -> Result<EvaluationPage> {
+        // `page` is nonzero and the largest page still fits the SQLite 64-bit offset.
+        let offset = i64::from(page.get() - 1) * i64::from(AGENT_EVALUATION_WINDOW);
+        let mut rows = self.db.query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            format!(
+                "SELECT {COLUMNS} FROM agent_evaluations WHERE evaluation_scope=? AND evaluation_model_id=? ORDER BY updated_at DESC,agent_id DESC LIMIT {} OFFSET ?",
+                AGENT_EVALUATION_WINDOW + 1
+            ),
+            [
+                group.scope.clone().into(),
+                group.model_id.clone().into(),
+                offset.into(),
+            ],
+        )).await?;
+        let has_more = rows.len() > AGENT_EVALUATION_WINDOW as usize;
+        rows.truncate(AGENT_EVALUATION_WINDOW as usize);
+        Ok(EvaluationPage {
+            evaluations: rows.into_iter().map(decode).collect::<Result<Vec<_>>>()?,
+            has_more,
+        })
     }
+}
+
+/// One bounded page of a model group's evaluations; `has_more` only reports an older page.
+pub(crate) struct EvaluationPage {
+    pub(crate) evaluations: Vec<AgentEvaluation>,
+    pub(crate) has_more: bool,
 }
 
 fn next_revision(revision: u64) -> Result<u64> {

@@ -1,5 +1,7 @@
 //! Read-only candidate projections over the config, performance and evaluation owners.
 
+use std::num::NonZeroU32;
+
 use crate::{
     DelegationModelCapability as Capability, DelegationModelDetail, DelegationModelDetails,
     DelegationModelList, DelegationModelListItem, DelegationModelResult, GetDelegationModelRequest,
@@ -109,6 +111,7 @@ impl DelegationModels {
             request,
             crate::studio::ids::unix_seconds(),
             false,
+            NonZeroU32::MIN,
         )
         .await
     }
@@ -120,13 +123,18 @@ impl DelegationModels {
         request
             .validate()
             .map_err(|error| crate::StudioError::invalid_argument(error.to_string()))?;
+        // Every model of the batch reads the same page; omitting the page reads the newest one.
+        let evaluation_page = request.evaluation_page.unwrap_or(NonZeroU32::MIN);
         let (snapshot, catalog) = self.config.read_with_catalog()?;
         let at = crate::studio::ids::unix_seconds();
         let mut results = Vec::with_capacity(request.models.len());
         for model in request.models {
             let account_id = model.account_id.clone();
             let model_id = model.model_id.clone();
-            results.push(match self.detail(&snapshot.config, model, at, true).await {
+            let detail = self
+                .detail(&snapshot.config, model, at, true, evaluation_page)
+                .await;
+            results.push(match detail {
                 Ok(detail) => DelegationModelResult::Found {
                     account_id,
                     model_id,
@@ -151,6 +159,7 @@ impl DelegationModels {
         request: GetDelegationModelRequest,
         at: i64,
         selection_tool: bool,
+        evaluation_page: NonZeroU32,
     ) -> Result<DelegationModelDetail> {
         let account_id = AccountId::new(request.account_id.clone())?;
         let account = config
@@ -177,16 +186,34 @@ impl DelegationModels {
         if let Some(guide) = &mut guide {
             guide.sources.truncate(6);
         }
-        let recent_evaluations =
+        let (recent_evaluations, has_more_evaluations, evaluations) =
             match crate::studio::evaluation_identity::EvaluationGroup::for_binding(
                 account,
                 &entry.model,
             )? {
-                Some(group) => self.store.recent_agent_evaluations(&group).await?,
-                None => Vec::new(),
+                Some(group) => {
+                    let page = self
+                        .store
+                        .agent_evaluation_page(&group, evaluation_page)
+                        .await?;
+                    // The rating summary always describes the newest window: the first page is
+                    // that window, so only later pages read it separately.
+                    let latest = if evaluation_page.get() == 1 {
+                        None
+                    } else {
+                        Some(
+                            self.store
+                                .agent_evaluation_page(&group, NonZeroU32::MIN)
+                                .await?,
+                        )
+                    };
+                    let summary = crate::studio::store::agent_evaluations::summarize_window(
+                        &latest.as_ref().unwrap_or(&page).evaluations,
+                    )?;
+                    (page.evaluations, page.has_more, summary)
+                }
+                None => (Vec::new(), false, Default::default()),
             };
-        let evaluations =
-            crate::studio::store::agent_evaluations::summarize_window(&recent_evaluations)?;
         let official_usd_price =
             pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at).ok();
         let mut descriptor = pl_model::config::model_descriptor(&entry);
@@ -209,6 +236,7 @@ impl DelegationModels {
             performance: performance_summary(&self.statistics, &key).await,
             evaluations,
             recent_evaluations,
+            has_more_evaluations,
         })
     }
 }
