@@ -104,6 +104,21 @@ fn retain_attachment(
 }
 
 impl SessionRuntime {
+    pub(crate) fn require_activation_checkpoint_ready(
+        &self,
+        id: &str,
+    ) -> Result<(), ThreadAssemblyError> {
+        let services = { self.0.state().agent_services.clone() };
+        if let Some(services) = services {
+            services
+                .store
+                .thread_persistence()
+                .require_current_writer_retired(id)
+                .map_err(preparation_storage_error)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn settle_failed_activation(
         &self,
         id: &str,

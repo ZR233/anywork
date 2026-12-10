@@ -464,6 +464,24 @@ impl ThreadPersistenceCoordinator {
         Ok(writer)
     }
 
+    /// Activation calls this under its member reservation and operation permit, before reading
+    /// the checkpoint. A retained writer may still owe the final save even after its Core stopped.
+    pub(crate) fn require_current_writer_retired(&self, thread_id: &str) -> Result<()> {
+        let threads = self
+            .0
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        anyhow::ensure!(
+            threads
+                .entries
+                .get(thread_id)
+                .is_none_or(|entry| entry.current.is_none()),
+            "previous Current writer has not released its save and ownership for {thread_id}"
+        );
+        Ok(())
+    }
+
     pub(crate) fn release_current_writer(
         &self,
         thread_id: &str,

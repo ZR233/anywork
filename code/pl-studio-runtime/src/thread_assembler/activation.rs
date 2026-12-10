@@ -241,6 +241,9 @@ impl SessionRuntime {
                     {
                         return Err(ThreadAssemblyError::Closed);
                     }
+                    // The reservation prevents another product Core for this identity. Do not
+                    // read an earlier checkpoint while its prior writer still owns final save.
+                    owner.require_activation_checkpoint_ready(identity.id())?;
                     let (delegation, current) = factory.prepare_execution(&identity).await?;
                     if cancellation.is_cancelled() {
                         return Err(ThreadAssemblyError::Closed);
@@ -464,5 +467,100 @@ mod backend_tests {
         let state = child_owner.0.state();
         assert!(!state.activation.creating.contains_key("acp-child"));
         assert!(!state.members.entries.contains_key("acp-child"));
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    use crate::agent_host::current_file::{CurrentFile, CurrentRead};
+    use crate::studio::StudioStore;
+    use crate::test_support::storage::{close_factory, register_test_thread};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Debug)]
+    struct ReadCheckpoint {
+        directory: std::path::PathBuf,
+        seen: Arc<Mutex<Option<ThreadLifecycle>>>,
+    }
+
+    impl StudioActivationFactory for ReadCheckpoint {
+        async fn prepare_execution(
+            &self,
+            identity: &ThreadActivation,
+        ) -> Result<(Option<crate::DelegationSettings>, Option<ThreadCurrent>), ThreadAssemblyError>
+        {
+            let file = CurrentFile::new(self.directory.clone(), identity.id().into());
+            let current = file
+                .read(CurrentRead::Strict)
+                .await
+                .expect("read the real checkpoint")
+                .expect("old writer saved a checkpoint");
+            *self.seen.lock().unwrap() = Some(current.state.lifecycle);
+            Ok((None, Some(current)))
+        }
+
+        async fn prepare(
+            &self,
+            _: ThreadPreparation,
+        ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
+            // Stop after observing the actual checkpoint; the probe does not allocate a new Core.
+            Err(ThreadAssemblyError::Identity(
+                "test checkpoint probe complete".into(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn activation_reads_checkpoint_only_after_previous_writer_releases() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let store = StudioStore::open(&temp.path().join("data/studio.sqlite")).await?;
+        let fixture = close_factory(&store)?;
+        let owner = SessionRuntime::default();
+        fixture.install(&owner)?;
+        let mut record = crate::Thread::placeholder("activation-after-current");
+        record.workspace_id = "workspace".into();
+        record.root_thread_id = record.id.clone();
+        register_test_thread(&store, &record).await?;
+        let conversation = store.conversation_store(&record.id).await?;
+        let previous = AgentHost::start_current(record.id.clone(), None)?;
+        conversation.attach_current(previous.clone()).await?;
+        conversation.flush_current(previous.runtime_epoch()).await?;
+
+        let checkpoint = ReadCheckpoint {
+            directory: store
+                .registered_session_paths(&record.id)?
+                .root()
+                .to_path_buf(),
+            seen: Default::default(),
+        };
+        let identity = ThreadActivation::native_test(&record.id, None);
+        let first = owner.activate(identity.clone(), checkpoint.clone()).await;
+        let error = anyhow::Error::from(first.expect_err("old writer still owns the final save"));
+        assert!(
+            format!("{error:#}").contains("previous Current writer has not released"),
+            "{error:#}",
+        );
+        assert_eq!(*checkpoint.seen.lock().unwrap(), None);
+        assert!(owner.observed_thread(&record.id).is_none());
+
+        previous.close().await?;
+        conversation
+            .close_current(&previous, crate::thread_assembler::ClosePurpose::Preserve)
+            .await?;
+        let second = owner.activate(identity, checkpoint.clone()).await;
+        let error = anyhow::Error::from(second.expect_err("stop at the checkpoint probe"));
+        assert!(
+            format!("{error:#}").contains("test checkpoint probe complete"),
+            "{error:#}"
+        );
+        assert_eq!(
+            *checkpoint.seen.lock().unwrap(),
+            Some(ThreadLifecycle::Closed)
+        );
+        fixture.shutdown().await?;
+        store.close().await?;
+        Ok(())
     }
 }
