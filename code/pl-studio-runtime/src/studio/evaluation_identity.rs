@@ -59,7 +59,7 @@ impl EvaluationGroup {
         let scope = match supplier {
             Some(id) => format!("supplier:{id}"),
             None => {
-                let digest = Sha256::digest(service.as_str().as_bytes());
+                let digest = Sha256::digest(service.as_bytes());
                 format!("service:v1:{}", hex::encode(digest))
             }
         };
