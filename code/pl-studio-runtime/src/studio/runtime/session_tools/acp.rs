@@ -469,7 +469,7 @@ pub(super) async fn send(
         snapshot.ready && !snapshot.closing,
         "target session is not ready for input"
     );
-    let duplicate = runtime
+    let duplicate = product
         .read_acp_first_input_receipt(&identity, operation_id)?
         .is_some_and(|(previous, _)| previous == target);
     ensure!(

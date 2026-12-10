@@ -984,7 +984,7 @@ impl StudioRuntime {
                 matches!(&agent.backend, crate::AgentBackend::Acp { reference: active } if active == reference),
                 "published ACP association differs from the first input journal"
             );
-            if let Some((target, receipt)) = self.read_acp_first_input_receipt(
+            if let Some((target, receipt)) = self.session_reads.read_acp_first_input_receipt(
                 &journal.root.identity,
                 &journal.request.operation_id,
             )? {

@@ -59,31 +59,6 @@ enum OpenAttempt {
 }
 
 impl StudioRuntime {
-    pub(in crate::studio::runtime) fn read_acp_first_input_receipt(
-        &self,
-        identity: &crate::AgentThreadIdentity,
-        operation_id: &str,
-    ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
-        let Some(owner) = self.sessions.get(&identity.session_id) else {
-            return Ok(None);
-        };
-        let Some(resources) = owner.resident_acp(identity.thread_id.as_str())? else {
-            return Ok(None);
-        };
-        let Some((_, receipt)) = composer::composer_receipt(&resources, operation_id) else {
-            return Ok(None);
-        };
-        Ok(Some((
-            AcpSessionTarget {
-                session_id: identity.session_id.to_string(),
-                agent_id: identity.agent_id.to_string(),
-                thread_id: identity.thread_id.to_string(),
-                instance: resources.instance,
-            },
-            receipt,
-        )))
-    }
-
     pub(in crate::studio::runtime) async fn start_acp_draft(
         &self,
         draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
@@ -1084,6 +1059,37 @@ impl StudioRuntime {
 }
 
 impl SessionReadOwner {
+    /// Reads the receipt of an already accepted first input from the resident member; a member
+    /// that is not resident answers `None` without materializing it.
+    pub(in crate::studio::runtime) fn read_acp_first_input_receipt(
+        &self,
+        identity: &crate::AgentThreadIdentity,
+        operation_id: &str,
+    ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
+        let Some(owner) = self
+            .sessions
+            .upgrade()
+            .and_then(|sessions| sessions.get(&identity.session_id))
+        else {
+            return Ok(None);
+        };
+        let Some(resources) = owner.resident_acp(identity.thread_id.as_str())? else {
+            return Ok(None);
+        };
+        let Some((_, receipt)) = composer::composer_receipt(&resources, operation_id) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            AcpSessionTarget {
+                session_id: identity.session_id.to_string(),
+                agent_id: identity.agent_id.to_string(),
+                thread_id: identity.thread_id.to_string(),
+                instance: resources.instance,
+            },
+            receipt,
+        )))
+    }
+
     /// Answers one pending permission through the member's own resources; no Runtime command
     /// surface is involved.
     pub(in crate::studio::runtime) async fn answer_acp_permission(
