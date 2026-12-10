@@ -7,6 +7,7 @@
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,15 +61,17 @@ impl<E> MemberIndex<E> {
     }
 
     /// 为尚未物化的成员保留规范 Thread 地址，不写入任何条目。同一 Agent id 已保留其它
-    /// 地址时不写入并返回该地址；检查与写入在同一方法内完成。
+    /// 地址时不写入并返回该地址；地址相同则保持不变。检查与写入在同一次 entry 匹配内
+    /// 完成，返回的借用不与插入交叠。
     pub fn reserve_address(&mut self, agent: &AgentId, thread: &str) -> Result<(), &str> {
-        if let Some(current) = self.by_agent.get(agent)
-            && current != thread
-        {
-            return Err(current);
+        match self.by_agent.entry(agent.clone()) {
+            Entry::Occupied(current) if current.get() != thread => Err(current.into_mut()),
+            Entry::Occupied(_) => Ok(()),
+            Entry::Vacant(vacant) => {
+                vacant.insert(thread.to_owned());
+                Ok(())
+            }
         }
-        self.by_agent.insert(agent.clone(), thread.to_owned());
-        Ok(())
     }
 
     /// 只退役成员条目并保留其规范地址，让已物化的后代仍能解析父 Thread。
