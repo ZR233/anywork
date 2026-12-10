@@ -154,10 +154,7 @@ pub(crate) fn web_search(
 pub(crate) fn deepseek_search_options(
     config: &crate::StudioConfig,
 ) -> pl_tool::search::WebSearchDeepSeekOptions {
-    pl_tool::search::WebSearchDeepSeekOptions {
-        enabled: config.deepseek_web_search.enabled,
-        fetch_enabled: config.deepseek_web_search.fetch_enabled,
-    }
+    pl_studio_config::desired::deepseek_search_options(config)
 }
 
 pub(crate) fn image_generation(

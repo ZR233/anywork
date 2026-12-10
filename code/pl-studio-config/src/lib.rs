@@ -12,6 +12,7 @@ pub mod acp;
 pub mod acp_resource;
 pub mod agent_profile;
 pub mod bot_credentials;
+pub mod catalog_probe;
 mod chatgpt;
 pub mod credential;
 pub mod credential_commit;
@@ -29,6 +30,7 @@ pub mod model_catalog;
 pub mod paths;
 pub mod ports;
 pub mod profiles_resource;
+pub mod runtime;
 pub mod store;
 pub mod toml_schema;
 
@@ -38,7 +40,7 @@ pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 36;
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 65_536;
 
 pub use pl_model::config::{AccountId, AgentRoleId, ModelRouteConfig, ReasoningEffort};
-pub use pl_protocol::{DelegationMode, PureError, Result};
+pub use pl_protocol::{DelegationMode, NewThreadModelRoute, PureError, Result};
 pub use pl_studio_protocol::prelude::*;
 
 pub use acp::{AcpLaunch, AcpProvider, AcpServiceDefinition};
@@ -52,6 +54,11 @@ pub use agent_profile::{
 pub use desired::{
     DeepSeekWebSearchConfig, InstructionsConfig, RuntimeConfig, StudioConfig, StudioUiConfig,
 };
+pub use desired::{ROOT_AGENT_ROUTE_KEY, root_agent_route_id};
 pub use error::ConfigRuntimeError;
+pub use mcp_resource::{McpCatalogResource, McpDocumentError};
 pub use profiles_resource::{AgentProfilesResource, AgentProfilesSnapshot};
+pub use runtime::{
+    ConfigRuntime, ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot, ResolvedAgentProfile,
+};
 pub use store::{ConfigEnvironment, ConfigPaths, ConfigStore};

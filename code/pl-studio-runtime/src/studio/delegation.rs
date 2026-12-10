@@ -54,9 +54,7 @@ pub(crate) fn resolve_child_route(
 }
 
 // 子 Agent 模型路由解析由配置域持有；产品层只保留派发不可变性与提示词。
-pub(crate) use pl_studio_config::delegation::{
-    resolve_child_selection, resolve_current_child_route, validate_credential,
-};
+pub(crate) use pl_studio_config::delegation::{resolve_child_selection, validate_credential};
 
 pub(crate) fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> {
     if selection.mode == DelegationMode::Profile {

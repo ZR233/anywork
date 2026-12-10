@@ -457,7 +457,10 @@ fn seed_script() -> Vec<Step> {
 }
 
 fn write_seed_config(home: &Path, base_url: &str) -> Result<()> {
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(home));
+    let store = ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(),
+    );
     let mut config = store.load_or_default()?;
     let mut model = ModelDefinition::compatible(MODEL);
     model

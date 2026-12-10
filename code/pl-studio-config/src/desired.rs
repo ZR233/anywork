@@ -298,3 +298,11 @@ impl InstructionsConfig {
 fn default_project_doc_max_bytes() -> usize {
     DEFAULT_PROJECT_DOC_MAX_BYTES
 }
+
+/// DeepSeek 搜索工具的选项投影：配置域是这份声明的唯一来源。
+pub fn deepseek_search_options(config: &StudioConfig) -> pl_tool::search::WebSearchDeepSeekOptions {
+    pl_tool::search::WebSearchDeepSeekOptions {
+        enabled: config.deepseek_web_search.enabled,
+        fetch_enabled: config.deepseek_web_search.fetch_enabled,
+    }
+}

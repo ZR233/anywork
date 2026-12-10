@@ -78,6 +78,10 @@ pub(super) fn run(context: &SidebarQueryScenario<'_>) -> Result<()> {
 
 fn write_home_config(home: &Path) -> Result<()> {
     let config = StudioConfig::default_config()?;
-    ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(),
+    )
+    .save(&config)?;
     Ok(())
 }

@@ -16,7 +16,7 @@ use crate::current_document::MainDocumentExt as _;
 use crate::current_document::store::DocumentReadError;
 #[cfg(feature = "config-document-migration")]
 use crate::ports::StartupMaintenance;
-use crate::ports::{AgentDefinitionCatalog, CredentialRecoveryGate};
+use crate::ports::{AgentDefinitionCatalog, CachedModelMigration, CredentialRecoveryGate};
 use crate::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, desired::StudioConfig};
 
 pub use crate::current_document::store::{SCHEMA_MIGRATION_DIR, SCHEMA_MIGRATION_JOURNAL};
@@ -30,6 +30,7 @@ type ConfigResult<T> = std::result::Result<T, crate::ConfigRuntimeError>;
 pub struct ConfigEnvironment {
     agents: Arc<dyn AgentDefinitionCatalog>,
     recovery_gate: CredentialRecoveryGate,
+    cached_model_migration: CachedModelMigration,
     #[cfg(feature = "config-document-migration")]
     maintenance: Option<Arc<dyn StartupMaintenance>>,
 }
@@ -39,10 +40,12 @@ impl ConfigEnvironment {
     pub fn new(
         agents: Arc<dyn AgentDefinitionCatalog>,
         recovery_gate: CredentialRecoveryGate,
+        cached_model_migration: CachedModelMigration,
     ) -> Self {
         Self {
             agents,
             recovery_gate,
+            cached_model_migration,
             #[cfg(feature = "config-document-migration")]
             maintenance: None,
         }
@@ -70,6 +73,7 @@ pub struct ConfigStore {
     transient: Option<Arc<StudioConfig>>,
     require_existing: bool,
     agents: Arc<dyn AgentDefinitionCatalog>,
+    cached_model_migration: CachedModelMigration,
     #[cfg(feature = "config-document-migration")]
     maintenance: Option<Arc<dyn StartupMaintenance>>,
 }
@@ -227,6 +231,7 @@ impl ConfigStore {
             transient: None,
             require_existing: false,
             agents: environment.agents,
+            cached_model_migration: environment.cached_model_migration,
             #[cfg(feature = "config-document-migration")]
             maintenance: environment.maintenance,
         }
@@ -257,6 +262,11 @@ impl ConfigStore {
     /// 内置 Agent 目录句柄；配置 owner 与资源扫描共用同一份事实。
     pub fn agent_catalog(&self) -> Arc<dyn AgentDefinitionCatalog> {
         self.agents.clone()
+    }
+
+    /// 历史模型目录缓存的迁移入口；由组装层注入的迁移域实现提供。
+    pub fn cached_model_migration(&self) -> CachedModelMigration {
+        self.cached_model_migration
     }
 
     pub fn load_ssh_password(&self, alias: &str) -> Result<Option<String>> {
@@ -445,6 +455,21 @@ impl ConfigStore {
 
     pub fn load(&self) -> Result<StudioConfig> {
         self.load_current(false).map_err(Into::into)
+    }
+
+    /// 读取当前配置；主文档缺失且不要求既有文档时返回内存默认配置。
+    ///
+    /// 已存在但不可读或不是当前结构的文档仍然是错误，不会被默认值替换。
+    pub fn load_or_default(&self) -> Result<StudioConfig> {
+        match self.load() {
+            Ok(config) => Ok(config),
+            Err(PureError::Io(error))
+                if error.kind() == std::io::ErrorKind::NotFound && !self.require_existing =>
+            {
+                StudioConfig::default_config()
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Saves against the binding last observed by this store. Existing unobserved files

@@ -253,6 +253,9 @@ impl StudioRuntime {
         recovering: bool,
     ) -> Result<Self, StudioStartupError> {
         observer(StudioStartupStage::Preparing);
+        // 实例级 Thread Mode 注册表：注册表由工作模式领域持有，配置域只经端口发布。
+        let thread_modes = crate::mode::ThreadModeManager::default();
+        let mode_registry = crate::config::thread_mode_registry(thread_modes.clone());
         let config_store = match &resolved.configuration {
             crate::StudioConfigurationSource::Transient(config) => ConfigStore::transient(
                 resolved.paths.config_paths(),
@@ -290,6 +293,7 @@ impl StudioRuntime {
                     let runtime = ConfigRuntime::initialize_for_startup(
                         config_store.clone(),
                         purpose == StartupPurpose::AcpCli,
+                        mode_registry,
                     )?;
                     if recovering {
                         config_store.save(runtime.read()?.canonical_config())?;
@@ -319,6 +323,7 @@ impl StudioRuntime {
         let assembled = Self::assemble(super::builder::RuntimeAssemblyParts {
             store: store.clone(),
             config_runtime: config,
+            thread_modes,
             system_skills_dir: resolved.paths.system_skills_dir(),
             helper_source: resolved.helper_source.clone(),
             host_mcp_source: resolved.host_mcp_source.clone(),

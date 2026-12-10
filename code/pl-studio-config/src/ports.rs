@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use pl_studio_protocol::mode_types::{
-    ThreadModeCatalogSnapshot, ThreadModeDefinition, ThreadModeDescriptor,
+    ThreadModeCatalogSnapshot, ThreadModeDefinition, ThreadModeDescriptor, ThreadModeDocument,
+    ThreadModeValidationIssue, ThreadModeValidationResult,
 };
 use pl_studio_protocol::thread_mode_id::ThreadModeId;
 
@@ -38,6 +39,8 @@ pub struct BuiltinChildAgent {
 
 /// 内置 Agent 目录的窄端口。
 pub trait AgentDefinitionCatalog: Send + Sync {
+    /// 启动前校验内置 Agent 目录；目录损坏时启动必须停止且不触碰用户数据。
+    fn validate_startup_entries(&self) -> anyhow::Result<()>;
     /// 可配置为系统 Profile 的子 Agent 标识集合。
     fn child_ids(&self) -> Result<BTreeSet<String>>;
     /// 全部内置子 Agent 的已解析视图。
@@ -69,7 +72,19 @@ pub trait ThreadModeRegistry: Send + Sync {
     ) -> anyhow::Result<()>;
     /// 撤销某一来源发布的全部用户 Mode。
     fn remove_user_modes(&self, source_id: &str) -> anyhow::Result<()>;
+    /// 校验并规范化一份 Mode 文档。
+    fn validate_document(
+        &self,
+        document: ThreadModeDocument,
+    ) -> std::result::Result<ThreadModeDocument, Vec<ThreadModeValidationIssue>>;
+    /// 校验一份 Mode JSON 文档。
+    fn validate_json(&self, json: &str) -> ThreadModeValidationResult;
 }
+
+/// 历史模型目录缓存的迁移：由迁移域持有，组装层注入。
+///
+/// 配置域拥有当前缓存格式，不反向依赖迁移实现；旧格式解码只经本函数进入。
+pub type CachedModelMigration = fn(serde_json::Value) -> anyhow::Result<serde_json::Value>;
 
 /// 凭据恢复闸门：启动备份与目录迁移未完成时禁止读取凭据。
 ///

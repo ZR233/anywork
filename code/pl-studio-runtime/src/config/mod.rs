@@ -5,6 +5,7 @@
 //! 配置域不反向依赖 Studio Runtime。
 
 pub use pl_studio_config::acp;
+pub use pl_studio_config::mcp;
 pub mod acp_resource;
 mod bot_credentials;
 #[cfg(test)]
@@ -15,18 +16,36 @@ mod current_document;
 mod document_migration;
 mod environment;
 pub(crate) use pl_studio_config::fs_util;
-pub(crate) mod model_catalog;
-mod runtime;
+pub(crate) mod observation;
 #[cfg(feature = "config-document-migration")]
 mod schema_migration;
 
-pub(crate) use environment::config_environment;
-pub(crate) use pl_studio_config::agent_profile;
+pub use environment::config_environment;
+pub(crate) use environment::thread_mode_registry;
 pub use pl_studio_config::agent_profile::{
     AgentProfileCatalog, AgentProfileDiagnostic, UserAgentProfile, resolve_profile_route,
-    save_user_agent_profile,
 };
 pub(crate) use pl_studio_config::mcp_resource;
+
+/// 原子创建或保存单个用户 Agent 文件；系统 Profile ID 永远不可写。
+///
+/// 保留 ID 判定与内置 Agent 目录同源，由组装层注入同一目录端口。
+pub fn save_user_agent_profile(
+    paths: &ConfigPaths,
+    profile_id: &str,
+    profile: &UserAgentProfile,
+    config: &StudioConfig,
+    acp: &AcpDefinitionsSnapshot,
+) -> pl_protocol::Result<bool> {
+    pl_studio_config::agent_profile::save_user_agent_profile(
+        paths,
+        profile_id,
+        profile,
+        config,
+        acp,
+        &environment::BuiltinAgentCatalog,
+    )
+}
 
 /// 内置系统 Profile 的子模型路由；保留 ID 与内置 Agent 目录同源。
 pub(crate) fn effective_system_profile_route(
@@ -108,10 +127,9 @@ pub use pl_studio_config::acp::{AcpLaunch, AcpProvider, AcpServiceDefinition};
 pub use pl_studio_config::acp_resource::{
     AcpDefinitionEntry, AcpDefinitionError, AcpDefinitionsResource, AcpDefinitionsSnapshot,
 };
+pub(crate) use pl_studio_config::runtime::{ModeDefinitionCommandOutcome, SettingsCommitObserver};
 pub use pl_studio_config::store::{ConfigEnvironment, ConfigPaths, ConfigStore};
-pub(crate) use runtime::ModeDefinitionCommandOutcome;
-pub(crate) use runtime::SettingsCommitObserver;
-pub use runtime::{
+pub use pl_studio_config::{
     ConfigRuntime, ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot, ResolvedAgentProfile,
 };
 
@@ -130,7 +148,7 @@ pub use pl_tool::search::{WebSearchLocation, WebSearchMode};
 pub(crate) use fs_util::read_optional_file;
 
 /// 内置系统 Profile 标识集合；保留 ID 判定与内置 Agent 目录同源。
-pub(crate) fn system_profile_ids() -> pl_protocol::Result<std::collections::BTreeSet<String>> {
+pub fn system_profile_ids() -> pl_protocol::Result<std::collections::BTreeSet<String>> {
     crate::agent::catalog::child_ids()
 }
 

@@ -8,8 +8,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pl_protocol::Result;
-use pl_studio_config::ports::{AgentDefinitionCatalog, BuiltinChildAgent, StartupMaintenance};
+use pl_studio_config::ports::{
+    AgentDefinitionCatalog, BuiltinChildAgent, StartupMaintenance, ThreadModeRegistry,
+};
 use pl_studio_config::store::{ConfigEnvironment, ConfigPaths};
+use pl_studio_protocol::mode_types::{
+    ThreadModeCatalogSnapshot, ThreadModeDefinition, ThreadModeDescriptor, ThreadModeDocument,
+    ThreadModeValidationIssue, ThreadModeValidationResult,
+};
+use pl_studio_protocol::thread_mode_id::ThreadModeId;
 
 use crate::agent::catalog::BuiltinAgentDefinition;
 
@@ -17,6 +24,11 @@ use crate::agent::catalog::BuiltinAgentDefinition;
 pub(crate) struct BuiltinAgentCatalog;
 
 impl AgentDefinitionCatalog for BuiltinAgentCatalog {
+    fn validate_startup_entries(&self) -> anyhow::Result<()> {
+        crate::agent::catalog::validate_startup_entries()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
     fn child_ids(&self) -> Result<BTreeSet<String>> {
         crate::agent::catalog::child_ids()
     }
@@ -105,10 +117,95 @@ impl StartupMaintenance for ConfigStartupMaintenance {
     }
 }
 
-/// 标准配置域环境：内置 Agent 目录、凭据恢复闸门与（可用时）启动期历史迁移。
-pub(crate) fn config_environment() -> ConfigEnvironment {
-    let environment =
-        ConfigEnvironment::new(Arc::new(BuiltinAgentCatalog), credential_recovery_gate);
+/// Thread Mode 注册表端口的实现。
+///
+/// 注册表与文档校验由工作模式领域持有；配置域只经端口发布用户 Mode 文档并读取
+/// 已发布目录，不搬运工作流编译，也不复制注册表状态。
+pub(crate) struct RuntimeThreadModeRegistry {
+    manager: crate::mode::ThreadModeManager,
+}
+
+impl RuntimeThreadModeRegistry {
+    pub(crate) fn new(manager: crate::mode::ThreadModeManager) -> Self {
+        Self { manager }
+    }
+}
+
+impl ThreadModeRegistry for RuntimeThreadModeRegistry {
+    fn register_builtins(&self) -> anyhow::Result<()> {
+        crate::studio::thread::register_builtins(&self.manager)
+            .map(|_| ())
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    fn catalog(&self) -> ThreadModeCatalogSnapshot {
+        self.manager.snapshot().catalog().clone()
+    }
+
+    fn descriptor(&self, mode_id: &ThreadModeId) -> Option<ThreadModeDescriptor> {
+        self.manager
+            .snapshot()
+            .mode(mode_id)
+            .map(|mode| mode.descriptor().clone())
+    }
+
+    fn definition(&self, mode_id: &ThreadModeId) -> Option<ThreadModeDefinition> {
+        self.manager
+            .snapshot()
+            .mode(mode_id)
+            .map(|mode| mode.definition().clone())
+    }
+
+    fn replace_user_modes(
+        &self,
+        source_id: &str,
+        definitions: Vec<ThreadModeDefinition>,
+    ) -> anyhow::Result<()> {
+        let source_id = crate::mode::ThreadModeSourceId::new(source_id)?;
+        self.manager
+            .replace_source(
+                crate::mode::ThreadModeSource {
+                    id: source_id,
+                    kind: crate::mode::ThreadModeSourceKind::External,
+                },
+                definitions,
+            )
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok(())
+    }
+
+    fn remove_user_modes(&self, source_id: &str) -> anyhow::Result<()> {
+        let source_id = crate::mode::ThreadModeSourceId::new(source_id)?;
+        self.manager.remove_source(&source_id);
+        Ok(())
+    }
+
+    fn validate_document(
+        &self,
+        document: ThreadModeDocument,
+    ) -> std::result::Result<ThreadModeDocument, Vec<ThreadModeValidationIssue>> {
+        crate::mode::validate_mode_document(document)
+    }
+
+    fn validate_json(&self, json: &str) -> ThreadModeValidationResult {
+        crate::mode::validate_mode_json(json)
+    }
+}
+
+/// 实例级 Thread Mode 注册表端口。
+pub(crate) fn thread_mode_registry(
+    manager: crate::mode::ThreadModeManager,
+) -> Arc<dyn ThreadModeRegistry> {
+    Arc::new(RuntimeThreadModeRegistry::new(manager))
+}
+
+/// 标准配置域环境：内置 Agent 目录、凭据恢复闸门、历史缓存迁移与（可用时）启动期历史迁移。
+pub fn config_environment() -> ConfigEnvironment {
+    let environment = ConfigEnvironment::new(
+        Arc::new(BuiltinAgentCatalog),
+        credential_recovery_gate,
+        crate::config::document_migration::migrate_cached_model,
+    );
     #[cfg(feature = "config-document-migration")]
     let environment = environment.with_maintenance(Arc::new(ConfigStartupMaintenance));
     environment

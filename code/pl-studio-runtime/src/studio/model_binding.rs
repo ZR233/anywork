@@ -167,6 +167,7 @@ impl NativeModelConfiguration {
         config_owner: &crate::config::ConfigRuntime,
         snapshot: &ThreadSnapshot,
         locations: Arc<dyn pl_model::files::LocationResolver>,
+        thread_modes: &crate::mode::ThreadModeManager,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
         for (index, key) in model_dependency_keys(snapshot)?.into_iter().enumerate() {
@@ -183,12 +184,7 @@ impl NativeModelConfiguration {
             .collect();
         let (config, revision) = config_owner.native_configuration()?;
         let route = resolve_saved(snapshot, &config)?;
-        let model = deferred_update(
-            &route,
-            &config,
-            config_owner.thread_mode_manager(),
-            Some(locations),
-        )?;
+        let model = deferred_update(&route, &config, thread_modes.clone(), Some(locations))?;
         Ok(Self {
             route,
             model,

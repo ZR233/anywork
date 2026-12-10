@@ -369,7 +369,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
-        self.config_runtime.observe_settings_config(
+        crate::config::observation::observe_settings_config(
+            &self.config_runtime,
             self.acp_accounts.clone(),
             &self.owner_epoch,
             cancellation,
@@ -381,7 +382,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
-        self.config_runtime.observe_model_catalog(
+        crate::config::observation::observe_model_catalog(
+            &self.config_runtime,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -392,7 +394,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
-        self.config_runtime.observe_agent_profiles(
+        crate::config::observation::observe_agent_profiles(
+            &self.config_runtime,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -415,7 +418,8 @@ impl StudioRuntime {
         scope: crate::McpScope,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> crate::StudioResult<LatestObservation<crate::McpCatalogSnapshot>> {
-        self.config_runtime.observe_mcp_catalog(
+        crate::config::observation::observe_mcp_catalog(
+            &self.config_runtime,
             scope,
             &self.owner_epoch,
             cancellation,
@@ -482,7 +486,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::mode::ThreadModeCatalogSnapshot> {
-        self.config_runtime.observe_thread_mode_catalog(
+        crate::config::observation::observe_thread_mode_catalog(
+            &self.config_runtime,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
