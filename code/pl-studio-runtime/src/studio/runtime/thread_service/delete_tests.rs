@@ -1002,7 +1002,10 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         producer_released.is_cancelled(),
         "the failed producer's retained task must actually exit"
     );
-    assert!(channel.deletion_joined(), "writer must actually join");
+    assert!(
+        channel.deletion_joined_for_test(),
+        "writer must actually join"
+    );
     assert_eq!(
         current_writer
             .snapshot()
@@ -4008,7 +4011,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     drop(pending);
     runtime.restore_thread(other.thread_id.to_string()).await?;
 
-    let versions = calls.subscribe_materials().borrow().versions;
+    let versions = calls.material_versions_for_test();
     let original = calls_db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
@@ -4128,7 +4131,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert!(value.archived);
     assert_eq!(value.cost.as_ref(), Some(&prior));
     archived_detail.close().await?;
-    assert_eq!(calls.subscribe_materials().borrow().versions, versions);
+    assert_eq!(calls.material_versions_for_test(), versions);
     let directory = &runtime.agent_facility.directory_state;
     drop(first);
     assert!(!calls.has_session_cost_subscribers(&first_id));

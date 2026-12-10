@@ -305,7 +305,7 @@ mod backend_tests {
         assert_eq!(child_delegation_reads.load(Ordering::SeqCst), 0);
         assert_eq!(child_preparations.load(Ordering::SeqCst), 0);
         let state = child_owner.0.state();
-        assert!(!state.activation.creating.contains_key("acp-child"));
+        assert!(!state.activation.is_creating("acp-child"));
         assert!(!state.members.entries.contains_key("acp-child"));
     }
 }
@@ -361,7 +361,7 @@ mod checkpoint_tests {
         let store = StudioStore::open(&temp.path().join("data/studio.sqlite")).await?;
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::default();
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         let mut record = crate::Thread::placeholder("activation-after-current");
         record.workspace_id = "workspace".into();
         record.root_thread_id = record.id.clone();

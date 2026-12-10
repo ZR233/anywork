@@ -1,6 +1,6 @@
 use super::*;
 use crate::mode::{
-    SavedThreadMode, ThreadModeId, ThreadModeManager, encode_mode_snapshot,
+    SavedThreadMode, SavedThreadModeExt, ThreadModeId, ThreadModeManager, encode_mode_snapshot,
     workflow_binding_from_snapshot,
 };
 use crate::studio::thread::register_builtins;

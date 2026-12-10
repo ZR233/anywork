@@ -172,11 +172,18 @@ mod tests {
                 removed: false,
                 temp_removals: Some(BTreeMap::new()),
             };
-            store.save_host_allocation(&allocation).await?;
+            store
+                .host_execution()
+                .save_host_allocation_for_test(&allocation)
+                .await?;
             tokio::fs::create_dir_all(&root).await?;
             tokio::fs::write(root.join("sentinel"), b"interrupted allocation").await?;
             if let Some(bytes) = marker {
-                tokio::fs::write(root.join(OWNERSHIP_FILE), bytes).await?;
+                tokio::fs::write(
+                    root.join(pl_studio_storage::host_execution::HOST_OWNERSHIP_FILE_FOR_TEST),
+                    bytes,
+                )
+                .await?;
             }
             assert!(
                 store
@@ -232,8 +239,14 @@ mod tests {
             .await?
             .unwrap();
         allocation.temp_removals = None;
-        checked_bump_revision(&mut allocation.revision, "legacy fixture")?;
-        store.save_host_allocation(&allocation).await?;
+        pl_studio_storage::studio_objects::checked_bump_revision(
+            &mut allocation.revision,
+            "legacy fixture",
+        )?;
+        store
+            .host_execution()
+            .save_host_allocation_for_test(&allocation)
+            .await?;
         let error = store
             .prepare_host_execution_workspace(&owner, &CancellationToken::new())
             .await

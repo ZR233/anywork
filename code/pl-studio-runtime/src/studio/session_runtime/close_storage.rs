@@ -31,12 +31,12 @@ impl AttachmentCompletion {
 
     /// Waits the request's real result. The Preserve owner may start it here; a Delete owner
     /// checks `is_submitted` first, because starting a Preserve attachment is not its role.
-    async fn join(&self) -> Result<(), Arc<ThreadError>> {
+    pub(super) async fn join(&self) -> Result<(), Arc<ThreadError>> {
         self.completion.clone().await
     }
 
     #[cfg(test)]
-    fn peek(&self) -> Option<Result<(), Arc<ThreadError>>> {
+    pub(super) fn peek(&self) -> Option<Result<(), Arc<ThreadError>>> {
         self.completion.peek().cloned()
     }
 }
@@ -112,6 +112,17 @@ pub(crate) trait StorageAttachment: std::fmt::Debug + Send + Sync {
 }
 #[derive(Debug, Default)]
 pub(crate) struct NativeStorageAttachment;
+
+#[cfg(test)]
+impl NativeStorageAttachment {
+    pub(crate) async fn attach_history_for_test(
+        thread: AgentHost,
+        storage: crate::studio::storage::thread_writer::ThreadStorageSink,
+    ) -> Result<(), Arc<ThreadError>> {
+        Self.attach(thread, storage, None).await
+    }
+}
+
 impl StorageAttachment for NativeStorageAttachment {
     fn attach(
         &self,
@@ -147,7 +158,7 @@ impl StorageAttachment for NativeStorageAttachment {
     }
 }
 
-fn retain_attachment(
+pub(super) fn retain_attachment(
     attachment: Arc<dyn StorageAttachment>,
     thread: any_agent::thread::AgentHost,
     storage: crate::studio::storage::thread_writer::ThreadStorageSink,

@@ -1,7 +1,6 @@
 use super::storage_fault_tests::{Fixture, test_thread, ticket, visible_input_ticket};
 use super::*;
 use crate::history::{HistoryDemand, HistoryEventsQuery, HistoryLimits};
-use pl_studio_protocol::run_capture::RunLedgerSource;
 use std::time::Duration;
 
 #[tokio::test]
@@ -128,8 +127,7 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
     assert!(!session.history_database().exists());
     assert!(
         store
-            .thread_persistence()
-            .conversation_store(&thread.id)
+            .observed_conversation_store_for_test(&thread.id)
             .is_none()
     );
     Ok(())
@@ -636,13 +634,14 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     let session = ModelFactory::new(model.clone()).open_session().await?;
     let owner = AgentHost::start_current(id.into(), Some(session))?;
     let calls =
-        crate::studio::storage::calls::CallsStore::open(fixture.store.paths().calls_database())
+        crate::studio::storage::calls::CallsStore::open(&fixture.store.paths().calls_database())
             .await?;
     let run_id = "manual-compaction-run";
-    owner.install_api_call_sink(Arc::new(calls.native_call_sink(
+    owner.install_api_call_sink(Arc::new(calls.native_call_sink_for_agent(
         id,
         id,
         Some(run_id.into()),
+        None,
     )));
     owner
         .attach_history(HistorySinkHandle::new(fixture.sink.clone().into_storage()))
@@ -683,9 +682,9 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     fixture.finish(owner.snapshot().commit_sequence).await?;
     projector.await?;
     calls.stop_best_effort();
-    calls.join_stopped_writer().await?;
+    calls.join_stopped_writer_for_test().await?;
     let ledger = calls
-        .read_page(id, run_id, None, &mut Default::default())
+        .read_capture_page(id, run_id, None, &mut Default::default())
         .await?;
     assert_eq!(ledger.len(), 1);
     let receipt = &ledger[0];

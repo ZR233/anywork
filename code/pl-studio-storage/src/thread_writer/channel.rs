@@ -1152,6 +1152,11 @@ impl HistoryChannel {
             .await
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn deletion_joined_for_test(&self) -> bool {
+        self.deletion_joined()
+    }
+
     pub(crate) fn deletion_joined(&self) -> bool {
         self.deletion_joined.load(Ordering::Acquire)
     }

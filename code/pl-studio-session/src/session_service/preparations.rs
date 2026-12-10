@@ -176,6 +176,11 @@ impl Preparations {
         self.pending_activation.remove(id);
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn release_reservation_for_test(&mut self, id: &str) {
+        self.release_reservation(id, false);
+    }
+
     /// 登记一份子预备；子预备与未发布子资源分别跟踪。
     pub fn admit_child(&mut self, id: &str, child: PreparingChild) {
         self.preparing_children.insert(id.to_owned(), child);

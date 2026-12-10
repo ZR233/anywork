@@ -1066,6 +1066,17 @@ impl CallsStore {
         self.writer.processed_ticket.subscribe()
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn material_versions_for_test(&self) -> (u64, u64, u64) {
+        let versions = self.writer.materials.borrow().versions;
+        (versions.performance, versions.costs, versions.status)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn join_stopped_writer_for_test(&self) -> Result<()> {
+        self.join_stopped_writer().await
+    }
+
     pub(crate) fn subscribe_materials(&self) -> watch::Receiver<CallsMaterialProgress> {
         self.writer.materials.subscribe()
     }

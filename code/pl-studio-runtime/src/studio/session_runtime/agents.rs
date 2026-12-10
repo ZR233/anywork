@@ -1861,8 +1861,8 @@ pub(crate) mod archive_tests {
             })
         ));
         let state = owner.0.state();
-        assert!(state.activation.preparing_children.is_empty());
-        assert!(state.activation.unpublished_children.is_empty());
+        assert!(state.activation.preparing_children().next().is_none());
+        assert!(state.unpublished_children().next().is_none());
         assert_eq!(state.members.entries.len(), 1);
     }
 
@@ -2024,8 +2024,7 @@ pub(crate) mod archive_tests {
             studio::{StudioStore, store::thread_preparation::PreparationIdentity},
             thread_assembler::CloseStorage,
         };
-        use any_agent::thread::{ThreadError, history_sink::HistorySinkHandle};
-        use futures::FutureExt;
+        use any_agent::thread::ThreadError;
 
         for execution in [true, false] {
             let temp = tempfile::tempdir()?;
@@ -2057,14 +2056,12 @@ pub(crate) mod archive_tests {
             drop(sink);
             let completing_thread = thread.clone();
             let storage = binding.storage.clone();
-            let completion = async move {
-                completing_thread
-                    .attach_history(HistorySinkHandle::new(storage.into_storage()))
-                    .await
-                    .map_err(Arc::new)
-            }
-            .boxed()
-            .shared();
+            let completion = super::super::close_storage::retain_attachment(
+                Arc::new(super::super::close_storage::NativeStorageAttachment),
+                completing_thread,
+                storage,
+                None,
+            );
             owner
                 .0
                 .state()
@@ -2092,7 +2089,7 @@ pub(crate) mod archive_tests {
             });
             // This current-thread test enqueues AttachHistory without yielding to the serial core.
             // The retained completion therefore exists before deletion seals admission.
-            let mut queued = completion.clone();
+            let mut queued = Box::pin(completion.join());
             assert!(futures::poll!(&mut queued).is_pending());
             owner.prepare_deletion(std::slice::from_ref(&protocol.id));
             assert!(
@@ -2128,7 +2125,7 @@ pub(crate) mod archive_tests {
             assert_eq!(resource.0.load(Ordering::SeqCst), 1);
             assert!(owner.observed_thread(&protocol.id).is_some());
             assert!(
-                !binding.channel.deletion_joined(),
+                !binding.channel.deletion_joined_for_test(),
                 "resource failure cannot count as a writer join"
             );
             assert!(
@@ -2151,7 +2148,7 @@ pub(crate) mod archive_tests {
                 .close_tree_for_deletion(&protocol.id, &members)
                 .await?;
             assert!(
-                binding.channel.deletion_joined(),
+                binding.channel.deletion_joined_for_test(),
                 "the original writer must actually join"
             );
             assert!(owner.observed_thread(&protocol.id).is_none());
@@ -2187,7 +2184,7 @@ pub(crate) mod archive_tests {
         })?;
         let factory = close_factory(&store)?;
         let owner = SessionRuntime::default();
-        factory.install(&owner)?;
+        factory.install(&owner).await?;
         let mut protocol = crate::Thread::placeholder("private-setup");
         protocol.workspace_id = "workspace".into();
         protocol.root_thread_id = protocol.id.clone();
@@ -2669,7 +2666,7 @@ mod control_tests {
             error,
             ControlError::Service(source) if matches!(source.downcast_ref::<ThreadAssemblyError>(), Some(ThreadAssemblyError::ReviewTargetInvalid(_)))
         ));
-        assert!(owner.0.state().activation.unpublished_children.is_empty());
+        assert!(owner.0.state().unpublished_children().next().is_none());
         member(
             &owner,
             dir.path(),
@@ -2741,7 +2738,7 @@ mod control_tests {
         let spawn = host.spawn(context, request);
         tokio::pin!(spawn);
         assert!(futures::poll!(&mut spawn).is_pending());
-        assert_eq!(owner.0.state().activation.unpublished_children.len(), 1);
+        assert_eq!(owner.0.state().unpublished_children().count(), 1);
         cancellation.cancel();
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(2), spawn)
@@ -2749,8 +2746,16 @@ mod control_tests {
                 .unwrap()
                 .is_err()
         );
-        assert!(owner.0.state().activation.unpublished_children.is_empty());
-        assert!(owner.0.state().activation.preparing_children.is_empty());
+        assert!(owner.0.state().unpublished_children().next().is_none());
+        assert!(
+            owner
+                .0
+                .state()
+                .activation
+                .preparing_children()
+                .next()
+                .is_none()
+        );
         assert!(owner.close_session().await.is_empty());
     }
 
@@ -2881,7 +2886,7 @@ mod control_tests {
                 },
                 store: store.clone(),
             })?;
-            services.install(&owner)?;
+            services.install(&owner).await?;
             let mut record = crate::Thread::placeholder("native-root");
             record.workspace_id = "publication-project".into();
             record.root_thread_id = "native-root".into();
@@ -2975,7 +2980,7 @@ mod control_tests {
                 2,
                 "the child was already published"
             );
-            assert!(owner.0.state().activation.unpublished_children.is_empty());
+            assert!(owner.0.state().unpublished_children().next().is_none());
             let receipt = delivery.output.data().expect("agent-control receipt data");
             assert_eq!(receipt["messageAccepted"], false);
             assert!(receipt.get("messageSequence").is_none());
@@ -2991,9 +2996,8 @@ mod control_tests {
                 !owner
                     .0
                     .state()
-                    .activation
-                    .unpublished_children
-                    .contains_key(id)
+                    .unpublished_children()
+                    .any(|(child, _)| child == id)
             );
             assert!(!store.thread_preparation(id).await?.unwrap().published);
             assert!(child.snapshot().inbox.is_empty());
