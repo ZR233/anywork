@@ -17,34 +17,30 @@ pub(crate) fn legacy_codec() -> LegacyCurrentCodec {
     }
 }
 
-/// Explicit history-upgrade read boundary. Verify the decoded Current and preserve its exact bytes.
-#[cfg(test)]
-pub(crate) async fn read_for_upgrade(
-    directory: impl Into<PathBuf>,
-    thread_id: &str,
-) -> Result<(ThreadCurrent, Vec<u8>)> {
-    let file = CurrentFile::new(directory.into(), thread_id.to_owned());
-    file.load_with_bytes(CurrentRead::Maintenance)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("Thread current is missing"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use any_agent::{
+        context::ContextContent,
+        thread::current::{RuntimeEpoch, ThreadCurrent},
+    };
     use any_agent::{
         context::{ContextRecord, ContextSource, OpaquePayload},
         model::ToolCallMode,
         thread::current::{CurrentModelCall, SavedModelPhase},
     };
+    use anyhow::Result;
+    use pl_studio_storage::resource_store::FileResourceStore;
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
     async fn current_is_self_contained_even_with_unreadable_history() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let history = directory.path().join("history.sqlite");
         std::fs::write(&history, b"not a SQLite database")?;
-        let file = CurrentFile::new(directory.path().into(), "file-test".into());
-        assert!(file.load().await?.is_none());
+        let file = current_file(directory.path().into(), "file-test".into());
+        assert!(file.read(CurrentRead::Strict).await?.is_none());
         let epoch = RuntimeEpoch::new();
         let mut current = ThreadCurrent::new("file-test".into(), epoch);
         current.saved_at = 123;
@@ -74,7 +70,10 @@ mod tests {
         });
         let expected = serde_json::to_value(&current)?;
         file.save(current).await?;
-        let restored = file.load().await?.expect("complete current exists");
+        let restored = file
+            .read(CurrentRead::Strict)
+            .await?
+            .expect("complete current exists");
         assert_eq!(serde_json::to_value(restored)?, expected);
         #[cfg(unix)]
         {
@@ -87,7 +86,11 @@ mod tests {
         let smaller = ThreadCurrent::new("file-test".into(), epoch);
         file.save(smaller.clone()).await?;
         assert_eq!(
-            serde_json::to_value(file.load().await?.expect("overwritten current exists"))?,
+            serde_json::to_value(
+                file.read(CurrentRead::Strict)
+                    .await?
+                    .expect("overwritten current exists")
+            )?,
             serde_json::to_value(smaller)?,
             "overwriting a longer current must not leave a trailing fragment"
         );
@@ -105,13 +108,15 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let current = ThreadCurrent::new("file-test".into(), RuntimeEpoch::new());
         let bytes = serde_json::to_vec_pretty(&current)?;
-        std::fs::write(directory.path().join(CURRENT_FILE_NAME), &bytes)?;
+        let path = directory.path().join(CURRENT_FILE_NAME);
+        tokio::fs::write(&path, &bytes).await?;
 
-        let (restored, exact) =
-            read_for_upgrade(directory.path().to_path_buf(), "file-test").await?;
+        let file = current_file(directory.path().to_path_buf(), "file-test".into());
+        let (restored, exact) = file.prepare_legacy(tokio::fs::read(&path).await?).await?;
 
         assert_eq!(restored.thread_id, "file-test");
         assert_eq!(exact, bytes);
+        assert_eq!(tokio::fs::read(&path).await?, bytes);
         Ok(())
     }
 
@@ -119,7 +124,7 @@ mod tests {
     async fn rejects_corruption_unknown_schema_wrong_thread_and_missing_fields_without_mutation()
     -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let file = CurrentFile::new(directory.path().into(), "file-test".into());
+        let file = current_file(directory.path().into(), "file-test".into());
         let current = ThreadCurrent::new("file-test".into(), RuntimeEpoch::new());
         let mut future = current.clone();
         future.schema_version = 99;
@@ -135,7 +140,7 @@ mod tests {
         ] {
             let path = directory.path().join("current.json");
             std::fs::write(&path, &bytes)?;
-            assert!(file.load().await.is_err());
+            assert!(file.read(CurrentRead::Strict).await.is_err());
             assert_eq!(
                 std::fs::read(&path)?,
                 bytes,
@@ -158,7 +163,7 @@ mod tests {
                 "application/octet-stream",
             )
             .await?;
-        let file = CurrentFile::new(directory.path().into(), "file-test".into());
+        let file = current_file(directory.path().into(), "file-test".into());
         let mut current = ThreadCurrent::new("file-test".into(), RuntimeEpoch::new());
         current.state.context.records = vec![ContextRecord {
             id: "attachment-record".into(),
@@ -172,7 +177,7 @@ mod tests {
         }]
         .into();
         file.save(current).await?;
-        assert!(file.load().await?.is_some());
+        assert!(file.read(CurrentRead::Strict).await?.is_some());
         let mut actual_content = Vec::new();
         resources
             .open_file(reference.clone(), CancellationToken::new())
@@ -188,10 +193,10 @@ mod tests {
                 .unwrap(),
         );
         std::fs::write(&asset, b"short")?;
-        assert!(file.load().await.is_err());
+        assert!(file.read(CurrentRead::Strict).await.is_err());
         assert_eq!(std::fs::read(&path)?, original);
         std::fs::remove_file(asset)?;
-        assert!(file.load().await.is_err());
+        assert!(file.read(CurrentRead::Strict).await.is_err());
         assert_eq!(std::fs::read(path)?, original);
         Ok(())
     }

@@ -45,7 +45,7 @@ async fn patch_journey(custom: bool) -> Result<()> {
     .await?;
     let result = async {
         if custom {
-            let store = pl_studio_runtime::config::ConfigStore::new(
+            let store = support::config_store(
                 pl_studio_runtime::config::ConfigPaths::from_config_dir(&env.home),
             );
             let mut config = store.load()?;

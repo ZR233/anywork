@@ -43,6 +43,8 @@ mod delegation_models;
 mod directory_observation;
 #[cfg(test)]
 mod discovery_fixture;
+#[cfg(test)]
+pub(in crate::studio) use discovery_fixture::configuration as test_native_configuration;
 mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
 mod history;
@@ -74,8 +76,12 @@ mod skill_catalog;
 mod ssh;
 mod state_query;
 pub(in crate::studio) mod statistics;
+#[cfg(test)]
+pub(crate) use statistics::open_statistics_service;
 mod thread_mode;
 mod thread_service;
+#[cfg(test)]
+pub(in crate::studio) use thread_service::test_support::{configure, options as test_options};
 mod thread_snapshot_api;
 
 mod tool_refresh;

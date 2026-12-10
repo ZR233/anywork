@@ -490,10 +490,11 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store =
             crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+        let statistics = crate::studio::runtime::open_statistics_service(
             &store,
             "connector-history-fault-test".into(),
-        )?;
+        )
+        .await?;
         let (files, _display) = tokio::sync::mpsc::unbounded_channel();
         let commands = Arc::new(CommandProcessManager::new(Arc::new(
             ExecutorCommandBackend::local(directory.path())?,
@@ -594,10 +595,11 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store =
             crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+        let statistics = crate::studio::runtime::open_statistics_service(
             &store,
             "connector-session-test".into(),
-        )?;
+        )
+        .await?;
         let resources = FileResourceStore::new(directory.path().join("resources"));
         let (file_tx, _files) = tokio::sync::mpsc::unbounded_channel();
         let mut session = ComposedAgentSession::open(

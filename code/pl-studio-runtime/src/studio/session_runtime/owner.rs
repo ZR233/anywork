@@ -890,20 +890,13 @@ mod tests {
         let services = owner.0.state().agent_services.clone().unwrap();
         assert!(services.authorize("cold", "sibling").await.is_err());
         assert!(services.authorize("cold", "root").await.is_err());
-        let cursor = Cursor {
-            database_id: None,
-            version: 5,
-            target: "cold".into(),
-            through: 0,
-            order: Order::Descending,
-            include_work: false,
-            include_hidden: false,
-            turn_id: None,
-            call_id: None,
-            after_seq: None,
-            before_seq: None,
-            anchor: 1,
-        };
+        // Exercise the tool against the frozen v5 wire cursor, without opening
+        // Session's private cursor implementation for this fixture.
+        let cursor = serde_json::json!({
+            "databaseId": null, "version": 5, "target": "cold", "through": 0,
+            "order": "descending", "includeWork": false, "includeHidden": false,
+            "turnId": null, "callId": null, "afterSeq": null, "beforeSeq": null, "anchor": 1
+        });
         let cursor =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?);
         for value in [

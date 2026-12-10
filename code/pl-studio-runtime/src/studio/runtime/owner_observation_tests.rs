@@ -429,7 +429,7 @@ fn resolved_state() -> Result<InteractionState> {
 
 fn plan_record() -> Result<InteractionRecord> {
     let plan = "Verify the root-scoped projection.";
-    let prompt = crate::plan_tool::PlanConfirmationPrompt {
+    let prompt = pl_studio_session::plan_confirmation::PlanConfirmationPrompt {
         question: UserQuestion {
             id: crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID.into(),
             header: "Plan".into(),

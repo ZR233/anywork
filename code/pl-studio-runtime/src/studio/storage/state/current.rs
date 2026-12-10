@@ -1,7 +1,7 @@
 use super::super::coordinator::ThreadPersistenceCoordinator;
 use super::state_store;
 use crate::agent_host::{
-    current_file::{CurrentRead, current_file},
+    current_file::CurrentRead,
     current_writer::{CurrentSaveReceipt, CurrentSaveState, CurrentSource, CurrentWriter},
 };
 use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
@@ -54,7 +54,10 @@ mod tests {
                 },
             );
         }
-        let file = CurrentFile::new(directory.path().into(), thread_id.into());
+        let file = crate::agent_host::current_file::current_file(
+            directory.path().into(),
+            thread_id.into(),
+        );
         file.save(saved).await?;
         let loaded = state_store(directory.path().into(), thread_id)
             .load_current()

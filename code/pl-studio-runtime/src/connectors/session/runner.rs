@@ -30,17 +30,17 @@ mod tests {
     use super::*;
     use crate::{
         agent_host::{configured_model, session::ComposedAgentSession},
-        pl_studio_connectors::channel_output::{
-            ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget,
-            FileDelivery,
-        },
         studio::{StudioStore, runtime::StatisticsService},
     };
+    use any_agent::context::ContextContent;
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
         model::{ModelDefinition, ModelTransportProfile},
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+    use pl_studio_connectors::channel_output::{
+        ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget, FileDelivery,
+    };
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex, atomic::AtomicU64},
@@ -169,10 +169,11 @@ mod tests {
             },
         )?;
         let studio = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+        let statistics = crate::studio::runtime::open_statistics_service(
             &studio,
             "connector-runner-test".into(),
-        )?;
+        )
+        .await?;
         let session_dir = dir.path().join("session");
         tokio::fs::create_dir_all(&session_dir).await?;
         let store = FileResourceStore::new(session_dir.join("resources"));

@@ -1,3 +1,7 @@
+mod config;
+
+pub(crate) use config::config_store;
+
 use anyhow::{Context, Result, ensure};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
@@ -7,7 +11,7 @@ use pl_provider_fixture::{FixtureServer, Protocol, RealtimeToolCall, Reply, Repl
 use pl_studio_runtime::{
     AgentWorkspaceMode, CreateThreadRequest, NewThreadModelRoute, StudioHostKind,
     StudioPromptInput, StudioRuntime, StudioRuntimeOptions, ThreadWorkspaceMode,
-    config::{ConfigPaths, ConfigStore, StudioConfig, UserAgentProfile, save_user_agent_profile},
+    config::{ConfigPaths, StudioConfig, UserAgentProfile, save_user_agent_profile},
 };
 use std::{
     path::{Path, PathBuf},
@@ -341,7 +345,7 @@ impl Environment {
             *selected = route.clone();
         }
         let paths = ConfigPaths::from_config_dir(&home);
-        ConfigStore::new(paths.clone()).save(&config)?;
+        config_store(paths.clone()).save(&config)?;
         save_user_agent_profile(
             &paths,
             EXECUTOR,

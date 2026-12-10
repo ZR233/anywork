@@ -365,7 +365,7 @@ impl StudioConnectorLane {
 #[cfg(test)]
 mod tests {
     // The connector fixture now lives with the connector owner; see the unified test list.
-    use crate::agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile};
+    use crate::agent_host::current_file::CURRENT_FILE_NAME;
     use crate::connectors::test_support::Fixture;
     #[cfg(feature = "history-migration")]
     use crate::history::{HistoryDemand, HistoryEventKind, HistoryStore};
@@ -410,7 +410,7 @@ mod tests {
         let history_path = directory.join("history.sqlite");
         seed_schema27_run(&history_path, id).await?;
 
-        let file = CurrentFile::new(directory.clone(), id.into());
+        let file = crate::agent_host::current_file::current_file(directory.clone(), id.into());
         let mut current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
         current.snapshot_revision = 7;
         file.save(current).await?;

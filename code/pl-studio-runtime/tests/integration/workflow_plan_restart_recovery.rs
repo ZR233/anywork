@@ -12,7 +12,7 @@ use pl_studio_runtime::{
     InteractionPurpose, InteractionResolution, NewThreadModelRoute, StudioHostKind,
     StudioPromptInput, StudioRuntime, StudioRuntimeOptions, StudioSubmitPromptOptions,
     StudioSubmitPromptRequest, ThreadWorkspaceMode, UserInputAnswer, UserInputResolution,
-    config::{ConfigPaths, ConfigStore, StudioConfig},
+    config::{ConfigPaths, StudioConfig},
     mode::ThreadModeId,
 };
 use serde_json::{Value, json};
@@ -262,7 +262,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
     {
         *selected = route.clone();
     }
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    support::config_store(ConfigPaths::from_config_dir(&home)).save(&config)?;
 
     let options = StudioRuntimeOptions {
         studio_home: Some(home.clone()),

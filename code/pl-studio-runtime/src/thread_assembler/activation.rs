@@ -313,7 +313,7 @@ mod backend_tests {
 #[cfg(test)]
 mod checkpoint_tests {
     use super::*;
-    use crate::agent_host::current_file::{CurrentFile, CurrentRead};
+    use crate::agent_host::current_file::CurrentRead;
     use crate::studio::StudioStore;
     use crate::test_support::storage::{close_factory, register_test_thread};
     use std::sync::Mutex;
@@ -330,7 +330,10 @@ mod checkpoint_tests {
             identity: &ThreadActivation,
         ) -> Result<(Option<crate::DelegationSettings>, Option<ThreadCurrent>), ThreadAssemblyError>
         {
-            let file = CurrentFile::new(self.directory.clone(), identity.id().into());
+            let file = crate::agent_host::current_file::current_file(
+                self.directory.clone(),
+                identity.id().into(),
+            );
             let current = file
                 .read(CurrentRead::Strict)
                 .await

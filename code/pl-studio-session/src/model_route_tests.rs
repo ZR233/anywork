@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn wrong_minimax_key_blocks_execution_but_not_history_binding() -> Result<()> {
-    let mut config = crate::StudioConfig::default_config()?;
+    let mut config = pl_studio_config::desired::StudioConfig::default_config()?;
     let template = pl_model::config::builtin_account_catalog()?
         .templates
         .into_iter()
@@ -17,7 +17,7 @@ fn wrong_minimax_key_blocks_execution_but_not_history_binding() -> Result<()> {
         model_id: template.suggested_model_id,
         effort: None,
     };
-    let role = crate::config::root_agent_route_id();
+    let role = pl_studio_config::desired::root_agent_route_id();
     assert!(
         config
             .models

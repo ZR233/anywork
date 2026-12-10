@@ -202,7 +202,7 @@ pub(crate) fn new_statistics_service(
 
 /// 测试装配：与调用方 store 对应的目录 owner 与独立 calls 账本。
 #[cfg(test)]
-pub(crate) fn open_statistics_service(
+pub(crate) async fn open_statistics_service(
     store: &StudioStore,
     owner_epoch: String,
 ) -> anyhow::Result<StatisticsService> {

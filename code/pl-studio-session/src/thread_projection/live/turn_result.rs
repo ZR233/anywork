@@ -93,6 +93,11 @@ impl TurnResult {
     }
 
     /// Adds one committed payload to the Turn's result facts.
+    #[cfg(test)]
+    pub(crate) fn observe_for_test(&mut self, item: &ExecutionItem) {
+        self.observe(item);
+    }
+
     pub(super) fn observe(&mut self, item: &ExecutionItem) {
         if self.identities.insert(item.id.clone()) {
             self.identity_bytes = self
