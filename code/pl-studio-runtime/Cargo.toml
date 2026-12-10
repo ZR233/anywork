@@ -38,7 +38,7 @@ pl-studio-protocol = { workspace = true }
 pl-studio-session = { workspace = true }
 pl-studio-storage = { workspace = true }
 pl-studio-update = { workspace = true }
-pl-studio-statistics = { workspace = true }
+pl-studio-statistics = { workspace = true, features = ["ledger"] }
 pl-agent-tool = { workspace = true, features = ["typed", "macros"] }
 pl-tool-plan = { workspace = true }
 pl-tool-transfer = { workspace = true }

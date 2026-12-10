@@ -58,4 +58,5 @@ pub use snapshot::{
     StatisticsRecordKind, TokenCounters,
 };
 
+#[cfg(feature = "ledger")]
 pub mod ledger;
