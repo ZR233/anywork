@@ -301,6 +301,11 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 问答与计划的源事实是 canonical interaction 和私有可靠回执，不维护平行回答账本。旧 v2 回填步骤只属于冻结迁移输入：能从原工具载荷、身份、ordinal 与时间证明的事实按原语义导入，缺证据不伪造回答。schema 29 运行期为真实业务变化追加不可变原子 History 事件（`anywork.event/3`，单叶 `> 32 KiB` 或事件总长 `> 64 KiB` 的字符串叶子及大工具输出/二进制附件统一以 `ResourceReference` 指向会话 `resources/`），已发布事实不原地修订。敏感值不进入公开快照、复制和详情；计划只保留当时文档与决定，不从最新计划倒推。
 
+Studio 新对象使用带领域前缀的 UUIDv4 标识，既有对象继续使用原 ID。标识不承载排序；
+历史顺序与提交位置由各自的存储水位表达。可重试事实不在重试时生成新 ID：需要使用可重置
+的局部序号时，原生产者将序号与其运行代次一起冻结为事实身份；读写方共用规范编码。相同身份
+携带不同事实仍是完整性错误，不允许覆盖或视作幂等成功。
+
 子会话终态先形成 canonical ParentReport History 事件，再由父 recipient Current 的 `studio.pending-native-delivery:<message-id>` marker 负责精确投递。marker 同一 message ID/digest 幂等；已进入父 inbox 或 consumed identity 的同一消息不重复插入，只按 marker 的 `wake` 资格触发等待者。冷恢复只枚举 Current marker，不因 History 里存在旧报告就再次唤醒或首次发送。
 
 后台工具结果进入 recipient inbox 时，消息准入身份沿用原稳定 ID 与顺序。Current 保存的 inbox/consumed identity 是该投递是否可证明的依据；History 只保存原子报告事件与正文，不能替代 recipient Current 的待投递 marker 或已受理证明。
