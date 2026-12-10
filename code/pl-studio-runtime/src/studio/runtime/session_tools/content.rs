@@ -519,10 +519,25 @@ pub(super) async fn read(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SearchInput {
     query: String,
+    #[serde(
+        default,
+        deserialize_with = "pl_agent_tool::typed::deserialize_present"
+    )]
+    #[schemars(with = "String")]
     workspace_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "pl_agent_tool::typed::deserialize_present"
+    )]
+    #[schemars(with = "String")]
     session_id: Option<String>,
     #[serde(default)]
     archived: bool,
+    #[serde(
+        default,
+        deserialize_with = "pl_agent_tool::typed::deserialize_present"
+    )]
+    #[schemars(with = "String")]
     cursor: Option<String>,
 }
 
@@ -560,6 +575,7 @@ struct Match {
 #[serde(rename_all = "camelCase")]
 struct SearchPage {
     matches: Vec<Match>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
     complete: bool,
     coverage_complete: bool,

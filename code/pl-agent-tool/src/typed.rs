@@ -264,6 +264,19 @@ where
         .map_err(|error| (error.path().to_string(), error.into_inner()))
 }
 
+/// Deserializes an optional field only when present with a non-null value.
+///
+/// Combine with `#[serde(default, deserialize_with = "pl_agent_tool::typed::deserialize_present")]`
+/// so omitting the field produces `None`, while passing an explicit JSON `null` fails decoding
+/// with the exact field path instead of silently falling back to defaults.
+pub fn deserialize_present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 impl<T, I> Tool for JsonAdapter<T, I>
 where
     T: TypedTool,

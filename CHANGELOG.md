@@ -22,6 +22,45 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.86.0](https://github.com/ZR233/anywork/compare/v6.85.0...v6.86.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* **prompts:** clarify Native Turn continuation and completion ([#846](https://github.com/ZR233/anywork/issues/846)) ([be7abb3](https://github.com/ZR233/anywork/commit/be7abb333580ee8fef586ec3820fc4884791157f))
+
+## [6.85.0](https://github.com/ZR233/anywork/compare/v6.84.0...v6.85.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **session-note:** read_session_note/search_session_note 与 list_sessions/search_session_messages 在末页省略 nextStartLine/nextCursor/cursor（Lua 中表现为 nil）而非输出显式 null；可选输入字段显式传入 null 时直接返回 invalid_argument 诊断而非静默回退默认值；pl-tool-session-note 移除未使用的 SessionNote 导出类型与 pl-protocol 依赖。
+* **acp:** 事件驱动等待、结果交付与续跑 ([#841](https://github.com/ZR233/anywork/issues/841))
+* **observation:** 本系列移除了 Dart SDK 纯快照领域的专用观察入口和镜像 Store；消费者改用 observe<T>(key)。
+* **studio:** 删除 pl-studio-server、Studio 产品 HTTP API、Dart HTTP Composer 和 bots_protocol_observe。
+
+### Features
+
+* **acp:** 事件驱动等待、结果交付与续跑 ([#841](https://github.com/ZR233/anywork/issues/841)) ([29154c4](https://github.com/ZR233/anywork/commit/29154c4dde74a69b6f2b46b523e7da0a71fd73b5))
+
+
+### Bug Fixes
+
+* **model:** 修复 MiniMax 压缩摘要请求被拒绝 ([#840](https://github.com/ZR233/anywork/issues/840)) ([7010595](https://github.com/ZR233/anywork/commit/701059510553f61b2fb44b55a9bc75fa1c71b9ce))
+* **runtime:** 匹配子智能体报告、精确查证并验证可靠交付 ([#834](https://github.com/ZR233/anywork/issues/834)) ([67902d2](https://github.com/ZR233/anywork/commit/67902d2f6d00b6e62719ce35660472347f00f026))
+* **runtime:** 完整交付子智能体报告并移除过程数据 ([#829](https://github.com/ZR233/anywork/issues/829)) ([2f8cee9](https://github.com/ZR233/anywork/commit/2f8cee977826cb3b75a11512260742a80221ddff))
+* **session-note:** 省略末页分页游标、拒绝显式 null 输入并重构补丁校验 ([#844](https://github.com/ZR233/anywork/issues/844)) ([3c5ce1e](https://github.com/ZR233/anywork/commit/3c5ce1e0fdedd0292864abfabc2762b805313d95)), closes [#843](https://github.com/ZR233/anywork/issues/843)
+* **studio:** 在持久化关闭前校验子智能体工作树交付 ([#836](https://github.com/ZR233/anywork/issues/836)) ([c5b4b02](https://github.com/ZR233/anywork/commit/c5b4b029e86a2bf3f7434c08d3b03b677ab3f616))
+* **studio:** 恢复飞书会话时升级旧历史库 ([#839](https://github.com/ZR233/anywork/issues/839)) ([c5bf50c](https://github.com/ZR233/anywork/commit/c5bf50c46f3e43c7664f292249e0faaf346eac03))
+* **studio:** 精简时间线读图结果 ([#838](https://github.com/ZR233/anywork/issues/838)) ([cb1dffc](https://github.com/ZR233/anywork/commit/cb1dffcebeb8d4bf3d990c8c9c9abf33a6c393a4))
+* **studio:** 精简重连状态与时间线恢复提示 ([#842](https://github.com/ZR233/anywork/issues/842)) ([084e170](https://github.com/ZR233/anywork/commit/084e1707351659e0c27b72fe7eef34767007096a))
+
+
+### Refactoring
+
+* **observation:** 清理快照镜像并验证跨桥关闭 ([#835](https://github.com/ZR233/anywork/issues/835)) ([c007ea3](https://github.com/ZR233/anywork/commit/c007ea337afeef1d786f91406c12d60853a4c7c7))
+* **studio:** 退役独立 HTTP 服务及配套观察入口 ([#832](https://github.com/ZR233/anywork/issues/832)) ([789a2cd](https://github.com/ZR233/anywork/commit/789a2cd539c4206ef0b5dcb98c724fa87c66e38a))
+
 ## [6.84.0](https://github.com/ZR233/anywork/compare/v6.83.0...v6.84.0) (2026-12-09)
 
 

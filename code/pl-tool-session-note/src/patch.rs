@@ -1,27 +1,43 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use pl_patch::{PatchBackend, PatchError, PatchPathDisplay};
-use pl_protocol::PureError;
+use pl_patch::{PatchBackend, PatchError, PatchPathDisplay, PatchPathRole};
 
-use super::{TOOL_APPLY_SESSION_NOTE_PATCH, tool_error};
+use super::SessionNoteError;
 
-const SESSION_NOTE_PATH: &str = "session-note.md";
+pub(super) const SESSION_NOTE_PATH: &str = "session-note.md";
 
-pub(super) async fn apply(content: Option<String>, patch: &str) -> Result<String, PureError> {
-    if patch
-        .lines()
-        .any(|line| line.trim_start().starts_with("*** Move to:"))
-    {
-        return Err(tool_error(
-            TOOL_APPLY_SESSION_NOTE_PATCH,
-            "session note patches do not support moves",
-        ));
+const EMPTY_NOTE_GUIDANCE: &str = "session-note.md is empty; use '*** Add File: session-note.md' or write_session_note to initialize it";
+
+pub(super) async fn apply(
+    content: Option<String>,
+    patch: &str,
+) -> Result<String, SessionNoteError> {
+    let affected = pl_patch::affected_paths(patch)
+        .map_err(|error| SessionNoteError::patch_failed(error.into_message()))?;
+    for entry in affected {
+        if matches!(
+            entry.role,
+            PatchPathRole::MoveSource | PatchPathRole::MoveTarget
+        ) {
+            return Err(SessionNoteError::invalid_argument(
+                "patch",
+                "session note patches do not support moves ('*** Move to:')",
+                "Remove '*** Move to:' and target session-note.md in place.",
+            ));
+        }
+        validate_path(&entry.path).map_err(|error| {
+            SessionNoteError::invalid_argument(
+                "patch",
+                error.into_message(),
+                format!("Target {SESSION_NOTE_PATH} in every patch hunk."),
+            )
+        })?;
     }
     let backend = SessionNotePatchBackend::new(content);
     pl_patch::apply_patch(patch, &backend)
         .await
-        .map_err(|error| tool_error(TOOL_APPLY_SESSION_NOTE_PATCH, error.into_message()))?;
+        .map_err(|error| SessionNoteError::patch_failed(error.into_message()))?;
     Ok(backend.content().unwrap_or_default())
 }
 
@@ -55,7 +71,7 @@ impl PatchBackend for SessionNotePatchBackend {
     async fn resolve_existing<'a>(&'a self, path: &'a str) -> Result<PathBuf, PatchError> {
         validate_path(path)?;
         if self.content().is_none() {
-            return Err(PatchError::new("session-note.md does not exist"));
+            return Err(PatchError::new(EMPTY_NOTE_GUIDANCE));
         }
         Ok(PathBuf::from(SESSION_NOTE_PATH))
     }
@@ -72,7 +88,7 @@ impl PatchBackend for SessionNotePatchBackend {
     async fn ensure_file<'a>(&'a self, path: &'a Path) -> Result<(), PatchError> {
         validate_path_value(path)?;
         if self.content().is_none() {
-            return Err(PatchError::new("session-note.md does not exist"));
+            return Err(PatchError::new(EMPTY_NOTE_GUIDANCE));
         }
         Ok(())
     }
@@ -80,7 +96,7 @@ impl PatchBackend for SessionNotePatchBackend {
     async fn read_to_string<'a>(&'a self, path: &'a Path) -> Result<String, PatchError> {
         validate_path_value(path)?;
         self.content()
-            .ok_or_else(|| PatchError::new("session-note.md does not exist"))
+            .ok_or_else(|| PatchError::new(EMPTY_NOTE_GUIDANCE))
     }
 
     async fn read_optional_text<'a>(

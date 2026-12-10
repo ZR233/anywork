@@ -1,13 +1,12 @@
 //! 通过 Thread 的不透明扩展访问会话笔记。
 use super::*;
-use any_agent::binding::{BindingError, ToolCallPolicy, prepare_registration};
+use any_agent::binding::{BindingError, ToolCallPolicy, decode_tool_input, prepare_registration};
 use any_agent::context::OpaquePayload;
 use any_agent::thread::extensions::ExtensionMutation;
 use any_agent::tool::{
     ToolOutput,
-    opaque::{CallContext, Registration, ToolError},
+    opaque::{CallContext, Registration, ToolError, ToolExposure},
 };
-use pl_agent_tool::typed::decode_json;
 
 const NOTE_FORMAT: &str = "pl.tool.session-note";
 
@@ -35,6 +34,9 @@ pub fn registration(kind: SessionNoteToolKind) -> std::result::Result<Registrati
         .attach(pl_agent_tool::ToolHandle::new(NoteTool::new(
             kind, definition,
         )))
+        .with_exposure(ToolExposure::Program {
+            parallel: kind.supports_parallel_tool_calls(),
+        })
         .with_presentation_contract(any_agent::model::ToolPresentationContract::new(contract));
     Ok(match kind {
         SessionNoteToolKind::Read | SessionNoteToolKind::Search => registration,
@@ -68,82 +70,105 @@ impl NoteTool {
     pub fn new(kind: SessionNoteToolKind, definition: pl_agent_tool::ToolDefinition) -> Self {
         Self { definition, kind }
     }
+
     async fn execute_note(
         &self,
         input: OpaquePayload,
         context: CallContext,
     ) -> std::result::Result<ToolOutput, ToolError> {
-        let arguments = input.content();
+        if context.cancellation.is_cancelled() {
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
+        }
         let previous = context.extensions.get(NOTE_FORMAT);
         if previous.is_some_and(|record| {
             record.payload.format() != NOTE_FORMAT || record.payload.version() != 1
         }) {
-            return Err(ToolError::new(tool_error(
-                self.kind.name(),
+            return Err(SessionNoteError::execution_failed(
                 "unsupported saved note format or version",
-            )));
+            )
+            .into_tool_error());
         }
-        let mut note = SessionNote {
+        let mut note = NoteSnapshot {
             revision: previous.map_or(0, |record| record.revision),
             content: previous
                 .map_or_else(String::new, |record| record.payload.content().to_owned()),
             content_hash: String::new(),
-            updated_at: 0,
         };
         note.content_hash = any_agent::context::content_hash(note.content.as_bytes());
         let mut mutations = Vec::new();
         let result = match self.kind {
             SessionNoteToolKind::Read => {
-                read_note(decode_json(arguments).map_err(ToolError::new)?, &note)
-                    .map_err(ToolError::new)?
+                let args: ReadInput = decode_tool_input(&input)?;
+                let output = read_note(args, &note).map_err(SessionNoteError::into_tool_error)?;
+                serde_json::to_value(output).map_err(ToolError::new)?
             }
             SessionNoteToolKind::Search => {
-                search_note(decode_json(arguments).map_err(ToolError::new)?, &note)
-                    .map_err(ToolError::new)?
+                let args: SearchInput = decode_tool_input(&input)?;
+                let output = search_note(args, &note).map_err(SessionNoteError::into_tool_error)?;
+                serde_json::to_value(output).map_err(ToolError::new)?
             }
             SessionNoteToolKind::Write | SessionNoteToolKind::ApplyPatch => {
-                let (expected, content, status) = match self.kind {
+                let (content, mutated_status) = match self.kind {
                     SessionNoteToolKind::Write => {
-                        let input: WriteInput = decode_json(arguments).map_err(ToolError::new)?;
-                        (input.expected_revision(), input.content, "written")
+                        let args: WriteInput = decode_tool_input(&input)?;
+                        validate_expected_revision(Some(args.expected_revision), note.revision)
+                            .map_err(SessionNoteError::into_tool_error)?;
+                        (args.content, NoteMutationStatus::Written)
                     }
                     SessionNoteToolKind::ApplyPatch => {
-                        let input: ApplyPatchInput =
-                            decode_json(arguments).map_err(ToolError::new)?;
+                        let args: ApplyPatchInput = decode_tool_input(&input)?;
+                        validate_expected_revision(Some(args.expected_revision), note.revision)
+                            .map_err(SessionNoteError::into_tool_error)?;
                         let content = patch::apply(
                             (!note.content.is_empty()).then(|| note.content.clone()),
-                            &input.patch,
+                            &args.patch,
                         )
                         .await
-                        .map_err(ToolError::new)?;
-                        (input.expected_revision(), content, "patched")
+                        .map_err(SessionNoteError::into_tool_error)?;
+                        (content, NoteMutationStatus::Patched)
                     }
                     SessionNoteToolKind::Read | SessionNoteToolKind::Search => {
                         unreachable!("write operation selected above")
                     }
                 };
-                validate_expected_revision(self.kind.name(), Some(expected), note.revision)
-                    .map_err(ToolError::new)?;
                 if content.len() > MAX_SESSION_NOTE_BYTES {
-                    return Err(ToolError::new(tool_error(
-                        self.kind.name(),
-                        "session note exceeds 1048576 bytes",
-                    )));
+                    return Err(SessionNoteError::invalid_argument(
+                        match self.kind {
+                            SessionNoteToolKind::Write => "content",
+                            SessionNoteToolKind::ApplyPatch => "patch",
+                            SessionNoteToolKind::Read | SessionNoteToolKind::Search => {
+                                unreachable!("write operation selected above")
+                            }
+                        },
+                        format!("session note exceeds {MAX_SESSION_NOTE_BYTES} bytes"),
+                        format!(
+                            "Keep the session note within {MAX_SESSION_NOTE_BYTES} UTF-8 bytes."
+                        ),
+                    )
+                    .into_tool_error());
                 }
-                if content != note.content {
+                let status = if content != note.content {
                     note.revision = context.extension_sequence.checked_add(1).ok_or_else(|| {
-                        ToolError::new(tool_error(self.kind.name(), "note revision exhausted"))
+                        SessionNoteError::execution_failed("note revision exhausted")
+                            .into_tool_error()
                     })?;
                     note.content = content;
                     note.content_hash = any_agent::context::content_hash(note.content.as_bytes());
                     mutations.push(ExtensionMutation::Put {
                         id: NOTE_FORMAT.into(),
                         expected_revision: previous.map(|record| record.revision),
-                        payload: OpaquePayload::new(NOTE_FORMAT, 1, note.content.clone())
-                            .map_err(|error| ToolError::new(tool_error(self.kind.name(), error)))?,
+                        payload: OpaquePayload::new(NOTE_FORMAT, 1, note.content.clone()).map_err(
+                            |error| {
+                                SessionNoteError::execution_failed(error.to_string())
+                                    .into_tool_error()
+                            },
+                        )?,
                     });
-                }
-                note_result(status, &note)
+                    mutated_status
+                } else {
+                    NoteMutationStatus::Unchanged
+                };
+                serde_json::to_value(note_result(status, &note)).map_err(ToolError::new)?
             }
         };
         Ok(ToolOutput::json(result).with_extension_mutations(mutations))

@@ -13,7 +13,10 @@ grep-searcher = { workspace = true }
 pl-agent-tool = { workspace = true, features = ["typed"] }
 pl-output = { workspace = true }
 pl-patch = { workspace = true }
-pl-protocol = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

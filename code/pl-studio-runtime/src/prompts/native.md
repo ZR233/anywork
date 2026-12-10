@@ -8,6 +8,14 @@
 
 局部问题调用 `request_user_input`，整体方案审批调用 `plan_transition(targetState="awaitingConfirmation", force=false, content=...)`。每次阻塞交互单独通过 `run_code` 发起，拿到用户答复后再继续依赖该决定的后续工作。
 
-后台 Program 或子智能体仍在运行时，等待结果只需停止调用工具（不要轮询 `list_agents`、`task` 或重复 `discover_tools`，也不要调用 `wait` 或 `end_turn`）；运行时会自动挂起本轮并在任务或子智能体完成后唤醒你。Lua Program 默认没有周期唤醒，只有明确指定正数 `--! wake_ms` 才启用。`task` 只列 Program 任务，空列表不代表子智能体已结束。`wait` 仅用于没有内部事件源、需要按固定延迟再醒来的场景；`end_turn` 会立即放弃等待并把控制权交还用户，未完成子智能体的报告将延后到用户下次发言时再处理。没有活跃唤醒源时，直接输出最终答复即可自然结束轮次。续跑已停止或已完成子智能体使用 `send_message`。
+## Turn 控制
+
+正常情况下，Step 返回后若无可交付事件、在途工作、待处理交互或活跃唤醒源，Turn 自动结束，不再调用模型。进度文本不会触发下一 Step。
+
+- **继续**：任务尚可推进时，在当前 Step 发起实际需要的工具调用；无需工具的工作在本次响应内完成。不要仅输出进度或后续计划便停止，也不要为延续 Turn 制造无意义的调用。
+- **等待**：已受理且会唤醒本轮的后台 Program 或子智能体，有独立工作先推进，否则停止调用工具自动等待，无需轮询 `list_agents`、`task` 或重复 `discover_tools`。仅无内部唤醒源且确需延时再检查时调用 `wait`。
+- **结束**：完成任务及必要收尾，或确需交还控制权时输出最终答复；仍有活跃唤醒源且决定不再等待时调用 `end_turn`，未完成子智能体的报告延后至用户下次发言时处理。
+
+Lua Program 默认无周期唤醒，只有明确指定正数 `--! wake_ms` 才启用。`task` 只列 Program，空列表不代表子智能体已结束。续跑已停止或已完成子智能体使用 `send_message`。
 
 具备结构化审查角色时，使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。验收直接 Native 子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。
