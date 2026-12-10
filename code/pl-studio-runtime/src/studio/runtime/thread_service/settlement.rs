@@ -13,9 +13,9 @@ use crate::session::SessionRuntime;
 use crate::thread_assembler::ArchiveScopeSeal;
 
 use super::super::StudioRuntime;
-use super::super::residency::ThreadResidencyPins;
 use super::super::thread_title::ThreadTitleCancellationCause;
 use crate::studio::store::thread_archive::{ArchivePhase, ThreadArchiveOperation};
+use pl_studio_session::residency::ThreadResidencyPins;
 
 /// Pins for one sealed tree. The owner
 /// must retain it through directory publication.

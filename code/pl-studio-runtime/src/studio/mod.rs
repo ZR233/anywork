@@ -34,8 +34,8 @@ pub(crate) use ids::{new_id, unix_seconds};
 pub use instance::{StudioInstance, StudioInstanceLease};
 pub use pl_studio_protocol::persistence_types::*;
 pub use records::{
-    AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot, ThreadKind, ThreadRecord,
-    ThreadVisibility, WorkspaceRecord,
+    AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot, ThreadRecord, ThreadVisibility,
+    WorkspaceRecord,
 };
 pub use recovery_registry::StudioRecoveryRegistry;
 pub use recovery_registry::{
@@ -82,3 +82,6 @@ pub(crate) async fn registered_test_store(
     store.persist_directory_summaries(&delta).await?;
     Ok(store)
 }
+
+#[cfg(test)]
+pub(crate) use pl_studio_session::records::ThreadKind;

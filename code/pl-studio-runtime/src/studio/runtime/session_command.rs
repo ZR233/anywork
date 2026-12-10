@@ -12,9 +12,7 @@ use anyhow::{Context, Result};
 use super::SessionReadOwner;
 use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
 use crate::studio::thread_factory::is_workspace_preparation_failure;
-use crate::studio::{
-    StudioDirectoryState, StudioStore, ThreadKind, ThreadRecord, ThreadVisibility,
-};
+use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord, ThreadVisibility};
 use crate::thread_assembler::{ThreadActivation, ThreadAssemblyError};
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 
@@ -29,7 +27,7 @@ pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
     pub(in crate::studio::runtime) thread_factory:
         crate::studio::thread_factory::StudioThreadFactory,
-    pub(in crate::studio::runtime) residency: super::residency::ThreadResidency,
+    pub(in crate::studio::runtime) residency: pl_studio_session::residency::ThreadResidency,
     pub(in crate::studio::runtime) workspace_recovery: Arc<super::lifecycle::WorkspaceRecovery>,
     pub(in crate::studio::runtime) thread_observations:
         crate::studio::session_runtime::native_delivery::ThreadObservations,
@@ -90,41 +88,10 @@ impl SessionCommandOwner {
         &self,
         thread_id: &str,
     ) -> Result<Option<ThreadRecord>> {
-        let Some(thread) = self.directory.thread_snapshot(thread_id)? else {
-            return Ok(None);
-        };
-        Ok(Some(ThreadRecord {
-            id: thread.id,
-            workspace_id: thread.workspace_id,
-            title: thread.title,
-            mode: thread.mode,
-            workspace_mode: thread.workspace_mode,
-            delegation_mode: thread.delegation_mode,
-            delegation_preference: thread.delegation_preference,
-            frozen_model: thread.frozen_model,
-            workspace_path: thread.workspace_path,
-            created_at: thread.created_at,
-            updated_at: thread.updated_at,
-            last_user_message_at: thread.last_user_message_at,
-            visibility: if thread.archived {
-                ThreadVisibility::Archived
-            } else {
-                ThreadVisibility::Active
-            },
-            thread_kind: if thread.parent_thread_id.is_some() {
-                ThreadKind::Agent
-            } else {
-                ThreadKind::Root
-            },
-            parent_thread_id: thread.parent_thread_id,
-            root_thread_id: thread.root_thread_id,
-            agent_path: thread.agent_path,
-            role: thread.role,
-            status: thread.status,
-            summary: None,
-            error: None,
-            runtime_updated_at: None,
-        }))
+        Ok(self
+            .directory
+            .thread_snapshot(thread_id)?
+            .map(ThreadRecord::from_directory_thread))
     }
 
     /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。

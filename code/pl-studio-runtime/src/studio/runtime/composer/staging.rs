@@ -1,6 +1,6 @@
 use crate::StudioRuntime;
 pub(in crate::studio::runtime) use pl_studio_session::composer_staging::{
-    AttachmentStaging, MAX_COMPOSER_ATTACHMENTS, Operation, validate_operation_id,
+    AttachmentStaging, MAX_COMPOSER_ATTACHMENTS, Operation,
 };
 
 impl StudioRuntime {

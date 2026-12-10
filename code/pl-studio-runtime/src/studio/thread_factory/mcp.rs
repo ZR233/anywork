@@ -1247,7 +1247,7 @@ impl StudioThreadFactory {
             .collect::<Vec<_>>();
         for owner in owners {
             if let Some(scope) = self.resource_scope(&owner.thread_id) {
-                scope.authorization_changed();
+                scope.tool_binding.authorization_changed();
             }
             // Coalesced, owner-managed work: saving configuration never waits on another
             // Thread's command lock, handshake or tools/list.

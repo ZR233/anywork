@@ -1,6 +1,7 @@
 use super::*;
 use crate::studio::runtime::thread_service::test_support::{configure, options, request};
 use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
+use pl_studio_session::session_draft::read_json;
 
 #[tokio::test]
 async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Result<()> {
@@ -168,7 +169,8 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     {
         let _admission = runtime.admit_first_input(&request.thread_id).await?;
         let StartClaim::New(in_flight) = runtime
-            .claim_first_input(Arc::new(DraftStart::bind(paths.clone(), request.clone())?))?
+            .draft_start
+            .claim(Arc::new(DraftStart::bind(paths.clone(), request.clone())?))?
         else {
             anyhow::bail!("first input was already active")
         };
@@ -191,7 +193,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     std::fs::remove_file(&scope)?;
     std::fs::create_dir(&scope)?;
     let mut attempt = DraftStart::bind(paths.clone(), request.clone())?;
-    attempt.scope_lock = Some(runtime.draft_lock.clone());
+    attempt.set_scope_lock(runtime.draft_lock.clone());
     Arc::new(attempt).commit_state(state.clone()).await?;
     assert_eq!(
         runtime.read_draft_start(request.clone()).await?,
@@ -203,7 +205,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
             .await
             .is_err()
     );
-    assert!(start.target.join("first-input.json").is_file());
+    assert!(start.target().join("first-input.json").is_file());
     assert_eq!(
         start
             .journal()?
@@ -224,7 +226,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     std::fs::write(&scope, saved)?;
     runtime.retire_deleted_session_scope(&removal).await?;
     assert!(read_draft_scope(&paths)?.is_none());
-    assert!(start.target.is_dir());
+    assert!(start.target().is_dir());
     runtime.shutdown_runtime().await.with_context(|| {
         format!(
             "shutdown of sealed deletion: persistence {:?}",
@@ -237,7 +239,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
         .delete_thread("scope-delete".into(), root)
         .await?
         .context("resumed deletion")?;
-    assert!(!start.target.exists());
+    assert!(!start.target().exists());
     assert_ne!(
         runtime
             .get_or_create_session_draft()
@@ -271,12 +273,12 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
         };
         let start = DraftStart::bind(paths.clone(), request.clone())?;
         if case == "overlap" {
-            std::fs::create_dir_all(start.source.join("resources"))?;
+            std::fs::create_dir_all(start.source().join("resources"))?;
             std::fs::write(
-                start.source.join("resources/saved.txt"),
+                start.source().join("resources/saved.txt"),
                 b"draft attachment",
             )?;
-            std::fs::create_dir_all(&start.target)?;
+            std::fs::create_dir_all(start.target())?;
         }
         if case == "preparation" {
             runtime
@@ -336,10 +338,10 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
             assert!(!quarantine.exists());
             if case == "overlap" {
                 assert_eq!(
-                    std::fs::read(start.source.join("resources/saved.txt"))?,
+                    std::fs::read(start.source().join("resources/saved.txt"))?,
                     b"draft attachment"
                 );
-                assert!(start.target.is_dir());
+                assert!(start.target().is_dir());
             }
         }
         runtime.shutdown_runtime().await?;
@@ -688,7 +690,7 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
         runtime.submit_session_draft(request.clone(), None).await?,
         recovered
     );
-    assert!(!start.source.exists());
+    assert!(!start.source().exists());
     assert_eq!(std::fs::read(&manifest)?, original_manifest);
     assert_eq!(std::fs::read(original)?, body);
     assert_eq!(
@@ -701,12 +703,12 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     let calls_before_retry = provider.recorded().len();
     let mut unknown = request;
     unknown.operation_id = "dispatch-without-acceptance".into();
-    let journal_path = start.target.join("first-input.json");
+    let journal_path = start.target().join("first-input.json");
     let mut journal =
-        read_json::<Journal>(&start.paths, &journal_path)?.context("first input journal")?;
+        read_json::<Journal>(start.paths(), &journal_path)?.context("first input journal")?;
     journal.state = DraftStartState::InputDispatching;
     journal.request = unknown.clone();
-    write_json(&start.paths, &journal_path, &journal)?;
+    write_json(start.paths(), &journal_path, &journal)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     assert!(matches!(
         runtime.submit_session_draft(unknown.clone(), None).await?,

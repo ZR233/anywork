@@ -8,11 +8,11 @@ use pl_tool::mcp::McpConnector;
 
 use super::super::StudioRuntime;
 use super::super::lsp::LspStateRuntime;
-use super::super::residency::ThreadResidency;
 use super::super::{
     AccountUsageRuntime, ShutdownProgressBus, SkillCatalogRuntime, StudioAgentFacility,
     StudioExternalRuntimes, StudioUpdateRuntime,
 };
+use pl_studio_session::residency::ThreadResidency;
 
 /// Owners and sources required to assemble one [`StudioRuntime`].
 pub(super) struct RuntimeAssemblyParts {

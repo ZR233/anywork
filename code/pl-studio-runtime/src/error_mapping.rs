@@ -1,6 +1,7 @@
 use crate::PureError;
 use crate::{StudioError, StudioErrorCode};
 use pl_studio_update::{StudioUpdateError, StudioUpdateErrorCode};
+#[cfg(test)]
 use std::sync::Arc;
 
 use crate::ConfigRuntimeError;
@@ -20,34 +21,15 @@ pub fn studio_error_from_anyhow_ref(error: &anyhow::Error) -> StudioError {
     studio_error_from_ref(error)
 }
 
-/// Transfers a retained failure without cloning its text or losing its typed classification.
-///
-/// `anyhow::Error` is not cloneable. The observation owner keeps the original `Arc`; each reader
-/// receives a borrowing error adapter that this mapper unwraps before applying the existing rules.
-pub(crate) fn shared_runtime_error(error: Arc<anyhow::Error>) -> anyhow::Error {
-    anyhow::Error::new(SharedRuntimeError(error))
-}
-
-#[derive(Debug)]
-struct SharedRuntimeError(Arc<anyhow::Error>);
-
-impl std::fmt::Display for SharedRuntimeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self.0.as_ref(), formatter)
-    }
-}
-
-impl std::error::Error for SharedRuntimeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.0.as_ref().as_ref())
-    }
-}
+use pl_studio_session::error::SharedSessionError;
+#[cfg(test)]
+use pl_studio_session::error::shared_session_error as shared_runtime_error;
 
 fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     let mut error = error;
     loop {
-        if let Some(shared) = error.downcast_ref::<SharedRuntimeError>() {
-            error = shared.0.as_ref();
+        if let Some(shared) = error.downcast_ref::<SharedSessionError>() {
+            error = shared.original();
         } else if let Some(shared) = error.downcast_ref::<
             pl_studio_session::conversation_store::ProjectionInitializationError,
         >() {
@@ -885,7 +867,7 @@ mod conversation_read_tests {
         let retained = Arc::new(anyhow::Error::new(original).context("private-owner-diagnostic"));
         let transferred =
             shared_runtime_error(retained.clone()).context("private-reader-diagnostic");
-        let adapter = transferred.downcast_ref::<SharedRuntimeError>().unwrap();
+        let adapter = transferred.downcast_ref::<SharedSessionError>().unwrap();
         assert!(Arc::ptr_eq(&adapter.0, &retained));
         assert_eq!(
             serde_json::to_value(studio_error_from_anyhow_ref(&transferred)).unwrap(),

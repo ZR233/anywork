@@ -195,7 +195,7 @@ impl StudioRuntime {
                     role: crate::config::ROOT_AGENT_ROUTE_KEY.into(),
                     title: None,
                     usage: None,
-                    cancellation: Some(draft.cancellation.clone()),
+                    cancellation: Some(draft.cancellation().clone()),
                     headless: true,
                 },
                 Some(open::InitialRoot {
@@ -282,7 +282,7 @@ impl StudioRuntime {
                     error,
                 });
             }
-            if draft.cancellation.is_cancelled() {
+            if draft.cancellation().is_cancelled() {
                 return Ok(DraftStartState::AcpNeedsInput {
                     thread_id: target.thread_id,
                     error: projection::failure(sdk::Error::Cancelled),
@@ -306,7 +306,7 @@ impl StudioRuntime {
             let result = tokio::select! {
                 biased;
                 result = &mut submission => result,
-                () = draft.cancellation.cancelled() => {
+                () = draft.cancellation().cancelled() => {
                     self.cancel_composer_operation(&operation_id);
                     submission.await
                 }

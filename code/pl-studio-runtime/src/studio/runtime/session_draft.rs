@@ -1,8 +1,7 @@
-use std::{future::Future, path::Path};
+use std::future::Future;
 
 use any_agent::context::ResourceReader;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::StudioRuntime;
 use super::composer::{source::sources, staging::MAX_COMPOSER_ATTACHMENTS};
@@ -19,30 +18,16 @@ use pl_studio_storage::resource_store::FileResourceStore;
 
 mod migration;
 mod start;
-pub(super) use start::{DraftStart, RunningStarts};
+pub(super) use pl_studio_session::session_draft::{DraftStart, RunningStarts};
+pub(super) use start::retain_direct_native_input;
 pub use start::{DraftStartRequest, DraftStartState};
 
-const DRAFT_SCHEMA_VERSION: u32 = 1;
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DraftDocument {
-    schema_version: u32,
-    draft: SessionDraft,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DraftScope {
-    thread_id: ThreadId,
-    discarding: bool,
-    #[serde(default)]
-    reopening: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reopen_workspace: Option<crate::studio::worktree::worktree_lease::WorkspaceIdentity>,
-    #[serde(default)]
-    start: Option<DraftStartRequest>,
-}
+use pl_studio_session::session_draft::write_draft_at;
+use pl_studio_session::session_draft::{
+    DraftScope, active_scope, finish_discard, load_editable_draft, load_revision, read_draft,
+    read_draft_at, read_draft_scope, retire_scope_if_matches, save_edit, validate_path,
+    write_draft, write_json,
+};
 
 impl StudioRuntime {
     async fn run_draft_command<T: Send + 'static>(
@@ -366,10 +351,7 @@ impl StudioRuntime {
                     );
                     ensure!(
                         !studio
-                            .draft_start
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(&request.thread_id),
+                            .draft_start.is_active(&request.thread_id),
                         StudioError::new(StudioErrorCode::Busy, "first input is running", true)
                     );
                     if scope.reopening {
@@ -528,10 +510,7 @@ impl StudioRuntime {
         self.run_draft_command(async move {
             tokio::task::spawn_blocking(move || {
                 ensure!(
-                    !running
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains_key(&thread_id),
+                    !running.is_active(&thread_id),
                     StudioError::new(StudioErrorCode::Busy, "first input is running", true)
                 );
                 let mut scope = active_scope(&paths, &thread_id)?;
@@ -592,177 +571,4 @@ async fn retain_draft_attachments(
         });
     }
     Ok(attachments)
-}
-
-fn load_editable_draft(
-    paths: &StudioPaths,
-    thread_id: &ThreadId,
-    revision: u64,
-) -> Result<SessionDraft> {
-    let scope = active_scope(paths, thread_id)?;
-    if scope.discarding || scope.start.is_some() {
-        return Err(StudioError::new(
-            StudioErrorCode::Conflict,
-            "session draft is not editable",
-            false,
-        )
-        .into());
-    }
-    load_revision(paths, thread_id, revision)
-}
-
-fn save_edit(paths: &StudioPaths, draft: &mut SessionDraft) -> Result<()> {
-    draft.revision = draft
-        .revision
-        .checked_add(1)
-        .context("draft revision exhausted")?;
-    write_draft(paths, draft)
-}
-
-fn remove_if_present(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn finish_discard(paths: &StudioPaths, scope: &Path, thread_id: &ThreadId) -> Result<()> {
-    let root = paths.draft_session_dir(thread_id.as_str())?;
-    validate_path(paths, &root)?;
-    match std::fs::remove_dir_all(&root) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    std::fs::remove_file(scope)?;
-    Ok(())
-}
-
-// The existing JSON slot stores either an active scope or null. Replace it atomically
-// so successful handoff has the same durability as saving an editable draft.
-fn read_draft_scope(paths: &StudioPaths) -> Result<Option<DraftScope>> {
-    Ok(read_json::<Option<DraftScope>>(paths, &paths.draft_scope_file()?)?.flatten())
-}
-
-fn retire_scope_if_matches(paths: &StudioPaths, request: &DraftStartRequest) -> Result<()> {
-    if read_draft_scope(paths)?.is_some_and(|scope| {
-        scope.thread_id == request.thread_id && scope.start.as_ref() == Some(request)
-    }) {
-        write_json(
-            paths,
-            &paths.draft_scope_file()?,
-            &Option::<DraftScope>::None,
-        )?;
-    }
-    Ok(())
-}
-
-fn active_scope(paths: &StudioPaths, thread_id: &ThreadId) -> Result<DraftScope> {
-    read_draft_scope(paths)?
-        .filter(|scope| scope.thread_id == *thread_id)
-        .ok_or_else(|| {
-            StudioError::new(
-                StudioErrorCode::Conflict,
-                "session draft is no longer active",
-                false,
-            )
-            .into()
-        })
-}
-
-fn load_revision(
-    paths: &StudioPaths,
-    thread_id: &ThreadId,
-    expected_revision: u64,
-) -> Result<SessionDraft> {
-    let draft = read_draft(paths, thread_id)?;
-    if draft.revision != expected_revision {
-        return Err(StudioError::new(
-            StudioErrorCode::StaleRevision,
-            "session draft revision changed",
-            false,
-        )
-        .into());
-    }
-    Ok(draft)
-}
-
-fn validate_path(paths: &StudioPaths, path: &Path) -> Result<()> {
-    use pl_tool::workspace::path_safety::{PathSafetyError, validate_path_for_write};
-    validate_path_for_write(paths.home(), path).map_err(|error| {
-        let classification = match &error {
-            PathSafetyError::OutsideRoot { .. } | PathSafetyError::LinkOrReparse { .. } => {
-                StudioError::new(
-                    StudioErrorCode::Conflict,
-                    "The saved draft path is unsafe",
-                    false,
-                )
-            }
-            PathSafetyError::Io { .. } => StudioError::storage(),
-        };
-        anyhow::Error::new(error).context(classification)
-    })
-}
-
-fn read_json<T: DeserializeOwned>(paths: &StudioPaths, path: &Path) -> Result<Option<T>> {
-    validate_path(paths, path)?;
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .with_context(|| format!("could not decode draft state at {}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn write_json<T: Serialize>(paths: &StudioPaths, path: &Path, value: &T) -> Result<()> {
-    validate_path(paths, path)?;
-    let parent = path.parent().context("draft document has no parent")?;
-    std::fs::create_dir_all(parent)?;
-    pl_tool::workspace::write_file_atomically_in_existing_directory(
-        path,
-        &serde_json::to_vec(value)?,
-    )?;
-    Ok(())
-}
-
-fn read_draft(paths: &StudioPaths, thread_id: &ThreadId) -> Result<SessionDraft> {
-    let path = paths
-        .draft_session_dir(thread_id.as_str())?
-        .join("draft.json");
-    read_draft_at(paths, &path, thread_id)
-}
-
-fn read_draft_at(paths: &StudioPaths, path: &Path, thread_id: &ThreadId) -> Result<SessionDraft> {
-    let document = read_json::<DraftDocument>(paths, path)?
-        .context("active session draft document is missing")?;
-    ensure!(
-        document.schema_version == DRAFT_SCHEMA_VERSION,
-        "unsupported session draft schema"
-    );
-    ensure!(
-        document.draft.identity.thread_id == *thread_id
-            && document.draft.identity.parent_agent_id.is_none(),
-        "session draft identity does not match its scope pointer"
-    );
-    Ok(document.draft)
-}
-
-fn write_draft(paths: &StudioPaths, draft: &SessionDraft) -> Result<()> {
-    write_draft_at(
-        paths,
-        &paths
-            .draft_session_dir(draft.identity.thread_id.as_str())?
-            .join("draft.json"),
-        draft,
-    )
-}
-
-fn write_draft_at(paths: &StudioPaths, file: &Path, draft: &SessionDraft) -> Result<()> {
-    let document = DraftDocument {
-        schema_version: DRAFT_SCHEMA_VERSION,
-        draft: draft.clone(),
-    };
-    write_json(paths, file, &document)
 }

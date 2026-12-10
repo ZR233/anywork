@@ -54,7 +54,8 @@ impl StudioRuntime {
     ) -> Result<Option<DeleteThreadCommandReply>> {
         // First-input claim and deletion sealing share lifecycle admission.
         // Return Busy while a publisher owns this root instead of joining it here.
-        self.ensure_first_input_admission(&root_id, None)?;
+        self.draft_start
+            .ensure_first_input_admission(&root_id, None)?;
         let previous = self.store.thread_delete(&root_id).await?;
         if previous
             .as_ref()

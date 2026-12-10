@@ -1,31 +1,16 @@
 //! Resources owned by one Native materialization, including its preparation period.
-use any_agent::thread::RuntimeBindingReader;
 use std::sync::{Arc, Mutex};
 
-use crate::studio::runtime::rejected_tools::NativeToolCandidates;
 use crate::studio::session_runtime::native_delivery::Observation;
 use crate::studio::thread_factory::{mcp_index::ThreadMcpSlot, tool_bindings::ToolBinding};
+use pl_studio_session::native_resources::{NativeBindingSlot, NativeToolCandidates};
 
 #[derive(Default)]
 pub(crate) struct NativeResources {
-    binding: Mutex<ToolBindingSource>,
+    pub(crate) tool_binding: NativeBindingSlot,
     pub(crate) mcp: ThreadMcpSlot,
     pub(crate) observations: Mutex<Vec<Arc<Observation>>>,
     pub(crate) candidates: NativeToolCandidates,
-}
-
-// A physical preparation has no Core owner yet. After the first installation this field
-// holds only its read port; refreshes cannot write a second copy of the active binding.
-enum ToolBindingSource {
-    Preparing(Option<Box<ToolBinding>>),
-    Installed(RuntimeBindingReader),
-    Closed,
-}
-
-impl Default for ToolBindingSource {
-    fn default() -> Self {
-        Self::Preparing(None)
-    }
 }
 
 impl std::fmt::Debug for NativeResources {
@@ -35,72 +20,26 @@ impl std::fmt::Debug for NativeResources {
 }
 
 impl NativeResources {
-    pub(crate) fn prepare_binding(
-        &self,
-        binding: ToolBinding,
-    ) -> Result<(), any_agent::thread::ThreadError> {
-        let mut source = self
-            .binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ToolBindingSource::Preparing(slot @ None) = &mut *source else {
-            return Err(any_agent::thread::ThreadError::InvalidIdentity);
-        };
-        *slot = Some(Box::new(binding));
-        Ok(())
-    }
-
-    pub(crate) fn observe_binding(&self, binding: RuntimeBindingReader) {
-        let mut source = self
-            .binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        debug_assert!(matches!(*source, ToolBindingSource::Preparing(_)));
-        *source = ToolBindingSource::Installed(binding);
-    }
-
-    pub(crate) fn with_binding<R>(&self, read: impl FnOnce(Option<&ToolBinding>) -> R) -> R {
-        let source = self
-            .binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*source {
-            ToolBindingSource::Preparing(binding) => read(binding.as_deref()),
-            ToolBindingSource::Installed(binding) => binding.with_binding(read),
-            ToolBindingSource::Closed => read(None),
-        }
-    }
-
+    /// Decode the known host binding type from this member's Core-owned publication.
     pub(crate) fn binding(&self) -> Option<ToolBinding> {
-        self.with_binding(|binding| binding.cloned())
-    }
-
-    pub(crate) fn authorization_changed(&self) {
-        let source = self
-            .binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let ToolBindingSource::Installed(binding) = &*source {
-            binding.authorization_changed();
-        }
-    }
-
-    pub(crate) fn release_binding(&self) {
-        *self
-            .binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ToolBindingSource::Closed;
+        self.tool_binding
+            .with_binding(|binding: Option<&ToolBinding>| binding.cloned())
     }
 
     pub(crate) fn cancel_tool_producers(&self) {
-        let lifetime = self.with_binding(|binding| binding.map(|binding| binding.lifetime.clone()));
+        let lifetime = self
+            .tool_binding
+            .with_binding(|binding: Option<&ToolBinding>| {
+                binding.map(|binding| binding.lifetime.clone())
+            });
         if let Some(lifetime) = lifetime {
             lifetime.cancel();
         }
         self.mcp.cancel_producers();
     }
     pub(crate) fn has_obligations(&self) -> bool {
-        self.with_binding(|binding| binding.is_some())
+        self.tool_binding
+            .with_binding(|binding: Option<&ToolBinding>| binding.is_some())
             || self.mcp.has_obligations()
             || !self
                 .observations

@@ -1,7 +1,7 @@
 //! Paused Native installation: validate, transfer resources, configure, publish or retain cleanup.
 use super::*;
 use crate::session::Reservation;
-use any_agent::Agent;
+use pl_studio_session::native_resources::{NativeBundle, NativeInstallation};
 
 impl SessionRuntime {
     /// Validates history, opens a fresh model session, binds tools/services and publishes once.
@@ -21,29 +21,12 @@ impl SessionRuntime {
         if spec.id != reservation.id {
             return Err(ThreadAssemblyError::Identity(spec.id.clone()));
         }
-        if spec.id.is_empty()
-            || spec.parent_id.as_deref() == Some(spec.id.as_str())
-            || spec.parent_id.as_ref().is_some_and(String::is_empty)
-        {
-            return Err(ThreadAssemblyError::Identity(spec.id.clone()));
-        }
-        if spec.current.is_some() && !spec.initial_context.is_empty() {
-            return Err(ThreadAssemblyError::InitialContextOnRecovery);
-        }
-        any_agent::context::ContextSnapshot {
-            revision: 0,
-            records: spec.initial_context.clone().into(),
-        }
-        .validate_complete()
-        .map_err(ThreadError::from)?;
-        if spec
-            .current
-            .as_ref()
-            .is_some_and(|current| current.thread_id != spec.id)
-        {
-            return Err(ThreadAssemblyError::Identity(spec.id.clone()));
-        }
-        Ok(())
+        pl_studio_session::native_resources::validate_native_inputs(
+            &spec.id,
+            spec.parent_id.as_deref(),
+            spec.current.as_ref(),
+            &spec.initial_context,
+        )
     }
 
     pub(crate) fn register_native_entry(
@@ -53,12 +36,8 @@ impl SessionRuntime {
     ) -> Result<(AgentHost, Arc<crate::session::NativeResources>), ThreadAssemblyError> {
         // The paused owner receives the entire physical package before its admission or
         // observation becomes visible. Its retirement path also owns failed candidates.
-        let thread = match spec.current.take() {
-            Some(current) => Agent::restore_without_model(current.into()),
-            None => Agent::start_without_model(spec.id.clone()),
-        }?
-        .host()
-        .clone();
+        let thread =
+            pl_studio_session::native_resources::open_paused_native(&spec.id, spec.current.take())?;
         let resources = self
             .0
             .state()
@@ -121,6 +100,8 @@ impl SessionRuntime {
                 .collect(),
             None => spec.tools,
         };
+        let installation =
+            NativeInstallation::new(&spec.id, thread, &resources.candidates, registrations);
         let storage_setup = async {
             if let Some(binding) = &initial_binding {
                 thread.register_owned_resource(binding.lifetime.commands.clone())?;
@@ -133,20 +114,7 @@ impl SessionRuntime {
             Ok::<_, ThreadAssemblyError>(())
         }
         .await;
-        if let Err(setup) = storage_setup {
-            return match thread.retire_tools(registrations).await {
-                Ok(()) => Err(setup),
-                Err(ThreadError::RejectedTools(tools)) => {
-                    resources.candidates.retain(thread.clone(), tools);
-                    Err(setup)
-                }
-                Err(error) => Err(ThreadAssemblyError::Cleanup {
-                    id: spec.id.clone(),
-                    setup: Box::new(setup),
-                    cleanup: Box::new(error.into()),
-                }),
-            };
-        }
+        let installation = installation.require_storage(storage_setup).await?;
         let cancellation = initial_binding
             .as_ref()
             .map(|binding| binding.lifetime.cancellation.clone());
@@ -161,69 +129,19 @@ impl SessionRuntime {
             Some(binding) => any_agent::thread::RuntimeBinding::new(binding),
             None => any_agent::thread::RuntimeBinding::new(()),
         };
-        let application = (!spec.initial_extensions.is_empty() || !spec.initial_context.is_empty())
-            .then(|| any_agent::thread::RuntimeApplication {
-                instruction_binding: None,
-                update: any_agent::thread::extensions::ApplicationUpdate {
-                    mutations: spec
-                        .initial_extensions
-                        .into_iter()
-                        .map(|(id, payload)| {
-                            any_agent::thread::extensions::ExtensionMutation::Put {
-                                id,
-                                expected_revision: None,
-                                payload,
-                            }
-                        })
-                        .collect(),
-                    facts: Vec::new(),
+        installation
+            .install(
+                &snapshot,
+                NativeBundle {
+                    model: spec.model,
+                    binding: runtime_binding,
+                    facts,
+                    extensions: spec.initial_extensions,
+                    initial_context: spec.initial_context,
+                    cancellation,
                 },
-                context: (!spec.initial_context.is_empty()).then_some(
-                    any_agent::thread::ReplaceContext {
-                        expected_revision: snapshot.context.revision,
-                        reason: any_agent::thread::ContextReplacementReason::Rebuild,
-                        records: spec.initial_context,
-                    },
-                ),
-            });
-        let update = any_agent::thread::RuntimeBundle {
-            base: thread.runtime_bundle_base(&snapshot),
-            desired: format!("initial:{}", spec.id).into(),
-            model: spec.model,
-            require_idle: false,
-            model_context_revision: None,
-            wait_for_model_before_input: false,
-            tools: Some(any_agent::thread::RuntimeTools {
-                registrations,
-                binding: runtime_binding,
-                facts,
-            }),
-            application,
-            is_current: Arc::new(move || {
-                cancellation
-                    .as_ref()
-                    .is_none_or(|token| !token.is_cancelled())
-            }),
-        };
-        let receipt = match thread.apply_runtime_update(update).await {
-            Ok(receipt) => receipt,
-            Err(ThreadError::RejectedTools(tools)) => {
-                let diagnostic = tools.to_string();
-                resources.candidates.retain(thread.clone(), tools);
-                return Err(ThreadAssemblyError::Resource {
-                    operation: "register initial Native resources",
-                    source: Box::new(std::io::Error::other(diagnostic)),
-                });
-            }
-            Err(error) => return Err(error.into()),
-        };
-        receipt
-            .installed()
-            .await
-            .map_err(|source| ThreadAssemblyError::Resource {
-                operation: "install initial Native resources",
-                source: Box::new(source),
-            })?;
+            )
+            .await?;
         self.finish_native_binding_installation(resources, thread);
         // Freeze the observer's recovery baseline before exposing this owner to execution.
         // Observers may query the registry, so invoke them without its lock held.

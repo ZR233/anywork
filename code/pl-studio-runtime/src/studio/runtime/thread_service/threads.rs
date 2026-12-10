@@ -164,7 +164,7 @@ impl StudioRuntime {
             }
         };
         use super::super::ThreadPreparationStage;
-        super::super::prompt_runner::validate_prompt_content(&request.input)?;
+        pl_studio_session::prompt_input::validate_prompt_content(&request.input)?;
         let auto_title = request.title.is_none() && !request.input.text.trim().is_empty();
         let provisional = request
             .title

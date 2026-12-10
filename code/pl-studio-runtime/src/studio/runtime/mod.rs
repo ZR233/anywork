@@ -2,7 +2,6 @@ use anyhow::Result;
 
 use crate::StudioPromptInput;
 use crate::config::ConfigRuntime;
-use crate::studio::records::ThreadRecord;
 use crate::studio::{StudioActiveTurn, StudioDirectoryState, StudioRuntimeState, StudioStore};
 
 pub use crate::{ThreadPreparationProgress, ThreadPreparationStage};
@@ -59,7 +58,6 @@ mod observation_lifecycle;
 mod owner_observation_tests;
 mod prompt_runner;
 pub(crate) mod rejected_tools;
-mod residency;
 mod session_command;
 mod session_draft;
 mod session_entry;
@@ -161,22 +159,9 @@ pub struct StudioSubmitPromptOptions {
     pub max_model_steps: Option<std::num::NonZeroU32>,
 }
 
-/// Studio 输入受理回执；实际 Turn 关联由 Thread 事实流提供。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioSubmitPromptResponse {
-    pub thread_id: String,
-    pub input_id: String,
-    pub cursor: u64,
-}
-
-/// Result of creating a root Thread and accepting its first Turn.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioStartNewThreadResponse {
-    pub thread: ThreadRecord,
-    pub submission: StudioSubmitPromptResponse,
-}
+pub use pl_studio_session::session_draft::{
+    StudioStartNewThreadResponse, StudioSubmitPromptResponse,
+};
 
 /// Result of archiving a root Thread tree.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -245,7 +230,7 @@ pub struct StudioRuntime {
     config_runtime: ConfigRuntime,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
-    residency: residency::ThreadResidency,
+    residency: pl_studio_session::residency::ThreadResidency,
     shutdown_progress: ShutdownProgressBus,
     runtime_state: StudioRuntimeState,
     recovery: crate::studio::StudioRecoveryRegistry,

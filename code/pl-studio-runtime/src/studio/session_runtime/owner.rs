@@ -55,9 +55,7 @@ pub(crate) struct Profiles<'a> {
     diagnostics: &'a [crate::config::AgentProfileDiagnostic],
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Agent service failed: {0}")]
-pub(crate) struct ServiceError(#[source] pub(crate) anyhow::Error);
+pub(crate) use pl_studio_session::collaboration::ServiceError;
 
 impl super::agents::StudioAgentHost {
     pub(crate) fn query_services(

@@ -180,32 +180,34 @@ impl StudioThreadFactory {
         let Some(scope) = self.resource_scope(thread_id) else {
             return captured.is_none().then(|| commit(false));
         };
-        scope.with_binding(|binding| {
-            let Some(binding) = binding else {
-                return captured.is_none().then(|| commit(false));
-            };
-            let LspProjectionBinding {
-                incarnation,
-                binding_id,
-                lease: captured_lease,
-            } = captured?;
-            if !Arc::ptr_eq(&binding.incarnation, incarnation)
-                || binding.lsp_binding_id.as_deref() != binding_id
-            {
-                return None;
-            }
-            let _qualification = binding.lifetime.qualification_guard();
-            let lease = binding.lsp_lease.as_ref();
-            let valid = binding_id.is_some()
-                && !binding.lifetime.target_invalidated()
-                && binding.authorization.is_active()
-                && !binding.lifetime.cancellation.is_cancelled()
-                && binding.lsp_transport_active()
-                && lease.zip(captured_lease).is_some_and(|(lease, captured)| {
-                    !lease.is_closed() && lease.is_same_lease(captured)
-                });
-            Some(commit(valid))
-        })
+        scope.tool_binding.with_binding(
+            |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
+                let Some(binding) = binding else {
+                    return captured.is_none().then(|| commit(false));
+                };
+                let LspProjectionBinding {
+                    incarnation,
+                    binding_id,
+                    lease: captured_lease,
+                } = captured?;
+                if !Arc::ptr_eq(&binding.incarnation, incarnation)
+                    || binding.lsp_binding_id.as_deref() != binding_id
+                {
+                    return None;
+                }
+                let _qualification = binding.lifetime.qualification_guard();
+                let lease = binding.lsp_lease.as_ref();
+                let valid = binding_id.is_some()
+                    && !binding.lifetime.target_invalidated()
+                    && binding.authorization.is_active()
+                    && !binding.lifetime.cancellation.is_cancelled()
+                    && binding.lsp_transport_active()
+                    && lease.zip(captured_lease).is_some_and(|(lease, captured)| {
+                        !lease.is_closed() && lease.is_same_lease(captured)
+                    });
+                Some(commit(valid))
+            },
+        )
     }
 
     pub(crate) fn bind_resource_scope(

@@ -60,7 +60,9 @@ impl SessionRuntime {
         thread: &AgentHost,
     ) {
         if resources.binding().is_some() {
-            resources.observe_binding(thread.runtime_binding());
+            resources
+                .tool_binding
+                .observe_binding(thread.runtime_binding());
             if let Some(services) = self.0.state().agent_services.as_ref() {
                 services.factory.notify_lsp_binding_changed();
             }
