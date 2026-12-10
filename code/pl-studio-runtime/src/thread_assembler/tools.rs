@@ -229,6 +229,7 @@ impl StudioThreadTools {
         Ok(self)
     }
 
+    #[cfg(feature = "bot")]
     pub fn with_bot_tools(
         mut self,
         runtime: crate::connectors::manager::ConnectorManager,

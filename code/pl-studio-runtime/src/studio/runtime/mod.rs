@@ -34,7 +34,9 @@ mod background_task;
 pub(in crate::studio) mod composer;
 mod task_registry;
 
+#[cfg(feature = "bot")]
 mod bots_api;
+#[cfg(feature = "bot")]
 pub(crate) use bots_api::ConnectorTurnResources;
 pub(crate) mod chat_item;
 mod chatgpt_auth;
@@ -69,6 +71,7 @@ pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
     SessionDraft, SessionDraftContent,
 };
+#[cfg(feature = "bot")]
 pub(crate) mod session_tools;
 pub(crate) mod settings_api;
 mod shutdown_progress;
@@ -246,6 +249,7 @@ pub struct StudioRuntime {
     thread_factory: crate::studio::thread_factory::StudioThreadFactory,
     instance_lock: super::runtime_lock::RuntimeLockOwner,
     store: StudioStore,
+    #[cfg(feature = "bot")]
     bots: crate::connectors::manager::ConnectorManager,
     config_runtime: ConfigRuntime,
     external_runtimes: StudioExternalRuntimes,
@@ -289,6 +293,7 @@ pub struct StudioRuntime {
     early_exit_issues: std::sync::Arc<std::sync::Mutex<Vec<crate::StudioShutdownIssue>>>,
     title_tasks: ThreadTitleTasks,
     // The manager holds a weak lease to the resources for its isolated native turn.
+    #[cfg(feature = "bot")]
     connector_turn_resources: std::sync::Arc<ConnectorTurnResources>,
     // Cross-session reads take these owner leases; the manager holds them weakly with the host.
     session_reads: std::sync::Arc<SessionReadOwner>,
@@ -594,6 +599,7 @@ impl StudioRuntime {
         )
     }
 
+    #[cfg(feature = "bot")]
     pub fn open_bots_observation(
         &self,
         cancellation: pl_lifecycle::CancellationToken,
@@ -777,7 +783,7 @@ impl StudioRuntime {
 
 // Legacy Task orchestration tests were removed with the fixed Task runtime.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bot"))]
 pub(crate) mod bot_archive_test_host {
     //! Test-only Studio-private fixture, registered by studio::runtime.
     use std::path::Path;

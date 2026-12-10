@@ -427,6 +427,7 @@ impl StudioRuntime {
                 at: crate::studio::unix_seconds(),
             })
             .map_err(|error| internal("finish_initialize", error))?;
+        #[cfg(feature = "bot")]
         if host != crate::StudioHostKind::Cli {
             self.bots.load().await.map_err(|error| {
                 internal("prepare_bots", anyhow::Error::from(error.studio_error()))
@@ -493,6 +494,7 @@ impl StudioRuntime {
             )),
             None => Ok(()),
         };
+        #[cfg(feature = "bot")]
         let bots = self.bots.shutdown().await;
         let storage = if sessions.is_ok() {
             self.store.close().await
@@ -513,6 +515,7 @@ impl StudioRuntime {
         lsp.map_err(|error| internal("close_lsp", error))?;
         ssh.map_err(|error| environment("close_ssh", error))?;
         persistence.map_err(|error| environment("close_writer", error))?;
+        #[cfg(feature = "bot")]
         bots.map_err(|error| environment("close_bots", anyhow::Error::from(error.studio_error())))?;
         storage.map_err(|error| environment("close_storage", error))?;
         self.instance_lock.release();

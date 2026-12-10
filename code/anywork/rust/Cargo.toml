@@ -9,7 +9,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 doctest = false
 
 [features]
-default = ["full-migration"]
+bot = ["pl-studio-runtime/bot"]
+default = ["full-migration", "bot"]
 full-migration = ["pl-studio-runtime/full-migration"]
 
 [dependencies]

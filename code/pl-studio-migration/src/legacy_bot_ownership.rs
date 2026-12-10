@@ -14,3 +14,42 @@ pub(crate) async fn thread_bindings(db: &DatabaseConnection) -> Result<Vec<Query
     ))
     .await
 }
+
+/// A no-platform product cannot publish or retire Bot directories. Check the retained
+/// Bot ledgers directly using read-only SQLite, without starting registration or recovery.
+pub async fn owns_thread(root: &std::path::Path, thread_id: &str) -> anyhow::Result<bool> {
+    use pl_studio_storage::sqlite_file::{SqliteFileMode, sqlite_file_options};
+    let mut entries = match tokio::fs::read_dir(root).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        if !entry.file_type().await?.is_dir()
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(pl_studio_protocol::is_bot_id)
+        {
+            continue;
+        }
+        let path = entry.path().join("state.sqlite");
+        if !tokio::fs::try_exists(&path).await? {
+            continue;
+        }
+        let options =
+            sqlite_file_options(&path, SqliteFileMode::ReadOnly, |options| options).await?;
+        let db = sea_orm::Database::connect(options).await?;
+        let rows = thread_bindings(&db).await;
+        let closed = db.close().await;
+        for row in rows? {
+            let saved: String = row.try_get("", "thread_id")?;
+            if saved == thread_id {
+                closed?;
+                return Ok(true);
+            }
+        }
+        closed?;
+    }
+    Ok(false)
+}

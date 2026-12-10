@@ -580,6 +580,7 @@ impl StudioRuntime {
             }
             .boxed(),
         );
+        #[cfg(feature = "bot")]
         independent.push(self.stage_branch(
             budget,
             stage_order::BOTS,

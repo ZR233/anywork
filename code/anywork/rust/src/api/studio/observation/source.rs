@@ -14,11 +14,11 @@ use super::types::{
 };
 use crate::api::studio::{
     convert::runtime::{
-        bridge_agent_directory, bridge_agent_profiles, bridge_bots_state,
-        bridge_child_interactions_resource, bridge_lsp_state, bridge_model_catalog_state,
-        bridge_persistence_queue_state, bridge_persistence_state, bridge_project_directory,
-        bridge_recovery_state, bridge_settings_config_state, bridge_skills_state,
-        bridge_thread_mode_catalog, bridge_update_state,
+        bridge_agent_directory, bridge_agent_profiles, bridge_child_interactions_resource,
+        bridge_lsp_state, bridge_model_catalog_state, bridge_persistence_queue_state,
+        bridge_persistence_state, bridge_project_directory, bridge_recovery_state,
+        bridge_settings_config_state, bridge_skills_state, bridge_thread_mode_catalog,
+        bridge_update_state,
     },
     types::{
         BridgeAgentProfilesStateSnapshot, BridgeChildInteractionsState, BridgeError,
@@ -212,11 +212,18 @@ impl ObservationSource {
                     }))
                 },
             ),
+            #[cfg(feature = "bot")]
             Request::Bots => global(
                 runtime.open_bots_observation(shutdown),
                 "studio.bots.v1",
-                |value| Value::Bots(Box::new(bridge_bots_state(value))),
+                |value| {
+                    Value::Bots(Box::new(
+                        crate::api::studio::convert::runtime::bridge_bots_state(value),
+                    ))
+                },
             ),
+            #[cfg(not(feature = "bot"))]
+            Request::Bots => return Err(crate::api::studio::handlers::bots::bridge_bot_disabled()),
         })
     }
 }

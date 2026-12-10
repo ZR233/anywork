@@ -46,6 +46,7 @@ impl StudioRuntime {
         // ThreadRepository 共用同一 write-behind 队列。
         let writer = ThreadWriteBehindWriter::new(store.clone());
         let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
+        #[cfg(feature = "bot")]
         let bots = crate::connectors::manager::ConnectorManager::new(
             store.paths().clone(),
             config_runtime.clone(),
@@ -101,6 +102,7 @@ impl StudioRuntime {
                 skills: skills.clone(),
                 thread_modes: thread_modes.clone(),
                 ssh_manager: ssh_manager.clone(),
+                #[cfg(feature = "bot")]
                 bots: bots.clone(),
                 run_export: run_export.clone(),
                 non_interactive,
@@ -162,6 +164,7 @@ impl StudioRuntime {
                 workspace_recovery.scheduled_publisher(),
             ),
         )?;
+        #[cfg(feature = "bot")]
         let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
             store: store.clone(),
             skills: skills.clone(),
@@ -216,6 +219,7 @@ impl StudioRuntime {
             thread_factory,
             instance_lock: RuntimeLockOwner::new(None),
             store,
+            #[cfg(feature = "bot")]
             bots,
             residency,
             shutdown_progress: ShutdownProgressBus::new(),
@@ -252,10 +256,12 @@ impl StudioRuntime {
             shutdown_run: Default::default(),
             early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
+            #[cfg(feature = "bot")]
             connector_turn_resources,
             session_reads,
             session_commands,
         };
+        #[cfg(feature = "bot")]
         runtime.bots.attach_host(
             std::sync::Arc::downgrade(&runtime.session_reads),
             std::sync::Arc::downgrade(&runtime.session_commands),

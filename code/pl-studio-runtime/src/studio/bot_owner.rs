@@ -1,15 +1,15 @@
 //! Frozen bot ownership of native sessions.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bot"))]
 use any_agent::context::OpaquePayload;
 use any_agent::thread::ThreadSnapshot;
 use anyhow::Result;
-#[cfg(test)]
+#[cfg(all(test, feature = "bot"))]
 use anyhow::bail;
 
 pub(crate) const BOT_OWNER_EXTENSION: &str = "studio.bot-owner";
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bot"))]
 pub(crate) fn encode_bot_owner(bot_id: &str) -> Result<OpaquePayload> {
     Ok(OpaquePayload::new(
         "pl.studio.bot-owner",
@@ -37,7 +37,7 @@ pub(crate) fn bot_owner(state: &ThreadSnapshot) -> Result<Option<String>> {
 /// 两个来源都按当前格式版本解码，并用 bot 模块的 canonical 校验器验证 bot ID；两者同时
 /// 存在时必须指向同一个 bot。读取失败、ID 非法或冲突都返回错误，绝不以“扩展存在”或
 /// “没有绑定”推断渠道。
-#[cfg(test)]
+#[cfg(all(test, feature = "bot"))]
 pub(crate) fn verified_bot_owner(
     live: Option<&str>,
     saved: Option<&ThreadSnapshot>,
@@ -60,6 +60,6 @@ pub(crate) fn verified_bot_owner(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bot"))]
 #[path = "bot_owner_tests.rs"]
 mod tests;

@@ -80,6 +80,7 @@ impl PreparedThreadTools {
 pub(super) enum CatalogPreparation {
     Initial,
     Refresh {
+        #[cfg_attr(not(feature = "bot"), allow(dead_code))]
         bot_tools_enabled: Option<bool>,
         lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
         remote: Option<Box<pl_tool::remote::SshWorkspaceBinding>>,
@@ -529,6 +530,7 @@ impl StudioThreadFactory {
             tools = tools.with_lsp(lsp_host.registry, paths).await?;
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
+        #[cfg(feature = "bot")]
         if thread_id == root_thread_id {
             let bot_tools_enabled = match &preparation {
                 CatalogPreparation::Refresh {

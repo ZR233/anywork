@@ -97,7 +97,7 @@ pub(crate) struct RunGuiOptions {
     /// Run the existing release bundle without building or resolving dependencies.
     #[arg(long, conflicts_with_all = ["demo", "profile", "capture", "native_launch"])]
     pub(crate) release: bool,
-    /// Build the development bridge without the default legacy migration features.
+    /// Build the development bridge without legacy migration or Bot support.
     #[arg(long, conflicts_with_all = ["release", "demo"])]
     pub(crate) no_full_migration: bool,
     /// Run with ANYWORK_DEMO=true.

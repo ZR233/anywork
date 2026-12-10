@@ -2,6 +2,7 @@
 //!
 //! 按域拆分：`snapshot` 桥接 lifecycle 快照，`health` 桥接 MCP/LSP/agent 观测状态。
 
+#[cfg(feature = "bot")]
 mod bots;
 mod health;
 mod observed;
@@ -11,6 +12,7 @@ mod session_costs;
 mod snapshot;
 mod updater;
 
+#[cfg(feature = "bot")]
 pub(crate) use bots::*;
 pub(crate) use health::*;
 pub(crate) use observed::*;

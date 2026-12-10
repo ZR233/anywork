@@ -7,13 +7,15 @@
 pub mod agent_close;
 pub mod attachment;
 pub mod billing;
+#[cfg(feature = "bot")]
 pub mod bot_config;
+#[cfg(feature = "bot")]
 pub mod bot_state;
 pub mod catalog;
 pub mod config;
 pub mod current;
 pub mod history;
-mod legacy_bot_ownership;
+pub mod legacy_bot_ownership;
 pub use pl_studio_storage::records;
 pub mod resource;
 pub mod session_layout;

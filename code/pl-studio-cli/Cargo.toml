@@ -9,7 +9,8 @@ name = "anywk"
 path = "src/main.rs"
 
 [features]
-default = ["full-migration"]
+bot = ["pl-studio-runtime/bot"]
+default = ["full-migration", "bot"]
 full-migration = ["pl-studio-runtime/full-migration"]
 
 [dependencies]
