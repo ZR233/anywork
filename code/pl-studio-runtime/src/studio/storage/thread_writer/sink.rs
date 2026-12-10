@@ -7,11 +7,12 @@ use any_agent::thread::{ThreadSnapshot, inbox::ThreadMessage};
 use pl_studio_storage::{
     history::HistoryEvent,
     resource_store::FileResourceStore,
-    thread_writer::{AdmissionObserver, NativeHistoryProjection, ThreadStorageSink as StorageSink},
+    thread_writer::{NativeHistoryProjection, ThreadStorageSink as StorageSink},
 };
 
-/// Identity of Session's live projection attachment, separate from Storage writer registration.
-static NEXT_PROJECTION_BINDING: AtomicUsize = AtomicUsize::new(1);
+use pl_studio_session::{
+    conversation_store::ProjectionBinding, native_delivery::attach_isolated_projection,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ThreadStorageSink {
@@ -165,62 +166,29 @@ impl ThreadStorageSink {
     }
 }
 
-pub(super) async fn attach_isolated_projection(
-    history: HistoryStore,
-    resources: FileResourceStore,
-    thread: &any_agent::thread::AgentHost,
-    budget: Arc<AtomicU64>,
-    files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
-    retain_inbox_originals: bool,
-    admission_observer: Option<AdmissionObserver>,
-) -> Result<Arc<HistoryChannel>> {
-    let channel = Arc::new(HistoryChannel::new(budget));
-    let projection = super::projection::bind(&history, &channel, thread.runtime_epoch())?;
-    let projection = super::projection::run(
-        history.thread_id().to_owned(),
-        channel.clone(),
-        projection,
-        files,
-    );
-    StorageSink::attach_isolated(
-        history,
-        channel.clone(),
-        resources,
-        thread,
-        Box::pin(projection),
-        retain_inbox_originals,
-        admission_observer,
-    )
-    .await?;
-    Ok(channel)
-}
-
-/// One actual writer incarnation, retained through attachment and all close joins.
+/// The Runtime attachment carries its Native sink policy and the Session's original binding.
 #[derive(Debug)]
 pub(crate) struct ThreadStorageBinding {
-    pub(crate) conversation: Arc<crate::studio::conversation_store::ConversationStore>,
-    pub(crate) incarnation: usize,
+    pub(crate) projection: Arc<ProjectionBinding>,
     pub(crate) storage: ThreadStorageSink,
-    pub(crate) channel: Arc<HistoryChannel>,
 }
 
 impl ThreadStorageBinding {
     pub(crate) fn new(
         storage: ThreadStorageSink,
         channel: Arc<HistoryChannel>,
-        conversation: Arc<crate::studio::conversation_store::ConversationStore>,
+        conversation: Arc<ConversationStore>,
     ) -> Self {
         Self {
+            projection: ProjectionBinding::new(storage.writer.clone(), channel, conversation),
             storage,
-            channel,
-            conversation,
-            incarnation: NEXT_PROJECTION_BINDING.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
 
-impl Drop for ThreadStorageBinding {
-    fn drop(&mut self) {
-        self.conversation.detach_execution(self);
+impl std::ops::Deref for ThreadStorageBinding {
+    type Target = ProjectionBinding;
+    fn deref(&self) -> &ProjectionBinding {
+        &self.projection
     }
 }

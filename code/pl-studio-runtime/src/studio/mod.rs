@@ -7,7 +7,7 @@ pub(crate) use pl_studio_session::{
 pub mod benchmark;
 pub(crate) mod bot_owner;
 pub(crate) mod catalog;
-pub(crate) mod conversation_store;
+pub(crate) use pl_studio_session::conversation_store;
 mod directory_state;
 mod ids;
 mod instance;

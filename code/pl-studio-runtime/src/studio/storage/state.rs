@@ -1,22 +1,20 @@
-//! Independent current.json ownership. Legacy checkpoint import is storage maintenance.
-
-mod current;
-
+//! Runtime supplies the historical Current codec and read-time producer normalization.
 use std::path::PathBuf;
 
-#[derive(Clone)]
-pub(crate) struct StateStore {
-    directory: PathBuf,
-    thread_id: String,
-    current: Option<current::CurrentRegistration>,
+pub(crate) use pl_studio_session::conversation_store::StateStore;
+
+pub(crate) fn state_store(directory: PathBuf, thread_id: &str) -> StateStore {
+    StateStore::new(
+        directory,
+        thread_id,
+        crate::agent_host::current_file::legacy_codec(),
+        normalize,
+    )
 }
 
-impl StateStore {
-    pub(crate) fn new(directory: PathBuf, thread_id: &str) -> Self {
-        Self {
-            directory,
-            thread_id: thread_id.to_owned(),
-            current: None,
-        }
-    }
+fn normalize(current: &mut any_agent::thread::current::ThreadCurrent) -> anyhow::Result<()> {
+    crate::studio::producer_migration::permission_responses(current.state.permissions.values_mut())
 }
+
+#[cfg(test)]
+mod current;

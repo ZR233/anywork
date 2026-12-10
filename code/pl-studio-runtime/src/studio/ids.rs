@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 pub use pl_studio_protocol::new_id;
 
 pub(in crate::studio) fn new_root_identity() -> anyhow::Result<crate::AgentThreadIdentity> {
@@ -11,9 +9,4 @@ pub(in crate::studio) fn new_root_identity() -> anyhow::Result<crate::AgentThrea
     })
 }
 
-pub fn unix_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
+pub use pl_studio_session::unix_seconds;

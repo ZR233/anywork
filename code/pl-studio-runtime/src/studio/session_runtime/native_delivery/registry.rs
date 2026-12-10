@@ -1,16 +1,14 @@
 //! Observation registration and incarnation lifecycle.
 
 use super::directory;
-use super::slot::ObservationSlot;
-use super::worker::{Progress, WorkerState, await_history_durable, run};
 use crate::studio::{StudioDirectoryState, StudioStore};
-use any_agent::thread::{AgentHost, ThreadLifecycle, ThreadSnapshot};
+use any_agent::thread::AgentHost;
 use anyhow::{Context, Result, bail};
+use pl_studio_session::native_delivery::{NativeObservation, ObservationSlot};
 use pl_studio_session::timeline::MetaEventBus;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Notify, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
 
 #[cfg(test)]
 #[path = "../../runtime/thread_observation/registry/tests.rs"]
@@ -18,72 +16,16 @@ mod tests;
 
 pub(crate) struct Observation {
     owner: std::sync::Weak<crate::session::NativeResources>,
-    thread: AgentHost,
-    state: Arc<WorkerState>,
-    task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    delivery: NativeObservation,
 }
-impl Drop for Observation {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.get_mut().take() {
-            task.abort();
-        }
+impl std::ops::Deref for Observation {
+    type Target = NativeObservation;
+
+    fn deref(&self) -> &NativeObservation {
+        &self.delivery
     }
 }
 
-impl Observation {
-    async fn join(&self) -> Result<()> {
-        self.join_for_purpose(crate::thread_assembler::ClosePurpose::Preserve)
-            .await
-    }
-
-    async fn join_for_purpose(&self, purpose: crate::thread_assembler::ClosePurpose) -> Result<()> {
-        let mut slot = self.task.lock().await;
-        if let Some(task) = slot.as_mut() {
-            let joined = task.await;
-            *slot = None;
-            if let Err(error) = joined {
-                let error = Arc::new(anyhow::Error::new(error));
-                *self
-                    .state
-                    .join_failure
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
-                self.state.progress.send_modify(|progress| {
-                    progress.finished = true;
-                    progress.error = Some(error.clone());
-                });
-                bail!("Thread product observer join failed: {error:#}");
-            }
-            if purpose == crate::thread_assembler::ClosePurpose::Preserve
-                && !self.state.progress.borrow().finished
-            {
-                let error = Arc::new(anyhow::anyhow!(
-                    "Thread product observer ended without its final durable projection"
-                ));
-                self.state.progress.send_modify(|progress| {
-                    progress.finished = true;
-                    progress.error = Some(error.clone());
-                });
-            }
-        }
-        if let Some(error) = self
-            .state
-            .join_failure
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            bail!("Thread product observer join failed: {error:#}");
-        }
-        if purpose == crate::thread_assembler::ClosePurpose::Delete {
-            return Ok(());
-        }
-        if let Some(error) = self.state.progress.borrow().error.as_ref() {
-            bail!("Thread product observer failed: {error:#}");
-        }
-        Ok(())
-    }
-}
 #[derive(Clone)]
 pub(in crate::studio) struct ObservationServices {
     pub(in crate::studio) config: crate::config::ConfigRuntime,
@@ -99,10 +41,7 @@ pub(in crate::studio) struct ObservationServices {
 }
 impl ObservationServices {
     pub(super) fn session_of(&self, id: &str) -> Option<crate::session::SessionRuntime> {
-        if let Some((identity, _, _)) = self.events.agent_execution_identity(id) {
-            return self.sessions.upgrade()?.get(&identity.session_id);
-        }
-        self.sessions.upgrade()?.holding(id)
+        super::ports::session_of(&self.events, &self.sessions, id)
     }
 
     pub(super) fn require_session(&self, id: &str) -> Result<crate::session::SessionRuntime> {
@@ -267,22 +206,20 @@ impl ConversationSource {
                 continue;
             }
             anyhow::ensure!(
-                observation
-                    .as_ref()
-                    .is_none_or(|owner| !owner.state.deletion.is_cancelled()),
+                observation.as_ref().is_none_or(|owner| !owner.is_deleted()),
                 "Thread observation deleted"
             );
             if let Some(current) = current
                 && observation
                     .as_ref()
-                    .is_none_or(|owner| owner.thread.runtime_epoch() == current.runtime_epoch())
+                    .is_none_or(|owner| owner.thread().runtime_epoch() == current.runtime_epoch())
             {
                 return Ok(Some(current));
             }
             let Some(observation) = observation else {
                 return Ok(None);
             };
-            let mut progress = observation.state.progress.subscribe();
+            let mut progress = observation.progress();
             let current = progress.borrow_and_update().clone();
             if let Some(error) = current.error {
                 bail!("Thread {id} product observation failed: {error:#}");
@@ -290,33 +227,27 @@ impl ConversationSource {
             if current.finished {
                 return Ok(None);
             }
-            let epoch = observation.thread.runtime_epoch();
+            let epoch = observation.thread().runtime_epoch();
             if display_requested
                 .as_ref()
-                .is_none_or(|(requested, _, _)| *requested != epoch)
+                .is_none_or(|(requested, _)| *requested != epoch)
             {
-                let failed = observation.state.display_failure.subscribe();
-                let mut attempt = 0;
-                observation.state.display_request.send_modify(|requested| {
-                    *requested = requested.saturating_add(1);
-                    attempt = *requested;
-                });
-                display_requested = Some((epoch, attempt, failed));
+                display_requested = Some((epoch, observation.request_display()));
             }
-            let (_, attempt, failed) = display_requested
+            let (_, request) = display_requested
                 .as_mut()
                 .expect("display attempt registered");
-            if let Some((through, error)) = failed.borrow_and_update().as_ref()
-                && *through >= *attempt
+            if let Some((through, error)) = request.failure.borrow_and_update().as_ref()
+                && *through >= request.attempt
             {
                 bail!("Thread {id} display baseline failed: {error:#}");
             }
             tokio::select! {
                 biased;
                 () = owner.0.delivery_closed.cancelled() => bail!("Thread observation delivery closed"),
-                () = observation.state.deletion.cancelled() => bail!("Thread observation deleted"),
+                () = observation.deleted() => bail!("Thread observation deleted"),
                 changed = bus.changed() => changed.context("Thread observation source closed")?,
-                changed = failed.changed() => changed.context("Thread display attempts closed")?,
+                changed = request.failure.changed() => changed.context("Thread display attempts closed")?,
                 changed = progress.changed() => changed.context("Thread observation progress closed")?,
                 joined = observation.join() => joined?,
             }
@@ -407,7 +338,7 @@ impl ThreadObservations {
 
     fn cancel_for_deletion(&self, id: &str) {
         for (_, observation) in self.observations(Some(id)) {
-            observation.state.deletion.cancel();
+            observation.request_deletion();
         }
     }
 
@@ -423,20 +354,7 @@ impl ThreadObservations {
             .collect::<Vec<_>>();
         let slot = self.observation_slot(id);
         for observation in &observations {
-            anyhow::ensure!(
-                observation.thread.snapshot().lifecycle == ThreadLifecycle::Closed,
-                "cannot retire workers of an open Thread"
-            );
-            observation.join_for_purpose(purpose).await?;
-            if purpose == crate::thread_assembler::ClosePurpose::Delete {
-                observation
-                    .state
-                    .channel
-                    .stop_and_join_for_deletion()
-                    .await?;
-            } else {
-                observation.state.channel.stop_and_join().await?;
-            }
+            observation.drain(purpose).await?;
         }
         for observation in &observations {
             if let Some(owner) = observation.owner.upgrade() {
@@ -469,15 +387,7 @@ impl ThreadObservations {
             bus.close().await;
         }
         for observation in &observations {
-            let bus = observation
-                .state
-                .bus
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if let Some(bus) = bus {
-                bus.close().await;
-            }
+            observation.close_bus().await;
         }
         Ok(())
     }
@@ -489,87 +399,26 @@ impl ThreadObservations {
         resources: Arc<crate::session::NativeResources>,
     ) {
         let observed = thread.snapshot_shared();
-        let recovered_through = observed.commit_sequence;
-        // Bootstrap facts/extensions can already have commits. The monotonic execution/call
-        // ledgers, not a zero commit fence, prove that no prior model Turn needs reconciliation.
-        let observed_before_execution = observed.lifecycle == ThreadLifecycle::Open
-            && observed.execution_sequence == 0
-            && observed.execution.is_none()
-            && observed.turns.is_empty()
-            && observed.attempts.is_empty()
-            && observed.attempt_ids.is_empty()
-            && observed.live_calls.is_empty()
-            && observed
-                .context
-                .records
-                .iter()
-                .all(|record| record.turn_id.is_none());
-        let (progress, _) = watch::channel(Progress {
-            applied: recovered_through,
-            ..Progress::default()
-        });
-        // The same channel the writer incarnation admits into: the observation barrier below asks
-        // this handle how far the writer is durable, not a freshly created one.
-        let channel = self
-            .0
-            .projector
-            .store
-            .thread_persistence()
-            .history_channel(&id);
-        let state = Arc::new(WorkerState {
-            #[cfg(test)]
-            projection_passes: Default::default(),
-            #[cfg(test)]
-            display_passes: Default::default(),
-            #[cfg(test)]
-            fail_terminal_display: Default::default(),
-            #[cfg(test)]
-            terminal_display_failures: Default::default(),
-            native_directory: self.0.projector.events.begin_native_observation(&id),
-            deletion: Default::default(),
-            join_failure: Default::default(),
-            terminal_transfer: Default::default(),
-            progress,
-            retry: Notify::new(),
-            display_request: watch::channel(0).0,
-            display_failure: watch::channel(None).0,
-            channel,
-            reconciliation_through: Arc::new(std::sync::atomic::AtomicU64::new(recovered_through)),
-            observed_before_execution,
-            bus: std::sync::Mutex::new(None),
-        });
+        let projector = &self.0.projector;
+        let channel = projector.store.thread_persistence().history_channel(&id);
+        let delivery = projector.delivery_for(&id);
         let slot = self.observation_slot(&id);
-        let worker_state = state.clone();
-        let projector = self.0.projector.clone();
-        let worker_thread = thread.clone();
-        let worker_id = id.clone();
-        let deletion = state.deletion.clone();
-        // Registering and starting the original worker share this admission boundary: readers
-        // cannot observe a published source before its lifecycle is available to wait on.
+        // Readers cannot observe a published source before its lifecycle is available to wait on.
         let mut all = self
             .0
             .observations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let task = tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                () = deletion.cancelled() => {},
-                () = run(
-                projector,
-                worker_id,
-                worker_thread,
-                worker_state,
-                recovered_through,
-                slot,
-                ) => {},
-            }
-        });
         let observation = Arc::new(Observation {
             owner: Arc::downgrade(&resources),
-            thread,
-            state,
-            task: tokio::sync::Mutex::new(Some(task)),
+            delivery: NativeObservation::start(
+                delivery,
+                id.clone(),
+                thread,
+                &observed,
+                channel,
+                slot,
+            ),
         });
         resources
             .observations
@@ -585,33 +434,7 @@ impl ThreadObservations {
         self.0.projector.writer.retry_now();
         let observations = self.observations(id);
         for (id, observation) in observations {
-            let target_snapshot = observation.thread.snapshot();
-            let target = target_snapshot.commit_sequence;
-            // A fixed durability wait is not a new observation source. Only recovery from a
-            // discontinuity revokes first-send authority; otherwise a caller merely observing a
-            // healthy terminal could race and cancel its legitimate live feedback.
-            if observation.state.progress.borrow().error.is_some() {
-                observation
-                    .state
-                    .reconciliation_through
-                    .fetch_max(target, std::sync::atomic::Ordering::AcqRel);
-            }
-            // The explicit retry only wakes the worker: an unresolved error is reported as it
-            // stands, and only the worker's own successful pass — which replaces the whole
-            // progress value, error included — can settle the observation again.
-            observation.state.retry.notify_one();
-            let durable_through =
-                await_settled_target(&id, observation.as_ref(), &target_snapshot).await?;
-            // A settled observation is also durable. Observation no longer flushes history per batch,
-            // so this barrier is what keeps "the observer applied commit N" meaning "history holds
-            // commit N" for explicit history queries and shutdown verification. The wait is for
-            // the handoff ticket the
-            // projection had reached when it applied `target` — every commit up to `target` it owns —
-            // so it neither waits on the owner's command queue nor on a later, unprojected commit, and
-            // it never asks for a watermark a channel created by a re-activation cannot move.
-            await_history_durable(&observation.state.channel, &id, durable_through)
-                .await
-                .with_context(|| format!("Thread {id} product observation barrier"))?;
+            observation.synchronize(&id).await?;
         }
         // The observation worker no longer waits on disk for each projected batch, so the explicit
         // sync barrier carries the durability: every product write admitted up to the watermark this
@@ -721,59 +544,8 @@ impl ThreadObservations {
             .into_iter()
             .map(|(_, observation)| observation);
         for observation in observations {
-            let mut progress = observation.state.progress.subscribe();
-            loop {
-                let state = progress.borrow().clone();
-                if let Some(error) = state.error {
-                    bail!("Thread product observer failed: {error:#}");
-                }
-                if state.finished {
-                    break;
-                }
-                tokio::select! {
-                    changed = progress.changed() => {
-                        changed.context("Thread product observer ended without final state")?;
-                    }
-                    joined = observation.join() => joined?,
-                }
-            }
-            observation.join().await?;
-            observation.state.channel.stop_and_join().await?;
+            observation.finish().await?;
         }
         Ok(())
-    }
-}
-
-/// Waits for the fixed commit target, returning the handoff ticket for its durable barrier.
-///
-/// A call can wake a retry and still see the original error. Only the worker's next successful
-/// pass clears that error by replacing the progress value.
-async fn await_settled_target(
-    id: &str,
-    observation: &Observation,
-    target_snapshot: &ThreadSnapshot,
-) -> Result<u64> {
-    let target = target_snapshot.commit_sequence;
-    let mut progress = observation.state.progress.subscribe();
-    loop {
-        let state = progress.borrow().clone();
-        if let Some(error) = state.error {
-            bail!("Thread {id} product observation failed: {error:#}");
-        }
-        if state.initialized
-            && state.applied >= target
-            && (target_snapshot.lifecycle != ThreadLifecycle::Closed || state.finished)
-        {
-            break Ok(state.handoff);
-        }
-        if state.finished {
-            bail!("Thread {id} product observer ended before commit {target}");
-        }
-        tokio::select! {
-            changed = progress.changed() => {
-                changed.context("Thread product observer progress closed")?;
-            }
-            joined = observation.join() => joined?,
-        }
     }
 }

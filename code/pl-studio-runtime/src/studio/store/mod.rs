@@ -7,7 +7,7 @@ use std::{
 
 use crate::history::HistoryStore;
 use crate::studio::storage::history_migration::prepare_history;
-use crate::studio::storage::state::StateStore;
+use crate::studio::storage::state::{StateStore, state_store};
 
 pub(crate) mod acp_file_display;
 pub(crate) mod agent_close;
@@ -304,7 +304,7 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<StateStore> {
-        Ok(StateStore::new(
+        Ok(state_store(
             self.session_paths(workspace_id, thread_id)?
                 .root()
                 .to_path_buf(),

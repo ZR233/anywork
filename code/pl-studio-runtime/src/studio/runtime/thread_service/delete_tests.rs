@@ -901,9 +901,10 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
 -> Result<()> {
     use crate::thread_assembler::{
         agent_review::ReviewDeliverySource,
-        review_dispatch::{TerminalAuthority, TerminalDelivery, TerminalMaterialRetention},
+        review_dispatch::{TerminalAuthority, TerminalDelivery},
     };
     use any_agent::{context::OpaquePayload, thread::extensions::ExtensionMutation};
+    use pl_studio_storage::thread_writer::TerminalMaterialRetention;
     use std::sync::{Arc, atomic::AtomicU64};
     use tokio_util::sync::CancellationToken;
 

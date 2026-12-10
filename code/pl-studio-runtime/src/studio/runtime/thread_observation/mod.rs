@@ -1,8 +1,5 @@
 //! Public observation synchronization command. Execution owns the producer and durability.
 
-#[cfg(test)]
-pub(in crate::studio) use crate::studio::session_runtime::native_delivery::RetainedProjection;
-
 use super::StudioRuntime;
 use anyhow::Result;
 

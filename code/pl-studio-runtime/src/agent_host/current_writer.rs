@@ -8,7 +8,7 @@ mod process_observation_tests;
 mod tests {
     use super::*;
     use crate::agent_host::current_file::CURRENT_FILE_NAME;
-    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
+    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::state_store};
     use any_agent::{
         context::{ContextContent, OpaquePayload},
         model::{
@@ -74,7 +74,7 @@ mod tests {
         )?;
         let epoch = core.runtime_epoch();
         let coordinator = ThreadPersistenceCoordinator::default();
-        let mut store = StateStore::new(directory.path().into(), "current-test");
+        let mut store = state_store(directory.path().into(), "current-test");
         store
             .attach_current(
                 coordinator.clone(),
@@ -257,7 +257,7 @@ mod tests {
             .await?;
         let epoch = handle.runtime_epoch();
         let coordinator = ThreadPersistenceCoordinator::default();
-        let mut store = StateStore::new(directory.path().into(), "current-test");
+        let mut store = state_store(directory.path().into(), "current-test");
         store
             .attach_current(
                 coordinator.clone(),
@@ -408,7 +408,7 @@ mod tests {
             ThreadCurrent::new("current-test".into(), RuntimeEpoch::new()),
             None,
         )?;
-        let mut store = StateStore::new(directory.path().into(), "current-test");
+        let mut store = state_store(directory.path().into(), "current-test");
         store
             .attach_current(
                 coordinator.clone(),

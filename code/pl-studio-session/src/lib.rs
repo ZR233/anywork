@@ -15,8 +15,10 @@ pub mod agent_close;
 mod assembly_contract;
 pub mod chat;
 pub mod chat_item;
+pub mod conversation_store;
 pub mod interaction_router;
 pub mod mode;
+pub mod native_delivery;
 pub mod permission_projection;
 pub mod plan_confirmation;
 pub mod plan_projection;
@@ -647,4 +649,11 @@ fn assignment_fits<G: SessionGeneration>(
         slot.commit(plan);
     }
     slot.accepts(next)
+}
+
+pub fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }

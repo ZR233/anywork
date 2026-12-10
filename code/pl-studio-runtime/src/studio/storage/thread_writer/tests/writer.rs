@@ -712,7 +712,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
     let path = directory.path().join("history.sqlite");
     let history = HistoryStore::open(&path, id, HistoryLimits::default()).await?;
     let thread = AgentHost::start_current(id.to_owned(), None)?;
-    let channel = super::sink::attach_isolated_projection(
+    let channel = pl_studio_session::native_delivery::attach_isolated_projection(
         history.clone(),
         pl_studio_storage::resource_store::FileResourceStore::new(
             directory.path().join("resources"),
@@ -768,7 +768,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
             .any(|input| input.input.id == "standalone-input")
     );
     let history = HistoryStore::open(&path, id, HistoryLimits::default()).await?;
-    let channel = super::sink::attach_isolated_projection(
+    let channel = pl_studio_session::native_delivery::attach_isolated_projection(
         history.clone(),
         pl_studio_storage::resource_store::FileResourceStore::new(
             directory.path().join("resources"),

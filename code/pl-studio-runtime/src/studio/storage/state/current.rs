@@ -1,144 +1,12 @@
-//! Current-file and live CurrentWriter ownership entry points.
-
-use std::sync::Arc;
-
-use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
-use anyhow::{Context, Result};
-
 use super::super::coordinator::ThreadPersistenceCoordinator;
-use super::StateStore;
+use super::state_store;
 use crate::agent_host::{
     current_file::{CurrentRead, current_file},
     current_writer::{CurrentSaveReceipt, CurrentSaveState, CurrentSource, CurrentWriter},
 };
-
-#[derive(Clone)]
-pub(super) struct CurrentRegistration {
-    coordinator: ThreadPersistenceCoordinator,
-    writer: Arc<CurrentWriter>,
-    /// The epoch this Core asked to register. Recorded before writer admission, so it names
-    /// the registration itself even when the writer refused the epoch.
-    epoch: RuntimeEpoch,
-}
-
-impl StateStore {
-    /// Reads only this session's current-format file, without migration or consulting history.
-    /// `None` means the file does not exist, not that it is unreadable or needs maintenance.
-    pub(crate) async fn load_current(&self) -> Result<Option<ThreadCurrent>> {
-        let mut current = current_file(self.directory.clone(), self.thread_id.clone())
-            .read(CurrentRead::Strict)
-            .await?;
-        if let Some(current) = current.as_mut() {
-            crate::studio::producer_migration::permission_responses(
-                current.state.permissions.values_mut(),
-            )?;
-        }
-        Ok(current)
-    }
-
-    /// Registers the independent current writer for the live Thread owner.
-    ///
-    /// The expected predecessor is checked by the stable writer after all old I/O has ended.
-    pub(crate) async fn attach_current(
-        &mut self,
-        coordinator: ThreadPersistenceCoordinator,
-        previous_epoch: Option<RuntimeEpoch>,
-        epoch: RuntimeEpoch,
-        source: CurrentSource,
-    ) -> Result<()> {
-        let writer = coordinator
-            .current_writer(&self.thread_id, self.directory.clone())
-            .await?;
-        // Keep subsequent loads/resources bound to the same resolved directory as the writer,
-        // rather than following the caller's original alias again after activation.
-        self.directory = writer.directory().to_owned();
-        self.current = Some(CurrentRegistration {
-            coordinator,
-            writer: writer.clone(),
-            epoch,
-        });
-        // Store the registration before await. Cancellation or failed admission leaves a handle
-        // with which the caller can resume or explicitly close/join the registered writer.
-        writer.activate(previous_epoch, epoch, source).await?;
-        Ok(())
-    }
-
-    pub(crate) async fn flush_current(&self, epoch: RuntimeEpoch) -> Result<CurrentSaveReceipt> {
-        self.current
-            .as_ref()
-            .context("current source is not registered")?
-            .writer
-            .flush(epoch)
-            .await
-    }
-
-    pub(crate) fn current_save_state(&self) -> Result<CurrentSaveState> {
-        Ok(self
-            .current
-            .as_ref()
-            .context("current source is not registered")?
-            .writer
-            .snapshot())
-    }
-
-    pub(crate) fn registered_current_writer(&self) -> Option<Arc<CurrentWriter>> {
-        self.current.as_ref().map(|current| current.writer.clone())
-    }
-
-    /// The writer this owner registered for `epoch`, whether or not the writer admitted it.
-    pub(crate) fn registered_current_writer_for(
-        &self,
-        epoch: RuntimeEpoch,
-    ) -> Option<Arc<CurrentWriter>> {
-        self.current
-            .as_ref()
-            .filter(|current| current.epoch == epoch)
-            .map(|current| current.writer.clone())
-    }
-
-    pub(crate) async fn close_current(
-        &self,
-        epoch: RuntimeEpoch,
-        purpose: crate::thread_assembler::ClosePurpose,
-    ) -> Result<()> {
-        let Some(current) = self.current.as_ref() else {
-            // Preparation can be sealed before a Current source was ever admitted. Such an
-            // owner has no writer to join; this does not acknowledge a save or invent data.
-            return Ok(());
-        };
-        if current.epoch != epoch {
-            // This attempt never registered that writer. An old registration can remain
-            // cached after retirement, but a live coordinator owner cannot be closed here.
-            return current
-                .coordinator
-                .require_current_writer_retired(&self.thread_id);
-        }
-        let result = current.writer.close(epoch, purpose).await;
-        // A failed final write keeps its lease and retained data for an explicit close retry.
-        // Deletion releases it only after the actual worker join; stale closes release nothing.
-        if !current.writer.is_joined()
-            || current
-                .writer
-                .snapshot()
-                .runtime_epoch
-                .is_some_and(|owner| owner != epoch)
-        {
-            return result;
-        }
-        let deleting = purpose == crate::thread_assembler::ClosePurpose::Delete;
-        if result.is_ok() || deleting || current.writer.joined_without_source() {
-            current
-                .coordinator
-                .release_current_writer(&self.thread_id, &current.writer);
-        }
-        if deleting {
-            // Explicit deletion needs the original worker and every capture/observer joined, but
-            // does not promise to repair or save data that the user has asked to remove.
-            return Ok(());
-        }
-        result
-    }
-}
+use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
+use anyhow::{Context, Result};
+use std::sync::Arc;
 
 #[cfg(test)]
 mod tests {
@@ -188,7 +56,7 @@ mod tests {
         }
         let file = CurrentFile::new(directory.path().into(), thread_id.into());
         file.save(saved).await?;
-        let loaded = StateStore::new(directory.path().into(), thread_id)
+        let loaded = state_store(directory.path().into(), thread_id)
             .load_current()
             .await?
             .context("saved Current")?;
@@ -328,7 +196,7 @@ mod tests {
             let coordinator = coordinator.clone();
             let barrier = barrier.clone();
             tokio::spawn(async move {
-                let mut store = StateStore::new(directory, id);
+                let mut store = state_store(directory, id);
                 let epoch = RuntimeEpoch::new();
                 barrier.wait().await;
                 store
@@ -372,7 +240,7 @@ mod tests {
         } else {
             "first-thread"
         };
-        let mut next = StateStore::new(directory, next_id);
+        let mut next = state_store(directory, next_id);
         let epoch = RuntimeEpoch::new();
         next.attach_current(coordinator, None, epoch, named_source(next_id))
             .await?;
@@ -399,7 +267,7 @@ mod tests {
                 })
             },
         );
-        let mut store = StateStore::new(directory.path().into(), "state-test");
+        let mut store = state_store(directory.path().into(), "state-test");
         assert!(
             store
                 .attach_current(coordinator.clone(), Some(epoch), epoch, source.clone())
@@ -461,7 +329,7 @@ mod tests {
         assert!(first.is_joined());
         assert_eq!(store.load_current().await?.unwrap().snapshot_revision, 7);
         coordinator.forget_deleted("state-test")?;
-        let mut next = StateStore::new(directory.path().into(), "state-test");
+        let mut next = state_store(directory.path().into(), "state-test");
         next.attach_current(coordinator.clone(), None, RuntimeEpoch::new(), source)
             .await?;
         assert!(!Arc::ptr_eq(&first, &next.current.as_ref().unwrap().writer));
@@ -478,7 +346,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let coordinator = ThreadPersistenceCoordinator::default();
         let r1 = RuntimeEpoch::new();
-        let mut first = StateStore::new(directory.path().into(), "cold-r2");
+        let mut first = state_store(directory.path().into(), "cold-r2");
         first
             .attach_current(coordinator.clone(), None, r1, named_source("cold-r2"))
             .await?;
@@ -490,7 +358,7 @@ mod tests {
         // The saved file still names R1, but the coordinator slot was released after a real join.
         // A newly registered writer is Unbound, so R2 admission must use `previous = None`.
         let r2 = RuntimeEpoch::new();
-        let mut second = StateStore::new(directory.path().into(), "cold-r2");
+        let mut second = state_store(directory.path().into(), "cold-r2");
         second
             .attach_current(coordinator, None, r2, named_source("cold-r2"))
             .await?;
@@ -520,7 +388,7 @@ mod tests {
             .await?;
 
         let r2 = RuntimeEpoch::new();
-        let mut store = StateStore::new(directory.path().into(), "replace-r1");
+        let mut store = state_store(directory.path().into(), "replace-r1");
         store
             .attach_current(
                 coordinator.clone(),
@@ -601,7 +469,7 @@ mod tests {
         next.activate(None, epoch, named_source("foreign-owner"))
             .await?;
         next.flush(epoch).await?;
-        let loaded = StateStore::new(physical.clone(), "foreign-owner")
+        let loaded = state_store(physical.clone(), "foreign-owner")
             .load_current()
             .await?
             .unwrap();

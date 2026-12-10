@@ -25,8 +25,7 @@ use crate::studio::{StudioDirectoryState, storage::calls::CallsStore};
 
 use pl_studio_statistics::service::AgentDirectory;
 pub use pl_studio_statistics::service::{
-    AgentStatisticsEvent, AgentStatisticsFeed, StatisticsQueryError, ThreadStatisticsFrame,
-    ThreadStatisticsObservation,
+    AgentStatisticsEvent, AgentStatisticsFeed, StatisticsQueryError,
 };
 pub(crate) use pl_studio_statistics::service::{
     GlobalStatisticsProjection, ResolvedAgent, StatisticsService, StatisticsSink,
