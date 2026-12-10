@@ -90,8 +90,8 @@ mod tests {
         .unwrap();
         let baseline = runtime.read().unwrap();
         let config_file = paths.config_file();
-        std::fs::remove_file(&config_file).unwrap();
-        std::fs::create_dir(&config_file).unwrap();
+        std::fs::remove_file(config_file).unwrap();
+        std::fs::create_dir(config_file).unwrap();
 
         let result = runtime.update(baseline.revision, |desired| {
             let mut candidate = desired.clone();

@@ -83,6 +83,3 @@ pub(crate) async fn registered_test_store(
     store.persist_directory_summaries(&delta).await?;
     Ok(store)
 }
-
-#[cfg(test)]
-pub(crate) use pl_studio_session::records::ThreadKind;

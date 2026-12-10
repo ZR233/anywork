@@ -1,28 +1,7 @@
 //! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
 pub(super) use pl_studio_migration::config::document_migration::migrate_cached_model;
-#[cfg(test)]
-pub(super) use pl_studio_migration::config::document_migration::wire;
 #[cfg(feature = "config-document-migration")]
 pub(super) use pl_studio_migration::config::document_migration::{load_main, load_profile};
-
-#[cfg(test)]
-pub(super) fn historical_model(model: &pl_model::model::ModelDefinition) -> wire::ModelInfo {
-    let mut capabilities = serde_json::json!(model.extra.capabilities);
-    capabilities["tools"]["parallel_tool_calls"] = model
-        .base
-        .supports_parallel_tool_calls
-        .unwrap_or_default()
-        .into();
-    serde_json::from_value(serde_json::json!({
-        "model_id": model.base.slug, "display_name": model.base.display_name,
-        "description": model.base.description, "context_window":model.base.context_window,
-        "max_context_window": model.base.max_context_window, "auto_compact_token_limit":model.base.auto_compact_token_limit,
-        "base_instructions":model.base.model_messages.instructions_template, "truncation_policy":model.base.truncation_policy,
-        "max_output_tokens":model.extra.max_output_tokens, "default_temperature":model.extra.default_temperature,
-        "pricing":model.extra.pricing,"parameters":model.parameters().collect::<Vec<_>>(),"binding":model.extra.binding,
-        "capabilities":capabilities,"observation":model.observation,
-    })).unwrap()
-}
 
 #[cfg(all(test, feature = "config-document-migration"))]
 mod tests {
@@ -58,7 +37,12 @@ mod tests {
         let loaded = load_main(Path::new("v34.toml"), &encoded_v34).unwrap();
         assert_eq!(loaded.source_version, 34);
         assert!(loaded.migrated);
-        let migrated = loaded.document.into_config().unwrap();
+        let migrated = loaded
+            .document
+            .into_config(|| {
+                crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())
+            })
+            .unwrap();
         assert_eq!(migrated.schema_version, 36);
         assert_eq!(
             migrated.mode_model_routes[&crate::mode::ThreadModeId::auto()].model_id,

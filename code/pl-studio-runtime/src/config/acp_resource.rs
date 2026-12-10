@@ -89,7 +89,7 @@ mod tests {
             crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
         )
         .unwrap();
-        let mut changes = runtime.subscribe_acp_definitions();
+        let mut changes = runtime.subscribe_settings();
         let initial = runtime.read_acp_definitions();
         assert!(initial.definitions.is_empty());
         assert!(!home.join("acp").exists());
@@ -207,7 +207,8 @@ mod tests {
             command("independent").encode().unwrap(),
         )
         .unwrap();
-        let snapshot = AcpDefinitionsResource::new(&paths).read();
+        let snapshot =
+            AcpDefinitionsResource::new(paths.acp_dir(), paths.reads_user_configuration()).read();
         assert!(!snapshot.definitions.contains_key("healthy"));
         assert!(snapshot.definitions.contains_key("independent"));
         assert!(

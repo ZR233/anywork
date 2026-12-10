@@ -1,13 +1,9 @@
 pub(super) use pl_studio_config::credential::CredentialStore;
 #[cfg(test)]
-pub(super) use pl_studio_config::credential::{MemoryCredentialStore, SystemCredentialStore};
-
-#[cfg(test)]
-pub(super) use pl_studio_config::credential::BotProtectedCredentialStore;
+pub(super) use pl_studio_config::credential::MemoryCredentialStore;
 
 #[cfg(test)]
 mod startup_diagnostics {
-    use super::*;
     use crate::StudioErrorCode;
     use crate::studio::startup::{StudioStartupError, StudioStartupErrorKind};
 

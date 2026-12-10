@@ -3,11 +3,12 @@ pub(super) mod test_support;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::test_support;
     use crate::config::credential::MemoryCredentialStore;
     use pl_studio_config::bot_credentials::{
         BotCredentialCapability, BotCredentialRef, BotProtectedPayload, BotSecretVersion,
     };
+    use pl_studio_config::credential::BotProtectedCredentialStore;
     use pl_studio_protocol::BotCredentialAvailability;
 
     fn encode_bot_payload(payload: &BotProtectedPayload) -> String {
@@ -28,8 +29,7 @@ mod tests {
                         app_id: "cli_old".into(),
                         secret: "legacy".into(),
                     }],
-                })
-                .unwrap(),
+                }),
             )
             .unwrap();
         let capability = BotCredentialCapability::new(std::sync::Arc::new(store));
@@ -53,7 +53,7 @@ mod tests {
             }],
         };
         store
-            .persist_bot_protected("bot-a", &encode_bot_payload(&payload).unwrap())
+            .persist_bot_protected("bot-a", &encode_bot_payload(&payload))
             .unwrap();
         let capability = BotCredentialCapability::new(std::sync::Arc::new(store));
         let selected = capability
@@ -77,8 +77,7 @@ mod tests {
                         app_id: "cli_a".into(),
                         secret: "system-secret".into(),
                     }],
-                })
-                .unwrap(),
+                }),
             )
             .unwrap();
         store
@@ -92,8 +91,7 @@ mod tests {
                         app_id: "cli_a".into(),
                         secret: "lease-secret".into(),
                     }],
-                })
-                .unwrap(),
+                }),
             )
             .unwrap();
         let capability = BotCredentialCapability::new(std::sync::Arc::new(store));

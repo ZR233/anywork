@@ -21,14 +21,11 @@ use super::object::studio_object;
 #[cfg(test)]
 use any_agent::context::{ResourceReference, content_hash};
 #[cfg(test)]
-use anyhow::{bail, ensure};
+use anyhow::ensure;
 #[cfg(test)]
-use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult, validate_file_display_receipt};
+use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult};
 #[cfg(test)]
-use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
-    SqliteTransactionMode, TransactionOptions, TransactionTrait,
-};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 
 #[cfg(test)]
 const OWNER_KIND_THREAD: &str = "thread";
@@ -55,53 +52,6 @@ fn object_kind_for(display_id: &str) -> Result<String> {
     Ok(format!("{OBJECT_KIND_PREFIX}{display_id}"))
 }
 
-#[cfg(test)]
-fn decode_row(row: studio_object::Model) -> Result<FileDisplayReceipt> {
-    if row.owner_kind != OWNER_KIND_THREAD || !row.object_kind.starts_with(OBJECT_KIND_PREFIX) {
-        bail!("unexpected studio_object kind for ACP file display");
-    }
-    if row.schema_version != SCHEMA_VERSION {
-        bail!(
-            "unsupported ACP file display schema version {}",
-            row.schema_version
-        );
-    }
-    if content_hash(row.payload_json.as_bytes()) != row.payload_hash {
-        bail!("ACP file display payload hash mismatch");
-    }
-    let receipt: FileDisplayReceipt = serde_json::from_str(&row.payload_json)?;
-    validate_file_display_receipt(&receipt)?;
-    Ok(receipt)
-}
-
-#[cfg(test)]
-impl StudioStore {
-    #[cfg(test)]
-    pub(in crate::studio) async fn save_acp_file_display(
-        &self,
-        thread_id: &str,
-        display_id: &str,
-        receipt: &FileDisplayReceipt,
-    ) -> Result<()> {
-        validate_file_display_receipt(receipt)?;
-        let object_kind = object_kind_for(display_id)?;
-        let payload_json = serde_json::to_string(receipt)?;
-        let payload_hash = content_hash(payload_json.as_bytes());
-        studio_object::ActiveModel {
-            owner_kind: Set(OWNER_KIND_THREAD.to_string()),
-            owner_id: Set(thread_id.to_string()),
-            object_kind: Set(object_kind),
-            revision: Set(1),
-            schema_version: Set(SCHEMA_VERSION),
-            payload_json: Set(payload_json),
-            payload_hash: Set(payload_hash),
-            updated_at: Set(crate::studio::unix_seconds()),
-        }
-        .insert(self.database())
-        .await?;
-        Ok(())
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

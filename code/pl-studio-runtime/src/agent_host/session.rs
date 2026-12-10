@@ -378,11 +378,6 @@ impl ComposedAgentSession {
         self.history_close = Some(outcome.clone());
         outcome.context("close isolated history store")
     }
-
-    #[cfg(test)]
-    pub(crate) fn storage_test_handles(&self) -> (AgentHost, Arc<HistoryChannel>) {
-        (self.thread.clone(), self.channel.clone())
-    }
 }
 
 fn terminal_turn<'a>(effect: &'a ThreadEffectBatch, input_id: &str) -> Option<&'a TurnRecord> {

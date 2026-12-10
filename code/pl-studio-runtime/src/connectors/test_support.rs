@@ -1,14 +1,9 @@
 use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use anyhow::Result;
-use pl_studio_connectors::manager::{ConnectorManager, ManagedBot};
 use pl_studio_protocol::{BotSecretUpdate, SaveBotRequest};
-use std::sync::Arc;
 
 pub(crate) struct Fixture {
     pub(crate) host: BotArchiveTestHost,
-    pub(crate) bots: ConnectorManager,
-    pub(crate) managed: Arc<ManagedBot>,
-    pub(crate) workspace_id: String,
     _temp: tempfile::TempDir,
 }
 
@@ -35,14 +30,8 @@ impl Fixture {
                 model_route: None,
             })
             .await?;
-        let managed = bots.managed("archive-fixture").await?;
-        Ok(Self {
-            host,
-            managed,
-            workspace_id: project.id,
-            bots,
-            _temp: temp,
-        })
+        let _ = bots.managed("archive-fixture").await?;
+        Ok(Self { host, _temp: temp })
     }
 
     pub(crate) async fn shutdown(&self) -> Result<()> {

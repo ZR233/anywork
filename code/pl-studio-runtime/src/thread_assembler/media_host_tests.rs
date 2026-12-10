@@ -14,7 +14,6 @@ mod tests {
             history_sink::{HistorySink, HistorySinkHandle},
         },
     };
-    use pl_studio_session::MediaHost;
     use pl_studio_storage::resource_store::FileResourceStore;
     use std::sync::Arc;
     use std::{collections::VecDeque, io::Cursor, sync::Mutex};

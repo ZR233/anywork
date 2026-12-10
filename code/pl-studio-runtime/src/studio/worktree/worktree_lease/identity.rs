@@ -37,9 +37,6 @@ impl crate::studio::StudioStore {
     }
 }
 
-#[cfg(test)]
-pub(in crate::studio) use pl_studio_storage::studio_store::SavedWorkspaceIdentity;
-
 pub(in crate::studio) async fn resolve_physical_workspace(
     ssh: &pl_tool::remote::SshManager,
     project: &crate::studio::WorkspaceRecord,

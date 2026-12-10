@@ -6,8 +6,8 @@ mod migration_tests {
     use anyhow::Result;
     use pl_studio_storage::studio_objects::{decode_object, studio_object};
     use sea_orm::{
-        ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait,
-        IntoActiveModel, QueryFilter, QueryOrder,
+        ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
+        QueryOrder,
     };
     use sea_orm::{Database, DatabaseBackend, DatabaseConnection, Statement};
     use serde_json::{Value, json};

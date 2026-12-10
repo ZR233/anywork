@@ -46,7 +46,7 @@ impl StudioRuntime {
 #[cfg(test)]
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
-    use crate::studio::{StatisticsService, StudioDirectoryState, StudioStore};
+    use crate::studio::{StudioDirectoryState, StudioStore};
     use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
         DelegationModelResult, GetDelegationModelRequest, GetDelegationModelsRequest,
@@ -121,11 +121,10 @@ mod projection {
             };
         }
         let paths = ConfigPaths::from_config_dir(home.path());
-        let config = ConfigRuntime::initialize_current_for_test(ConfigStore::transient(
-            paths,
-            config,
-            crate::config::test_config_environment(),
-        ))
+        let config = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::transient(paths, config, crate::config::test_config_environment()),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .expect("projection config initializes");
         use crate::studio::runtime::statistics;
         use crate::studio::storage::calls::CallsStore;
@@ -134,7 +133,7 @@ mod projection {
             store.clone(),
             ThreadWriteBehindWriter::new(store.product().clone()),
         );
-        let calls = CallsStore::open(store.paths().calls_database()).await?;
+        let calls = CallsStore::open(&store.paths().calls_database()).await?;
         let statistics =
             statistics::new_statistics_service(calls, events, "projection-test".into());
         Ok(Projection {

@@ -1610,7 +1610,7 @@ async fn preserve_close_upgrades_to_deletion_in_the_same_program_join() -> Resul
         let (preserve, delete) = tokio::join!(preserve, delete);
         preserve.require_complete()?;
         delete.require_complete()?;
-        assert!(history.deletion_joined(), "the not-yet-started History stage must use Delete");
+        assert!(history.deletion_joined_for_test(), "the not-yet-started History stage must use Delete");
         assert!(member.close().await.local_complete());
         assert_eq!(resource.releases.load(Ordering::Acquire), 1);
         Ok(())

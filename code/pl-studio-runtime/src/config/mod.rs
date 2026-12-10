@@ -8,8 +8,6 @@ pub use pl_studio_config::acp;
 pub use pl_studio_config::mcp;
 pub mod acp_resource;
 mod bot_credentials;
-#[cfg(test)]
-mod chatgpt;
 mod credential;
 pub(crate) mod credential_commit;
 mod current_document;
@@ -99,10 +97,6 @@ pub use pl_tool::mcp::config::McpServerStatusKind;
 pub use pl_tool::mcp::config::McpServerTransport;
 pub use pl_tool::mcp::config::validate_mcp_identifier;
 
-#[cfg(test)]
-pub(crate) use bot_credentials::test_support::{
-    FaultingBotCredentialStore, faulting_bot_capability,
-};
 pub use pl_model::config::{AccountId, AgentRoleId, ModelRouteConfig, ReasoningEffort};
 pub use pl_studio_config::ConfigRuntimeError;
 pub use pl_studio_config::acp::{AcpLaunch, AcpProvider, AcpServiceDefinition};

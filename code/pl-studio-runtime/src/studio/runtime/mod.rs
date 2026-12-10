@@ -854,10 +854,6 @@ pub(crate) mod bot_archive_test_host {
             Self::start(home, endpoint).await
         }
 
-        pub(crate) async fn reopen(&self, home: &Path) -> Result<Self> {
-            Self::start(home, self._endpoint.try_clone()?).await
-        }
-
         async fn start(home: &Path, endpoint: std::net::TcpListener) -> Result<Self> {
             let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
                 studio_home: Some(home.to_owned()),

@@ -8,8 +8,6 @@
 extern crate self as pl_studio_runtime;
 
 pub(crate) use any_agent::context::content_hash as canonical_content_hash;
-#[cfg(test)]
-pub(crate) use pl_studio_session::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
 pub use studio::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
 };
@@ -72,8 +70,6 @@ pub use pl_tool::skill::{
     SkillSourceKind,
 };
 
-#[cfg(test)]
-pub(crate) use config::STUDIO_CONFIG_SCHEMA_VERSION;
 pub use config::{
     AccountId, ConfigPaths, ConfigRuntimeError, ConfigRuntimeSnapshot, ConfigStore,
     DeepSeekWebSearchConfig, McpCatalogResource, McpDocumentError, McpFileSpecV1, McpFileV1,

@@ -12,55 +12,6 @@ pub(crate) mod storage {
     pub(crate) use crate::studio::storage::thread_writer::{HistoryChannel, ThreadStorageSink};
 }
 
-/// Test fixtures must serialize old TOML numbers as numbers, not serde_json's
-/// private representation of arbitrary-precision JSON numbers.
-pub(crate) fn fixture_toml(value: &serde_json::Value) -> anyhow::Result<toml::Value> {
-    use anyhow::Context;
-    Ok(match value {
-        serde_json::Value::Bool(v) => toml::Value::Boolean(*v),
-        serde_json::Value::String(v) => toml::Value::String(v.clone()),
-        serde_json::Value::Number(v) if v.is_i64() || v.is_u64() => {
-            toml::Value::Integer(v.as_i64().context("fixture integer exceeds TOML range")?)
-        }
-        serde_json::Value::Number(v) => {
-            toml::Value::Float(v.as_f64().context("fixture number exceeds TOML range")?)
-        }
-        serde_json::Value::Array(values) => toml::Value::Array(
-            values
-                .iter()
-                .map(fixture_toml)
-                .collect::<anyhow::Result<_>>()?,
-        ),
-        serde_json::Value::Object(values) => toml::Value::Table(
-            values
-                .iter()
-                .map(|(key, v)| Ok((key.clone(), fixture_toml(v)?)))
-                .collect::<anyhow::Result<_>>()?,
-        ),
-        serde_json::Value::Null => anyhow::bail!("TOML has no null value"),
-    })
-}
-
-pub(crate) fn acp_observation_json(
-    record: &str,
-    run: Option<&str>,
-    output: u64,
-    millis: u64,
-) -> String {
-    serde_json::json!({
-        "recordId": record, "unit":"acpPrompt", "source":"acpTextEstimate", "outcome":"succeeded",
-        "completedAt":1_700_000_000_i64, "accountId":"agy", "configuredModel":"gemini",
-        "correlation":{"runId":run}, "usage":{"outputTokens":output},
-        "timing": pl_studio_statistics::TimingObservation {
-            response_millis: Some(millis),
-            first_output_source: crate::FirstOutputSource::Unobserved,
-            ..Default::default()
-        }, "usageStatus":"partial", "evidence":"estimated",
-        "costs":pl_studio_statistics::UsageCosts::default()
-    })
-    .to_string()
-}
-
 pub(crate) fn unknown_billing_context(
     account_id: &pl_model::config::AccountId,
     model_id: &str,

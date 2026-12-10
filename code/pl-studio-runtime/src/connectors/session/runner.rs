@@ -30,7 +30,7 @@ mod tests {
     use super::*;
     use crate::{
         agent_host::{configured_model, session::ComposedAgentSession},
-        studio::{StudioStore, runtime::StatisticsService},
+        studio::StudioStore,
     };
     use any_agent::context::ContextContent;
     use pl_model::{

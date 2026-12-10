@@ -618,13 +618,19 @@ workspace_mode = "directory"
         fs::write(&profile_path, IMPORT).unwrap();
         let main_before = fs::read(paths.config_file()).unwrap();
         let credentials = MemoryCredentialStore::default();
-        let result = prepare(paths, &credentials, Some(&main_before), &|path, bytes| {
-            assert_eq!(path, profile_path);
-            atomic_write(path, bytes)?;
-            Err(PureError::Io(std::io::Error::other(
-                "lost replacement acknowledgement",
-            )))
-        });
+        let result = prepare(
+            paths,
+            &credentials,
+            Some(&main_before),
+            &|path, bytes| {
+                assert_eq!(path, profile_path);
+                atomic_write(path, bytes)?;
+                Err(PureError::Io(std::io::Error::other(
+                    "lost replacement acknowledgement",
+                )))
+            },
+            crate::config::test_builtin_agents().as_ref(),
+        );
         assert!(result.is_err());
         let candidate = fs::read(&profile_path).unwrap();
         let journal_path = operation_dir(paths).join(JOURNAL_FILE_NAME);
@@ -644,7 +650,10 @@ workspace_mode = "directory"
                 .contains("pending configuration migration journal")
         );
         assert!(matches!(
-            crate::config::AgentProfileCatalog::load_validated(paths),
+            crate::config::AgentProfileCatalog::load_validated(
+                paths,
+                crate::config::test_builtin_agents().as_ref()
+            ),
             Err(crate::config::ConfigRuntimeError::MaintenanceRequired(_))
         ));
         assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes);
@@ -709,8 +718,11 @@ workspace_mode = "directory"
             let account = config.models.accounts.values().next().unwrap().clone();
             config.models.accounts.insert(account_id.clone(), account);
             store.save(&config).unwrap();
-            let runtime =
-                crate::config::ConfigRuntime::initialize_current_for_test(store.clone()).unwrap();
+            let runtime = crate::config::ConfigRuntime::initialize_current_for_test(
+                store.clone(),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
+            .unwrap();
             let mut profile = load_profile(Path::new("saved.toml"), IMPORT)
                 .unwrap()
                 .document
@@ -777,8 +789,9 @@ workspace_mode = "directory"
                 );
                 assert!(
                     !owner
-                        .agent_profiles()
+                        .agent_profiles_snapshot()
                         .unwrap()
+                        .catalog
                         .profiles
                         .iter()
                         .any(|profile| profile.definition.definition_id == "saved")
@@ -788,9 +801,11 @@ workspace_mode = "directory"
             let main_bytes = fs::read(paths.config_file()).unwrap();
             drop(runtime);
 
-            let restarted =
-                crate::config::ConfigRuntime::initialize_current_for_test(store.clone())
-                    .expect("a current unavailable Profile does not block app startup");
+            let restarted = crate::config::ConfigRuntime::initialize_current_for_test(
+                store.clone(),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
+            .expect("a current unavailable Profile does not block app startup");
             assert_unavailable(&restarted);
             assert_eq!(fs::read(paths.config_file()).unwrap(), main_bytes);
             assert_eq!(fs::read(&profile_path).unwrap(), profile_bytes);
@@ -990,9 +1005,13 @@ workspace_mode = "directory"
             fs::write(&profile_path, IMPORT).unwrap();
             let main = fs::read(paths.config_file()).unwrap();
             let credentials = MemoryCredentialStore::default();
-            prepare(paths, &credentials, Some(&main), &|_, _| {
-                Err(PureError::Io(std::io::Error::other("interrupted")))
-            })
+            prepare(
+                paths,
+                &credentials,
+                Some(&main),
+                &|_, _| Err(PureError::Io(std::io::Error::other("interrupted"))),
+                crate::config::test_builtin_agents().as_ref(),
+            )
             .unwrap_err();
             let journal_path = operation_dir(paths).join(JOURNAL_FILE_NAME);
             let journal = fs::read(&journal_path).unwrap();
@@ -1009,7 +1028,15 @@ workspace_mode = "directory"
                 )
                 .unwrap();
             }
-            assert!(resume(paths, &credentials, &journal).is_err());
+            assert!(
+                resume(
+                    paths,
+                    &credentials,
+                    &journal,
+                    crate::config::test_builtin_agents().as_ref()
+                )
+                .is_err()
+            );
             assert_eq!(fs::read(&profile_path).unwrap(), IMPORT.as_bytes());
             assert_eq!(fs::read(&journal_path).unwrap(), journal);
         }

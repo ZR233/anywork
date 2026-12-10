@@ -11,7 +11,7 @@ mod tests {
     use crate::{AcpAgentConfig, AgentBinding};
     use pl_studio_config::current_document::main::main_from_config;
     use pl_studio_config::current_document::{
-        VERSION_KEY, decode_main, decode_profile, profile_from_current,
+        MainDocumentExt as _, VERSION_KEY, decode_main, decode_profile, profile_from_current,
     };
     use std::path::Path;
 
@@ -22,7 +22,9 @@ mod tests {
         let original: toml::Table = toml::from_str(&encoded)?;
         assert_eq!(original[VERSION_KEY].as_integer(), Some(36));
         assert_eq!(
-            decode_main(Path::new("current.toml"), &encoded)?.into_config()?,
+            decode_main(Path::new("current.toml"), &encoded)?.into_config(|| {
+                crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())
+            })?,
             config
         );
         for version in [0, 17, 18, 33, 34, 35, -1, 37] {

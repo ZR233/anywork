@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, time::Duration};
 use anyhow::{Context, Result, ensure};
 use pl_studio_runtime::diagnostics::allow_studio_diagnostic;
 use pl_studio_runtime::{AcpEntryChange, AcpOpenIntent, AcpSessionEvent, acp_schema};
-use serde_json::{Value, json};
+use serde_json::json;
 use tracing_subscriber::prelude::*;
 
 #[path = "support/acp_interaction_echo.rs"]
