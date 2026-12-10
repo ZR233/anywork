@@ -445,12 +445,11 @@ pub(super) async fn send(
     attachments: Vec<ComposerAttachmentSource>,
 ) -> Result<bool> {
     ensure!(row.is_root_row(), "messages can only target a root session");
-    let (identity, _, _) = runtime
-        .agent_facility
-        .directory_state
+    let product = runtime.session_reads();
+    let (identity, _, _) = product
+        .directory
         .agent_execution_identity(&row.thread_id)
         .context("session is missing")?;
-    let product = runtime.session_reads();
     let target = match resident(product, row)? {
         Some(resident) => resident.target,
         None => {
@@ -463,7 +462,7 @@ pub(super) async fn send(
             }
         }
     };
-    let snapshot = runtime
+    let snapshot = product
         .acp_session_snapshot(target.clone())
         .await
         .map_err(business_error)?;
