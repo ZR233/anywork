@@ -903,9 +903,6 @@ type DomainInvocation = dyn Fn(
     ) -> futures::future::BoxFuture<'static, InvocationResult>
     + Send
     + Sync;
-type CloseInvocation = dyn Fn() -> futures::future::BoxFuture<'static, Result<(), any_agent::tool::opaque::ToolError>>
-    + Send
-    + Sync;
 pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::ToolHandle<
     any_agent::context::OpaquePayload,
     C,
@@ -913,26 +910,12 @@ pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::
     any_agent::tool::opaque::ToolError,
 >;
 
-/// Declaration, input codec and the original instance are admitted together.
-pub(super) struct HostBinding {
-    declaration: HostTool,
-    projection: pl_studio_mcp::ToolProjection,
-    disposition: Disposition,
-    invoke: Arc<DomainInvocation>,
-    close: Box<CloseInvocation>,
-    closed: tokio::sync::Mutex<bool>,
-}
-
-impl HostBinding {
-    async fn close(&self) -> Result<(), any_agent::tool::opaque::ToolError> {
-        let mut closed = self.closed.lock().await;
-        if !*closed {
-            (self.close)().await?;
-            *closed = true;
-        }
-        Ok(())
-    }
-}
+pub(super) type HostBinding = pl_studio_mcp::binding::HostBinding<
+    DomainInvocation,
+    Disposition,
+    any_agent::tool::opaque::ToolError,
+>;
+use pl_studio_mcp::binding::insert_binding;
 
 pub(super) fn prepare_binding(
     tools: &BTreeMap<String, HostBinding>,
@@ -982,46 +965,6 @@ pub(super) fn attach_binding<C, O, T, F>(
             Box::pin(async move { invoked.await.map(BindingReply::Tool) })
         },
         Disposition::Direct,
-    );
-}
-
-type HostBindingInvoke = Arc<
-    dyn Fn(
-            Arc<StudioAgentHost>,
-            any_agent::context::OpaquePayload,
-            AgentCallContext,
-            InvocationMode,
-        ) -> futures::future::BoxFuture<'static, InvocationResult>
-        + Send
-        + Sync,
->;
-
-type HostBindingClose = Box<
-    dyn Fn() -> futures::future::BoxFuture<'static, Result<(), any_agent::tool::opaque::ToolError>>
-        + Send
-        + Sync,
->;
-
-fn insert_binding(
-    tools: &mut BTreeMap<String, HostBinding>,
-    projection: pl_studio_mcp::ToolProjection,
-    disposition: Disposition,
-    invoke: HostBindingInvoke,
-    close: HostBindingClose,
-) {
-    let declaration = projection.declaration().clone();
-    let id = declaration.tool_id.clone();
-    let binding = HostBinding {
-        declaration,
-        projection,
-        disposition,
-        invoke,
-        close,
-        closed: tokio::sync::Mutex::new(false),
-    };
-    assert!(
-        tools.insert(id, binding).is_none(),
-        "prepared Host MCP identity changed"
     );
 }
 
@@ -1684,9 +1627,9 @@ impl HostTools for Handler {
                 .values()
                 .map(|tool| {
                     serde_json::json!({
-                        "name": tool.declaration.tool_id,
-                        "inputSchema": tool.declaration.input_schema,
-                        "outputSchema": tool.declaration.output_schema,
+                        "name": tool.declaration().tool_id,
+                        "inputSchema": tool.declaration().input_schema,
+                        "outputSchema": tool.declaration().output_schema,
                     })
                 })
                 .collect();
@@ -1705,7 +1648,7 @@ impl HostTools for Handler {
         Ok(self
             .tools
             .values()
-            .map(|tool| tool.declaration.clone())
+            .map(|tool| tool.declaration().clone())
             .collect())
     }
 
@@ -1932,12 +1875,12 @@ impl Handler {
         let Value::Object(arguments) = arguments else {
             return Err(HostError::InvalidRequest);
         };
-        let input = binding.projection.decode(arguments)?;
+        let input = binding.projection().decode(arguments)?;
         if let Err(error) = self.host.authorize_workspace_call(&context).await {
             return Ok(HostCallOutcome::Direct(control_result(error)));
         }
         let input = projected_input(input);
-        let mode = match (request_state, binding.disposition) {
+        let mode = match (request_state, *binding.disposition()) {
             (Some(state), Disposition::PromptBound { may_interact: true }) => {
                 InvocationMode::Resume(state)
             }
@@ -1959,7 +1902,7 @@ impl Handler {
             }
             (None, Disposition::Direct | Disposition::ProgramControl) => InvocationMode::Call,
         };
-        match (binding.invoke)(self.host.clone(), input, context, mode).await {
+        match (binding.invocation())(self.host.clone(), input, context, mode).await {
             Ok(BindingReply::Tool(result)) => Ok(HostCallOutcome::Direct(result)),
             Ok(BindingReply::Interaction {
                 id,

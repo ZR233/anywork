@@ -1,4 +1,5 @@
 //! Host MCP protocol adapters. The product runtime remains the sole business owner.
+pub mod binding;
 pub mod projection;
 mod service;
 mod types;
