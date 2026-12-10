@@ -9,7 +9,7 @@ use crate::connection_owner::BotConnectionOwner;
 use crate::manager::compat::BotCompatibility;
 use crate::manager::config::BotConfigFile;
 use crate::manager::credentials::{
-    CredentialCommit, CredentialDecision, CredentialPrepare, CredentialRecovery,
+    CredentialChange, CredentialCommit, CredentialDecision, CredentialPrepare, CredentialRecovery,
     abandon_prepared_credentials, auth_invalidate, commit_prepared_credentials,
     has_credential_journal, prepare_bot_credentials, recover_bot_directory,
 };
@@ -512,9 +512,11 @@ impl BotOperationOwner {
                     &dir,
                     &expected_bot_id,
                     &credentials,
-                    &baseline,
-                    candidate,
-                    secret,
+                    CredentialChange {
+                        previous: &baseline,
+                        candidate,
+                        secret,
+                    },
                     &operation,
                     compatibility,
                 )

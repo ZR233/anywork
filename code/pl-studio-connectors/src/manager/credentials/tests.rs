@@ -9,6 +9,7 @@ use super::*;
 use crate::config::{BotCredentialRefKind, BotProtectedPayload, BotSecretVersion};
 use crate::config::{FaultingBotCredentialStore, faulting_bot_capability};
 use pl_studio_migration::bot_config::assert_current_document;
+use pl_studio_protocol::BotSecretUpdate;
 use std::cell::Cell;
 use std::sync::Arc;
 

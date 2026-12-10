@@ -2,7 +2,6 @@
 use super::backend::ConnectorLaneHost;
 use crate::conversation_lanes::ConversationState;
 use anyhow::Result;
-use std::future::Future;
 
 /// One lane's resident-state slot. The host installs its state on the lane's first turn.
 #[derive(Default)]
@@ -28,12 +27,10 @@ impl ConnectorLane {
 }
 
 impl ConversationState for ConnectorLane {
-    fn retire(&mut self) -> impl Future<Output = Result<()>> + Send {
-        async move {
-            match self.host.as_mut() {
-                Some(host) => host.retire().await,
-                None => Ok(()),
-            }
+    async fn retire(&mut self) -> Result<()> {
+        match self.host.as_mut() {
+            Some(host) => host.retire().await,
+            None => Ok(()),
         }
     }
 }

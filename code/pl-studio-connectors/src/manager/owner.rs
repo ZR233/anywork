@@ -174,7 +174,7 @@ impl ConnectorManager {
                 host: std::sync::Mutex::new(None),
                 publication_stop: CancellationToken::new(),
                 lanes: ConversationLanes::default(),
-                occupancy: OccupancyTasks::new(),
+                occupancy: OccupancyTasks::default(),
                 sealed: AtomicU64::new(0),
             }),
         })

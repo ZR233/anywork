@@ -6,8 +6,9 @@ mod legacy_migration;
 use crate::manager::compat::BotCompatibility;
 use crate::manager::config::BotConfigFile;
 use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+pub(super) use commit::CredentialChange;
 use commit::{
-    CredentialChange, abandon_prepared_credentials_with_fs, commit_prepared_credentials_with_fs,
+    abandon_prepared_credentials_with_fs, commit_prepared_credentials_with_fs,
     ensure_journal_identity, inspect_decided, missing_secret_error,
     prepare_bot_credentials_with_fs, recover_operation_with_fs,
 };
@@ -18,9 +19,7 @@ use legacy_migration::{
 };
 use pl_studio_config::bot_credentials::{BotCredentialCapability, BotCredentialRef};
 use pl_studio_config::credential::{BotCredentialIoError, BotCredentialIoKind};
-use pl_studio_protocol::{
-    BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate,
-};
+use pl_studio_protocol::{BotCredentialAvailability, BotCredentialOperation, BotDiagnostic};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,13 +313,11 @@ fn recover_bot_directory_with_fs(
     Ok(inspect_idle(credentials, config))
 }
 
-pub fn prepare_bot_credentials(
+pub(super) fn prepare_bot_credentials(
     dir: &Path,
     expected_bot_id: &str,
     credentials: &BotCredentialCapability,
-    previous: &BotConfigFile,
-    candidate: BotConfigFile,
-    secret: BotSecretUpdate,
+    change: CredentialChange<'_>,
     operation_id: &str,
     compatibility: BotCompatibility,
 ) -> Result<CredentialPrepare, FeishuError> {
@@ -329,11 +326,7 @@ pub fn prepare_bot_credentials(
         dir,
         expected_bot_id,
         credentials,
-        CredentialChange {
-            previous,
-            candidate,
-            secret,
-        },
+        change,
         operation_id,
     )
 }

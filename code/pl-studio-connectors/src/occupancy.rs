@@ -28,8 +28,8 @@ pub struct OccupancyBudget {
     _text: OwnedSemaphorePermit,
 }
 
-impl OccupancyTasks {
-    pub fn new() -> Self {
+impl Default for OccupancyTasks {
+    fn default() -> Self {
         Self {
             tasks: Mutex::new(JoinSet::new()),
             slots: Arc::new(Semaphore::new(OCCUPANCY_TASK_LIMIT)),
@@ -37,7 +37,9 @@ impl OccupancyTasks {
             abnormal: AtomicBool::new(false),
         }
     }
+}
 
+impl OccupancyTasks {
     /// 在 registry 短锁内登记任务：预算在等锁之前取得，封口在等锁之前快拒、持锁后再核，
     /// 与 [`Self::drain`] 共用同一封口边界。返回的接收端由调用方在锁外等待。
     ///

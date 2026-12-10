@@ -6,6 +6,7 @@ use crate::new_id;
 use pl_studio_config::bot_credentials::{
     BotCredentialRefKind, BotSecretVersion, SelectedBotCredential,
 };
+use pl_studio_protocol::BotSecretUpdate;
 
 pub(super) fn unsettled_credential_error() -> FeishuError {
     FeishuError::new(
@@ -29,7 +30,7 @@ pub(super) fn ensure_journal_identity(
     Ok(())
 }
 
-pub(super) struct CredentialChange<'a> {
+pub(in crate::manager) struct CredentialChange<'a> {
     pub previous: &'a BotConfigFile,
     pub candidate: BotConfigFile,
     pub secret: BotSecretUpdate,
