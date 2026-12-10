@@ -251,7 +251,11 @@ async fn load_canonical_documents(
         pl_studio_migration::catalog::schema::load_document,
     )
     .await?;
-    let settings = SettingsStore::load(paths.settings_file()).await?;
+    let settings = SettingsStore::load(
+        paths.settings_file(),
+        pl_studio_migration::settings::migration::load_document,
+    )
+    .await?;
     let workspaces = WorkspaceStore::load(
         paths.workspaces_file(),
         pl_studio_migration::workspaces::schema::load_document,

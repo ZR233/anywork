@@ -6,6 +6,7 @@ pub mod current_writer;
 pub mod history;
 pub mod records;
 pub mod resource_store;
+pub mod settings;
 pub mod sqlite_file;
 pub mod studio_objects;
 pub mod toml_store;
