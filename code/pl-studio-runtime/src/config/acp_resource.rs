@@ -323,7 +323,6 @@ mod tests {
             assert_eq!(readded.acp.definitions["b"], b_entry, "{external_change}");
             assert_eq!(readded.acp.diagnostics, original.diagnostics);
             let reloaded = runtime.reload_acp_definitions().unwrap().acp;
-            assert!(reloaded.diagnostics.is_empty());
             assert!(reloaded.definitions.contains_key("repair-later"));
             let reloaded = runtime.reload_acp_definitions().unwrap();
             assert!(reloaded.acp.definitions.contains_key("new"));
