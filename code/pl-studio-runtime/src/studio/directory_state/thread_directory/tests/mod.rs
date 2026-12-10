@@ -1,8 +1,8 @@
 use super::*;
 use crate::studio::StudioStore;
 use crate::studio::records::{AgentDirectoryRecord, SessionDirectoryRecord, row_projection};
-use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use crate::studio::store::directory::ProjectDirectoryRecord;
+use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 use tokio::sync::oneshot;
 
 type Checkpoint = (oneshot::Sender<()>, oneshot::Receiver<()>);
@@ -136,7 +136,7 @@ pub(in crate::studio::directory_state) async fn fixture(
             })
             .await?;
     }
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let events = StudioDirectoryState::new(store, writer);
     events.initialize_directories().await?;
     Ok((temp, events))

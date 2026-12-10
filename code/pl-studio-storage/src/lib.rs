@@ -27,6 +27,8 @@ pub mod thread_writer;
 pub mod toml_store;
 pub mod workspace_identity;
 pub mod workspaces;
+pub mod worktree_lease;
+pub mod write_behind;
 
 fn unix_seconds() -> i64 {
     std::time::SystemTime::now()

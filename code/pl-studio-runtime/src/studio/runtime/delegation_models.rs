@@ -46,7 +46,6 @@ impl StudioRuntime {
 #[cfg(test)]
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
-    use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
     use crate::studio::{StatisticsService, StudioDirectoryState, StudioStore};
     use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
@@ -57,6 +56,7 @@ mod projection {
         config::{AccountConfig, AccountId, ModelRouteConfig},
         model::ModelDefinition,
     };
+    use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 
     fn identity(account: &str, model: &str) -> GetDelegationModelRequest {
         GetDelegationModelRequest {
@@ -130,8 +130,10 @@ mod projection {
         use super::statistics;
         use crate::studio::storage::calls::CallsStore;
         let store = StudioStore::open_memory().await?;
-        let events =
-            StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
+        let events = StudioDirectoryState::new(
+            store.clone(),
+            ThreadWriteBehindWriter::new(store.product().clone()),
+        );
         let calls = CallsStore::open(store.paths().calls_database()).await?;
         let statistics =
             statistics::new_statistics_service(calls, events, "projection-test".into());

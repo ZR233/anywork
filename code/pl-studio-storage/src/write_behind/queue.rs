@@ -3,13 +3,14 @@
 //! 每次受理分配单调 `ticket`；队列按条目数/字节/年龄上报压力，并对可合并的目录事实做有界
 //! 合并。`flush_through(ticket)` 只等待调用时固定的目标水位（见 design/15 §15.8）。
 //!
-//! 模型调用/计费事实不是本队列的事实源：它们经 `storage::calls::CallsStore` 的唯一逻辑 writer
-//! 落库，本模块只承载目录事实与 worktree lease。
+//! 模型调用/计费事实不是本队列的事实源：它们经调用库的唯一逻辑 writer 落库，本模块只承载
+//! 目录事实与 worktree lease。
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::studio::store::directory::DirectoryDelta;
+use crate::studio_store::directory::DirectoryDelta;
+use crate::worktree_lease::WorktreeLease;
 
 /// 单批最多应用的 commit 数；一批共享一个 SQLite 事务。
 pub(super) const MAX_BATCH_COMMITS: usize = 64;
@@ -33,7 +34,7 @@ pub(super) const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub(super) enum StudioMutation {
     Delta(DirectoryDelta),
-    WorktreeLease(crate::studio::worktree::worktree_lease::WorktreeLease),
+    WorktreeLease(WorktreeLease),
 }
 
 #[derive(Debug, Clone)]
@@ -88,10 +89,7 @@ pub(super) fn queue_directory(ticket: u64, delta: DirectoryDelta) -> QueuedMutat
     QueuedMutation::new(ticket, Box::new(StudioMutation::Delta(delta)))
 }
 
-pub(super) fn queue_worktree_lease(
-    ticket: u64,
-    lease: crate::studio::worktree::worktree_lease::WorktreeLease,
-) -> QueuedMutation {
+pub(super) fn queue_worktree_lease(ticket: u64, lease: WorktreeLease) -> QueuedMutation {
     QueuedMutation::new(ticket, Box::new(StudioMutation::WorktreeLease(lease)))
 }
 

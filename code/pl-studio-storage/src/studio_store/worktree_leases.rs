@@ -8,9 +8,15 @@ use sea_orm::{
 };
 
 impl StudioStorage {
+    /// Decodes every lease row inside one startup transaction.
+    ///
+    /// `normalize` upgrades retained historical rows and `validate` applies the caller's physical
+    /// identity rule; both run before the commit, so one rejected row rolls back every preceding
+    /// upgrade instead of leaving a half-upgraded object set behind.
     pub async fn load_worktree_leases<T: PersistedStudioObject>(
         &self,
         normalize: fn(studio_object::Model) -> Result<studio_object::Model>,
+        validate: fn(&T) -> Result<()>,
     ) -> Result<Vec<T>> {
         let tx = self.database().begin().await?;
         let rows = studio_object::Entity::find()
@@ -33,6 +39,7 @@ impl StudioStorage {
             // All rows use the current decoder, including owner, identity, revision and hash checks.
             // A corrupt later record rolls back every preceding upgrade in this same transaction.
             let decoded = decode_object::<T>(row)?;
+            validate(&decoded)?;
             if let Some(active) = upgrade {
                 active.update(&tx).await?;
             }

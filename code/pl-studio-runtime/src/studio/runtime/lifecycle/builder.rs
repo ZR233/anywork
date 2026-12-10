@@ -2,8 +2,8 @@ use anyhow::Result;
 
 use crate::config::ConfigRuntime;
 use crate::studio::runtime_lock::RuntimeLockOwner;
-use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use crate::studio::{StudioDirectoryState, StudioRuntimeState, StudioStore};
+use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 use pl_tool::mcp::McpConnector;
 
 use super::super::StudioRuntime;
@@ -50,7 +50,7 @@ impl StudioRuntime {
         let owner_epoch = crate::studio::ids::new_id("runtime");
         // 进程级共享 writer 先于所有 owner 构造：StudioDirectoryState 与
         // ThreadRepository 共用同一 write-behind 队列。
-        let writer = ThreadWriteBehindWriter::new(store.clone());
+        let writer = ThreadWriteBehindWriter::new(store.product().clone());
         let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
         #[cfg(feature = "bot")]
         let bots = pl_studio_connectors::manager::ConnectorManager::new(

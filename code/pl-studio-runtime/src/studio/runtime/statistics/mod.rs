@@ -207,9 +207,11 @@ pub(crate) fn open_statistics_service(
     store: &StudioStore,
     owner_epoch: String,
 ) -> anyhow::Result<StatisticsService> {
-    use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-    let directory_state =
-        StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
+    use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
+    let directory_state = StudioDirectoryState::new(
+        store.clone(),
+        ThreadWriteBehindWriter::new(store.product().clone()),
+    );
     let calls = CallsStore::open(store.paths().calls_database()).await?;
     Ok(new_statistics_service(calls, directory_state, owner_epoch))
 }

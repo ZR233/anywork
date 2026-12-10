@@ -1,12 +1,12 @@
 //! PersistenceState 的计算与发布。
 
-use crate::StateError;
-
-use crate::PureError;
-use crate::studio::{
+use pl_protocol::{PureError, StateError};
+use pl_studio_protocol::persistence_types::{
     BlockedPersistence, DegradedPersistence, FlushingPersistence, PersistenceState,
-    PersistenceStateSnapshot, ReadyPersistence, RecoveringPersistence, unix_seconds,
+    PersistenceStateSnapshot, ReadyPersistence, RecoveringPersistence,
 };
+
+use crate::unix_seconds;
 
 use super::handle::WriterShared;
 

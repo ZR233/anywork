@@ -1,4 +1,5 @@
 //! The explicit execution seal and one original owned-worktree binding, not a history source.
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use pl_tool::collaboration::control::{AgentCloseResult, AgentWorktreeCleanup};
 #[cfg(test)]
 mod migration;

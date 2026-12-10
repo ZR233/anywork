@@ -3,8 +3,8 @@
 use super::{ThreadPersistenceCoordinator, ThreadPersistenceProgress};
 use crate::studio::runtime::latest_observation::EitherSignal;
 use crate::studio::runtime::latest_observation::LatestObservation;
-use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use pl_lifecycle::CancellationToken;
+use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 
 /// Clock-only changes do not alter queue material. Compare the admission
 /// instant behind the displayed age, not the sampled age itself.

@@ -6,12 +6,10 @@ use sea_orm::ConnectionTrait;
 use super::super::worktree_lease::{load_leases, test_support::prepared_child_lease};
 use super::*;
 use crate::agent::worktree::{WorktreeCreateFailure, WorktreeStatus};
-use crate::studio::{
-    StudioStore,
-    storage::write_behind::{
-        ThreadWriteBehindWriter,
-        test_support::{wait_for_durable_ticket, writer_with_lease_ack_gate},
-    },
+use crate::studio::StudioStore;
+use pl_studio_storage::write_behind::{
+    ThreadWriteBehindWriter,
+    test_support::{wait_for_durable_ticket, writer_with_lease_ack_gate},
 };
 
 #[derive(Debug)]
@@ -129,7 +127,7 @@ impl WorktreeBackend for CleanupIo {
 async fn invalid_physical_cleanup_keeps_the_lease_and_checkout() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let leases = WorktreeLeaseOwner::new(writer.clone());
     // A failed identity check or physical postcondition must retain a durable cleanup owner,
     // not publish Cleaned or delete a replacement directory. Branch observations never grant
@@ -173,7 +171,7 @@ async fn invalid_physical_cleanup_keeps_the_lease_and_checkout() -> Result<()> {
 async fn rejected_cleanup_completion_keeps_its_receipt_and_does_not_remove_twice() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let leases = WorktreeLeaseOwner::new(writer.clone());
     let unchanged = prepared_child_lease(temp.path(), "already-durable");
     leases.record_durable(unchanged.clone()).await?;
@@ -238,7 +236,7 @@ async fn rejected_cleanup_completion_keeps_its_receipt_and_does_not_remove_twice
 async fn cancelled_cleanup_reentry_waits_for_its_completion_ack() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let (writer, lease_acks) = writer_with_lease_ack_gate(store.clone());
+    let (writer, lease_acks) = writer_with_lease_ack_gate(store.product().clone());
     let leases = WorktreeLeaseOwner::new(writer.clone());
     let next = prepared_child_lease(temp.path(), "cancelled-cleanup");
     leases.record_durable(next.clone()).await?;

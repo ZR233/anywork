@@ -49,6 +49,12 @@ impl std::ops::Deref for StudioStore {
 
 pub use error::{SessionLayoutMigrationFailed, StudioDatabaseError};
 impl StudioStore {
+    /// The product persistence owner behind this handle; directory write-behind commits use it
+    /// directly instead of routing through this session-projection handle.
+    pub(crate) fn product(&self) -> &StudioStorage {
+        &self.product
+    }
+
     /// Reads current-format Current for this Thread without migrating or consulting History.
     pub(crate) async fn load_current_read_only(
         &self,

@@ -1,16 +1,15 @@
 //! 产品目录/lease 事实在一个 SQLite 事务中提交。
 //!
-//! 模型调用事实属于独立的 `calls.sqlite`，由 `storage::calls::CallsStore` 的唯一逻辑 writer
-//! 落库，本模块不再承载模型性能或计费的第二份事实。
+//! 模型调用事实属于独立的 `calls.sqlite`，由调用库的唯一逻辑 writer 落库，本模块不再承载
+//! 模型性能或计费的第二份事实。
 use super::queue::{PendingBatch, StudioMutation};
 use super::store_error;
 use super::worker::{BatchError, PersistenceDisposition};
-use crate::PureError;
-use crate::studio::StudioStore;
-use pl_studio_storage::studio_store::DirectoryWrite;
+use crate::studio_store::{DirectoryWrite, StudioStorage};
+use pl_protocol::PureError;
 
 pub(super) async fn apply_batch(
-    store: &StudioStore,
+    store: &StudioStorage,
     batch: &PendingBatch,
 ) -> Result<(), BatchError> {
     let writes = batch
