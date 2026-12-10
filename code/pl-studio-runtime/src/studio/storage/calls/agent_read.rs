@@ -880,7 +880,7 @@ fn legacy_native_terminal(
         pl_model::model::usage::analyze(&billing.accounting.usage).status,
     );
     terminal.costs =
-        crate::studio::thread_projection::legacy_receipt_costs(&billing.accounting.pricing);
+        pl_studio_migration::billing::legacy_receipt_costs(&billing.accounting.pricing);
     Ok(terminal)
 }
 

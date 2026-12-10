@@ -5,6 +5,7 @@
 )]
 
 pub mod attachment;
+pub mod billing;
 pub mod bot_config;
 pub mod catalog;
 pub mod config;

@@ -239,7 +239,7 @@ fn fold_receipt(
         );
     }
     summary.add_usage_sample(&usage, source, false, None, Some(attempt.usage_is_terminal));
-    crate::studio::thread_projection::fold_billing_pricing(summary, record);
+    summary.pricing.add_costs(&record.accounting.costs);
     status
 }
 

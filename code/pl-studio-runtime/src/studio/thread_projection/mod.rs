@@ -3,8 +3,6 @@ mod agent_directory;
 mod item;
 pub(in crate::studio) use agent_directory::{awaiting_scheduling, native_activity};
 pub(crate) use item::{ExecutionItem, ExecutionShape, ItemStamp};
-mod accounting;
-pub(in crate::studio) use accounting::{fold_billing_pricing, legacy_receipt_costs};
 mod activity;
 pub(in crate::studio) use activity::project_activity;
 mod completions;

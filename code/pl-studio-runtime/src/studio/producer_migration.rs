@@ -5,8 +5,7 @@ use any_agent::{
     context::OpaquePayload,
     thread::{extensions::ExtensionRecord, permissions::PermissionRecord},
 };
-use anyhow::{Context, Result, ensure};
-use serde_json::value::{RawValue, to_raw_value};
+use anyhow::Result;
 use std::collections::BTreeMap;
 
 mod model_current;
@@ -32,26 +31,6 @@ pub(crate) fn prepare_plan_current(
     if let Some(current) = migrated {
         record.payload = current;
     }
-    Ok(())
-}
-
-// Open producer envelopes retain unknown fields and exact numeric tokens. Serde owns JSON parsing;
-// only schema-known object paths are edited, never recursive key/string discovery.
-pub(crate) type RawObject = std::collections::BTreeMap<String, Box<RawValue>>;
-pub(crate) fn field<'a>(object: &'a RawObject, key: &str) -> Result<&'a RawValue> {
-    object
-        .get(key)
-        .map(Box::as_ref)
-        .with_context(|| format!("missing producer field {key}"))
-}
-pub(crate) fn edit(
-    object: &mut RawObject,
-    key: &str,
-    change: impl FnOnce(&mut RawObject) -> Result<()>,
-) -> Result<()> {
-    let mut nested = serde_json::from_str(field(object, key)?.get())?;
-    change(&mut nested)?;
-    object.insert(key.into(), to_raw_value(&nested)?);
     Ok(())
 }
 
@@ -81,33 +60,5 @@ pub(crate) fn permission_responses<'a>(
             )?;
         }
     }
-    Ok(())
-}
-
-fn migrate_billing_accounting(version: u32, owner: &mut RawObject) -> Result<()> {
-    use pl_model::completion::legacy_billing::{
-        LegacyInferenceAccountingV1, LegacyPricingOutcomeV1,
-    };
-    let content = field(owner, "accounting")?.get();
-    if serde_json::from_str::<crate::InferenceAccounting>(content).is_ok() {
-        return Ok(());
-    }
-    let original: LegacyInferenceAccountingV1 = serde_json::from_str(content)?;
-    ensure!(
-        version >= 3 || !matches!(original.pricing, LegacyPricingOutcomeV1::NoCharge),
-        "no-charge accounting requires historical receipt version 3",
-    );
-    let current = crate::InferenceAccounting {
-        usage: original.usage.clone(),
-        costs: crate::studio::thread_projection::legacy_receipt_costs(&original.pricing),
-        request_started_at: original.request_started_at,
-    };
-    ensure!(
-        !owner.contains_key("legacyAccounting"),
-        "conflicting persisted legacy accounting"
-    );
-    let raw = owner.remove("accounting").expect("read above");
-    owner.insert("legacyAccounting".into(), raw);
-    owner.insert("accounting".into(), to_raw_value(&current)?);
     Ok(())
 }

@@ -27,7 +27,7 @@ pub(super) fn prepare(current: &mut ThreadCurrent) -> Result<()> {
         // The model's contextual upgrader owns binding validation and call IDs.
         // Its v5 bridge reads current accounting, so first normalize only the
         // historical money at the Studio checkpoint boundary.
-        adapt_v5_assistant_accounting(record)
+        pl_studio_migration::billing::normalize_v5_assistant_accounting(record)
             .with_context(|| format!("normalize saved billing {}", record.id))?;
         let original = record.tool_calls.clone();
         let changed = pl_model::runtime::migration::upgrade_saved_assistant_record(record)
@@ -182,40 +182,6 @@ fn relocate_calls(current: &mut ThreadCurrent, moves: &BTreeMap<String, CallMove
     relocate_interactions(state, moves)
 }
 
-fn adapt_v5_assistant_accounting(record: &mut any_agent::context::ContextRecord) -> Result<()> {
-    for content in &mut record.content {
-        let ContextContent::Opaque { payload } = content else {
-            continue;
-        };
-        if payload.format() != "pl.model.assistant" || payload.version() != 5 {
-            continue;
-        }
-        let mut frame: super::RawObject = serde_json::from_str(payload.content())?;
-        let mut migrated = false;
-        super::edit(&mut frame, "receipt", |receipt| {
-            super::edit(receipt, "response", |response| {
-                let Some(raw) = response.get("accounting") else {
-                    return Ok(());
-                };
-                let accounting: super::RawObject = serde_json::from_str(raw.get())?;
-                if accounting.contains_key("pricing") {
-                    super::migrate_billing_accounting(5, response)?;
-                    migrated = true;
-                }
-                Ok(())
-            })
-        })?;
-        if migrated {
-            *payload = OpaquePayload::new(
-                payload.format(),
-                payload.version(),
-                serde_json::to_string(&frame)?,
-            )?;
-        }
-    }
-    Ok(())
-}
-
 fn compatible_turn(binding: &CallMove, turn: Option<&str>) -> bool {
     binding
         .turn
@@ -287,7 +253,8 @@ fn relocate_plan(
     if let Some(upgraded) = crate::plan_tool::migrate_plan_payload(payload)? {
         *payload = upgraded;
     }
-    let mut plan: super::RawObject = serde_json::from_str(payload.content())?;
+    let mut plan: BTreeMap<String, Box<serde_json::value::RawValue>> =
+        serde_json::from_str(payload.content())?;
     if let Some(field) = plan.get("pendingInteractionId")
         && let Some(old) = serde_json::from_str::<Option<String>>(field.get())?
         && let Some(current) = interactions.get(&old)
