@@ -84,38 +84,32 @@ final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
 
   frb_statistics.BridgeAgentStatisticsFeed? _feed;
   bool _closeRequested = false;
-  Future<void>? _closeRequest;
   Future<void>? _closing;
 
   @override
   Stream<AgentStatisticsEvent> events() async* {
     final feed = _requireFeed();
-    try {
-      await for (final event in feed.events()) {
-        // A sealed feed never delivers: the repository has retired this
-        // attempt and the next observer reads a fresh baseline.
-        if (_closeRequested) return;
-        switch (event) {
-          case frb_types.BridgeAgentStatisticsFeedEvent_Snapshot(
-            :final snapshot,
-          ):
-            yield AgentStatisticsSnapshotEvent(agentSnapshotFromFrb(snapshot));
-          case frb_types.BridgeAgentStatisticsFeedEvent_Deleted(
-            :final agent,
-            :final revision,
-          ):
-            yield AgentStatisticsDeletedEvent(
-              agent: agentKeyFromFrb(agent),
-              revision: revision.toInt(),
-            );
-          case frb_types.BridgeAgentStatisticsFeedEvent_Failure(:final error):
-            throw statisticsFailureFromBridge(error);
-          case frb_types.BridgeAgentStatisticsFeedEvent_Closed():
-            return;
-        }
+    while (true) {
+      final event = await statisticsBridgeCall(feed.next);
+      // A sealed feed never delivers: the repository has retired this
+      // attempt and the next observer reads a fresh baseline.
+      if (_closeRequested || event == null) return;
+      switch (event) {
+        case frb_types.BridgeAgentStatisticsFeedEvent_Snapshot(:final snapshot):
+          yield AgentStatisticsSnapshotEvent(agentSnapshotFromFrb(snapshot));
+        case frb_types.BridgeAgentStatisticsFeedEvent_Deleted(
+          :final agent,
+          :final revision,
+        ):
+          yield AgentStatisticsDeletedEvent(
+            agent: agentKeyFromFrb(agent),
+            revision: revision.toInt(),
+          );
+        case frb_types.BridgeAgentStatisticsFeedEvent_Failure(:final error):
+          throw statisticsFailureFromBridge(error);
+        case frb_types.BridgeAgentStatisticsFeedEvent_Closed():
+          return;
       }
-    } on frb_error.BridgeError catch (error) {
-      throw statisticsFailureFromBridge(error);
     }
   }
 
@@ -124,7 +118,7 @@ final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
     final feed = _feed;
     if (feed == null || _closeRequested) return;
     _closeRequested = true;
-    _closeRequest = statisticsBridgeCall(feed.requestClose);
+    feed.requestClose();
   }
 
   @override
@@ -140,14 +134,6 @@ final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
     final feed = _feed;
     if (feed == null) return;
     requestClose();
-    try {
-      final closeRequest = _closeRequest;
-      if (closeRequest != null) await closeRequest;
-    } on Object {
-      _closeRequest = null;
-      _closing = null;
-      rethrow;
-    }
     try {
       await statisticsBridgeCall(feed.close);
       _feed = null;

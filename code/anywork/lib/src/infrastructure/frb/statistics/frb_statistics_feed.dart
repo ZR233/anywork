@@ -3,7 +3,6 @@ import 'package:anywork_client/statistics_ports.dart';
 
 import '../../../rust/api/studio/statistics/feed.dart' as frb_statistics;
 import '../../../rust/api/studio/statistics/types.dart' as frb_types;
-import '../../../rust/api/studio/types/error.dart' as frb_error;
 import '../usage_diagnostics.dart';
 import 'frb_agent_statistics_converters.dart'
     show
@@ -30,40 +29,38 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
 
   frb_statistics.BridgeStatisticsFeed? _feed;
   bool _closeRequested = false;
-  Future<void>? _closeRequest;
   Future<void>? _closing;
 
   @override
   Stream<StatisticsFeedEvent> events() async* {
     final feed = _requireFeed();
-    try {
-      await for (final event in feed.events()) {
-        switch (event) {
-          case frb_types.BridgeStatisticsFeedEvent_Baseline(:final publication):
-            yield StatisticsFeedBaseline(_identityFromFrb(publication));
-          case frb_types.BridgeStatisticsFeedEvent_Data(:final publication):
-            yield StatisticsFeedData(_identityFromFrb(publication));
-          case frb_types.BridgeStatisticsFeedEvent_Failure(:final error):
-            yield StatisticsFeedFailure(statisticsFailureFromBridge(error));
-            return;
-          case frb_types.BridgeStatisticsFeedEvent_Closed():
-            yield const StatisticsFeedClosed();
-            return;
+    var baseline = true;
+    while (true) {
+      try {
+        final publication = await statisticsBridgeCall(feed.next);
+        if (_closeRequested) return;
+        if (publication == null) {
+          yield const StatisticsFeedClosed();
+          return;
         }
+        final identity = _identityFromFrb(publication);
+        yield baseline
+            ? StatisticsFeedBaseline(identity)
+            : StatisticsFeedData(identity);
+        baseline = false;
+      } on StatisticsFailure catch (error) {
+        yield StatisticsFeedFailure(error);
+        return;
+      } on Object catch (error) {
+        yield StatisticsFeedFailure(
+          StatisticsFailure.fromObject(
+            error,
+            category: StatisticsFailureCategory.stream,
+          ),
+        );
+        return;
       }
-    } on frb_error.BridgeError catch (error) {
-      yield StatisticsFeedFailure(statisticsFailureFromBridge(error));
-      return;
-    } on Object catch (error) {
-      yield StatisticsFeedFailure(
-        StatisticsFailure.fromObject(
-          error,
-          category: StatisticsFailureCategory.stream,
-        ),
-      );
-      return;
     }
-    yield const StatisticsFeedClosed();
   }
 
   @override
@@ -111,7 +108,7 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
     final feed = _feed;
     if (feed == null || _closeRequested) return;
     _closeRequested = true;
-    _closeRequest = statisticsBridgeCall(feed.requestClose);
+    feed.requestClose();
   }
 
   @override
@@ -127,14 +124,6 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
     final feed = _feed;
     if (feed == null) return;
     requestClose();
-    try {
-      final closeRequest = _closeRequest;
-      if (closeRequest != null) await closeRequest;
-    } on Object {
-      _closeRequest = null;
-      _closing = null;
-      rethrow;
-    }
     try {
       await statisticsBridgeCall(feed.close);
       _feed = null;
