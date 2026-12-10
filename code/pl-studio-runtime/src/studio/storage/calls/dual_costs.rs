@@ -1,7 +1,8 @@
 //! Normalized monetary facts in the existing calls writer transaction.
 
 use super::*;
-use pl_studio_statistics::{CostAssessment, CostKind, CostUnknownReason, CostValue, UsageCosts};
+use pl_studio_statistics::ledger::terminal::write_cost_assessments;
+use pl_studio_statistics::{CostAssessment, CostUnknownReason, UsageCosts};
 
 pub(super) const SESSION_ROLLUPS_TABLE: &str = "session_cost_rollups";
 
@@ -187,94 +188,10 @@ async fn backfill(db: &impl ConnectionTrait) -> Result<()> {
                 row.try_get("", "recorded_at")?,
                 &body,
             );
-            record(db, &kind, &id, 0, &costs).await?;
+            write_cost_assessments(db, &kind, &id, 0, &costs).await?;
             after = (kind, id);
         }
     }
-}
-
-pub(super) async fn record(
-    db: &impl ConnectionTrait,
-    ledger_kind: &str,
-    id: &str,
-    evidence_revision: i64,
-    costs: &UsageCosts,
-) -> Result<()> {
-    let mut rows = Vec::with_capacity(24);
-    for kind in [CostKind::Standard, CostKind::Actual] {
-        let dimension = match kind {
-            CostKind::Standard => "standard",
-            CostKind::Actual => "actual",
-        };
-        let assessment = costs.get(kind);
-        let snapshot_id = if let Some(snapshot) = &assessment.tariff_snapshot {
-            let snapshot_id = snapshot.snapshot_id()?;
-            db.execute_raw(statement(
-                "INSERT INTO tariff_snapshots(snapshot_id,snapshot_json,provider_id,model_id,
-                            source_reference,verified_at,service_tier)
-                 VALUES(?,?,?,?,?,?,?) ON CONFLICT(snapshot_id) DO NOTHING",
-                vec![
-                    snapshot_id.clone().into(),
-                    serde_json::to_string(snapshot)?.into(),
-                    snapshot.model_identity().provider_id().into(),
-                    snapshot.model_identity().model_id().into(),
-                    snapshot.source().reference.clone().into(),
-                    snapshot.source().verified_at.into(),
-                    snapshot.service_tier().into(),
-                ],
-            ))
-            .await?;
-            Some(snapshot_id)
-        } else {
-            None
-        };
-        let value = serde_json::to_value(&assessment.value)?;
-        let (status, currency, amount) = match &assessment.value {
-            CostValue::Known { amount, .. } => {
-                ensure!(
-                    amount.amount >= pl_studio_statistics::Decimal::ZERO,
-                    "negative cost assessment"
-                );
-                (
-                    "known",
-                    Some(amount.currency.as_str()),
-                    Some(amount.amount.normalize().to_string()),
-                )
-            }
-            CostValue::Zero { currency, .. } => {
-                ("zero", currency.as_ref().map(|code| code.as_str()), None)
-            }
-            CostValue::Unknown { .. } => ("unknown", None, None),
-        };
-        rows.extend([
-            ledger_kind.into(),
-            id.into(),
-            dimension.into(),
-            evidence_revision.into(),
-            status.into(),
-            currency.into(),
-            amount.into(),
-            value["evidence"].as_str().into(),
-            value["reason"].as_str().into(),
-            snapshot_id.into(),
-            assessment
-                .breakdown
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?
-                .into(),
-            serde_json::to_string(assessment)?.into(),
-        ]);
-    }
-    db.execute_raw(statement(
-        "INSERT INTO cost_assessments(ledger_kind,inference_id,cost_kind,evidence_revision,
-                    value_status,currency,amount_decimal,evidence,reason,tariff_snapshot_id,
-                    breakdown_json,assessment_json)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?)",
-        rows,
-    ))
-    .await?;
-    Ok(())
 }
 
 #[cfg(test)]

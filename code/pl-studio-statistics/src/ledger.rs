@@ -7,6 +7,7 @@ use crate::{CommittedCosts, CostSummary, SelectedCosts, TerminalObservation};
 
 pub mod identity;
 pub mod performance;
+pub mod terminal;
 
 use identity::CallAgentKey;
 

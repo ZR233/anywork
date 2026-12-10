@@ -5,6 +5,10 @@
 //! 由唯一 writer 记为统计缺口，不悄悄覆盖已结算事实。
 
 use super::*;
+use pl_studio_statistics::ledger::terminal::{
+    AcpMeasurementUpdate, AcpTerminalEntry, agy_evidence_is_attributed_elsewhere,
+    apply_acp_measurement, insert_acp_terminal, read_acp_terminal, write_cost_assessments,
+};
 
 /// ACP prompt 成功且有正文估算时的性能样本；估算与 prompt wall time 绑定。
 #[derive(Debug, Clone)]
@@ -213,54 +217,24 @@ pub(super) async fn apply_terminal(
         bind_cost_owner(db, &scope.session, &fact.agent).await?;
     }
     let hash = any_agent::context::content_hash(fact.observation_json.as_bytes());
-    let inserted = db
-        .execute_raw(statement(
-            "INSERT INTO api_call_ledger(
-                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
-                session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
-             VALUES('acp',?,?,?,?,?,?,NULL,?,?,?,?,?,?)
-             ON CONFLICT(kind,inference_id) DO NOTHING",
-            vec![
-                fact.record_id.clone().into(),
-                fact.root_thread_id.clone().into(),
-                fact.thread_id.clone().into(),
-                fact.run_id.clone().into(),
-                fact.completed_at.into(),
-                hash.clone().into(),
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.instance_id.clone().into(),
-                fact.observation_json.clone().into(),
-                terminal_cost_account(&terminal).into(),
-                terminal.completed_at.into(),
-            ],
-        ))
-        .await?;
-    if inserted.rows_affected() == 0 {
-        let existing = db
-            .query_one_raw(statement(
-                "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id
-                 FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
-                vec![fact.record_id.clone().into()],
-            ))
-            .await?
-            .context("conflicting ACP terminal is missing from the ledger")?;
-        ensure!(
-            existing.try_get::<String>("", "content_hash")? == hash
-                && existing.try_get::<String>("", "root_thread_id")? == fact.root_thread_id
-                && existing.try_get::<String>("", "thread_id")? == fact.thread_id
-                && existing.try_get::<Option<String>>("", "run_id")? == fact.run_id
-                && existing
-                    .try_get::<Option<String>>("", "session_id")?
-                    .as_deref()
-                    == Some(fact.agent.session_id.as_str())
-                && existing
-                    .try_get::<Option<String>>("", "agent_id")?
-                    .as_deref()
-                    == Some(fact.agent.agent_id.as_str()),
-            "ACP terminal {} conflicts with the durable ledger record",
-            fact.record_id
-        );
+    let inserted = insert_acp_terminal(
+        db,
+        &AcpTerminalEntry {
+            record_id: &fact.record_id,
+            agent: &fact.agent,
+            instance_id: &fact.instance_id,
+            root_thread_id: &fact.root_thread_id,
+            thread_id: &fact.thread_id,
+            run_id: fact.run_id.as_deref(),
+            completed_at: fact.completed_at,
+            content_hash: &hash,
+            observation_json: &fact.observation_json,
+            effective_cost_account: terminal_cost_account(&terminal).as_deref(),
+            effective_cost_at: terminal.completed_at,
+        },
+    )
+    .await?;
+    if !inserted {
         // 重放不得把已被 AGY 实测替换的样本降回估算。
         return Ok(MaterialChanges::default());
     }
@@ -268,7 +242,7 @@ pub(super) async fn apply_terminal(
         terminal.record_id == fact.record_id,
         "ACP terminal observation identity differs"
     );
-    dual_costs::record(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
+    write_cost_assessments(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
     let usage = Some(usage::UsageChange::terminal(None, &terminal)?);
     let acp_cost = Some(cost_material::AcpCostChange::Prompt {
         before: None,
@@ -331,14 +305,7 @@ pub(super) async fn apply_measurement(
 ) -> Result<MaterialChanges> {
     fact.validate()?;
     ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
-    let existing = db
-        .query_one_raw(statement(
-            "SELECT recorded_at,run_id,session_id,agent_id,
-                    COALESCE(effective_observation_json,observation_json) AS observation_json,
-                    agy_conversation_id,agy_prompt_index,agy_account_id
-             FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
-            vec![fact.record_id.clone().into()],
-        ))
+    let existing = read_acp_terminal(db, &fact.record_id)
         .await?
         .with_context(|| {
             format!(
@@ -347,52 +314,40 @@ pub(super) async fn apply_measurement(
             )
         })?;
     ensure!(
-        existing
-            .try_get::<Option<String>>("", "session_id")?
-            .as_deref()
-            == Some(fact.agent.session_id.as_str())
-            && existing
-                .try_get::<Option<String>>("", "agent_id")?
-                .as_deref()
-                == Some(fact.agent.agent_id.as_str())
-            && existing.try_get::<Option<String>>("", "run_id")? == fact.run_id,
+        existing.session_id.as_deref() == Some(fact.agent.session_id.as_str())
+            && existing.agent_id.as_deref() == Some(fact.agent.agent_id.as_str())
+            && existing.run_id == fact.run_id,
         "ACP measurement does not match the agent or run of terminal {}",
         fact.record_id
     );
-    let other = db
-        .query_one_raw(statement(
-            "SELECT inference_id FROM api_call_ledger
-             WHERE agy_account_id=? AND agy_conversation_id=? AND agy_prompt_index=?
-               AND NOT (kind='acp' AND inference_id=?)",
-            vec![
-                fact.account_id.clone().into(),
-                fact.conversation_id.clone().into(),
-                fact.prompt_index.into(),
-                fact.record_id.clone().into(),
-            ],
-        ))
-        .await?;
+    let attributed_elsewhere = agy_evidence_is_attributed_elsewhere(
+        db,
+        &fact.account_id,
+        &fact.conversation_id,
+        fact.prompt_index,
+        &fact.record_id,
+    )
+    .await?;
     ensure!(
-        other.is_none(),
+        !attributed_elsewhere,
         "AGY evidence {}/{}#{} is already attributed to another terminal record",
         fact.account_id,
         fact.conversation_id,
         fact.prompt_index
     );
     let known_evidence = (
-        existing.try_get::<Option<String>>("", "agy_account_id")?,
-        existing.try_get::<Option<String>>("", "agy_conversation_id")?,
-        existing.try_get::<Option<i64>>("", "agy_prompt_index")?,
+        existing.agy_account_id.as_deref(),
+        existing.agy_conversation_id.as_deref(),
+        existing.agy_prompt_index,
     );
     if known_evidence
         .0
-        .as_deref()
         .is_some_and(|account| account == fact.account_id)
-        && known_evidence.1.as_deref() == Some(fact.conversation_id.as_str())
+        && known_evidence.1 == Some(fact.conversation_id.as_str())
         && known_evidence.2 == Some(fact.prompt_index)
     {
         ensure!(
-            existing.try_get::<String>("", "observation_json")? == fact.observation_json,
+            existing.observation_json == fact.observation_json,
             "ACP measurement {} conflicts with the durable evidence of terminal {}",
             fact.conversation_id,
             fact.record_id
@@ -405,7 +360,7 @@ pub(super) async fn apply_measurement(
         fact.record_id
     );
     let previous: pl_studio_statistics::TerminalObservation =
-        serde_json::from_str(&existing.try_get::<String>("", "observation_json")?)?;
+        serde_json::from_str(&existing.observation_json)?;
     let effective: pl_studio_statistics::TerminalObservation =
         serde_json::from_str(&fact.observation_json)?;
     ensure!(
@@ -430,7 +385,7 @@ pub(super) async fn apply_measurement(
         bind_cost_owner(db, &scope.session, &fact.agent).await?;
     }
     if previous.costs != effective.costs {
-        dual_costs::record(db, "acp", &fact.record_id, 1, &effective.costs).await?;
+        write_cost_assessments(db, "acp", &fact.record_id, 1, &effective.costs).await?;
     }
     let costs_changed = previous.costs != effective.costs
         || previous.account_id != effective.account_id
@@ -439,20 +394,18 @@ pub(super) async fn apply_measurement(
         || previous.completed_at != effective.completed_at
         || previous.unit != effective.unit
         || previous.acp_cost_scope != effective.acp_cost_scope;
-    db.execute_raw(statement(
-        "UPDATE api_call_ledger
-         SET effective_observation_json=?,agy_conversation_id=?,agy_prompt_index=?,agy_account_id=?,effective_cost_account=?,effective_cost_at=?
-         WHERE kind='acp' AND inference_id=?",
-        vec![
-            fact.observation_json.clone().into(),
-            fact.conversation_id.clone().into(),
-            fact.prompt_index.into(),
-            fact.account_id.clone().into(),
-            terminal_cost_account(&effective).into(),
-            effective.completed_at.into(),
-            fact.record_id.clone().into(),
-        ],
-    ))
+    apply_acp_measurement(
+        db,
+        &AcpMeasurementUpdate {
+            record_id: &fact.record_id,
+            observation_json: &fact.observation_json,
+            agy_conversation_id: &fact.conversation_id,
+            agy_prompt_index: fact.prompt_index,
+            agy_account_id: &fact.account_id,
+            effective_cost_account: terminal_cost_account(&effective).as_deref(),
+            effective_cost_at: effective.completed_at,
+        },
+    )
     .await?;
     let usage = Some(usage::UsageChange::terminal(Some(&previous), &effective)?);
     let acp_cost = costs_changed.then(|| cost_material::AcpCostChange::Prompt {
@@ -473,7 +426,7 @@ pub(super) async fn apply_measurement(
         &performance::MeasuredAcpSample {
             thread_id: fact.thread_id.clone(),
             call_id: fact.record_id.clone(),
-            completed_at: existing.try_get("", "recorded_at")?,
+            completed_at: existing.recorded_at,
             session_id: fact.agent.session_id.clone(),
             agent_id: fact.agent.agent_id.clone(),
             account_id: fact.account_id.clone(),
