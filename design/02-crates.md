@@ -15,13 +15,13 @@ pl-studio-cli → pl-studio-run-export → pl-studio-protocol
 pl-studio-run-export → any-agent / pl-model / pl-studio-update / pl-tool
 pl-studio-connectors → pl-studio-config / pl-studio-protocol / pl-studio-storage / any-agent / pl-model / pl-tool
 pl-studio-runtime → pl-studio-session
-pl-studio-session → pl-studio-config / pl-studio-protocol / pl-studio-storage / any-agent / pl-agent-tool / pl-tool
+pl-studio-session → pl-studio-config / pl-studio-protocol / pl-studio-statistics / pl-studio-storage / pl-bus / any-agent / pl-agent-tool / pl-tool
 pl-studio-statistics（ledger）→ pl-studio-db-support / pl-bus / any-agent / pl-model / pl-model-wire / pl-tool / sea-orm / sea-orm-migration
 pl-studio-db-support → sea-orm / tokio
 pl-acp-install → pl-studio-protocol / pl-studio-update / pl-acp / pl-lifecycle / any-agent / pl-tool
 pl-studio-protocol → any-agent / pl-acp / pl-model / pl-model-auth / pl-protocol / pl-studio-statistics / pl-studio-update / pl-tool / pl-tool-plan
 pl-studio-runtime → any-agent / pl-model / pl-acp / pl-tool / pl-protocol
-pl-studio-runtime → pl-studio-update / pl-studio-statistics / pl-lifecycle
+pl-studio-runtime → pl-studio-update / pl-studio-statistics（ledger） / pl-lifecycle
 pl-studio-runtime → pl-bus / pl-observation
 pl-observation → pl-bus / pl-lifecycle
 pl-studio-bridge → pl-studio-update / pl-studio-statistics / pl-lifecycle
@@ -65,6 +65,8 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 - `pl-studio-connectors` 定义它需要的会话、交互和附件端口。可靠导出由交付方拥有窄端口、`pl-studio-run-export` 实现，由 CLI 显式注入；桌面不依赖 exporter，不启用 Bot 的构建不编译 Bot 业务。协议 crate 不承载 IO 或具体服务。
 - 各事实所有者提供窄查询和最小作用域通知，不将可靠结果交给可合并通道。生命周期、存储、配置和呈现边界见各领域章节。
 
+现役目录调用由 Runtime 连接 `pl-studio-session::directory_state`：Session 维护唯一的有序索引、成员/子交互及其修订，使用 Storage 的产品库和原写回队列；Runtime 适配观察作用域，不重做索引。现役 Native 可靠交付由 `pl-studio-session::native_delivery` 消费原 effect，通过窄端口与原执行 owner、Storage writer 和产品观察接线交接。具体会话迁移以实际调用为准，目录和投影已迁不等于 Native 与 ACP 的全部会话业务已共用同一服务。
+
 ## 2.2 稳定职责
 
 公开产品与 SDK 入口包括 `any-agent`、`anywork` 和 `anywork_client`。内部协议栈、独立工具家族和 Studio 组件使用 `pl-`。`pl-agent-tool` 和各独立工具家族仍提供可单独消费的公开契约。
@@ -101,8 +103,8 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-studio-connectors` | 拥有 `ConnectorManager`、Bot 现役配置、注册凭据与连接代次、配对和入站准入、唯一会话 lane、发送回执及飞书协议。Runtime 装配历史兼容入口与会话/工具资源能力；连接器不反向依赖 Runtime 或 `pl-studio-migration`。 |
 | `pl-studio-config` | 拥有 `ConfigStore`、`ConfigRuntime`、期望配置和版本、模型目录、Profile/MCP/账号配置及凭据读写。领域只发布快照和作用域 revision；启动维护、实际 Agent/模式注册表及 GUI 观察适配由相应 owner 提供，不反向依赖 Runtime。 |
 | `pl-studio-db-support` | 多个 SQLite 文件家族共用的路径打开选项与错误分类；不执行产品事务，不持有业务状态或写入者。 |
-| `pl-studio-session` | 唯一会话表、代次与成员原语，以及已迁入的成员问答、父唤醒、可靠提交状态和装配错误。具体执行装配的最终归属见 §2.1；不依赖 Runtime、连接器或 exporter。 |
-| `pl-studio-storage` | 现行 History 的追加、确认、固定切点读取与写入租约，及会话资源的原件存储；不依赖 Runtime 或 Session |
+| `pl-studio-session` | 唯一会话表、代次与成员原语、成员问答、父唤醒、装配错误、有序目录及子交互索引、Native 时间线投影与可靠交付 worker。具体执行装配的最终归属见 §2.1；不依赖 Runtime、连接器或 exporter。 |
+| `pl-studio-storage` | 现行产品库 Catalog/Settings/Workspace、附件原件和访问 gate、会话目录写回、可靠 History 写入队列和事务、真实回执、固定切点读取与租约，以及关闭记录的持久化格式；不依赖 Runtime 或 Session |
 | `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；`current.json` 旧 schema 1–3 的显式转换；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-runtime` | 实例准入、跨领域组装、恢复和关闭编排、产品目录与观察接线（见 [14](./14-runtime-host.md)）。配置、统计、机器人从各自 owner 取事实；Runtime 仍承载具体会话/执行装配及产品存储接线，目标职责见 §2.1。上层协议转换留给 FRB、CLI 等实际消费者。 |
 | `pl-studio-bridge` | Studio 运行时的 FRB 桌面桥接适配 |
@@ -140,7 +142,7 @@ SSH 远程开发场景中，技能发现与目录选择的过滤、排序由宿�
 活动线程的内存状态是执行期的唯一事实源：
 - **`any-agent` 存储契约**：默认纯内存运行，提供完整 Current、可替换状态快照与有界 effect window。effect window 保存尚未交给产品 History 的 original observation cut；它不分配产品 event seq、不拥有 Work/Single 分组或 GUI 历史缓存。历史写入和 Current 保存由宿主分别确认。旧 SQLite 只在显式离线迁移入口读取。
 - **Studio 产品层投影与持久化**：Current assembler 拥有当前业务投影和有界正文/集合引用；History classifier 把可靠 effect 转成 当前 History schema 的事件与不可变 body。Current writer 周期保存完整 `current.json`，带 original observation cut 的 effect 交给独立 HistoryChannel；二者不共同提交。Cold read 不激活模型、工具或执行 owner；展示合同见 [26](./26-timeline-content.md)。
-- **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 的唯一 writer 独立写入。Native 模型回执、通用 ACP 协议事实与 AGY 私有日志测量都经 Runtime 内唯一统计服务绑定到 Agent 身份的写端受理，统一规范化后按 `(session_id, agent_id)` 身份落库；按 Agent 的快照、费用与历史查询以及全局性能投影只由该服务发布，GUI、CLI 与其他业务不自行解析数据、差分速度或累计费用（合同见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)）。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `any-agent` 镜像中转。
+- **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 的唯一 writer 独立写入。Native 模型回执、通用 ACP 协议事实与 AGY 私有日志测量都经 Runtime 装配的唯一统计服务绑定到 Agent 身份的写端受理，统一规范化后按 `(session_id, agent_id)` 身份落库；按 Agent 的快照、费用与历史查询以及全局性能投影只由该服务发布，GUI、CLI 与其他业务不自行解析数据、差分速度或累计费用（合同见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)）。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `any-agent` 镜像中转。
 
 
 存储与内核契约详见 [15](./15-session-storage.md) 与 [16](./16-core-contracts.md)。
