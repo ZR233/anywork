@@ -485,7 +485,10 @@ impl StudioThreadFactory {
         }
         let reviewer =
             if config.runtime.permission_mode == crate::approval::PermissionMode::AutoReview {
-                Some(crate::tool_review::reviewer(route)?)
+                Some(crate::tool_review::reviewer(
+                    route,
+                    &self.services.instructions,
+                )?)
             } else {
                 None
             };

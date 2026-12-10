@@ -45,16 +45,18 @@ fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
 fn project_settings_config(
     acp: &super::acp_accounts::AcpAccountRuntime,
     state: &crate::ConfigRuntimeSnapshot,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
 ) -> Result<crate::SettingsConfigSnapshot> {
     let acp_accounts = acp.settings_view(state.revision, &state.acp)?;
-    settings_config_snapshot(state, acp_accounts)
+    settings_config_snapshot(state, acp_accounts, builtin_agents)
 }
 
 pub(crate) fn read_settings_config_state(
     acp: &super::acp_accounts::AcpAccountRuntime,
     state: &crate::ConfigRuntimeSnapshot,
+    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
 ) -> Result<crate::StudioSettingsConfigStateSnapshot> {
-    let config = project_settings_config(acp, state)?;
+    let config = project_settings_config(acp, state, builtin_agents)?;
     Ok(crate::StudioSettingsConfigStateSnapshot {
         state: crate::ObservedResource::ready(config.revision, config.updated_at, config),
     })
@@ -80,7 +82,11 @@ impl StudioRuntime {
         self.config_runtime
             .with_consistent_snapshot(|state, catalog| {
                 Ok(SettingsStateResponse {
-                    config: project_settings_config(&self.acp_accounts, state)?,
+                    config: project_settings_config(
+                        &self.acp_accounts,
+                        state,
+                        self.config_runtime.builtin_agents(),
+                    )?,
                     catalog: model_catalog_snapshot(state, catalog)?,
                 })
             })
@@ -143,6 +149,7 @@ impl StudioRuntime {
         };
         let mut changed = false;
         let update = request.update;
+        let builtin_agents = self.config_runtime.builtin_agents().clone();
         let state = self
             .config_runtime
             .update_with_effective(None, |desired, effective| {
@@ -335,8 +342,11 @@ impl StudioRuntime {
                             ));
                         }
                         let role_id = crate::AgentRoleId::new(role_key.to_string())?;
-                        let current =
-                            crate::config::effective_system_profile_route(&config, role_key)?;
+                        let current = crate::config::effective_system_profile_route(
+                            &config,
+                            role_key,
+                            &builtin_agents,
+                        )?;
                         let effort = (current.account_id.as_str() == account_id.trim()
                             && current.model_id == model_id.trim())
                         .then(|| current.effort.as_ref().map(|value| value.as_str()))
@@ -360,8 +370,11 @@ impl StudioRuntime {
                             ));
                         }
                         let role_id = crate::AgentRoleId::new(role_key.to_string())?;
-                        let current =
-                            crate::config::effective_system_profile_route(&config, role_key)?;
+                        let current = crate::config::effective_system_profile_route(
+                            &config,
+                            role_key,
+                            &builtin_agents,
+                        )?;
                         let route = validated_route(
                             route_validation_config,
                             &format!("role {role_key}"),

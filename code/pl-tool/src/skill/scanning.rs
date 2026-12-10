@@ -98,6 +98,12 @@ pub fn validate_skill_document(
 ) -> Result<SkillMetadata> {
     let frontmatter = pl_tool_skill::support::validate_document(content, expected_name)
         .map_err(skill_core_error)?;
+    metadata_from_frontmatter(frontmatter)
+}
+
+pub(super) fn metadata_from_frontmatter(
+    frontmatter: pl_skill_core::SkillFrontmatter,
+) -> Result<SkillMetadata> {
     let description = frontmatter.description.trim();
     Ok(SkillMetadata {
         name: frontmatter.name,
@@ -148,16 +154,18 @@ pub(super) fn metadata_from_file(
             skill_file.display()
         ))
     })?;
-    metadata_from_content(&content, skill_file, source_root, source)
+    let document =
+        super::raw::decode_document(content, None, pl_skill_core::DocumentPolicy::Skill)?;
+    metadata_from_document(document.metadata, skill_file, source_root, source)
 }
 
-pub(super) fn metadata_from_content(
-    content: &str,
+pub(super) fn metadata_from_document(
+    frontmatter: pl_skill_core::SkillFrontmatter,
     skill_file: &Path,
     source_root: &Path,
     source: SkillSourceKind,
 ) -> Result<SkillMetadata> {
-    let mut metadata = validate_skill_document(content, None)?;
+    let mut metadata = metadata_from_frontmatter(frontmatter)?;
     let skill_dir = skill_file.parent().ok_or_else(|| {
         let display = skill_file.display();
         PureError::ConfigError(format!("invalid skill path: {display}"))

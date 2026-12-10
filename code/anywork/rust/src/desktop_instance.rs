@@ -109,13 +109,65 @@ fn prepare() -> Result<StudioInstance> {
         .parent()
         .context("macOS executable has no Contents directory")?
         .join("Resources");
-    Ok(StudioInstance::prepare(
-        StudioRuntimeOptions::desktop()
-            .with_remote_helper_source(RemoteHelperSource::Bundled(
-                bundle_root.join("data").join("remote-helper"),
-            ))
-            .with_host_mcp_source(HostMcpSource::Bundled(
-                bundle_root.join("data").join("host-mcp"),
-            )),
-    )?)
+    let mut options = StudioRuntimeOptions::desktop()
+        .with_remote_helper_source(RemoteHelperSource::Bundled(
+            bundle_root.join("data").join("remote-helper"),
+        ))
+        .with_host_mcp_source(HostMcpSource::Bundled(
+            bundle_root.join("data").join("host-mcp"),
+        ));
+    if keep_builtin_resources_requested() {
+        options.builtin_resources = pl_studio_runtime::BuiltinResourcePolicy::Preserve;
+    }
+    Ok(StudioInstance::prepare(options)?)
+}
+
+/// Native arguments before `--` belong to the application; everything after it is forwarded
+/// input and must not change how the product-owned builtin resources are treated.
+fn keep_builtin_resources_requested() -> bool {
+    keep_builtin_resources_requested_from(std::env::args_os())
+}
+
+fn keep_builtin_resources_requested_from(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> bool {
+    let separator = std::ffi::OsStr::new("--");
+    let flag = std::ffi::OsStr::new("--keep-builtin-resources");
+    arguments
+        .into_iter()
+        .skip(1)
+        .take_while(|argument| argument.as_os_str() != separator)
+        .any(|argument| argument.as_os_str() == flag)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::keep_builtin_resources_requested_from;
+
+    fn args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn keep_builtin_resources_flag_is_detected_only_before_double_dash() {
+        assert!(!keep_builtin_resources_requested_from(args(&["anywork"])));
+        assert!(keep_builtin_resources_requested_from(args(&[
+            "anywork",
+            "--keep-builtin-resources",
+        ])));
+        assert!(keep_builtin_resources_requested_from(args(&[
+            "anywork",
+            "--other",
+            "--keep-builtin-resources",
+            "--",
+            "forwarded",
+        ])));
+        assert!(!keep_builtin_resources_requested_from(args(&[
+            "anywork",
+            "--",
+            "--keep-builtin-resources",
+        ])));
+    }
 }

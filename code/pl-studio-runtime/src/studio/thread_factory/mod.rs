@@ -55,6 +55,10 @@ pub(in crate::studio) struct StudioThreadServices {
     pub recovery: crate::studio::StudioRecoveryRegistry,
     pub directory_state: StudioDirectoryState,
     pub config_runtime: crate::config::ConfigRuntime,
+    /// 本进程已安装的指令资源；Thread 指令装配与工具审查只从它读取正文。
+    pub instructions: Arc<crate::instruction::InstructionCatalog>,
+    /// 由同一份指令资源构建的内置 Agent 声明目录。
+    pub builtin_agents: Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     pub mcp_connector: pl_tool::mcp::McpConnector,
     pub lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry,
     pub local_executor: pl_remote_helper::Executor,

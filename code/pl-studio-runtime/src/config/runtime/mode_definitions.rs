@@ -35,12 +35,13 @@ pub(crate) struct ModeDefinitionCommandOutcome {
 
 pub(super) fn initialize(
     paths: &ConfigPaths,
+    instructions: &crate::instruction::InstructionCatalog,
 ) -> Result<(
     ThreadModeManager,
     BTreeMap<ThreadModeId, ThreadModeDocument>,
 )> {
     let manager = ThreadModeManager::default();
-    crate::studio::thread::register_builtins(&manager).map_err(|error| {
+    crate::studio::thread::register_builtins(&manager, instructions).map_err(|error| {
         crate::PureError::ConfigError(format!("failed to register built-in Thread Modes: {error}"))
     })?;
     let documents = load_documents(paths)?;

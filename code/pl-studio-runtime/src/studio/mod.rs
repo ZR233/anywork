@@ -36,7 +36,7 @@ pub(crate) mod workspace_receipt;
 pub use directory_state::StudioDirectoryState;
 pub(crate) use ids::{content_owner_key, new_id, unix_seconds};
 pub use instance::{StudioInstance, StudioInstanceLease};
-pub(crate) use paths::StudioPaths;
+pub use paths::StudioPaths;
 pub use pl_studio_protocol::persistence_types::*;
 pub use records::{
     AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot, ThreadKind, ThreadRecord,

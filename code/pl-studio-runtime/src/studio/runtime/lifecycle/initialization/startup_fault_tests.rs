@@ -369,7 +369,7 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
     let paths = StudioPaths::resolve(Some(home.to_owned()))?;
     crate::studio::startup::storage_layout::prepare(&paths).await?;
     let store = crate::StudioStore::prepare_database(&paths.database()).await?;
-    crate::config::ConfigRuntime::initialize(crate::config::ConfigStore::new(
+    crate::config::ConfigRuntime::initialize_for_test(crate::config::ConfigStore::new(
         paths.config_paths(),
     ))?;
     let mut delta = crate::studio::store::directory::DirectoryDelta::upsert_project(

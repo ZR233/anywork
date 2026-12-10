@@ -1153,6 +1153,17 @@ pub(crate) struct ToolPlan {
     discovery: Option<DiscoveryPlan>,
 }
 impl ToolPlan {
+    pub(crate) fn model_tool_ids(&self) -> Vec<String> {
+        let can_run_program = self.top_level().any(FrozenTool::may_call_nested);
+        self.tools
+            .iter()
+            .filter(|(_, tool)| {
+                tool.exposure.top_level() || (can_run_program && tool.nested_parallel().is_some())
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub(crate) fn exclude_tools<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
         for id in ids {
             if self.get(id).is_some()

@@ -83,8 +83,9 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     };
     use std::sync::Arc;
 
+    let instructions = Arc::new(crate::instruction::load_builtin_catalog());
     let manager = ThreadModeManager::default();
-    let registry = crate::studio::thread::register_builtins(&manager)?;
+    let registry = crate::studio::thread::register_builtins(&manager, &instructions)?;
     let mode = registry
         .mode(&crate::mode::ThreadModeId::auto())
         .context("built-in auto Mode")?;
@@ -110,6 +111,8 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         service_tier: None,
     };
     let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
+    let protocol = route.model.extra.binding.transport.protocol;
+    let backend = crate::instruction::BackendKind::Native;
     let snapshot = InstructionSnapshot {
         agent: agent_identity(
             "root:main",
@@ -124,8 +127,21 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             InstructionSourceKind::ModelBase,
             "model base",
             None,
-            "frozen migration base",
+            &instructions.render_base(
+                backend,
+                Some(protocol),
+                Some("frozen migration base"),
+                false,
+            ),
         ),
+        base_meta: crate::instruction::InstructionBaseMetadata {
+            explicit_override: None,
+            legacy_role_guidance: false,
+            delegation_available: false,
+            backend,
+            protocol: Some(protocol),
+            catalog_revision: Some(instructions.revision().to_owned()),
+        },
         developer: vec![
             expected_block(
                 InstructionSourceKind::AgentDefinition,
@@ -286,6 +302,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             OpenAiCompactionMode::Local,
             Some(manager),
             &Default::default(),
+            instructions,
         )))
         .await?;
 
@@ -364,6 +381,45 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             .is_err()
     );
     assert_eq!(thread.snapshot().context, normalized);
+
+    let extension = crate::instruction::INSTRUCTIONS_EXTENSION;
+    let before = thread.snapshot();
+    let original = &before.extensions[extension];
+    let mut stale = crate::instruction::decode_snapshot(&original.payload)?;
+    let current_revision = stale
+        .base_meta
+        .catalog_revision
+        .replace("past-catalog".into());
+    thread
+        .mutate_extensions(vec![
+            any_agent::thread::extensions::ExtensionMutation::Put {
+                id: extension.into(),
+                expected_revision: Some(original.revision),
+                payload: snapshot_payload(&stale)?,
+            },
+        ])
+        .await?;
+    let stale_revision = thread.snapshot().extensions[extension].revision;
+    assert!(
+        thread
+            .resume_current(
+                "repair-metadata".into(),
+                any_agent::thread::ModelStepLimit::Limited(std::num::NonZeroU32::new(1).unwrap()),
+                Default::default(),
+            )
+            .await
+            .is_err()
+    );
+    let after = thread.snapshot();
+    assert_eq!(after.context, normalized);
+    let repaired = &after.extensions[extension];
+    assert!(repaired.revision > stale_revision);
+    let repaired_snapshot = crate::instruction::decode_snapshot(&repaired.payload)?;
+    assert_eq!(
+        repaired_snapshot.base_meta.catalog_revision,
+        current_revision
+    );
+    assert_eq!(repaired_snapshot.trusted_text(), stale.trusted_text());
     thread.close().await?;
     Ok(())
 }

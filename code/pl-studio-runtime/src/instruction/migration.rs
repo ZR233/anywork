@@ -18,10 +18,13 @@ use crate::agent::definition::{
 };
 
 use super::{
-    AgentInstructionShape, InstructionBlock, InstructionSnapshot, InstructionSource,
-    InstructionSourceKind, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, snapshot,
+    AgentInstructionShape, BackendKind, InstructionBaseMetadata, InstructionBlock,
+    InstructionSnapshot, InstructionSource, InstructionSourceKind, SNAPSHOT_FORMAT,
+    SNAPSHOT_VERSION, snapshot,
 };
 
+/// The preceding snapshot schema did not freeze base render inputs separately.
+const BASE_METADATA_LESS_VERSION: u32 = 4;
 /// First generic identity version with a frozen Platform and positional user facts.
 const PLATFORM_SNAPSHOT_VERSION: u32 = 3;
 /// Previous generic identity version; its root Agent block count depended on a hard-coded ID.
@@ -39,6 +42,7 @@ const LEGACY_SNAPSHOT_VERSION: u32 = 1;
 pub(crate) fn migrate_saved_representation(
     state: &mut ThreadSnapshot,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<()> {
     let Some(record) = state.extensions.get_mut(super::INSTRUCTIONS_EXTENSION) else {
         bail!("saved Thread has no instruction snapshot; original checkpoint preserved");
@@ -49,45 +53,32 @@ pub(crate) fn migrate_saved_representation(
             record.payload.format()
         );
     }
-    let mut snapshot = match record.payload.version() {
+    let version = record.payload.version();
+    let snapshot = match version {
         SNAPSHOT_VERSION => {
             let snapshot = super::decode_snapshot(&record.payload)?;
             identity.validate(&snapshot.agent)?;
             return Ok(());
         }
-        PLATFORM_SNAPSHOT_VERSION => {
-            let snapshot: InstructionSnapshot = serde_json::from_str(record.payload.content())
-                .context("decode version-3 instruction snapshot")?;
-            snapshot::validate(&snapshot)?;
+        BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
+            let snapshot = decode_metadata_less(&record.payload, delegation_available)?;
             identity.validate(&snapshot.agent)?;
             snapshot
         }
-        PREVIOUS_SNAPSHOT_VERSION => upgrade_previous_snapshot(&record.payload, identity)?,
-        LEGACY_SNAPSHOT_VERSION => upgrade_legacy_snapshot(&record.payload, identity)?,
-        version => bail!("unsupported saved instruction snapshot version {version}"),
+        PREVIOUS_SNAPSHOT_VERSION => {
+            upgrade_previous_snapshot(&record.payload, identity, delegation_available)?
+        }
+        LEGACY_SNAPSHOT_VERSION => {
+            upgrade_legacy_snapshot(&record.payload, identity, delegation_available)?
+        }
+        _ => bail!("unsupported saved instruction snapshot version {version}"),
     };
-    let interactivity = snapshot.developer.iter().find_map(|block| {
-        (block.source.kind == InstructionSourceKind::Platform)
-            .then(|| {
-                block
-                    .content
-                    .lines()
-                    .find(|line| line.starts_with("Session interactivity:"))
-            })
-            .flatten()
-            .map(str::to_owned)
-    });
-    snapshot
-        .developer
-        .retain(|block| block.source.kind != InstructionSourceKind::Platform);
-    if let Some(text) = interactivity {
-        snapshot.push_developer(
-            InstructionSource::new(InstructionSourceKind::SessionInteractivity, "interactivity"),
-            &text,
-        );
-    }
     record.payload = super::encode_snapshot(&snapshot)?;
-    migrate_context_sources(state, &snapshot);
+    if version != BASE_METADATA_LESS_VERSION {
+        // Older payloads used positional instruction facts. Version 4 already uses the
+        // canonical layout; adding base metadata does not change its rendered context.
+        migrate_context_sources(state, &snapshot);
+    }
     Ok(())
 }
 
@@ -142,7 +133,7 @@ pub(crate) fn discard_frozen_remote_project_documents(state: &mut ThreadSnapshot
     Ok(())
 }
 
-/// Returns the saved Mode instruction text of a v1, v2 or current snapshot.
+/// Returns the saved Mode instruction text of a v1 through v5 snapshot.
 ///
 /// This is the only place where Mode recovery reads a payload predating the current structure;
 /// the ordinary decoders reject obsolete versions. A payload without a Mode source returns
@@ -155,14 +146,11 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
         );
     }
     match payload.version() {
-        SNAPSHOT_VERSION | PLATFORM_SNAPSHOT_VERSION => {
+        SNAPSHOT_VERSION | BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
             let snapshot = if payload.version() == SNAPSHOT_VERSION {
                 super::decode_snapshot(payload)?
             } else {
-                let snapshot = serde_json::from_str(payload.content())
-                    .context("decode version-3 instruction snapshot")?;
-                snapshot::validate(&snapshot)?;
-                snapshot
+                decode_metadata_less(payload, false)?
             };
             Ok(snapshot
                 .developer
@@ -171,7 +159,7 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
                 .map(|block| (block.source.label.clone(), block.content.clone())))
         }
         PREVIOUS_SNAPSHOT_VERSION => {
-            let snapshot = decode_previous(payload)?;
+            let snapshot = decode_previous(payload, false)?;
             snapshot::validate_v2(&snapshot)?;
             Ok(snapshot
                 .developer
@@ -194,6 +182,7 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
 fn upgrade_legacy_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
     let legacy = decode_legacy(payload)?;
     let role_kind = match identity.scope() {
@@ -242,6 +231,7 @@ fn upgrade_legacy_snapshot(
     let mut snapshot = InstructionSnapshot {
         agent: identity.migrated_identity(),
         agent_shape: AgentInstructionShape::Absent,
+        base_meta: migrated_base_metadata(&base, delegation_available),
         base,
         developer,
         user,
@@ -254,8 +244,9 @@ fn upgrade_legacy_snapshot(
 fn upgrade_previous_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
-    let mut snapshot = decode_previous(payload)?;
+    let mut snapshot = decode_previous(payload, delegation_available)?;
     snapshot::validate_v2(&snapshot)?;
     identity.validate_v2(&snapshot.agent)?;
 
@@ -279,7 +270,10 @@ fn upgrade_previous_snapshot(
     Ok(snapshot)
 }
 
-fn decode_previous(payload: &OpaquePayload) -> Result<InstructionSnapshot> {
+fn decode_previous(
+    payload: &OpaquePayload,
+    delegation_available: bool,
+) -> Result<InstructionSnapshot> {
     let previous: PreviousInstructionSnapshot =
         serde_json::from_str(payload.content()).context("decode version-2 instruction snapshot")?;
     Ok(InstructionSnapshot {
@@ -296,10 +290,51 @@ fn decode_previous(payload: &OpaquePayload) -> Result<InstructionSnapshot> {
             origin: previous.agent.origin,
         },
         agent_shape: AgentInstructionShape::Absent,
+        base_meta: migrated_base_metadata(&previous.base, delegation_available),
         base: previous.base,
         developer: previous.developer,
         user: previous.user,
     })
+}
+
+fn decode_metadata_less(
+    payload: &OpaquePayload,
+    delegation_available: bool,
+) -> Result<InstructionSnapshot> {
+    let saved: MetadataLessSnapshot = serde_json::from_str(payload.content())
+        .with_context(|| format!("decode version-{} instruction snapshot", payload.version()))?;
+    let snapshot = InstructionSnapshot {
+        agent: saved.agent,
+        agent_shape: saved.agent_shape,
+        base_meta: migrated_base_metadata(&saved.base, delegation_available),
+        base: saved.base,
+        developer: saved.developer,
+        user: saved.user,
+    };
+    snapshot::validate(&snapshot)?;
+    Ok(snapshot)
+}
+
+fn migrated_base_metadata(
+    base: &InstructionBlock,
+    delegation_available: bool,
+) -> InstructionBaseMetadata {
+    InstructionBaseMetadata {
+        explicit_override: match base.source.kind {
+            InstructionSourceKind::ConfigBaseOverride if !base.content.trim().is_empty() => {
+                Some(super::ExplicitBaseOverride::Config(base.content.clone()))
+            }
+            InstructionSourceKind::ProfileBaseOverride if !base.content.trim().is_empty() => Some(
+                super::ExplicitBaseOverride::LegacyProfile(base.content.clone()),
+            ),
+            _ => None,
+        },
+        legacy_role_guidance: true,
+        delegation_available,
+        backend: BackendKind::Native,
+        protocol: None,
+        catalog_revision: None,
+    }
 }
 
 fn into_block(block: LegacyBlock, kind: InstructionSourceKind) -> InstructionBlock {
@@ -326,6 +361,19 @@ struct LegacySnapshot {
     developer: Vec<LegacyBlock>,
     #[serde(default)]
     user: Vec<LegacyBlock>,
+}
+
+/// Versions 3 and 4 share the frozen Agent shape, but have no base metadata.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MetadataLessSnapshot {
+    agent: AgentDefinitionIdentity,
+    agent_shape: AgentInstructionShape,
+    base: InstructionBlock,
+    #[serde(default)]
+    developer: Vec<InstructionBlock>,
+    #[serde(default)]
+    user: Vec<InstructionBlock>,
 }
 
 /// Version 2 had the current block encoding but no frozen generic Agent shape.

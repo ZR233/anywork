@@ -1,7 +1,8 @@
 //! Automatic review policy, model invocation and response decoding owned by Studio.
 use crate::approval::{ToolApprovalDecision, ToolReviewCallback, ToolReviewRequest};
+use crate::instruction::{InstructionCatalog, StandalonePurpose};
 use crate::{Message, MessageContent, MessageRole};
-use pl_model::completion::{CompletionRequest, ReasoningConfig, ReasoningSummary};
+use pl_model::completion::{CompletionRequest, ReasoningConfig, ReasoningSummary, SystemPrompt};
 use pl_model::config::ResolvedModelRoute;
 use pl_model::protocol::ProtocolEndpoint;
 use pl_model::runtime::{ModelInvocationContext, ModelRuntime};
@@ -13,9 +14,13 @@ struct ReviewBinding {
     runtime: ModelRuntime,
     route: Arc<ResolvedModelRoute>,
     reasoning: Option<ReasoningConfig>,
+    system_prompt: Arc<str>,
 }
 
-pub(crate) fn reviewer(route: &ResolvedModelRoute) -> crate::Result<ToolReviewCallback> {
+pub(crate) fn reviewer(
+    route: &ResolvedModelRoute,
+    instructions: &InstructionCatalog,
+) -> crate::Result<ToolReviewCallback> {
     let runtime = pl_model::runtime::from_route(route)?;
     let reasoning = route.effort.as_ref().map(|effort| ReasoningConfig {
         effort: Some(effort.as_str().into()),
@@ -25,6 +30,7 @@ pub(crate) fn reviewer(route: &ResolvedModelRoute) -> crate::Result<ToolReviewCa
         runtime,
         reasoning,
         route: Arc::new(route.clone()),
+        system_prompt: Arc::from(instructions.standalone(StandalonePurpose::PermissionReview)),
     };
     Ok(Arc::new(move |request| {
         let binding = binding.clone();
@@ -36,11 +42,10 @@ fn review_completion(
     endpoint: &ProtocolEndpoint,
     reasoning: Option<ReasoningConfig>,
     message: Message,
+    system_prompt: &str,
 ) -> CompletionRequest {
     let builder = CompletionRequest::builder()
-        .system_prompt(pl_model::completion::SystemPrompt::new(include_str!(
-            "prompts/permission_review.md"
-        )))
+        .system_prompt(SystemPrompt::new(system_prompt))
         .messages(vec![message])
         .tool_choice("none")
         .reasoning(reasoning);
@@ -71,7 +76,12 @@ async fn review(binding: ReviewBinding, request: ToolReviewRequest) -> ToolAppro
         tool_result: None,
         metadata: Default::default(),
     };
-    let completion = review_completion(&binding.route.endpoint, binding.reasoning.clone(), message);
+    let completion = review_completion(
+        &binding.route.endpoint,
+        binding.reasoning.clone(),
+        message,
+        &binding.system_prompt,
+    );
     let settlement = match request.task.begin_model_review().await {
         Ok(settlement) => settlement,
         Err(error) => {
@@ -192,7 +202,13 @@ mod tests {
             tool_result: None,
             metadata: Default::default(),
         };
-        let api = review_completion(&endpoint, reasoning.clone(), message.clone());
+        let instructions = crate::instruction::load_builtin_catalog();
+        let prompt = instructions.standalone(StandalonePurpose::PermissionReview);
+        let api = review_completion(&endpoint, reasoning.clone(), message.clone(), &prompt);
+        assert_eq!(
+            api.system_prompt.as_ref().map(SystemPrompt::content),
+            Some(prompt.as_str())
+        );
         assert_eq!(api.temperature, Some(0.0));
         assert_eq!(api.max_tokens, Some(512));
         endpoint.authorization = Some(pl_model::protocol::EndpointAuthorization::new(
@@ -202,7 +218,7 @@ mod tests {
                 temp.path().join("unused-review-credential-lock"),
             )?,
         ));
-        let subscription = review_completion(&endpoint, reasoning, message);
+        let subscription = review_completion(&endpoint, reasoning, message, &prompt);
         assert!(subscription.temperature.is_none());
         assert!(subscription.max_tokens.is_none());
         assert_eq!(subscription.tool_choice, api.tool_choice);

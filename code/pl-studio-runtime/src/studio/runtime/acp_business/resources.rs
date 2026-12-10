@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
-use crate::studio::runtime::acp_host_mcp::HostMcp;
+use crate::studio::runtime::acp_host_mcp::{HostMcp, HostMcpLaunch};
 use crate::studio::storage::calls::AcpCostSessionOrigin;
 use crate::studio::thread_factory::StudioThreadFactory;
 use crate::studio::thread_factory::mcp_index::ThreadMcpSlot;
@@ -563,15 +563,16 @@ impl AcpResources {
         }));
     }
 
-    pub(crate) async fn prepare_host_mcp(
-        &self,
-        host: crate::thread_assembler::StudioAgentHost,
-        caller: crate::AgentId,
-        is_root: bool,
-        frontend: Option<crate::host_mcp_assets::HostMcpAsset>,
-        mut instructions: String,
-        history: crate::history::HistoryStore,
-    ) -> Result<OpenSetup> {
+    pub(crate) async fn prepare_host_mcp(&self, launch: HostMcpLaunch) -> Result<OpenSetup> {
+        let HostMcpLaunch {
+            host,
+            caller,
+            is_root,
+            frontend,
+            mut instructions,
+            history,
+            catalog,
+        } = launch;
         let _preparation = self.host_preparation.lock().await;
         ensure!(
             !self.cancellation.is_cancelled(),
@@ -588,7 +589,12 @@ impl AcpResources {
         // The transport token is already a child of the member's cancellation.
         let mut preparation = HostPreparation {
             resources: self,
-            service: Some(HostMcp::pending(host, caller, self.cancellation.clone())),
+            service: Some(HostMcp::pending(
+                host,
+                caller,
+                self.cancellation.clone(),
+                catalog,
+            )),
             frontend,
         };
         let service = preparation

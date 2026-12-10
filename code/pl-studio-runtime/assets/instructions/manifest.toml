@@ -1,0 +1,52 @@
+schema_version = 1
+
+[base]
+required = ["host-contract"]
+default = ["system"]
+
+[backend]
+native = ["native"]
+acp = ["acp"]
+
+[protocol]
+responses = ["native-channels"]
+chat-completions = ["tagged-channels"]
+gemini = ["tagged-channels"]
+
+[capability]
+delegation = ["delegation"]
+skills = ["skills-usage"]
+
+[role]
+"root:main" = ["role-main"]
+"root:feishu" = ["role-feishu"]
+executor = ["role-executor"]
+explorer = ["role-explorer"]
+reviewer = ["role-reviewer"]
+worktree_executor = ["role-worktree-executor"]
+
+[role_guidance]
+main-native-skill = ["role-main-native-skill"]
+main-subagent-skill = ["role-main-subagent-skill"]
+main-communication-skill = ["role-main-communication-skill"]
+
+[delegation]
+fast = ["delegation-common", "delegation-fast"]
+balanced = ["delegation-common", "delegation-balanced"]
+economy = ["delegation-common", "delegation-economy"]
+
+[mode]
+"mode.auto" = ["mode-auto"]
+
+[session]
+non-interactive = ["session-non-interactive"]
+
+[acp_host]
+run-code = ["acp-host-run-code"]
+plan-read = ["acp-host-plan-read"]
+mcp = ["acp-host-mcp"]
+plan-interaction = ["acp-host-plan-interaction"]
+
+[standalone]
+compaction = ["compact"]
+permission-review = ["permission-review"]

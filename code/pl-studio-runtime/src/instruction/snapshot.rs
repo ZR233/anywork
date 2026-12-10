@@ -1,8 +1,10 @@
 use crate::{PureError, Result};
 use any_agent::context::OpaquePayload;
+use pl_model::protocol::WireApi;
 
 use super::{
-    AgentInstructionShape, InstructionBlock, InstructionSnapshot, InstructionSourceKind,
+    AgentInstructionShape, BackendKind, InstructionBlock, InstructionCapabilities,
+    InstructionCatalog, InstructionSnapshot, InstructionSource, InstructionSourceKind,
     SNAPSHOT_FORMAT, SNAPSHOT_VERSION,
 };
 use crate::agent::definition::{
@@ -40,6 +42,121 @@ pub(crate) fn encode_snapshot(snapshot: &InstructionSnapshot) -> Result<OpaquePa
         .map_err(|error| PureError::ConfigError(error.to_string()))
 }
 
+impl InstructionSnapshot {
+    /// Re-renders the Native base using the frozen host settings and the current model binding.
+    /// The return value tracks changes to the base block, not metadata-only changes.
+    pub(crate) fn rebind_model_base(
+        &mut self,
+        catalog: &InstructionCatalog,
+        model_instructions_template: &str,
+        wire_api: WireApi,
+        delegation_available: bool,
+    ) -> bool {
+        let next_base = super::assembler::render_native_base(
+            catalog,
+            self.base_meta.explicit_override.as_ref(),
+            model_instructions_template,
+            wire_api,
+            delegation_available,
+        );
+        self.base_meta.delegation_available = delegation_available;
+        self.base_meta.protocol = Some(wire_api);
+        self.base_meta.catalog_revision = Some(catalog.revision().to_owned());
+        if self.base == next_base {
+            return false;
+        }
+        self.base = next_base;
+        true
+    }
+
+    /// Replaces only derived blocks. Agent identity, its frozen body and the Mode are unchanged.
+    pub(super) fn apply_capability_instructions(
+        &mut self,
+        catalog: &InstructionCatalog,
+        capabilities: InstructionCapabilities,
+        delegation_preference: Option<&str>,
+    ) {
+        use InstructionSourceKind::*;
+        self.developer.retain(|block| {
+            !matches!(
+                block.source.kind,
+                RoleGuidance | DelegationPreference | Skills
+            )
+        });
+        if !self.base_meta.legacy_role_guidance
+            && self.agent.origin == AgentDefinitionOrigin::Builtin
+            && let Some(body) =
+                catalog.render_role_guidance(BackendKind::Native, &self.agent.id, capabilities)
+        {
+            self.insert_after(&[AgentDefinition], RoleGuidance, "role guidance", body);
+        }
+        if capabilities.delegation_available
+            && let Some(body) = delegation_preference.filter(|text| !text.trim().is_empty())
+        {
+            self.insert_after(
+                &[AgentDefinition, RoleGuidance, ModeDefinition],
+                DelegationPreference,
+                "delegation preference",
+                body.into(),
+            );
+        }
+        if capabilities.skills_enabled {
+            self.insert_after(
+                &[
+                    AgentDefinition,
+                    RoleGuidance,
+                    ModeDefinition,
+                    DelegationPreference,
+                    SessionInteractivity,
+                ],
+                Skills,
+                "skills",
+                catalog.skills_usage(),
+            );
+        }
+    }
+
+    fn insert_after(
+        &mut self,
+        preceding: &[InstructionSourceKind],
+        kind: InstructionSourceKind,
+        label: &str,
+        body: String,
+    ) {
+        let index = self
+            .developer
+            .iter()
+            .rposition(|block| preceding.contains(&block.source.kind))
+            .map_or(0, |index| index + 1);
+        self.developer.insert(
+            index,
+            InstructionBlock {
+                source: InstructionSource::new(kind, label),
+                content: body,
+            },
+        );
+    }
+
+    pub(crate) fn reconcile_native_tools(
+        &mut self,
+        catalog: &InstructionCatalog,
+        model_template: &str,
+        protocol: WireApi,
+        capabilities: InstructionCapabilities,
+        delegation: Option<crate::DelegationSettings>,
+    ) {
+        self.rebind_model_base(
+            catalog,
+            model_template,
+            protocol,
+            capabilities.delegation_available,
+        );
+        let preference = delegation
+            .and_then(|selection| crate::studio::delegation::preference_prompt(catalog, selection));
+        self.apply_capability_instructions(catalog, capabilities, preference.as_deref());
+    }
+}
+
 /// Structural validation shared by the snapshot codec and the recovery migration.
 ///
 /// Current snapshots freeze the Agent-source shape, content hash, usage binding and scope. A new
@@ -60,6 +177,7 @@ pub(super) fn validate(snapshot: &InstructionSnapshot) -> Result<()> {
     reject_misplaced_role_sources(snapshot)?;
     let agents = role_blocks(snapshot, InstructionSourceKind::AgentDefinition)?;
     let modes = role_blocks(snapshot, InstructionSourceKind::ModeDefinition)?;
+    role_blocks(snapshot, InstructionSourceKind::RoleGuidance)?;
     match (&snapshot.agent.scope, &snapshot.agent_shape) {
         (AgentDefinitionScope::Root, AgentInstructionShape::Present { content_hash }) => {
             if snapshot.agent.origin != AgentDefinitionOrigin::Builtin {
@@ -196,7 +314,9 @@ fn role_blocks(
 fn is_role_source(kind: InstructionSourceKind) -> bool {
     matches!(
         kind,
-        InstructionSourceKind::AgentDefinition | InstructionSourceKind::ModeDefinition
+        InstructionSourceKind::AgentDefinition
+            | InstructionSourceKind::ModeDefinition
+            | InstructionSourceKind::RoleGuidance
     )
 }
 

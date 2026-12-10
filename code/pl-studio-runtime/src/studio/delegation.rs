@@ -1,5 +1,6 @@
 //! Immutable dispatch provenance. The selected child route belongs only to its saved Profile.
-use crate::{DelegationMode, DelegationPreference, DelegationSettings};
+use crate::instruction::InstructionCatalog;
+use crate::{DelegationMode, DelegationSettings};
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Result, ensure};
 
@@ -112,27 +113,15 @@ pub(crate) fn validate_credential(
     Ok(())
 }
 
-pub(crate) fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> {
+/// 自动委派偏好的正文；固定 Profile 委派不追加任何偏好提示词。
+pub(crate) fn preference_prompt(
+    instructions: &InstructionCatalog,
+    selection: DelegationSettings,
+) -> Option<String> {
     if selection.mode == DelegationMode::Profile {
         return None;
     }
-    Some(match selection.preference {
-        DelegationPreference::Economy => concat!(
-            include_str!("../agent/prompts/delegation_common.md"),
-            "\n",
-            include_str!("../agent/prompts/delegation_economy.md"),
-        ),
-        DelegationPreference::Balanced => concat!(
-            include_str!("../agent/prompts/delegation_common.md"),
-            "\n",
-            include_str!("../agent/prompts/delegation_balanced.md"),
-        ),
-        DelegationPreference::Fast => concat!(
-            include_str!("../agent/prompts/delegation_common.md"),
-            "\n",
-            include_str!("../agent/prompts/delegation_fast.md"),
-        ),
-    })
+    Some(instructions.delegation_preference(selection.preference))
 }
 
 #[cfg(test)]

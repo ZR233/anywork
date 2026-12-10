@@ -3,21 +3,34 @@
 // 随 Studio 二进制发布的内置 Thread Mode 注册入口。
 use std::sync::Arc;
 
+use crate::instruction::InstructionCatalog;
 use crate::mode::{
-    ThreadModeManager, ThreadModeRegistrySnapshot, ThreadModeSource, ThreadModeSourceId,
-    ThreadModeSourceKind,
+    ThreadModeDefinition, ThreadModeManager, ThreadModeRegistrySnapshot, ThreadModeSource,
+    ThreadModeSourceId, ThreadModeSourceKind,
 };
 use anyhow::{Context, Result};
 
 const BUILTIN_SOURCE_ID: &str = "studio.builtin";
+/// 内置 Mode 的稳定 ID；它的常驻提示词来自已安装指令资源中的同名文档。
+const BUILTIN_MODE_ID: &str = "mode.auto";
+
+/// 内置 `mode.auto` 的完整注册输入。
+///
+/// 状态机、状态 ID、转换与完成条件仍是 Rust 结构化声明；常驻提示词只从已安装的指令资源读取。
+pub(crate) fn builtin_registration(
+    instructions: &InstructionCatalog,
+) -> Result<ThreadModeDefinition> {
+    let prompt = instructions.mode_body(BUILTIN_MODE_ID).ok_or_else(|| {
+        anyhow::anyhow!("instruction resources have no `{BUILTIN_MODE_ID}` Mode document")
+    })?;
+    Ok(REGISTRATION.to_registration(prompt)?)
+}
 
 pub(crate) fn register_builtins(
     manager: &ThreadModeManager,
+    instructions: &InstructionCatalog,
 ) -> Result<Arc<ThreadModeRegistrySnapshot>> {
-    let registrations = [REGISTRATION]
-        .into_iter()
-        .map(|registration| registration.to_registration())
-        .collect::<Result<Vec<_>, _>>()?;
+    let registrations = vec![builtin_registration(instructions)?];
     manager
         .replace_source(
             ThreadModeSource {
@@ -34,8 +47,6 @@ use crate::mode::{
     StaticWorkflowTransition,
 };
 use crate::workflow_tool::WorkflowStateKind;
-
-pub const PROMPT: &str = "遵循当前工作流快照中的阶段、完成条件和允许转换，通过 workflow_transition 推进；最新宿主状态在压缩或恢复后继续有效。遵循既有设计的修复和维护直接推进，涉及设计变化时进入 planning 讨论并取得计划批准，局部问题用询问用户工具。阶段只决定流程深度；主智能体按任务收益选择直接执行或委派，负责工作树审查与合入，按风险决定独立验收。";
 
 const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
@@ -263,7 +274,6 @@ pub(crate) const REGISTRATION: StaticThreadModeRegistration = StaticThreadModeRe
     display_name: "自动",
     description: "根据需求复杂度自动选择直接处理或完整规划验证流程，并支持简单处理中途升级规划",
     order: 10,
-    prompt: PROMPT,
     workflow: Some(WORKFLOW),
 };
 
@@ -279,7 +289,8 @@ mod tests {
     #[test]
     fn only_mode_auto_is_registered_as_builtin() {
         let manager = ThreadModeManager::default();
-        let snapshot = register_builtins(&manager).expect("register builtins");
+        let instructions = crate::config::test_instructions();
+        let snapshot = register_builtins(&manager, &instructions).expect("register builtins");
         let ids: Vec<_> = snapshot
             .catalog()
             .modes
@@ -292,7 +303,8 @@ mod tests {
     #[test]
     fn auto_workflow_supports_simple_and_escalation_to_planning() {
         let manager = ThreadModeManager::default();
-        let snapshot = register_builtins(&manager).expect("register builtins");
+        let instructions = crate::config::test_instructions();
+        let snapshot = register_builtins(&manager, &instructions).expect("register builtins");
         let mode = snapshot.mode(&ThreadModeId::auto()).unwrap().clone();
         let binding = mode.workflow_binding().unwrap();
 

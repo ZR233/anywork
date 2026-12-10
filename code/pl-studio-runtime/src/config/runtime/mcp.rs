@@ -276,8 +276,9 @@ mod tests {
     async fn opening_scope_and_closing_reader_preserves_execution_authority() -> anyhow::Result<()>
     {
         let temp = tempfile::tempdir()?;
-        let config =
-            ConfigRuntime::initialize(ConfigStore::new(ConfigPaths::from_config_dir(temp.path())))?;
+        let config = ConfigRuntime::initialize_for_test(ConfigStore::new(
+            ConfigPaths::from_config_dir(temp.path()),
+        ))?;
         let scope = McpScope::Ssh {
             ssh_alias: "b".into(),
         };

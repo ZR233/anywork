@@ -1,96 +1,90 @@
 use crate::Result;
-use pl_model::{model::ModelDefinition, protocol::WireApi};
-
 use crate::config::InstructionsConfig;
-use pl_tool::skill::SkillCatalog;
-use pl_tool::workspace::WorkspaceInstructions;
-use pl_tool::workspace::load_workspace_instruction_documents;
+use pl_model::protocol::WireApi;
+use pl_tool::workspace::{WorkspaceInstructions, load_workspace_instruction_documents};
 
 use super::{
-    AgentInstructionShape, InstructionAssemblyRequest, InstructionBlock, InstructionSnapshot,
+    AgentInstructionShape, BackendKind, ExplicitBaseOverride, InstructionAssemblyRequest,
+    InstructionBaseMetadata, InstructionBlock, InstructionCatalog, InstructionSnapshot,
     InstructionSource, InstructionSourceKind,
 };
 
-const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
-const NATIVE_INSTRUCTIONS: &str = include_str!("../prompts/native.md");
-const DELEGATION_INSTRUCTIONS: &str = include_str!("../prompts/delegation.md");
-const OUTPUT_CHANNEL_PLACEHOLDER: &str = "{{OUTPUT_CHANNEL_RULE}}";
-const NATIVE_PHASES_CHANNEL_RULE: &str = "输出通道：直接以正常可见文本输出过程说明和最终答复（支持原生 `phase` 的模型分别使用 `commentary` 与 `final_answer` 通道），不要输出字面 `<commentary>` 或 `<final>` 标签；隐藏推理留在内部。";
-const TAGGED_TEXT_CHANNEL_RULE: &str = "输出通道：在发起工具调用的同轮或过程阶段使用 `<commentary>...</commentary>` 包裹过程说明，交付最终答复时使用 `<final>...</final>` 包裹；隐藏推理留在内部。";
-// Recognizes already frozen built-in bases when rebinding the model, not a trim boundary.
-pub(super) const DELEGATION_HEADING: &str = "子代理协作（跨角色合同）：";
 pub struct InstructionAssembler;
 
 impl InstructionAssembler {
-    /// Captures the complete instruction sources for one Thread.
+    /// Captures the complete instruction sources for one Native Thread.
     ///
-    /// The Agent definition and the optional Mode profile are the only role inputs; they are
-    /// recorded as separate sources so later Mode updates cannot rewrite identity.
+    /// The canonical Agent definition, optional capability guidance, and Mode profile are
+    /// independent sources so changes to guidance or Mode cannot rewrite identity.
     pub fn assemble(request: InstructionAssemblyRequest<'_>) -> Result<InstructionSnapshot> {
+        let catalog = request.catalog;
         let config_instructions = request.instructions;
         let agent = request.agent;
-        let base = base_block(
-            config_instructions,
-            request.model,
-            request.delegation_available,
+        let wire_api = request.model.extra.binding.transport.protocol;
+        let explicit_override = config_instructions
+            .map(|config| config.base_override.trim())
+            .filter(|content| !content.is_empty())
+            .map(|body| ExplicitBaseOverride::Config(body.to_owned()));
+        let base = render_native_base(
+            catalog,
+            explicit_override.as_ref(),
+            &request.model.base.model_messages.instructions_template,
+            wire_api,
+            request.capabilities.delegation_available,
         );
         let mut snapshot = InstructionSnapshot {
             agent: agent.identity().clone(),
             agent_shape: AgentInstructionShape::Absent,
             base,
+            base_meta: InstructionBaseMetadata {
+                explicit_override,
+                legacy_role_guidance: false,
+                delegation_available: request.capabilities.delegation_available,
+                backend: BackendKind::Native,
+                protocol: Some(wire_api),
+                catalog_revision: Some(catalog.revision().to_owned()),
+            },
             developer: Vec::new(),
             user: Vec::new(),
         };
 
-        let skills_enabled = request.skills.is_some_and(|skills| skills.enabled);
-        let agent_instructions = match agent.identity().origin {
-            crate::agent::definition::AgentDefinitionOrigin::Builtin => trim_agent_skill_guidance(
-                agent.instructions(),
-                request.skill_catalog.filter(|_| skills_enabled),
-                request.delegation_available,
-            ),
-            _ => agent.instructions().to_owned(),
-        };
-        snapshot.push_developer(
-            InstructionSource::new(InstructionSourceKind::AgentDefinition, agent.label()),
-            &agent_instructions,
-        );
+        let agent_body = agent.instructions();
+        if !agent_body.trim().is_empty() {
+            snapshot.developer.push(InstructionBlock {
+                source: InstructionSource::new(
+                    InstructionSourceKind::AgentDefinition,
+                    agent.label(),
+                ),
+                content: agent_body.to_owned(),
+            });
+        }
         snapshot.agent_shape = AgentInstructionShape::from_agent_blocks(&snapshot.developer)?;
+
         if let Some(mode) = request.mode {
             snapshot.push_developer(
                 InstructionSource::new(InstructionSourceKind::ModeDefinition, mode.label),
                 mode.instructions,
             );
         }
-        if let Some(preference) = request.delegation_preference {
+        if request.capabilities.non_interactive {
             snapshot.push_developer(
                 InstructionSource::new(
-                    InstructionSourceKind::DelegationPreference,
-                    "delegation preference",
+                    InstructionSourceKind::SessionInteractivity,
+                    "interactivity",
                 ),
-                preference,
+                &catalog.session_non_interactive(),
             );
         }
-        if request.non_interactive {
-            snapshot.push_developer(
-                InstructionSource::new(InstructionSourceKind::SessionInteractivity, "interactivity"),
-                "Session interactivity: non-interactive CLI (`anywk exec`). Execute clear, authorized tasks directly. Request input only for a blocking decision.",
-            );
-        }
+        snapshot.apply_capability_instructions(
+            catalog,
+            request.capabilities,
+            request.delegation_preference,
+        );
         if let Some(config) = config_instructions {
             snapshot.push_developer(
                 InstructionSource::new(InstructionSourceKind::ConfigDeveloper, "config developer"),
                 &config.developer,
             );
-        }
-        if skills_enabled {
-            snapshot.push_developer(
-                InstructionSource::new(InstructionSourceKind::Skills, "skills"),
-                pl_tool::skill::SKILLS_USAGE_INSTRUCTION,
-            );
-        }
-
-        if let Some(config) = config_instructions {
             snapshot.push_user(
                 InstructionSource::new(InstructionSourceKind::ConfigUser, "config user"),
                 &config.user,
@@ -108,96 +102,38 @@ impl InstructionAssembler {
     }
 }
 
-fn base_block(
-    config: Option<&InstructionsConfig>,
-    model: &ModelDefinition,
-    delegation_available: bool,
-) -> InstructionBlock {
-    if let Some(base_override) = config
-        .map(|config| config.base_override.trim())
-        .filter(|content| !content.is_empty())
-    {
-        return InstructionBlock {
-            source: InstructionSource::new(
-                InstructionSourceKind::ConfigBaseOverride,
-                "config base override",
-            ),
-            content: base_override.to_string(),
-        };
-    }
-    model_base_block(
-        &model.base.model_messages.instructions_template,
-        model.extra.binding.transport.protocol,
-        delegation_available,
-    )
-}
-
-pub(super) fn model_base_block(
-    instructions: &str,
+pub(super) fn render_native_base(
+    catalog: &InstructionCatalog,
+    explicit_override: Option<&ExplicitBaseOverride>,
+    model_instructions_template: &str,
     wire_api: WireApi,
     delegation_available: bool,
 ) -> InstructionBlock {
-    if !instructions.trim().is_empty() {
-        return InstructionBlock {
-            source: InstructionSource::new(InstructionSourceKind::ModelBase, "model base"),
-            content: instructions.trim().to_string(),
-        };
-    }
+    use InstructionSourceKind::{BuiltInBase, ConfigBaseOverride, ModelBase, ProfileBaseOverride};
+    let model_template = model_instructions_template.trim();
+    let (kind, label, general_override) = match explicit_override {
+        Some(ExplicitBaseOverride::Config(body)) => (
+            ConfigBaseOverride,
+            "config base override",
+            Some(body.as_str()),
+        ),
+        Some(ExplicitBaseOverride::LegacyProfile(body)) => (
+            ProfileBaseOverride,
+            "profile base override",
+            Some(body.as_str()),
+        ),
+        None if !model_template.is_empty() => (ModelBase, "model base", Some(model_template)),
+        None => (BuiltInBase, "built-in base", None),
+    };
     InstructionBlock {
-        source: InstructionSource::new(InstructionSourceKind::BuiltInBase, "built-in base"),
-        content: render_builtin_base(wire_api, delegation_available),
+        source: InstructionSource::new(kind, label),
+        content: catalog.render_base(
+            BackendKind::Native,
+            Some(wire_api),
+            general_override,
+            delegation_available,
+        ),
     }
-}
-
-fn render_builtin_base(wire_api: WireApi, delegation_available: bool) -> String {
-    let channel_rule = match wire_api {
-        WireApi::Responses => NATIVE_PHASES_CHANNEL_RULE,
-        WireApi::ChatCompletions | WireApi::GeminiGenerateContent => TAGGED_TEXT_CHANNEL_RULE,
-    };
-    let native = NATIVE_INSTRUCTIONS.replace(OUTPUT_CHANNEL_PLACEHOLDER, channel_rule);
-    render_default_base(&native, delegation_available)
-}
-
-pub(crate) fn render_default_base(backend: &str, delegation_available: bool) -> String {
-    let mut blocks = vec![DEFAULT_BASE_INSTRUCTIONS.trim()];
-    if delegation_available {
-        blocks.push(DELEGATION_INSTRUCTIONS.trim());
-    }
-    blocks.push(backend.trim());
-    blocks.join("\n\n")
-}
-
-pub(crate) fn trim_agent_skill_guidance(
-    instructions: &str,
-    skill_catalog: Option<&SkillCatalog>,
-    delegation_available: bool,
-) -> String {
-    let model_can_invoke = |name| {
-        skill_catalog
-            .and_then(|catalog| catalog.find(name))
-            .is_some_and(|skill| skill.invocation.model_invocable)
-    };
-    instructions
-        .split("\n\n")
-        .filter(|para| {
-            let trimmed = para.trim();
-            if trimmed.is_empty() {
-                return false;
-            }
-            if !model_can_invoke("project-communication")
-                && trimmed.contains("`project-communication`")
-            {
-                return false;
-            }
-            if (!delegation_available || !model_can_invoke("subagent-workflow"))
-                && trimmed.contains("`subagent-workflow`")
-            {
-                return false;
-            }
-            true
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 fn add_project_documents(
@@ -233,24 +169,32 @@ fn add_project_documents(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::catalog::BuiltinAgentCatalog;
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
+    use crate::instruction::InstructionCapabilities;
+    use crate::instruction::{ModeInstructionProfile, RoleGuidanceSlot, load_builtin_catalog};
     use pl_model::model::ModelDefinition;
     use pl_tool::skill::{
         SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
-        SkillSourceKind, SkillsConfig,
+        SkillSourceKind,
     };
 
     #[test]
     fn model_invocation_policy_controls_root_skill_requirements() {
         let model = ModelDefinition::compatible("gpt-6-luna");
-        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let instructions = std::sync::Arc::new(load_builtin_catalog());
+        let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let enabled = SkillsConfig::default();
         let assemble = |skill_catalog| {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
+                catalog: &instructions,
                 instructions: None,
-                skills: Some(&enabled),
-                skill_catalog,
+                capabilities: InstructionCapabilities::for_native(
+                    |id| matches!(id, "skill_view" | "skills_list" | "spawn_agent"),
+                    skill_catalog,
+                    false,
+                ),
                 agent: &agent,
                 mode: None,
                 model: &model,
@@ -258,8 +202,6 @@ mod tests {
                 current_dir: dir.path(),
                 workspace_documents: None,
                 delegation_preference: None,
-                non_interactive: false,
-                delegation_available: true,
             })
             .unwrap()
             .trusted_text()
@@ -304,14 +246,19 @@ mod tests {
     }
 
     #[test]
-    fn assembler_trims_unavailable_skills_delegation_and_marks_non_interactive_cli() {
+    fn assembler_omits_unavailable_guidance_and_marks_non_interactive_cli() {
         let model = ModelDefinition::compatible("gpt-6-luna");
-        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let instructions = std::sync::Arc::new(load_builtin_catalog());
+        let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
+            catalog: &instructions,
             instructions: None,
-            skills: None,
-            skill_catalog: None,
+            capabilities: InstructionCapabilities {
+                non_interactive: true,
+                ..Default::default()
+            },
             agent: &agent,
             mode: None,
             model: &model,
@@ -319,17 +266,21 @@ mod tests {
             current_dir: dir.path(),
             workspace_documents: None,
             delegation_preference: None,
-            non_interactive: true,
-            delegation_available: false,
         })
         .unwrap();
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
         assert!(snapshot.base.content.contains("## 分阶段验证与证据"));
         assert!(snapshot.base.content.contains("## 工作过程与沟通"));
-        assert!(!snapshot.base.content.contains(OUTPUT_CHANNEL_PLACEHOLDER));
+        assert!(!snapshot.base.content.contains("{{OUTPUT_CHANNEL_RULE}}"));
         let text = snapshot.trusted_text();
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
+        assert!(
+            snapshot
+                .developer
+                .iter()
+                .all(|block| block.source.kind != InstructionSourceKind::RoleGuidance)
+        );
         assert!(text.contains("能够直接执行和核验的简单任务优先亲自完成"));
         assert!(text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
@@ -344,13 +295,19 @@ mod tests {
     #[test]
     fn resident_skill_instruction_is_independent_of_catalog_contents() {
         let model = ModelDefinition::compatible("gpt-6-luna");
-        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let instructions = std::sync::Arc::new(load_builtin_catalog());
+        let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let assemble = |catalog: &SkillCatalog| {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
+                catalog: &instructions,
                 instructions: None,
-                skills: Some(&SkillsConfig::default()),
-                skill_catalog: Some(catalog),
+                capabilities: InstructionCapabilities::for_native(
+                    |id| matches!(id, "skill_view" | "skills_list" | "spawn_agent"),
+                    Some(catalog),
+                    false,
+                ),
                 agent: &agent,
                 mode: None,
                 model: &model,
@@ -358,8 +315,6 @@ mod tests {
                 current_dir: dir.path(),
                 workspace_documents: None,
                 delegation_preference: None,
-                non_interactive: false,
-                delegation_available: true,
             })
             .unwrap()
         };
@@ -393,18 +348,14 @@ mod tests {
             first
                 .base
                 .content
-                .lines()
-                .any(|line| line == DELEGATION_HEADING)
+                .ends_with(instructions.document("delegation").unwrap().body.as_ref())
         );
         let skill_block = first
             .developer
             .iter()
             .find(|block| block.source.kind == InstructionSourceKind::Skills)
             .unwrap();
-        assert_eq!(
-            skill_block.content,
-            pl_tool::skill::SKILLS_USAGE_INSTRUCTION
-        );
+        assert_eq!(skill_block.content, instructions.skills_usage());
         assert!(!first.trusted_text().contains("unrelated-added-skill"));
         assert!(
             pl_tool::skill::build_skill_suggestions_from_catalog(
@@ -418,17 +369,18 @@ mod tests {
 
     #[test]
     fn turn_control_is_shared_by_all_builtin_native_protocols() {
+        let instructions = load_builtin_catalog();
         for wire_api in [
             WireApi::Responses,
             WireApi::ChatCompletions,
             WireApi::GeminiGenerateContent,
         ] {
-            let base = render_builtin_base(wire_api, false);
+            let base = instructions.render_base(BackendKind::Native, Some(wire_api), None, false);
             assert_eq!(base.matches("## Turn 控制").count(), 1);
             assert!(base.contains("进度文本不会触发下一 Step"));
             assert!(base.contains("在当前 Step 发起实际需要的工具调用"));
         }
-        let acp = render_default_base(include_str!("../prompts/acp.md"), false);
+        let acp = instructions.render_base(BackendKind::Acp, None, None, false);
         assert!(!acp.contains("## Turn 控制"));
     }
 
@@ -437,13 +389,15 @@ mod tests {
         let mut responses_model = ModelDefinition::compatible("gpt-6-luna");
         responses_model.extra.binding.transport =
             pl_model::model::ModelTransportProfile::responses_http();
-        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let instructions = std::sync::Arc::new(load_builtin_catalog());
+        let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
 
         let mut snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
+            catalog: &instructions,
             instructions: None,
-            skills: None,
-            skill_catalog: None,
+            capabilities: InstructionCapabilities::default(),
             agent: &agent,
             mode: None,
             model: &responses_model,
@@ -451,12 +405,10 @@ mod tests {
             current_dir: dir.path(),
             workspace_documents: None,
             delegation_preference: None,
-            non_interactive: false,
-            delegation_available: false,
         })
         .unwrap();
 
-        assert!(!snapshot.base.content.contains(OUTPUT_CHANNEL_PLACEHOLDER));
+        assert!(!snapshot.base.content.contains("{{OUTPUT_CHANNEL_RULE}}"));
         assert!(
             snapshot
                 .base
@@ -471,7 +423,7 @@ mod tests {
         );
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
 
-        assert!(snapshot.rebind_model_base("", WireApi::ChatCompletions));
+        assert!(snapshot.rebind_model_base(&instructions, "", WireApi::ChatCompletions, false));
         assert!(
             snapshot
                 .base
@@ -486,24 +438,145 @@ mod tests {
         );
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
 
-        assert!(!snapshot.rebind_model_base("", WireApi::GeminiGenerateContent));
-        assert!(snapshot.rebind_model_base("", WireApi::Responses));
+        assert!(!snapshot.rebind_model_base(
+            &instructions,
+            "",
+            WireApi::GeminiGenerateContent,
+            false
+        ));
+        assert!(snapshot.rebind_model_base(&instructions, "", WireApi::Responses, false));
         assert!(
             snapshot
                 .base
                 .content
                 .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
         );
-        // A frozen base from before the prompt assets were split.
-        snapshot.base.content =
-            "旧基础\n子代理协作（跨角色合同）：\n- 旧合同\n\n## 增量验证建议".into();
-        assert!(snapshot.rebind_model_base("", WireApi::ChatCompletions));
-        assert!(
-            snapshot
-                .base
-                .content
-                .contains(DELEGATION_INSTRUCTIONS.trim())
+        assert_eq!(snapshot.base_meta.protocol, Some(WireApi::Responses));
+        assert_eq!(
+            snapshot.base_meta.catalog_revision.as_deref(),
+            Some(instructions.revision())
         );
-        assert!(snapshot.base.content.contains(TAGGED_TEXT_CHANNEL_RULE));
+    }
+
+    #[test]
+    fn overrides_replace_only_general_base_and_keep_frozen_role_bytes() {
+        use InstructionSourceKind as Kind;
+        let instructions = std::sync::Arc::new(load_builtin_catalog());
+        let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = ModelDefinition::compatible("test-model");
+        model.extra.binding.transport = pl_model::model::ModelTransportProfile::responses_http();
+        model.base.model_messages.instructions_template = " model general ".into();
+        let assemble = |config: &InstructionsConfig, model: &ModelDefinition| {
+            InstructionAssembler::assemble(InstructionAssemblyRequest {
+                catalog: &instructions,
+                instructions: Some(config),
+                capabilities: InstructionCapabilities {
+                    skills_enabled: true,
+                    main_native_skill: true,
+                    non_interactive: true,
+                    delegation_available: true,
+                    ..Default::default()
+                },
+                agent: &agent,
+                mode: Some(ModeInstructionProfile {
+                    label: "auto",
+                    instructions: "mode instruction",
+                }),
+                model,
+                workspace_root: dir.path(),
+                current_dir: dir.path(),
+                workspace_documents: None,
+                delegation_preference: Some("delegation preference"),
+            })
+            .unwrap()
+        };
+        let mut config = InstructionsConfig {
+            base_override: " \n configured general \n ".into(),
+            developer: "configured developer".into(),
+            ..Default::default()
+        };
+        let mut configured = assemble(&config, &model);
+        let body = |name| instructions.document(name).unwrap().body.as_ref();
+        let expected_base = |channel, general| {
+            [
+                body("host-contract"),
+                body("native"),
+                channel,
+                general,
+                body("delegation"),
+            ]
+            .join("\n\n")
+        };
+        assert_eq!(configured.base.source.kind, Kind::ConfigBaseOverride);
+        assert_eq!(
+            configured.base.content,
+            expected_base(body("native-channels"), "configured general")
+        );
+        assert_eq!(
+            configured
+                .base_meta
+                .explicit_override
+                .as_ref()
+                .map(ExplicitBaseOverride::body),
+            Some("configured general")
+        );
+        assert_eq!(
+            configured
+                .developer
+                .iter()
+                .map(|block| block.source.kind)
+                .collect::<Vec<_>>(),
+            [
+                Kind::AgentDefinition,
+                Kind::RoleGuidance,
+                Kind::ModeDefinition,
+                Kind::DelegationPreference,
+                Kind::SessionInteractivity,
+                Kind::Skills,
+                Kind::ConfigDeveloper,
+            ]
+        );
+        assert_eq!(configured.developer[0].content, agent.instructions());
+        assert_eq!(
+            configured.developer[1].content,
+            instructions.role_guidance_body(RoleGuidanceSlot::MainNativeSkill)
+        );
+        let frozen = configured.developer.clone();
+        assert!(configured.rebind_model_base(
+            &instructions,
+            "other model prompt",
+            WireApi::ChatCompletions,
+            true
+        ));
+        assert_eq!(
+            configured.base.content,
+            expected_base(body("tagged-channels"), "configured general")
+        );
+        assert_eq!(configured.developer, frozen);
+        assert!(!configured.rebind_model_base(
+            &instructions,
+            "ignored template",
+            WireApi::GeminiGenerateContent,
+            true
+        ));
+
+        config.base_override = " \n ".into();
+        let model_override = assemble(&config, &model);
+        assert_eq!(model_override.base.source.kind, Kind::ModelBase);
+        assert_eq!(
+            model_override.base.content,
+            expected_base(body("native-channels"), "model general")
+        );
+        assert!(model_override.base_meta.explicit_override.is_none());
+
+        model.base.model_messages.instructions_template = "\n ".into();
+        let default = assemble(&config, &model);
+        assert_eq!(default.base.source.kind, Kind::BuiltInBase);
+        assert_eq!(
+            default.base.content,
+            expected_base(body("native-channels"), body("system"))
+        );
     }
 }

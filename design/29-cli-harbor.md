@@ -24,6 +24,10 @@ anywk exec --no-user-config --base-url https://example.com/v1 \
 
 所有命令的 `--studio-home` 可选，按显式参数、`ANYWORK_HOME`、平台默认 `.anywork` 的顺序解析；`--cwd` 默认进程启动目录。数据根与运行锁使用同一解析结果。同一 home 下桌面与 CLI 宿主互斥，不等待或绕过占用；不同 home 可并行。用户配置模式要求已有有效 `config.toml`，账号、模型与推理强度默认采用所选工作模式的路由；`--mode` 默认 `mode.auto`。`--model` 可在默认账号内换模，`--account` 切换账号时要求同时指定 `--model`；换模后使用所选模型自身的推理默认值，显式 `--reasoning-effort` 优先。所有选择沿原生资格校验，不静默换模。
 
+所有共享宿主参数的命令（`anywk exec`、`anywk exec-acp`、`anywk acp-options`）与桌面端启动入口（`anywork --keep-builtin-resources`，仅解析 `--` 之前的原生参数）均支持显式调试开关 `--keep-builtin-resources`（对应 `BuiltinResourcePolicy::Preserve`）：
+- 默认不传该开关时采用 `Refresh` 策略，启动期取得运行锁后将二进制内置的 `instructions/` 与 `skills/` 完整镜像发布到 `<studio_home>/studio/builtin/`，先校验两个目录的文件类型、普通内置 Skill 主文档及指令清单，再发布候选树。命中缓存时复用同一校验。还原本机编辑后清理旧版 `studio/skills/.system/`。
+- 传入 `--keep-builtin-resources` 时不写盘、不覆盖、不清理，直接从磁盘现有 `studio/builtin/` 树严格校验并加载 `InstructionCatalog` 与系统技能，便于在不重新编译二进制的情况下修改提示词并新建会话验证。若目录缺失、清单或文档不合法，进程在进入就绪态前以环境/资源启动错误直接失败，不回退嵌入正文、不修改用户配置也不触发配置恢复。该开关不持久化，也不影响已运行实例（second-instance 唤醒无法更改已启动实例的资源策略）；调试建议搭配独立 `--studio-home`。
+
 `--no-user-config` 仅用于 Native `exec`，启用内置设置与临时账号，不读取 Studio 主配置、系统账号凭据、用户 MCP、Agent、Mode 或 LSP 默认配置。主任务及默认子任务只使用本次指定的模型。它仍使用所选 home 的真实存储和运行锁，不另建临时 home；标准项目及用户技能来源独立受技能参数控制。配置缺失或损坏不阻塞该模式，但存储恢复现场仍受原契约保护。
 
 临时模式要求 `--model`，支持 `--provider`（内置账号模板 ID）、`--base-url`、互斥的 `--api-key` 与 `--api-key-env`。省略供应商时使用 `openai-compatible`，该模板必须显式指定地址；其他模板沿用产品的厂商协议和默认地址。兼容模板可通过 `--api chat-completions|responses` 指定线协议。未给密钥参数时沿用模板的凭据环境变量；兼容服务按原协议允许无凭据。临时参数与已有 `--account` 互斥，只有 `--no-user-config` 模式接受它们。

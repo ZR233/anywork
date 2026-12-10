@@ -6,6 +6,7 @@
 
 use tokio::sync::watch;
 
+use crate::agent::catalog::BuiltinAgentCatalog;
 use crate::studio::unix_seconds;
 use crate::{
     StudioAgentProfileDiagnostic, StudioAgentProfilesData, StudioAgentProfilesStateSnapshot,
@@ -44,6 +45,8 @@ impl RevisionedState for AgentProfilesSnapshot {
 pub struct AgentProfilesResource {
     resource: WatchedResource<AgentProfilesSnapshot>,
     native_check: NativeProfileCheck,
+    /// 构造本资源的内置 Agent 声明目录；目录扫描与校验只使用这一个实例。
+    builtin_agents: std::sync::Arc<BuiltinAgentCatalog>,
 }
 
 impl AgentProfilesResource {
@@ -52,16 +55,19 @@ impl AgentProfilesResource {
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
+        builtin_agents: &std::sync::Arc<BuiltinAgentCatalog>,
     ) -> Self {
         Self::with_catalog(
-            AgentProfileCatalog::discover_for_settings(paths, config, acp),
+            AgentProfileCatalog::discover_for_settings(paths, config, acp, builtin_agents),
             NativeProfileCheck::OnScan,
+            builtin_agents.clone(),
         )
     }
 
     pub(super) fn with_catalog(
         catalog: AgentProfileCatalog,
         native_check: NativeProfileCheck,
+        builtin_agents: std::sync::Arc<BuiltinAgentCatalog>,
     ) -> Self {
         Self {
             resource: WatchedResource::new(AgentProfilesSnapshot {
@@ -70,6 +76,7 @@ impl AgentProfilesResource {
                 catalog,
             }),
             native_check,
+            builtin_agents,
         }
     }
 
@@ -106,6 +113,7 @@ impl AgentProfilesResource {
             acp,
             self.native_check,
             committed,
+            &self.builtin_agents,
         );
         self.publish(catalog);
     }
@@ -121,6 +129,7 @@ impl AgentProfilesResource {
             config,
             acp,
             self.native_check,
+            &self.builtin_agents,
         ));
     }
 

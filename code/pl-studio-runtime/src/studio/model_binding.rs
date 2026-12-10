@@ -103,8 +103,9 @@ pub(crate) fn deferred_update(
     config: &crate::StudioConfig,
     modes: crate::mode::ThreadModeManager,
     locations: Option<Arc<dyn pl_model::files::LocationResolver>>,
+    instructions: Arc<crate::InstructionCatalog>,
 ) -> Result<RuntimeModel> {
-    crate::agent_host::configured_model(route, config, Some(modes), locations)
+    crate::agent_host::configured_model(route, config, Some(modes), locations, instructions)
 }
 
 pub(crate) type ModelKey = pl_model::config::AccountModelKey;
@@ -188,6 +189,7 @@ impl NativeModelConfiguration {
             &config,
             config_owner.thread_mode_manager(),
             Some(locations),
+            config_owner.instructions().clone(),
         )?;
         Ok(Self {
             route,

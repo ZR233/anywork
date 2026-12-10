@@ -10,7 +10,9 @@ use crate::config::STUDIO_CONFIG_DIR_NAME;
 const STUDIO_DIR_NAME: &str = "studio";
 const DATABASE_FILE_NAME: &str = "studio.sqlite";
 const SKILLS_DIR_NAME: &str = "skills";
-const SYSTEM_SKILLS_DIR_NAME: &str = ".system";
+const LEGACY_SYSTEM_SKILLS_DIR_NAME: &str = ".system";
+const BUILTIN_RESOURCES_DIR_NAME: &str = "builtin";
+const BUILTIN_INSTRUCTIONS_DIR_NAME: &str = "instructions";
 const STUDIO_HOME_ENV: &str = "ANYWORK_HOME";
 const CALLS_FILE_NAME: &str = "calls.sqlite";
 const SETTINGS_FILE_NAME: &str = "settings.toml";
@@ -78,12 +80,36 @@ impl StudioPaths {
         self.home.join(STUDIO_DIR_NAME).join("runtime.lock")
     }
 
+    /// Product-owned root materialized from the embedded builtin resource bundle.
+    ///
+    /// Both bundled trees (`instructions/` and `skills/`) are published as one unit below this
+    /// root; the directory is never a discovery source for user or project content.
+    pub fn builtin_resources_dir(&self) -> PathBuf {
+        self.home
+            .join(STUDIO_DIR_NAME)
+            .join(BUILTIN_RESOURCES_DIR_NAME)
+    }
+
+    /// Product-owned instruction documents published from the embedded bundle.
+    pub fn builtin_instructions_dir(&self) -> PathBuf {
+        self.builtin_resources_dir()
+            .join(BUILTIN_INSTRUCTIONS_DIR_NAME)
+    }
+
     /// Returns the product-owned directory materialized from bundled system Skills.
     pub fn system_skills_dir(&self) -> PathBuf {
+        self.builtin_resources_dir().join(SKILLS_DIR_NAME)
+    }
+
+    /// Pre-#848 discovery location of bundled system Skills.
+    ///
+    /// Only the post-publish cleanup of a successful `Refresh` may read this path; nothing ever
+    /// discovers Skills here. The parent `<home>/studio/skills` and every sibling stay untouched.
+    pub(crate) fn legacy_system_skills_dir(&self) -> PathBuf {
         self.home
             .join(STUDIO_DIR_NAME)
             .join(SKILLS_DIR_NAME)
-            .join(SYSTEM_SKILLS_DIR_NAME)
+            .join(LEGACY_SYSTEM_SKILLS_DIR_NAME)
     }
 }
 
@@ -374,4 +400,32 @@ pub fn project_name(path: &Path) -> String {
         .filter(|name| !name.trim().is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths() -> StudioPaths {
+        StudioPaths::from_home(PathBuf::from("/studio-home"))
+    }
+
+    #[test]
+    fn both_builtin_trees_share_one_product_owned_root() {
+        let paths = paths();
+        let root = PathBuf::from("/studio-home/studio/builtin");
+        assert_eq!(paths.builtin_resources_dir(), root);
+        assert_eq!(paths.builtin_instructions_dir(), root.join("instructions"));
+        assert_eq!(paths.system_skills_dir(), root.join("skills"));
+    }
+
+    #[test]
+    fn the_legacy_system_skills_directory_is_not_a_discovery_path() {
+        let paths = paths();
+        assert_eq!(
+            paths.legacy_system_skills_dir(),
+            PathBuf::from("/studio-home/studio/skills/.system")
+        );
+        assert_ne!(paths.legacy_system_skills_dir(), paths.system_skills_dir());
+    }
 }
