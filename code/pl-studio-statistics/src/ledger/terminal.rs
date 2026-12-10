@@ -160,7 +160,7 @@ pub async fn insert_acp_terminal(
         existing.try_get::<String>("", "content_hash")? == entry.content_hash
             && existing.try_get::<String>("", "root_thread_id")? == entry.root_thread_id
             && existing.try_get::<String>("", "thread_id")? == entry.thread_id
-            && existing.try_get::<Option<String>>("", "run_id")? == entry.run_id
+            && existing.try_get::<Option<String>>("", "run_id")?.as_deref() == entry.run_id
             && existing
                 .try_get::<Option<String>>("", "session_id")?
                 .as_deref()
@@ -180,8 +180,9 @@ pub async fn insert_acp_terminal(
 pub struct AcpTerminalRecord {
     pub recorded_at: i64,
     pub run_id: Option<String>,
-    /// 旧行可能尚未归属；`None` 不代表任意 Agent。
-    pub agent: Option<CallAgentKey>,
+    /// 原始归属列；旧行可能尚未归属，是否匹配由调用方按原顺序判定。
+    pub session_id: Option<String>,
+    pub agent_id: Option<String>,
     /// 生效的归一化 Terminal：AGY 实测补全后为 `effective_observation_json`。
     pub observation_json: String,
     pub agy_account_id: Option<String>,
@@ -203,20 +204,11 @@ pub async fn read_acp_terminal(
     ))
     .await?
     .map(|row| -> Result<AcpTerminalRecord> {
-        let session_id = row.try_get::<Option<String>>("", "session_id")?;
-        let agent_id = row.try_get::<Option<String>>("", "agent_id")?;
         Ok(AcpTerminalRecord {
             recorded_at: row.try_get("", "recorded_at")?,
             run_id: row.try_get::<Option<String>>("", "run_id")?,
-            agent: match (session_id, agent_id) {
-                (Some(session_id), Some(agent_id)) => Some(CallAgentKey {
-                    session_id,
-                    agent_id,
-                }),
-                (None, None) => None,
-                // 四张身份表上两列同时有值或同时为空；半空行只可能来自损坏的库。
-                _ => anyhow::bail!("ACP terminal {record_id} carries a partial agent identity"),
-            },
+            session_id: row.try_get::<Option<String>>("", "session_id")?,
+            agent_id: row.try_get::<Option<String>>("", "agent_id")?,
             observation_json: row.try_get::<String>("", "observation_json")?,
             agy_account_id: row.try_get::<Option<String>>("", "agy_account_id")?,
             agy_conversation_id: row.try_get::<Option<String>>("", "agy_conversation_id")?,
@@ -226,16 +218,16 @@ pub async fn read_acp_terminal(
     .transpose()
 }
 
-/// 同一 AGY 证据 `(account, conversation, prompt_index)` 若已归属给另一条终态，返回其
-/// `inference_id`；`excluding_record_id` 是正在补证的记录自身。
-pub async fn agy_evidence_owner(
+/// 同一 AGY 证据 `(account, conversation, prompt_index)` 是否已归属给另一条终态；
+/// `excluding_record_id` 是正在补证的记录自身。只判断是否存在，不解码命中行。
+pub async fn agy_evidence_is_attributed_elsewhere(
     db: &impl ConnectionTrait,
     account_id: &str,
     conversation_id: &str,
     prompt_index: i64,
     excluding_record_id: &str,
-) -> Result<Option<String>> {
-    let other = db
+) -> Result<bool> {
+    Ok(db
         .query_one_raw(statement(
             "SELECT inference_id FROM api_call_ledger
              WHERE agy_account_id=? AND agy_conversation_id=? AND agy_prompt_index=?
@@ -247,10 +239,8 @@ pub async fn agy_evidence_owner(
                 excluding_record_id.into(),
             ],
         ))
-        .await?;
-    Ok(other
-        .map(|row| row.try_get("", "inference_id"))
-        .transpose()?)
+        .await?
+        .is_some())
 }
 
 /// 一次 AGY 实测补证对终态行的更新；Terminal 身份与内容哈希不变，证据独立比较。

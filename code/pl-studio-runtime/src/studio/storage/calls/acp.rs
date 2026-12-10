@@ -6,8 +6,8 @@
 
 use super::*;
 use pl_studio_statistics::ledger::terminal::{
-    AcpMeasurementUpdate, AcpTerminalEntry, agy_evidence_owner, apply_acp_measurement,
-    insert_acp_terminal, read_acp_terminal, write_cost_assessments,
+    AcpMeasurementUpdate, AcpTerminalEntry, agy_evidence_is_attributed_elsewhere,
+    apply_acp_measurement, insert_acp_terminal, read_acp_terminal, write_cost_assessments,
 };
 
 /// ACP prompt 成功且有正文估算时的性能样本；估算与 prompt wall time 绑定。
@@ -314,11 +314,13 @@ pub(super) async fn apply_measurement(
             )
         })?;
     ensure!(
-        existing.agent.as_ref() == Some(&fact.agent) && existing.run_id == fact.run_id,
+        existing.session_id.as_deref() == Some(fact.agent.session_id.as_str())
+            && existing.agent_id.as_deref() == Some(fact.agent.agent_id.as_str())
+            && existing.run_id == fact.run_id,
         "ACP measurement does not match the agent or run of terminal {}",
         fact.record_id
     );
-    let other = agy_evidence_owner(
+    let attributed_elsewhere = agy_evidence_is_attributed_elsewhere(
         db,
         &fact.account_id,
         &fact.conversation_id,
@@ -327,7 +329,7 @@ pub(super) async fn apply_measurement(
     )
     .await?;
     ensure!(
-        other.is_none(),
+        !attributed_elsewhere,
         "AGY evidence {}/{}#{} is already attributed to another terminal record",
         fact.account_id,
         fact.conversation_id,
