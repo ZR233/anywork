@@ -4729,9 +4729,11 @@ dependencies = [
 name = "pl-studio-statistics"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "num-bigint 0.5.1",
  "pl-model-types",
  "pl-protocol",
+ "sea-orm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

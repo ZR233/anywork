@@ -146,20 +146,7 @@ impl CallRetention {
     }
 }
 
-/// 单个 root 会话的费用聚合投影（由调用库摘要聚合得到）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct SessionCostRollup {
-    #[serde(rename = "root_thread_id")]
-    pub(crate) session_id: String,
-    pub(crate) costs: pl_studio_statistics::CostSummary,
-    pub(crate) purpose_costs: Vec<PurposeCostRollup>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PurposeCostRollup {
-    pub(crate) purpose: Option<String>,
-    pub(crate) costs: pl_studio_statistics::CostSummary,
-}
+pub(crate) use pl_studio_statistics::ledger::SessionCostRollup;
 
 /// Absolute process-local material versions. A watch receiver may skip intermediate versions;
 /// each version identifies a reason to reload the corresponding SQLite material, never a delta.
@@ -306,12 +293,7 @@ pub(crate) struct PerformanceStatisticsRead {
     pub(crate) native_summary: Vec<PerformanceSummaryRow>,
 }
 
-pub(crate) struct SessionCostRollupRead {
-    #[cfg(test)]
-    pub(crate) ledger_clock: u64,
-    pub(crate) scope_revision: u64,
-    pub(crate) rollup: Option<SessionCostRollup>,
-}
+use pl_studio_statistics::ledger::SessionCostRollupRead;
 
 mod batch;
 mod cost_material;
@@ -1437,12 +1419,11 @@ impl CallsStore {
 
     #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) async fn session_cost_rollups(&self) -> Result<Vec<SessionCostRollup>> {
-        summary::read_rollups(
-            &self.reads,
-            #[cfg(feature = "benchmarks")]
-            &self.writer.observation,
-        )
-        .await
+        #[cfg(feature = "benchmarks")]
+        self.writer
+            .observation
+            .increment(observation::Metric::SummaryReadSql);
+        pl_studio_statistics::ledger::read_session_rollups(&self.reads).await
     }
 
     /// 历史与汇总消费同一有界 SQL 材料，不读取或锁定 JSONL。
@@ -1477,11 +1458,13 @@ impl CallsStore {
         &self,
         session_id: Option<&pl_protocol::SessionId>,
     ) -> Result<SessionCostRollupRead> {
-        summary::read_session_rollup(
+        #[cfg(feature = "benchmarks")]
+        self.writer
+            .observation
+            .increment(observation::Metric::SummaryReadSql);
+        pl_studio_statistics::ledger::read_session_rollup(
             &self.reads,
             session_id.map(pl_protocol::SessionId::as_str),
-            #[cfg(feature = "benchmarks")]
-            &self.writer.observation,
         )
         .await
     }

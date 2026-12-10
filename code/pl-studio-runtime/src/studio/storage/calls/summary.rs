@@ -73,82 +73,6 @@ pub(super) async fn read_material(
     Ok(rows)
 }
 
-/// Read one committed projection per session; never scan agent material on this path.
-pub(super) async fn read_session_rollup(
-    db: &impl ConnectionTrait,
-    session_id: Option<&str>,
-    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
-) -> Result<SessionCostRollupRead> {
-    #[cfg(feature = "benchmarks")]
-    observation.increment(observation::Metric::SummaryReadSql);
-    // Capture the material and its last committed change in the same statement.
-    let row = db
-        .query_one_raw(statement(
-            "SELECT r.session_id, m.cost_projection_revision, r.committed_revision,
-                    r.aggregate_json
-             FROM calls_meta m LEFT JOIN session_cost_rollups r ON r.session_id=? WHERE m.id=1",
-            vec![session_id.map(str::to_owned).into()],
-        ))
-        .await?
-        .context("missing calls metadata")?;
-    decode_session_rollup(&row)
-}
-
-fn decode_session_rollup(row: &sea_orm::QueryResult) -> Result<SessionCostRollupRead> {
-    let rollup = row
-        .try_get::<Option<String>>("", "session_id")?
-        .map(|session| decode_aggregate_rollup(row, &session))
-        .transpose()?
-        .flatten();
-    Ok(SessionCostRollupRead {
-        #[cfg(test)]
-        ledger_clock: u64::try_from(row.try_get::<i64>("", "cost_projection_revision")?)?,
-        scope_revision: u64::try_from(
-            row.try_get::<Option<i64>>("", "committed_revision")?
-                .unwrap_or(0),
-        )?,
-        rollup,
-    })
-}
-
-#[cfg(any(test, feature = "benchmarks"))]
-pub(super) async fn read_rollups(
-    db: &impl ConnectionTrait,
-    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
-) -> Result<Vec<SessionCostRollup>> {
-    #[cfg(feature = "benchmarks")]
-    observation.increment(observation::Metric::SummaryReadSql);
-    read_session_rollups(db).await
-}
-
-fn decode_aggregate_rollup(
-    row: &sea_orm::QueryResult,
-    session_id: &str,
-) -> Result<Option<SessionCostRollup>> {
-    let aggregate: cost_material::GroupedCosts =
-        serde_json::from_str(&row.try_get::<String>("", "aggregate_json")?)?;
-    Ok(aggregate.session_rollup(session_id))
-}
-
-#[cfg(any(test, feature = "benchmarks"))]
-async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCostRollup>> {
-    let rows = db
-        .query_all_raw(statement(
-            "SELECT session_id,aggregate_json FROM session_cost_rollups ORDER BY session_id",
-            vec![],
-        ))
-        .await?;
-    let mut rollups = Vec::new();
-    for row in rows {
-        if let Some(rollup) =
-            decode_aggregate_rollup(&row, &row.try_get::<String>("", "session_id")?)?
-        {
-            rollups.push(rollup);
-        }
-    }
-    Ok(rollups)
-}
-
 /// Committed cost query, using the same contribution selection as the writer.
 pub(super) async fn query_costs(
     db: &impl ConnectionTrait,
@@ -382,16 +306,7 @@ fn cost_gap(costs: &CostSummary) -> bool {
         .any(|coverage| coverage.arithmetic_gap || coverage.record_conflict)
 }
 
-pub(super) async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
-    Ok(db
-        .query_one_raw(statement(
-            "SELECT cost_projection_revision FROM calls_meta WHERE id=1",
-            vec![],
-        ))
-        .await?
-        .context("missing calls metadata")?
-        .try_get("", "cost_projection_revision")?)
-}
+pub(super) use pl_studio_statistics::ledger::projection_revision;
 
 pub(super) async fn advance_projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
     Ok(db

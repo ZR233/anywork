@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow = { workspace = true }
 num-bigint = { workspace = true }
 pl-model-types = { workspace = true }
 pl-protocol = { workspace = true }
+sea-orm = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }
