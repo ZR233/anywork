@@ -1,8 +1,13 @@
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use pl_agent_tool::{ToolDefinition, checked_tool_description, typed::input_schema_for};
+use pl_agent_tool::{
+    ToolDefinition, checked_tool_description,
+    typed::{deserialize_present, input_schema_for, output_schema_for},
+};
+
+pub use super::search::{ContextLine, SessionNoteMatch};
 
 pub const TOOL_READ_SESSION_NOTE: &str = "read_session_note";
 pub const TOOL_SEARCH_SESSION_NOTE: &str = "search_session_note";
@@ -39,35 +44,59 @@ impl SessionNoteToolKind {
         }
     }
 
-    pub const fn description(self) -> &'static str {
+    pub fn description(self) -> String {
         match self {
             Self::Read => {
-                const {
-                    checked_tool_description(
-                        "Read a targeted line range from the persistent session note.",
-                    )
-                }
+                const SUMMARY: &str = checked_tool_description(
+                    "Read a targeted line range from the persistent session note.",
+                );
+                format!(
+                    "{SUMMARY}\n\n\
+Omit startLine on the first page (defaults to 1). On the final page, nextStartLine is omitted (Lua nil); never pass nil or json.null as startLine.\n\n\
+Bounded Lua pagination example:\n\
+```lua\n\
+local startLine = 1\n\
+local pages = {{}}\n\
+while true do\n\
+  local page = tools.read_session_note({{startLine = startLine, maxLines = 500}})\n\
+  pages[#pages + 1] = page.text\n\
+  local nextLine = page.nextStartLine\n\
+  if nextLine == nil or nextLine == json.null then break end\n\
+  assert(type(nextLine) == \"number\" and nextLine > startLine, \"cursor did not advance\")\n\
+  startLine = nextLine\n\
+end\n\
+```"
+                )
             }
             Self::Search => {
-                const {
-                    checked_tool_description(
-                        "Find matching lines in the persistent session note before reading targeted ranges.",
-                    )
-                }
+                const SUMMARY: &str = checked_tool_description(
+                    "Find matching lines in the persistent session note before reading targeted ranges.",
+                );
+                format!(
+                    "{SUMMARY}\n\n\
+Omit cursor on the first page. When more matches exist, nextCursor is returned; on the final page, nextCursor is omitted (Lua nil). Never pass nil or json.null as cursor. Stop when nextCursor == nil or nextCursor == json.null."
+                )
             }
             Self::Write => {
-                const {
-                    checked_tool_description(
-                        "Create or replace the persistent session note when its revision still matches.",
-                    )
-                }
+                const SUMMARY: &str = checked_tool_description(
+                    "Create or replace the persistent session note when its revision still matches.",
+                );
+                format!(
+                    "{SUMMARY}\n\n\
+Pass the latest revision as expectedRevision (0 for an empty note). Returns status \"written\" when updated or \"unchanged\" when content is identical. In run_code, pass multiline content via --! args=raw to avoid Lua string escaping."
+                )
             }
             Self::ApplyPatch => {
-                const {
-                    checked_tool_description(
-                        "Atomically patch the persistent session note at the expected revision.",
-                    )
-                }
+                const SUMMARY: &str = checked_tool_description(
+                    "Atomically patch the persistent session note at the expected revision.",
+                );
+                format!(
+                    "{SUMMARY}\n\n\
+Target path must always be session-note.md; *** Move to: is not supported. Pass the latest revision as expectedRevision (for an empty note at revision 0, use *** Add File: session-note.md or write_session_note). Returns status \"patched\" when updated or \"unchanged\" when content is identical. In run_code, pass multiline patch text via --! args=raw.\n\n\
+{} {}",
+                    pl_patch::CODEX_PATCH_FORMAT_GUIDANCE,
+                    pl_patch::PATCH_RETRY_GUIDANCE,
+                )
             }
         }
     }
@@ -82,41 +111,11 @@ impl SessionNoteToolKind {
     }
 
     pub fn output_schema(self) -> Value {
-        use serde_json::json;
-        let line = json!({"type":"integer","minimum":1});
-        let count = json!({"type":"integer","minimum":0});
-        let text = json!({"type":"string"});
-        let mut properties = match self {
-            Self::Read => json!({
-                "totalBytes": count, "totalLines": count, "startLine": line, "endLine": count,
-                "nextStartLine": {"type":["integer","null"], "minimum":1}, "text": text,
-            }),
-            Self::Search => {
-                let context = json!({"type":"array","items":{
-                    "type":"object","properties":{"line":line,"text":text},
-                    "required":["line","text"],"additionalProperties":false
-                }});
-                json!({
-                    "query": text, "count": count, "nextCursor": {"type":["string","null"]},
-                    "matches":{"type":"array","items":{
-                        "type":"object","properties":{"line":line,"column":line,"text":text,"before":context,"after":context},
-                        "required":["line","column","text","before","after"],"additionalProperties":false
-                    }},
-                })
-            }
-            Self::Write | Self::ApplyPatch => json!({
-                "status": {"enum":["written","patched","unchanged"]},
-                "totalBytes": count, "totalLines": count,
-            }),
-        };
-        properties["revision"] = count;
-        properties["contentHash"] = text;
-        let required = properties
-            .as_object()
-            .expect("note properties are an object")
-            .keys()
-            .collect::<Vec<_>>();
-        json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+        match self {
+            Self::Read => output_schema_for::<ReadOutput>(),
+            Self::Search => output_schema_for::<SearchOutput>(),
+            Self::Write | Self::ApplyPatch => output_schema_for::<NoteMutationOutput>(),
+        }
     }
 
     pub const fn supports_parallel_tool_calls(self) -> bool {
@@ -127,13 +126,17 @@ impl SessionNoteToolKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ReadInput {
-    /// 1-based first line to return; defaults to 1.
-    #[schemars(range(min = 1))]
+    /// 1-based first line to return; omit on the first page (defaults to 1). Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "usize", range(min = 1))]
     pub(super) start_line: Option<usize>,
-    /// Maximum lines to return; defaults to 200.
-    #[schemars(range(min = 1, max = 500))]
+    /// Maximum lines to return (1..=500); omit to use the default (200). Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "usize", range(min = 1, max = 500))]
     pub(super) max_lines: Option<usize>,
-    /// Optional revision guard.
+    /// Optional revision guard; omit to read the current revision. Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "u64")]
     pub(super) expected_revision: Option<u64>,
 }
 
@@ -141,92 +144,94 @@ pub(super) struct ReadInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SearchInput {
     /// Literal text or regular expression to find.
-    #[schemars(length(max = 4096))]
+    #[schemars(length(min = 1, max = 4096))]
     pub(super) query: String,
-    /// Whether matching is case-sensitive; defaults to true.
+    /// Whether matching is case-sensitive; omit to default to true. Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "bool")]
     pub(super) case_sensitive: Option<bool>,
-    /// Treat query as literal text instead of a regular expression.
+    /// Treat query as literal text instead of a regular expression; defaults to false. Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "bool")]
     pub(super) literal: Option<bool>,
-    /// Context lines around each match.
-    #[schemars(range(max = 20))]
+    /// Context lines around each match (0..=20); defaults to 0. Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "usize", range(max = 20))]
     pub(super) context_lines: Option<usize>,
-    /// Maximum matches in this page.
-    #[schemars(range(min = 1, max = 200))]
+    /// Maximum matches in this page (1..=200); defaults to 100. Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "usize", range(min = 1, max = 200))]
     pub(super) limit: Option<usize>,
-    /// Omit on the first page; later pass the exact returned nextCursor.
+    /// Omit on the first page; pass the exact nextCursor returned by the previous page. Must not be null.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schemars(with = "String")]
     pub(super) cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-struct ExpectedRevisionInput {
-    /// Revision that must still be current when the mutation is applied.
-    expected_revision: u64,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WriteWire {
-    /// Complete replacement note content.
-    content: String,
-    /// Revision that must still be current when the mutation is applied.
-    expected_revision: u64,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(from = "WriteWire")]
 pub(super) struct WriteInput {
+    /// Complete replacement note content.
     pub(super) content: String,
-    revision: ExpectedRevisionInput,
-}
-
-impl From<WriteWire> for WriteInput {
-    fn from(wire: WriteWire) -> Self {
-        Self {
-            content: wire.content,
-            revision: ExpectedRevisionInput {
-                expected_revision: wire.expected_revision,
-            },
-        }
-    }
-}
-
-impl WriteInput {
-    pub(super) fn expected_revision(&self) -> u64 {
-        self.revision.expected_revision
-    }
+    /// Revision that must still be current when the mutation is applied (0 for an empty note).
+    pub(super) expected_revision: u64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ApplyPatchWire {
+pub(super) struct ApplyPatchInput {
     /// Codex-style patch targeting session-note.md. Begin with `*** Begin Patch` and end with
     /// `*** End Patch`, each on its own line.
-    patch: String,
-    /// Revision that must still be current when the mutation is applied.
-    expected_revision: u64,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(from = "ApplyPatchWire")]
-pub(super) struct ApplyPatchInput {
     pub(super) patch: String,
-    revision: ExpectedRevisionInput,
+    /// Revision that must still be current when the mutation is applied (0 for an empty note).
+    pub(super) expected_revision: u64,
 }
 
-impl From<ApplyPatchWire> for ApplyPatchInput {
-    fn from(wire: ApplyPatchWire) -> Self {
-        Self {
-            patch: wire.patch,
-            revision: ExpectedRevisionInput {
-                expected_revision: wire.expected_revision,
-            },
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReadOutput {
+    pub(super) revision: u64,
+    pub(super) content_hash: String,
+    pub(super) total_bytes: usize,
+    pub(super) total_lines: usize,
+    #[schemars(range(min = 1))]
+    pub(super) start_line: usize,
+    pub(super) end_line: usize,
+    /// Present only when additional lines follow this page; omitted on the final page (Lua nil).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "usize", range(min = 1))]
+    pub(super) next_start_line: Option<usize>,
+    pub(super) text: String,
 }
 
-impl ApplyPatchInput {
-    pub(super) fn expected_revision(&self) -> u64 {
-        self.revision.expected_revision
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SearchOutput {
+    pub(super) query: String,
+    pub(super) revision: u64,
+    pub(super) content_hash: String,
+    pub(super) matches: Vec<SessionNoteMatch>,
+    pub(super) count: usize,
+    /// Present only when additional matches follow this page; omitted on the final page (Lua nil).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub(super) next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum NoteMutationStatus {
+    Written,
+    Patched,
+    Unchanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NoteMutationOutput {
+    pub(super) status: NoteMutationStatus,
+    pub(super) revision: u64,
+    pub(super) content_hash: String,
+    pub(super) total_bytes: usize,
+    pub(super) total_lines: usize,
 }

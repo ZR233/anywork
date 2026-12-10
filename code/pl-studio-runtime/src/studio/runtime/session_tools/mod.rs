@@ -503,12 +503,27 @@ fn default_limit() -> u32 {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListInput {
+    #[serde(
+        default,
+        deserialize_with = "pl_agent_tool::typed::deserialize_present"
+    )]
+    #[schemars(with = "String")]
     workspace_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "pl_agent_tool::typed::deserialize_present"
+    )]
+    #[schemars(with = "String")]
     search: Option<String>,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
     status: StatusFilter,
+    #[serde(
+        default,
+        deserialize_with = "pl_agent_tool::typed::deserialize_present"
+    )]
+    #[schemars(with = "String")]
     cursor: Option<String>,
     #[serde(default = "default_limit")]
     limit: u32,
@@ -523,6 +538,7 @@ struct DirectoryToolPage {
 #[serde(rename_all = "camelCase")]
 struct DirectoryToolPageData {
     rows: Vec<DirectoryToolRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<String>,
 }
 

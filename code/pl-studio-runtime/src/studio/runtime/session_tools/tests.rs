@@ -124,8 +124,29 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         let get = tool(&fixture, source.clone(), Operation::Get)?;
         let read = tool(&fixture, source.clone(), Operation::Read)?;
         let search = tool(&fixture, source.clone(), Operation::Search)?;
-        let list = tool(&fixture, source, Operation::List)?;
-        let list = call(&list, &fixture, "list", json!({"limit": 100})).await?;
+        let list_tool = tool(&fixture, source, Operation::List)?;
+        let list = call(&list_tool, &fixture, "list", json!({"limit": 100})).await?;
+        assert!(
+            list["state"]["data"]["value"].get("nextCursor").is_none(),
+            "final list_sessions page must omit nextCursor: {list}"
+        );
+        let null_list_err = call(&list_tool, &fixture, "list-null", json!({"cursor": null}))
+            .await
+            .unwrap_err()
+            .downcast::<ToolError>()?;
+        assert_eq!(null_list_err.diagnostic().code, "invalid_argument");
+        assert_eq!(null_list_err.diagnostic().path.as_deref(), Some("cursor"));
+        let null_search_err = call(
+            &search,
+            &fixture,
+            "search-null",
+            json!({"query": "x", "cursor": null}),
+        )
+        .await
+        .unwrap_err()
+        .downcast::<ToolError>()?;
+        assert_eq!(null_search_err.diagnostic().code, "invalid_argument");
+        assert_eq!(null_search_err.diagnostic().path.as_deref(), Some("cursor"));
         let rows = list["state"]["data"]["value"]["rows"]
             .as_array()
             .context("directory rows")?;

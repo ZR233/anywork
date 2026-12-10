@@ -4909,10 +4909,11 @@ dependencies = [
  "pl-agent-tool",
  "pl-output",
  "pl-patch",
- "pl-protocol",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
