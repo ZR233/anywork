@@ -11,7 +11,7 @@ pub mod catalog;
 pub mod config;
 pub mod current;
 pub mod history;
-pub mod records;
+pub use pl_studio_storage::records;
 pub mod resource;
 pub mod session_layout;
 pub mod settings;

@@ -246,7 +246,11 @@ async fn load_canonical_documents(
         require_canonical_document(&paths.settings_file(), "settings.toml").await?;
         require_canonical_document(&paths.workspaces_file(), "workspaces.toml").await?;
     }
-    let catalog = CatalogStore::load(paths.catalog_file()).await?;
+    let catalog = CatalogStore::load(
+        paths.catalog_file(),
+        pl_studio_migration::catalog::schema::load_document,
+    )
+    .await?;
     let settings = SettingsStore::load(paths.settings_file()).await?;
     let workspaces = WorkspaceStore::load(
         paths.workspaces_file(),

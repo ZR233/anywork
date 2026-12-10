@@ -93,7 +93,7 @@ impl StudioDirectoryState {
             .agent_by_thread(thread_id)
             .ok_or_else(|| StudioError::not_found("session"))?;
         catalog
-            .project_explicit_close(&agent.agent_id, close_status)
+            .project_explicit_close(&agent.agent_id, close_status.thread_status())
             .await?;
         let recovered_session = catalog.get_session(&agent.session_id);
         let recovered_agent = catalog.agent_by_thread(thread_id);

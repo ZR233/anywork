@@ -129,6 +129,37 @@ impl StudioStore {
             })
             .await?;
         }
-        catalog.apply_delta(delta).await
+        {
+            let archives = delta
+                .session_removals
+                .into_iter()
+                .flat_map(|removal| {
+                    removal
+                        .session_ids
+                        .into_iter()
+                        .map(move |id| (id, removal.archived_at))
+                })
+                .chain(delta.project_removals.into_iter().flat_map(|removal| {
+                    removal
+                        .session_ids
+                        .into_iter()
+                        .map(move |id| (id, removal.closed_at))
+                }))
+                .collect();
+            let input = pl_studio_storage::catalog::CatalogDelta {
+                session_upserts: delta.session_upserts,
+                agent_upserts: delta.agent_upserts,
+                archives,
+                unregistered_faults: delta
+                    .unregistered_faults
+                    .into_iter()
+                    .map(|fault| (fault.agent_id, fault.state.kind))
+                    .collect(),
+                thread_deletions: delta.thread_deletions,
+            };
+            catalog
+                .apply_delta(input, crate::studio::unix_seconds())
+                .await
+        }
     }
 }

@@ -1,8 +1,10 @@
 //! Studio 持久化事实的存储所有者。
 
+pub mod catalog;
 pub mod current_file;
 pub mod current_writer;
 pub mod history;
+pub mod records;
 pub mod resource_store;
 pub mod sqlite_file;
 pub mod toml_store;

@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-pub(in crate::studio) use pl_studio_migration::records::{
+pub(in crate::studio) use pl_studio_storage::records::{
     AcpDirectoryTitle, AcpPeerTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
 };
-pub use pl_studio_migration::records::{
+pub use pl_studio_storage::records::{
     AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot,
 };
 
