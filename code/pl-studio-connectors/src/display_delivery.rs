@@ -1,23 +1,22 @@
 //! Deliver only files selected by a committed display call.
 use any_agent::context::ResourceReader;
 use anyhow::{Result, ensure};
-use pl_tool::file_display::FileDisplayResult;
+use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult};
 use tokio_util::sync::CancellationToken;
 
 use crate::channel_output::{ChannelDeliveryResult, ChannelOutputBinding, FileDelivery};
-use crate::studio::storage::thread_writer::FileDisplayFact;
 use pl_studio_storage::resource_store::FileResourceStore;
 
-pub(crate) async fn deliver(
+pub async fn deliver_displayed_files(
     binding: &ChannelOutputBinding,
     resources: &FileResourceStore,
-    fact: FileDisplayFact,
+    receipt: FileDisplayReceipt,
     operation: &str,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let mut failed = false;
-    let files = fact.receipt.files;
-    if let Some(caption) = fact.receipt.caption
+    let files = receipt.files;
+    if let Some(caption) = receipt.caption
         && files
             .iter()
             .any(|file| matches!(file, FileDisplayResult::Ready { .. }))

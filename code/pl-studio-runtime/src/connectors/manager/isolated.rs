@@ -1,6 +1,7 @@
 //! Feishu admission and adaptation to the independent native conversation owner.
 use any_agent::context::ContextContent;
 use anyhow::{Context, Result, ensure};
+use pl_studio_connectors::native_turn::{self, NativeTurn};
 use pl_tool::workspace::{AgentWorkspace, SessionFiles, ToolWorkspace};
 use std::sync::{Arc, atomic::Ordering};
 use tokio_util::sync::CancellationToken;
@@ -11,10 +12,7 @@ use crate::{
     connectors::{
         platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind},
         port::PlatformConversation,
-        session::{
-            LaneSession, ResidentSession,
-            runner::{self, NativeTurn},
-        },
+        session::{ConversationState, LaneSession, ResidentSession},
         types::{ChatKind, InboundAttachment, InboundDecision},
     },
     studio::{delegation::validate_credential, new_id, runtime::ConnectorTurnResources},
@@ -392,8 +390,9 @@ impl ConnectorManager {
             .resident
             .as_mut()
             .context("connector session was not installed")?;
-        if let Err(error) = runner::execute(
-            resident,
+        let ResidentSession { agent, files } = resident;
+        if let Err(error) = native_turn::execute(
+            agent,
             platform,
             &resources,
             NativeTurn {
@@ -404,6 +403,12 @@ impl ConnectorManager {
                 facts,
             },
             cancel,
+            || {
+                files
+                    .try_recv()
+                    .ok()
+                    .map(|file| (file.call_id, file.receipt))
+            },
         )
         .await
         {
@@ -441,7 +446,7 @@ impl ConnectorManager {
         let agent = ComposedAgentSession::open(
             id,
             directory,
-            self.inner.lanes.history_budget.clone(),
+            self.inner.lanes.history_budget(),
             turn_resources.statistics(),
             resources,
             file_tx,
