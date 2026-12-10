@@ -164,14 +164,14 @@ pub fn save_profile<P, E>(
     let revision = profile_revision(profile).map_err(ProfileStoreError::Invalid)?;
     // 落盘前准备：宿主先确认本次已提交文档可用，失败则不写文件。
     let prepared = prepare(
-        path,
+        &path,
         UserProfileDocument {
             profile: profile.clone(),
             revision,
         },
     )
     .map_err(SaveProfileError::Prepare)?;
-    pl_tool::workspace::write_file_atomically(path, content.as_bytes())
+    pl_tool::workspace::write_file_atomically(&path, content.as_bytes())
         .map_err(ProfileStoreError::Io)?;
     Ok(Some(prepared))
 }
