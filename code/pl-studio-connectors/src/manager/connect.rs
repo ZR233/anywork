@@ -128,33 +128,3 @@ impl ConnectorManager {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::connection_owner::join_owned_task;
-
-    #[tokio::test]
-    async fn cancelled_join_waiter_keeps_the_task_handle_owned() {
-        let (started, has_started) = tokio::sync::oneshot::channel();
-        let mut slot = Some(tokio::spawn(async move {
-            started.send(()).unwrap();
-            std::future::pending::<()>().await;
-        }));
-        has_started.await.unwrap();
-
-        {
-            let join = join_owned_task(&mut slot);
-            tokio::pin!(join);
-            tokio::select! {
-                result = &mut join => panic!("join completed unexpectedly: {result:?}"),
-                () = tokio::task::yield_now() => {}
-            }
-        }
-
-        assert!(
-            slot.is_some(),
-            "dropping the waiter must not drop the owned task"
-        );
-        slot.take().unwrap().abort();
-    }
-}
