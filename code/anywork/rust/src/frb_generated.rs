@@ -24232,16 +24232,16 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 let mut var_lastSeq = <u64>::sse_decode(deserializer);
                 let mut var_afterBoundarySeq = <Option<u64>>::sse_decode(deserializer);
                 let mut var_beforeBoundarySeq = <Option<u64>>::sse_decode(deserializer);
-                let mut var_startedAtMs = <Option<i64>>::sse_decode(deserializer);
-                let mut var_finishedAtMs = <Option<i64>>::sse_decode(deserializer);
+                let mut var_firstEventAtMs = <Option<i64>>::sse_decode(deserializer);
+                let mut var_lastEventAtMs = <Option<i64>>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeTimelineItem::WorkGroup {
                     id: var_id,
                     first_seq: var_firstSeq,
                     last_seq: var_lastSeq,
                     after_boundary_seq: var_afterBoundarySeq,
                     before_boundary_seq: var_beforeBoundarySeq,
-                    started_at_ms: var_startedAtMs,
-                    finished_at_ms: var_finishedAtMs,
+                    first_event_at_ms: var_firstEventAtMs,
+                    last_event_at_ms: var_lastEventAtMs,
                 };
             }
             3 => {
@@ -49627,8 +49627,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 last_seq,
                 after_boundary_seq,
                 before_boundary_seq,
-                started_at_ms,
-                finished_at_ms,
+                first_event_at_ms,
+                last_event_at_ms,
             } => [
                 2.into_dart(),
                 id.into_into_dart().into_dart(),
@@ -49636,8 +49636,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 last_seq.into_into_dart().into_dart(),
                 after_boundary_seq.into_into_dart().into_dart(),
                 before_boundary_seq.into_into_dart().into_dart(),
-                started_at_ms.into_into_dart().into_dart(),
-                finished_at_ms.into_into_dart().into_dart(),
+                first_event_at_ms.into_into_dart().into_dart(),
+                last_event_at_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::studio::types::presentation::BridgeTimelineItem::Compaction {
@@ -64806,8 +64806,8 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 last_seq,
                 after_boundary_seq,
                 before_boundary_seq,
-                started_at_ms,
-                finished_at_ms,
+                first_event_at_ms,
+                last_event_at_ms,
             } => {
                 <i32>::sse_encode(2, serializer);
                 <String>::sse_encode(id, serializer);
@@ -64815,8 +64815,8 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 <u64>::sse_encode(last_seq, serializer);
                 <Option<u64>>::sse_encode(after_boundary_seq, serializer);
                 <Option<u64>>::sse_encode(before_boundary_seq, serializer);
-                <Option<i64>>::sse_encode(started_at_ms, serializer);
-                <Option<i64>>::sse_encode(finished_at_ms, serializer);
+                <Option<i64>>::sse_encode(first_event_at_ms, serializer);
+                <Option<i64>>::sse_encode(last_event_at_ms, serializer);
             }
             crate::api::studio::types::presentation::BridgeTimelineItem::Compaction {
                 id,

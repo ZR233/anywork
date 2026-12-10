@@ -22990,8 +22990,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           lastSeq: dco_decode_u_64(raw[3]),
           afterBoundarySeq: dco_decode_opt_box_autoadd_u_64(raw[4]),
           beforeBoundarySeq: dco_decode_opt_box_autoadd_u_64(raw[5]),
-          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[6]),
-          finishedAtMs: dco_decode_opt_box_autoadd_i_64(raw[7]),
+          firstEventAtMs: dco_decode_opt_box_autoadd_i_64(raw[6]),
+          lastEventAtMs: dco_decode_opt_box_autoadd_i_64(raw[7]),
         );
       case 3:
         return BridgeTimelineItem_Compaction(
@@ -43786,16 +43786,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_beforeBoundarySeq = sse_decode_opt_box_autoadd_u_64(
           deserializer,
         );
-        var var_startedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
-        var var_finishedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+        var var_firstEventAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+        var var_lastEventAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeTimelineItem_WorkGroup(
           id: var_id,
           firstSeq: var_firstSeq,
           lastSeq: var_lastSeq,
           afterBoundarySeq: var_afterBoundarySeq,
           beforeBoundarySeq: var_beforeBoundarySeq,
-          startedAtMs: var_startedAtMs,
-          finishedAtMs: var_finishedAtMs,
+          firstEventAtMs: var_firstEventAtMs,
+          lastEventAtMs: var_lastEventAtMs,
         );
       case 3:
         var var_id = sse_decode_String(deserializer);
@@ -64098,8 +64098,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         lastSeq: final lastSeq,
         afterBoundarySeq: final afterBoundarySeq,
         beforeBoundarySeq: final beforeBoundarySeq,
-        startedAtMs: final startedAtMs,
-        finishedAtMs: final finishedAtMs,
+        firstEventAtMs: final firstEventAtMs,
+        lastEventAtMs: final lastEventAtMs,
       ):
         sse_encode_i_32(2, serializer);
         sse_encode_String(id, serializer);
@@ -64107,8 +64107,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_64(lastSeq, serializer);
         sse_encode_opt_box_autoadd_u_64(afterBoundarySeq, serializer);
         sse_encode_opt_box_autoadd_u_64(beforeBoundarySeq, serializer);
-        sse_encode_opt_box_autoadd_i_64(startedAtMs, serializer);
-        sse_encode_opt_box_autoadd_i_64(finishedAtMs, serializer);
+        sse_encode_opt_box_autoadd_i_64(firstEventAtMs, serializer);
+        sse_encode_opt_box_autoadd_i_64(lastEventAtMs, serializer);
       case BridgeTimelineItem_Compaction(
         id: final id,
         seq: final seq,

@@ -492,8 +492,12 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     required BigInt lastSeq,
     BigInt? afterBoundarySeq,
     BigInt? beforeBoundarySeq,
-    PlatformInt64? startedAtMs,
-    PlatformInt64? finishedAtMs,
+
+    /// Timestamp of the first work fact in commit order, not a tool start.
+    PlatformInt64? firstEventAtMs,
+
+    /// Timestamp of the last work fact in commit order, not a tool completion.
+    PlatformInt64? lastEventAtMs,
   }) = BridgeTimelineItem_WorkGroup;
   const factory BridgeTimelineItem.compaction({
     required String id,
