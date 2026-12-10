@@ -1,6 +1,8 @@
 //! Maintenance-only decoding of schema-1 and schema-2 agent close records.
 use anyhow::{Result, ensure};
+use pl_studio_storage::agent_close::{AgentCloseRecord, validate_embedded_lease};
 use pl_studio_storage::studio_objects::{PersistedStudioObject, decode_object, studio_object};
+use pl_studio_storage::worktree_lease::WorktreeLease;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
 
 #[cfg(feature = "product-state-migration")]
@@ -71,20 +73,28 @@ struct LeaseV1 {
 
 /// The official migration runner supplies one transaction for all records and its completion row.
 /// Unknown versions, payload hashes, owners and semantic conflicts fail the whole named step.
-pub async fn upgrade_bindings<T: PersistedStudioObject>(db: &impl ConnectionTrait) -> Result<()> {
+///
+/// Every decoded record — current schema and upgraded legacy rows alike — is checked with the
+/// host's physical lease rule before this step may write anything, so a bad row fails the whole
+/// named migration instead of committing a half-upgraded object set.
+pub async fn upgrade_bindings(
+    db: &impl ConnectionTrait,
+    validate_lease: fn(&WorktreeLease) -> Result<()>,
+) -> Result<()> {
     let rows = studio_object::Entity::find()
-        .filter(studio_object::Column::ObjectKind.eq(T::OBJECT_KIND))
+        .filter(studio_object::Column::ObjectKind.eq(AgentCloseRecord::OBJECT_KIND))
         .order_by_asc(studio_object::Column::OwnerKind)
         .order_by_asc(studio_object::Column::OwnerId)
         .all(db)
         .await?;
     for row in rows {
         ensure!(
-            row.owner_kind == T::OWNER_KIND,
+            row.owner_kind == AgentCloseRecord::OWNER_KIND,
             "agent close migration owner-kind conflict"
         );
-        if row.schema_version == T::SCHEMA_VERSION {
-            decode_object::<T>(row)?;
+        if row.schema_version == AgentCloseRecord::SCHEMA_VERSION {
+            let record = decode_object::<AgentCloseRecord>(row)?;
+            validate_embedded_lease(&record, validate_lease)?;
             continue;
         }
         ensure!(
@@ -99,22 +109,23 @@ pub async fn upgrade_bindings<T: PersistedStudioObject>(db: &impl ConnectionTrai
             row.schema_version
         );
         #[cfg(feature = "product-state-migration")]
-        upgrade_one::<T>(db, row).await?;
+        upgrade_one(db, row, validate_lease).await?;
     }
     Ok(())
 }
 
 #[cfg(feature = "product-state-migration")]
-async fn upgrade_one<T: PersistedStudioObject>(
+async fn upgrade_one(
     db: &impl ConnectionTrait,
     mut row: studio_object::Model,
+    validate_lease: fn(&WorktreeLease) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         content_hash(row.payload_json.as_bytes()) == row.payload_hash,
         "agent close {} hash mismatch before binding migration",
         row.owner_id
     );
-    let dto: T::PersistenceDto = if row.schema_version == 1 {
+    let dto: AgentCloseRecord = if row.schema_version == 1 {
         let old: CloseV1 = serde_json::from_str(&row.payload_json)?;
         if let Some(binding) = &old.worktree {
             ensure!(
@@ -145,13 +156,14 @@ async fn upgrade_one<T: PersistedStudioObject>(
     let payload = serde_json::to_string(&dto)?;
     row.payload_json = payload.clone();
     row.payload_hash = content_hash(payload.as_bytes());
-    row.schema_version = T::SCHEMA_VERSION;
+    row.schema_version = AgentCloseRecord::SCHEMA_VERSION;
     // This checks the unchanged row revision and ID as well as all current binding/grant facts.
-    decode_object::<T>(row.clone())?;
+    let record = decode_object::<AgentCloseRecord>(row.clone())?;
+    validate_embedded_lease(&record, validate_lease)?;
     let mut active = row.into_active_model();
     active.payload_json = Set(payload.clone());
     active.payload_hash = Set(content_hash(payload.as_bytes()));
-    active.schema_version = Set(T::SCHEMA_VERSION);
+    active.schema_version = Set(AgentCloseRecord::SCHEMA_VERSION);
     // Keep updated_at, revision, force, results, errors, all IDs and removal_started unchanged.
     active.update(db).await?;
     Ok(())

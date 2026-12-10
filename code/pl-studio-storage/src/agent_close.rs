@@ -1,8 +1,11 @@
 //! The durable explicit child-close fact: one execution seal plus its original owned-worktree
 //! binding. It is a saved product fact, never a history source.
 //!
-//! The physical identity of an embedded lease belongs to the runtime worktree owner, so every read
-//! and write takes that rule as an explicit hook and applies it inside the same transaction.
+//! The physical identity of an embedded lease belongs to the runtime worktree owner, so
+//! [`validate_embedded_lease`] applies that one rule to a decoded record. Reads validate right after
+//! decoding, without a transaction, exactly like the single-row and list reads they replace; saves
+//! validate before the write transaction opens, in the same order as `validate_owner`. The schema
+//! migration applies the same function inside its own transaction.
 
 use anyhow::{Result, ensure};
 use pl_protocol::StateError;
@@ -179,7 +182,11 @@ impl PersistedStudioObject for AgentCloseRecord {
     }
 }
 
-fn validate_binding(
+/// Applies the host's physical lease rule to one decoded close record.
+///
+/// Reads, saves and the named schema migration all use this function, so no path can accept an
+/// embedded lease whose managed leaf no longer matches its ownership.
+pub fn validate_embedded_lease(
     record: &AgentCloseRecord,
     validate_lease: fn(&WorktreeLease) -> Result<()>,
 ) -> Result<()> {
@@ -201,7 +208,7 @@ impl StudioStorage {
                 .map(decode_object::<AgentCloseRecord>)
                 .transpose()?;
         if let Some(record) = &record {
-            validate_binding(record, validate_lease)?;
+            validate_embedded_lease(record, validate_lease)?;
         }
         Ok(record)
     }
@@ -213,7 +220,7 @@ impl StudioStorage {
         let records =
             crate::studio_objects::list_objects::<AgentCloseRecord>(self.database()).await?;
         for record in &records {
-            validate_binding(record, validate_lease)?;
+            validate_embedded_lease(record, validate_lease)?;
         }
         Ok(records)
     }
@@ -225,7 +232,7 @@ impl StudioStorage {
         validate_lease: fn(&WorktreeLease) -> Result<()>,
     ) -> Result<()> {
         record.validate_owner(&record.agent_id)?;
-        validate_binding(record, validate_lease)?;
+        validate_embedded_lease(record, validate_lease)?;
         let transaction = self.database().begin().await?;
         crate::studio_objects::put_object(
             &transaction,

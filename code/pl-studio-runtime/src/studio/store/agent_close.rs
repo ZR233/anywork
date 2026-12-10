@@ -11,11 +11,11 @@ use pl_tool::collaboration::control::AgentWorktreeCleanup;
 mod migration;
 
 pub(crate) use pl_studio_storage::agent_close::{
-    AgentCloseGitGrant, AgentCloseRecord, AgentCloseStatus, OwnedWorktreeBinding,
+    AgentCloseGitGrant, AgentCloseRecord, OwnedWorktreeBinding,
 };
 
 pub(super) async fn upgrade_bindings(db: &impl sea_orm::ConnectionTrait) -> Result<()> {
-    pl_studio_migration::agent_close::upgrade_bindings::<AgentCloseRecord>(db).await
+    pl_studio_migration::agent_close::upgrade_bindings(db, validate_lease).await
 }
 
 fn validate_lease(lease: &pl_studio_storage::worktree_lease::WorktreeLease) -> Result<()> {
