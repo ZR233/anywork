@@ -10,8 +10,8 @@ use super::super::StudioRuntime;
 use super::super::lsp::LspStateRuntime;
 use super::super::residency::ThreadResidency;
 use super::super::{
-    AccountUsageRuntime, ShutdownProgressBus, SkillCatalogRuntime, StatisticsService,
-    StudioAgentFacility, StudioExternalRuntimes, StudioUpdateRuntime,
+    AccountUsageRuntime, ShutdownProgressBus, SkillCatalogRuntime, StudioAgentFacility,
+    StudioExternalRuntimes, StudioUpdateRuntime,
 };
 
 /// Owners and sources required to assemble one [`StudioRuntime`].

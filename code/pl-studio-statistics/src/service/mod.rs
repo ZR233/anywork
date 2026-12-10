@@ -249,7 +249,8 @@ struct ServiceInner {
     lifecycle: Mutex<Lifecycle>,
     wake: Arc<Notify>,
     cancellation: CancellationToken,
-    /// 测试确定性接缝：未安装时读路径零开销直通。
+    /// 测试确定性接缝；不分配给生产读路径。
+    #[cfg(test)]
     after_cost_sql: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
@@ -426,6 +427,7 @@ impl StatisticsService {
             }),
             wake: Arc::new(Notify::new()),
             cancellation: CancellationToken::new(),
+            #[cfg(test)]
             after_cost_sql: Mutex::new(None),
         });
         let task = tokio::spawn(run_projection(

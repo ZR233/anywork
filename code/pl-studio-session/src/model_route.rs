@@ -70,7 +70,9 @@ impl SavedModelRoute {
     }
 }
 
-pub fn projected(state: &ThreadSnapshot) -> Result<Option<pl_studio_protocol::ThreadModelRouteSnapshot>> {
+pub fn projected(
+    state: &ThreadSnapshot,
+) -> Result<Option<pl_studio_protocol::ThreadModelRouteSnapshot>> {
     let child = state.extensions.contains_key(AGENT_PROFILE_EXTENSION);
     Ok(route_record(state, child)?.map(|(record, route)| {
         SavedModelRoute {
@@ -147,7 +149,9 @@ pub fn required_saved_profile(
         })
 }
 
-pub fn profile_route(profile: &pl_studio_protocol::AgentProfileSnapshot) -> Result<ModelRouteConfig> {
+pub fn profile_route(
+    profile: &pl_studio_protocol::AgentProfileSnapshot,
+) -> Result<ModelRouteConfig> {
     Ok(ModelRouteConfig {
         account_id: AccountId::new(profile.account_id.clone())?,
         model_id: profile.model_id.clone(),

@@ -27,8 +27,11 @@ impl ToolMediaHost for MediaHost {
                     .map_err(ToolError::new)?
             };
             vec![
-                pl_model::runtime::attachment_content(projected, pl_model::completion::AttachmentModality::Image)
-                    .map_err(ToolError::new)?,
+                pl_model::runtime::attachment_content(
+                    projected,
+                    pl_model::completion::AttachmentModality::Image,
+                )
+                .map_err(ToolError::new)?,
             ]
         } else {
             let mut context = vec![ContextContent::Resource {

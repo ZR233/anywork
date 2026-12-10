@@ -11,10 +11,12 @@ pub use pl_studio_storage::records::{DirectoryMember, DirectoryState};
 
 pub fn projected_backend(agent: &AgentDirectoryRecord) -> pl_studio_protocol::AgentBackend {
     match &agent.backend {
-        pl_studio_protocol::AgentBackend::Native { config, status } => pl_studio_protocol::AgentBackend::Native {
-            config: config.clone(),
-            status: directory_status(*status, agent.explicitly_closed),
-        },
+        pl_studio_protocol::AgentBackend::Native { config, status } => {
+            pl_studio_protocol::AgentBackend::Native {
+                config: config.clone(),
+                status: directory_status(*status, agent.explicitly_closed),
+            }
+        }
         backend @ pl_studio_protocol::AgentBackend::Acp { .. } => backend.clone(),
     }
 }
@@ -72,12 +74,10 @@ pub fn thread_projection(
     resolve_thread: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<pl_studio_protocol::Thread> {
     let pl_studio_protocol::AgentBackend::Native { status, .. } = projected_backend(agent) else {
-        return Err(
-            crate::ThreadAssemblyError::UnsupportedBackend {
-                backend: pl_studio_protocol::AgentBackendKind::Acp,
-            }
-            .into(),
-        );
+        return Err(crate::ThreadAssemblyError::UnsupportedBackend {
+            backend: pl_studio_protocol::AgentBackendKind::Acp,
+        }
+        .into());
     };
     let root_agent = agent.is_root_agent();
     anyhow::ensure!(

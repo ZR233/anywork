@@ -1,10 +1,10 @@
 //! Decoding of a Thread's frozen `studio.workspace` assignment receipt.
 //!
 //! 创建回执、spawn 返回值与 review 目标解析都消费同一编码；不存在第二套解释。
-use pl_protocol::AgentWorkspaceAssignmentSnapshot;
 use crate::session_data_error::SessionDataError;
 use any_agent::context::OpaquePayload;
 use anyhow::{Result, ensure};
+use pl_protocol::AgentWorkspaceAssignmentSnapshot;
 
 pub const EXTENSION: &str = "studio.workspace";
 const FORMAT: &str = "pl.studio.workspace";

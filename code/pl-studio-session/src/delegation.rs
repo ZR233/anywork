@@ -1,7 +1,7 @@
 //! Immutable dispatch provenance. The selected child route belongs only to its saved Profile.
-use pl_studio_protocol::{DelegationMode, DelegationPreference, DelegationSettings};
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Result, ensure};
+use pl_studio_protocol::{DelegationMode, DelegationPreference, DelegationSettings};
 
 pub const EXTENSION: &str = "studio.delegation";
 const FORMAT: &str = "pl.studio.delegation";
@@ -30,7 +30,9 @@ pub fn decode(payload: &OpaquePayload) -> Result<DelegationSettings> {
     Ok(serde_json::from_str(payload.content())?)
 }
 
-pub fn profile_model(profile: &pl_studio_protocol::AgentProfileSnapshot) -> pl_studio_protocol::NewThreadModelRoute {
+pub fn profile_model(
+    profile: &pl_studio_protocol::AgentProfileSnapshot,
+) -> pl_studio_protocol::NewThreadModelRoute {
     pl_studio_protocol::NewThreadModelRoute {
         account_id: profile.account_id.clone(),
         model_id: profile.model_id.clone(),
@@ -82,11 +84,11 @@ pub fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_studio_protocol::{AccountAuthenticationMethod, ChatGptAccountInfo};
     use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig, ReasoningEffort};
     use pl_model_auth::chatgpt::{
         ChatGptAuthError, ChatGptCredentialRecord, ChatGptCredentialStorage, ChatGptSession,
     };
+    use pl_studio_protocol::{AccountAuthenticationMethod, ChatGptAccountInfo};
     use std::sync::Arc;
 
     struct NoCredentialIo;
@@ -207,7 +209,10 @@ mod tests {
             if token.is_some_and(|token| !token.trim().is_empty()) {
                 result?;
             } else {
-                assert!(matches!(result, Err(pl_protocol::PureError::ConfigError(_))));
+                assert!(matches!(
+                    result,
+                    Err(pl_protocol::PureError::ConfigError(_))
+                ));
             }
         }
         Ok(())

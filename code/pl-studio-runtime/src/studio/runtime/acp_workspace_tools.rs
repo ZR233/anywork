@@ -231,9 +231,7 @@ impl WorkspaceTools {
             let registration = crate::thread_assembler::show_files_tool(
                 resources.files,
                 workspace,
-                Arc::new(pl_studio_session::MediaHost(
-                    self.binding.store.clone(),
-                )),
+                Arc::new(pl_studio_session::MediaHost(self.binding.store.clone())),
             )?;
             let access = policy(registration.tool_id(), OperationDomain::Workspace);
             registrations.push(
@@ -243,9 +241,7 @@ impl WorkspaceTools {
             );
         }
         if let Some((catalog, lease)) = self.mcp_catalog() {
-            let media = Arc::new(pl_studio_session::MediaHost(
-                self.binding.store.clone(),
-            ));
+            let media = Arc::new(pl_studio_session::MediaHost(self.binding.store.clone()));
             registrations.extend(crate::thread_assembler::mcp::thread_mcp_registrations(
                 &lease, &media,
             )?);
