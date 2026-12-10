@@ -135,6 +135,12 @@ mod major_version_storage_tests {
             tokio::fs::write(path, data).await?;
         }
         let store = StudioStore::open(paths.database()).await?;
+        // The reopen below runs on an existing installation, which requires both databases;
+        // keep the missing-catalog fault as the admission error under test.
+        crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+            .await?
+            .close()
+            .await?;
         assert!(store.catalog().sessions().is_empty());
         assert!(store.catalog().agents().is_empty());
         assert!(tokio::fs::try_exists(paths.catalog_file()).await?);

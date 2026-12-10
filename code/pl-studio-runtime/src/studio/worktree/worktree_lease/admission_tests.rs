@@ -52,6 +52,12 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
         let temp = tempfile::tempdir()?;
         let database = temp.path().join("data/studio.sqlite");
         let store = StudioStore::open(&database).await?;
+        // The restore below reopens an existing installation, which requires both databases.
+        let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
+        crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+            .await?
+            .close()
+            .await?;
         let mut active = prepared_child_lease(Path::new("/repository"), "cold-ssh-child");
         active.repository_root = "/repository".into();
         active.path = "/repository/.anywork/worktrees/root/cold-ssh-child".into();

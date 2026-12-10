@@ -44,7 +44,15 @@ mod schema_admission_tests {
                 };
                 for generation in 0..2 {
                     match family {
-                        "product" => StudioStore::open(&path).await?.close().await?,
+                        // Reopening an existing installation requires both databases, so seed
+                        // the calls ledger next to the product database for the reopen checks.
+                        "product" => {
+                            StudioStore::open(&path).await?.close().await?;
+                            CallsStore::prepare(&paths.calls_database())
+                                .await?
+                                .close()
+                                .await?;
+                        }
                         "calls" => CallsStore::prepare(&path).await?.close().await?,
                         _ => {
                             crate::history::HistoryStore::open(
