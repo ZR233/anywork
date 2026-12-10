@@ -69,7 +69,9 @@ impl ConfigRuntime {
     pub fn effective_mcp_servers_for_scope(
         &self,
         scope: &McpScope,
-    ) -> ConfigRuntimeResult<BTreeMap<String, super::super::ScopedEffectiveMcpServer>> {
+    ) -> ConfigRuntimeResult<
+        std::collections::BTreeMap<String, super::super::mcp_resource::ScopedEffectiveMcpServer>,
+    > {
         let _command = self
             .command_lock
             .lock()
@@ -90,7 +92,9 @@ impl ConfigRuntime {
         workspace_root: &std::path::Path,
         host_base_cwd: &std::path::Path,
         remote_binding: Option<pl_tool::command::WorkspaceExecutionBinding>,
-    ) -> ConfigRuntimeResult<BTreeMap<String, super::super::ResolvedThreadMcpServer>> {
+    ) -> ConfigRuntimeResult<
+        std::collections::BTreeMap<String, super::super::mcp_resource::ResolvedThreadMcpServer>,
+    > {
         let _command = self
             .command_lock
             .lock()

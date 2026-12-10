@@ -110,12 +110,13 @@ fn sample_projection_keeps_metric_reasons_and_measured_speed() {
     assert_eq!(available.sent_model.as_deref(), Some("wire-model"));
     assert!(available.agent.is_some());
 
-    let cases: [(
-        &str,
+    type MetricCase = (
+        &'static str,
         Box<dyn Fn(&mut PerformanceSampleRow)>,
         MetricAvailability,
         MetricAvailability,
-    ); 8] = [
+    );
+    let cases: [MetricCase; 8] = [
         (
             "text estimate never reports a first token",
             Box::new(|row| row.source = Source::AcpTextEstimate),
