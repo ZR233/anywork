@@ -1,7 +1,6 @@
 //! 统计服务的定向回归：Live 差分、终态提交可见性、隔离、冷查询、历史分页、准入屏障、
 //! 无观察者不读库与订阅合并。
 
-use pl_protocol::run_capture::RunLedgerSource;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -99,14 +98,14 @@ impl Member {
 
 struct Fixture {
     service: StatisticsService,
-    store: StudioStore,
+    calls: CallsStore,
     _directory: Arc<FakeDirectory>,
     _temp: tempfile::TempDir,
 }
 
 async fn fixture(members: &[Member]) -> Result<Fixture> {
     let temp = tempfile::tempdir()?;
-    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+    let calls = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
     let directory = Arc::new(FakeDirectory::default());
     for member in members {
         directory
@@ -126,14 +125,11 @@ async fn fixture(members: &[Member]) -> Result<Fixture> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(member.agent.clone());
     }
-    let service = StatisticsService::with_directory(
-        store.clone(),
-        "statistics-test".into(),
-        directory.clone(),
-    );
+    let service =
+        StatisticsService::with_owner(calls.clone(), "statistics-test".into(), directory.clone());
     Ok(Fixture {
         service,
-        store,
+        calls,
         _directory: directory,
         _temp: temp,
     })
@@ -142,9 +138,9 @@ async fn fixture(members: &[Member]) -> Result<Fixture> {
 impl Fixture {
     /// 关机编排的真实顺序：先封闭写入器，再让统计服务用最终水位结算。
     async fn close(self) -> Result<()> {
-        self.store.calls().stop_best_effort();
+        self.calls.stop_best_effort();
         self.service.close().await?;
-        self.store.close().await
+        self.calls.close().await
     }
 }
 
@@ -207,7 +203,7 @@ async fn failed_thread_statistics_reads_keep_the_scope_and_retry_while_idle() ->
     .await?;
     observed?;
     let reads_after_baseline = projection.reads();
-    let calls = fixture.store.calls();
+    let calls = fixture.calls.clone();
     let sink = calls.native_call_sink_for_agent(
         target.root_thread_id.as_str(),
         thread,
@@ -279,7 +275,7 @@ async fn paused_thread_read_does_not_hold_back_another_agents_ledger_or_live_rat
         .context("A observer")?;
     let result = tokio::time::timeout(Duration::from_secs(15), async {
         entered.cancelled().await;
-        let calls = fixture.store.calls().native_call_sink_for_agent(
+        let calls = fixture.calls.native_call_sink_for_agent(
             b.root_thread_id.as_str(),
             b.thread_id.as_str(),
             None,
@@ -357,7 +353,7 @@ async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Resu
         for started in &entered {
             started.cancelled().await;
         }
-        let calls = fixture.store.calls();
+        let calls = fixture.calls.clone();
         let before = calls.admitted_ticket();
         let sink = calls.native_call_sink_for_agent(
             a.root_thread_id.as_str(),
@@ -366,7 +362,7 @@ async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Resu
             Some(CallIdentity::new(a.storage_key(), "writer-during-read")?),
         );
         sink.publish(native_call_fixture("durable-while-reads-held", 18, 0.5)?);
-        settle_native(&fixture.store, before, 1).await?;
+        settle_native(&fixture.calls, before, 1).await?;
         let committed = calls.agent_progress(&a.storage_key()).committed_revision;
         assert!(committed > 0);
         assert!(!resume.is_cancelled());
@@ -404,7 +400,7 @@ async fn foreground_history_and_background_statistics_preserve_the_writers_conne
     let background = member("bg-session", "bg-agent", "bg-thread", "bg-root");
     let foreground = member("fg-session", "fg-agent", "fg-thread", "fg-root");
     let fixture = fixture(&[background.clone(), foreground.clone()]).await?;
-    let calls = fixture.store.calls();
+    let calls = fixture.calls.clone();
     let resume = CancellationToken::new();
     let release = resume.clone().drop_guard();
     let background_entered = CancellationToken::new();
@@ -449,7 +445,7 @@ async fn foreground_history_and_background_statistics_preserve_the_writers_conne
             );
             sink.publish(native_call_fixture(member.thread_id.as_str(), 10, 0.25)?);
         }
-        settle_native(&fixture.store, admitted_before, 2).await?;
+        settle_native(&fixture.calls, admitted_before, 2).await?;
         let committed = calls.agent_progress(&background.storage_key()).committed_revision;
         assert!(committed > 0);
         assert!(calls.agent_progress(&foreground.storage_key()).committed_revision > 0);
@@ -503,7 +499,7 @@ async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read(
         {}
         drop(first);
         let reads_before = projection.native_reads();
-        let calls = fixture.store.calls().native_call_sink_for_agent(
+        let calls = fixture.calls.native_call_sink_for_agent(
             target.root_thread_id.as_str(),
             id,
             None,
@@ -564,9 +560,9 @@ async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read(
 }
 
 /// 等唯一 writer 处理到已受理水位；受理入口同步分配 ticket。
-async fn settle(store: &StudioStore) -> Result<()> {
+async fn settle(calls: &CallsStore) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
-        while store.calls().processed_ticket() < store.calls().admitted_ticket() {
+        while calls.processed_ticket() < calls.admitted_ticket() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -575,9 +571,9 @@ async fn settle(store: &StudioStore) -> Result<()> {
 }
 
 /// 校验原生回执同步受理的条数，并等待唯一 writer 处理完。
-async fn settle_native(store: &StudioStore, admitted_before: u64, expected: u64) -> Result<()> {
-    assert_eq!(store.calls().admitted_ticket(), admitted_before + expected);
-    settle(store).await
+async fn settle_native(calls: &CallsStore, admitted_before: u64, expected: u64) -> Result<()> {
+    assert_eq!(calls.admitted_ticket(), admitted_before + expected);
+    settle(calls).await
 }
 
 async fn next_snapshot(
@@ -844,10 +840,9 @@ async fn live_samples_publish_the_differential_rate_and_end_with_the_execution()
         )))),
         Err(StatisticsAdmissionError::Closed)
     );
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let material = fixture
-        .store
-        .calls()
+        .calls
         .read_agent_material(&member.storage_key())
         .await?;
     assert!(!material.exists, "rejected inputs never reach the ledger");
@@ -1048,7 +1043,7 @@ async fn live_reducer_drops_its_baseline_on_lag_attempt_change_and_stale_samples
         "run-other",
         1_700_000_000,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(
         observe(11, 4_000, 200, 2),
@@ -1060,7 +1055,7 @@ async fn live_reducer_drops_its_baseline_on_lag_attempt_change_and_stale_samples
         "run-live",
         1_700_000_001,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     fixture.service.query_agent(member.agent.clone()).await?;
     assert!(
         projection.live_active(&member.agent).is_none(),
@@ -1120,7 +1115,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         interval: Some(AcpCostInterval { start: 1, end: 2 }),
     });
     sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt.clone())))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(!snapshot.health.statistics_pending);
     assert!(!snapshot.health.statistics_gap);
@@ -1153,7 +1148,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
 
     // 对端累计费用：接管会话的首个报告是 baseline，之后的报告按累计差归属。
     sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 1, "1.5", true)))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(
         snapshot.revision > committed_revision,
@@ -1178,7 +1173,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         "2.5",
         false,
     )))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     let usd = &snapshot.costs.actual.amounts[0];
     assert_eq!(usd.currency.as_str(), "USD");
@@ -1198,7 +1193,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         "2.5",
         false,
     )))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let replayed = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(replayed.totals, before_replay.totals);
     assert_eq!(replayed.costs, before_replay.costs);
@@ -1226,7 +1221,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         999,
         2_000,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let conflicted = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(conflicted.health.statistics_gap);
     assert_eq!(conflicted.totals, before_replay.totals);
@@ -1240,7 +1235,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
             .len(),
         1
     );
-    assert!(fixture.store.calls().statistics_gap());
+    assert!(fixture.calls.statistics_gap());
 
     drop(sink);
     fixture.close().await
@@ -1268,7 +1263,7 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
 
     assert_eq!(observe(1, 10), LiveSampleOutcome::Accepted);
     submit_terminal(9)?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(agent.clone()).await?;
     assert_eq!(
         snapshot
@@ -1288,7 +1283,7 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
                 "acp:acp-instance:9"
             );
             submit_terminal(10)?;
-            settle(&fixture.store).await?;
+            settle(&fixture.calls).await?;
             let reads = projection.reads();
             assert!(futures::poll!(&mut subscribing).is_pending());
             assert_eq!(
@@ -1322,7 +1317,7 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
     let mut older_measurement = measurement(agent, "acp:acp-instance:9", 120);
     older_measurement.run_id = "7:9".into();
     sink.try_submit(StatisticsInput::AcpMeasurement(older_measurement))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(agent.clone()).await?;
     assert_eq!(
         snapshot.last_completed.as_ref().unwrap().record_id,
@@ -1363,13 +1358,13 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         80,
         2_000,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     sink.try_submit(StatisticsInput::AcpMeasurement(measurement(
         &member.agent,
         "acp:gen:1",
         120,
     )))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
     assert_eq!(
@@ -1449,7 +1444,7 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         ))),
         Err(StatisticsAdmissionError::Conflict { .. })
     ));
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
     assert!(!snapshot.health.statistics_gap);
@@ -1493,14 +1488,14 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
     let mut cancelled = terminal("acp:cancelled", 90, 2_000);
     cancelled.outcome = Outcome::Cancelled;
     sink.try_submit(StatisticsInput::Terminal(Box::new(cancelled)))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let mut cancelled_measurement = measurement(&member.agent, "acp:cancelled", 500);
     cancelled_measurement.prompt_index = 2;
     assert!(matches!(
         sink.try_submit(StatisticsInput::AcpMeasurement(cancelled_measurement)),
         Err(StatisticsAdmissionError::Conflict { .. })
     ));
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     fixture.service.global().initialize_projection().await;
     let after_cancel = fixture.service.global().snapshot().await;
     assert_eq!(after_cancel.history.len(), 1);
@@ -1534,7 +1529,7 @@ async fn agents_with_distinct_identity_bytes_never_share_material() -> Result<()
     other_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
         "acp:o:1", 40, 4_000,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
 
     let parent_snapshot = fixture.service.query_agent(parent.agent.clone()).await?;
     assert_eq!(
@@ -1614,7 +1609,7 @@ async fn history_pages_by_keyset_without_gaps_or_repeats_within_one_second() -> 
             1_000,
         ))))?;
     }
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let all = fixture
         .service
         .query_history(member.agent.clone(), HistoryQuery::default())
@@ -1715,17 +1710,16 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         .forget(&member)
         .expect("fixture directory");
     fixture
-        .store
-        .calls()
+        .calls
         .delete_threads_and_agents(
             &[member.thread_id.as_str().to_owned()],
             &[member.storage_key()],
         )
         .await?;
-    settle(&fixture.store).await?;
-    let admitted = fixture.store.calls().admitted_ticket();
+    settle(&fixture.calls).await?;
+    let admitted = fixture.calls.admitted_ticket();
     native.publish(native_event("attempt-late", 5, "0.5")?);
-    assert_eq!(fixture.store.calls().admitted_ticket(), admitted);
+    assert_eq!(fixture.calls.admitted_ticket(), admitted);
     for input in [
         StatisticsInput::Terminal(Box::new(terminal("acp:gen:2", 1, 1))),
         StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1)),
@@ -1738,8 +1732,7 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     }
     assert!(
         !fixture
-            .store
-            .calls()
+            .calls
             .read_agent_material(&member.storage_key())
             .await?
             .exists,
@@ -1747,9 +1740,8 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     );
     assert_eq!(
         fixture
-            .store
-            .calls()
-            .read_page(
+            .calls
+            .read_capture_page(
                 member.thread_id.as_str(),
                 "run-late",
                 None,
@@ -1795,7 +1787,7 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         fixture.service.subscribe_agent(member.agent.clone()).await,
         Err(StatisticsQueryError::Closed)
     ));
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     drop((sink, rebound));
     fixture.close().await
 }
@@ -1852,8 +1844,7 @@ async fn revoke_threads_resolves_each_agent_once_and_publishes_deleted() -> Resu
     // 调用方契约：revoke 在前，再由唯一 writer 登记墓碑并删除账本行；两步之后的新绑定
     // 同样被拒绝，迟到写入不复活数据。
     fixture
-        .store
-        .calls()
+        .calls
         .delete_threads_and_agents(
             &[
                 first.thread_id.as_str().to_owned(),
@@ -1889,7 +1880,7 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
         "acp:w:1", 10, 1_000,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         reads(),
@@ -1907,7 +1898,7 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     unwatched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
         "acp:u:1", 10, 1_000,
     ))))?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(reads(), 1, "an unobserved agent only gets dirty");
 
@@ -2002,7 +1993,7 @@ async fn subscribers_register_before_the_baseline_and_merge_live_samples() -> Re
             1_000,
         ))))?;
     }
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
     let mut revisions = vec![baseline.revision];
     let final_state = loop {
         let snapshot = next_snapshot(&mut subscription).await?;
@@ -2150,15 +2141,15 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     let sink = fixture.service.bind(execution.clone());
     assert_eq!(sink.execution(), &execution);
     let native = sink.native_call_sink(Some("run-1".into()))?;
-    let admitted_before = fixture.store.calls().admitted_ticket();
+    let admitted_before = fixture.calls.admitted_ticket();
     native.publish(native_event("attempt-1", 40, "0.4")?);
     tokio::time::timeout(Duration::from_secs(60), async {
-        while fixture.store.calls().admitted_ticket() <= admitted_before {
+        while fixture.calls.admitted_ticket() <= admitted_before {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await?;
-    settle(&fixture.store).await?;
+    settle(&fixture.calls).await?;
 
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(snapshot.totals.native_api_attempts.succeeded, 1);
@@ -2179,7 +2170,7 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     assert_eq!(completed.response_millis, Some(1_000));
     assert_eq!(completed.ttft_millis, Some(200));
     assert!((completed.tokens_per_second.unwrap() - 40.0).abs() < 1e-9);
-    let samples = fixture.store.calls().recent_performance_samples(10).await?;
+    let samples = fixture.calls.recent_performance_samples(10).await?;
     assert_eq!(
         samples[0].usage_status, completed.usage_status,
         "the terminal keeps the writer's own usage status"
@@ -2232,16 +2223,16 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     let fixture = fixture(std::slice::from_ref(&member)).await?;
     let sink = fixture.service.bind(member.execution("instance-1"));
     let native = sink.native_call_sink(Some("run-1".into()))?;
-    let admitted = fixture.store.calls().admitted_ticket();
+    let admitted = fixture.calls.admitted_ticket();
     native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
     native.publish(native_generation_event("attempt-1", 1, 48, "0.5")?);
     for _ in 0..100 {
         native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
     }
     native.publish(native_generation_event("attempt-1", 1, 48, "9.9")?);
-    settle_native(&fixture.store, admitted, 103).await?;
+    settle_native(&fixture.calls, admitted, 103).await?;
     assert_eq!(
-        fixture.store.calls().admitted_ticket(),
+        fixture.calls.admitted_ticket(),
         admitted + 103,
         "every receipt and replay is admitted; the writer deduplicates by inference identity"
     );
@@ -2262,7 +2253,7 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     );
     // 账本级缺口也归属发生冲突的 Agent，并保留原先结算的金额。
     assert!(
-        fixture.store.calls().statistics_gap(),
+        fixture.calls.statistics_gap(),
         "a conflicting receipt is a gap, never a silent overwrite"
     );
     assert!(snapshot.health.statistics_gap);
@@ -2273,8 +2264,7 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     );
 
     let material = fixture
-        .store
-        .calls()
+        .calls
         .read_agent_material(&member.storage_key())
         .await?;
     assert!(material.exists);
@@ -2282,8 +2272,7 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     assert_eq!(latest.kind, StatisticsRecordKind::Native);
     assert_eq!(latest.instance_id.as_deref(), Some("instance-1"));
     let rows = fixture
-        .store
-        .calls()
+        .calls
         .read_agent_history(&member.storage_key(), None, 10)
         .await?;
     let mut record_ids = rows
@@ -2303,7 +2292,7 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
         row.kind == StatisticsRecordKind::Native
             && row.observation.correlation.run_id.as_deref() == Some("run-1")
     }));
-    let samples = fixture.store.calls().recent_performance_samples(10).await?;
+    let samples = fixture.calls.recent_performance_samples(10).await?;
     assert_eq!(samples.len(), 2);
     assert!(samples.iter().all(|sample| {
         sample.session_id.as_deref() == Some("session-a")
@@ -2311,8 +2300,7 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     }));
     assert!(
         !fixture
-            .store
-            .calls()
+            .calls
             .read_agent_material(&stranger.storage_key())
             .await?
             .exists
@@ -2421,10 +2409,7 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     )?;
     // 真实 Native 目录要求每次模型请求都带三件内置控制工具：复用测试夹具的主线装配。
     thread
-        .register_tools(crate::test_fixture_binding_host::native_tools(
-            pl_tool::lua::LuaTool::new(),
-            [],
-        ))
+        .register_tools(crate::test_support::native_tools())
         .await?;
     let native =
         fixture
@@ -2489,8 +2474,7 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     // 快照，但 reducer 已持有最新前台状态（订阅一建立即作为基线交付）。
     assert!(
         !fixture
-            .store
-            .calls()
+            .calls
             .read_agent_material(&member.storage_key())
             .await?
             .exists
@@ -2557,8 +2541,7 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     assert!(!cleared.health.live_gap);
     assert!(
         !fixture
-            .store
-            .calls()
+            .calls
             .read_agent_material(&member.storage_key())
             .await?
             .exists
@@ -2824,11 +2807,11 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
         .service
         .bind(second.clone())
         .native_call_sink(Some("run-b".into()))?;
-    let admitted = fixture.store.calls().admitted_ticket();
+    let admitted = fixture.calls.admitted_ticket();
     native_first.publish(native_event("attempt-a", 10, "0.1")?);
     native_second.publish(native_event("attempt-b-1", 20, "0.2")?);
     native_second.publish(native_event("attempt-b-2", 30, "0.3")?);
-    settle_native(&fixture.store, admitted, 3).await?;
+    settle_native(&fixture.calls, admitted, 3).await?;
 
     let first_key = CallAgentKey::new(
         first.agent.session_id.as_str(),
@@ -2852,10 +2835,10 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
         snapshot.costs.standard.amounts[0].estimated_amount,
         Some(Decimal::from_str_exact("0.5")?)
     );
-    let calls = fixture.store.calls();
+    let calls = fixture.calls.clone();
     assert_eq!(
         calls
-            .read_page(
+            .read_capture_page(
                 first.thread_id.as_str(),
                 "run-a",
                 None,
@@ -2867,7 +2850,7 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
     );
     assert_eq!(
         calls
-            .read_page(
+            .read_capture_page(
                 second.thread_id.as_str(),
                 "run-b",
                 None,
@@ -2879,7 +2862,7 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
     );
     assert!(
         calls
-            .read_page(
+            .read_capture_page(
                 first.thread_id.as_str(),
                 "run-b",
                 None,

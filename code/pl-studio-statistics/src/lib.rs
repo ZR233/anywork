@@ -92,3 +92,6 @@ pub mod ledger;
 
 #[cfg(feature = "ledger")]
 pub mod service;
+
+#[cfg(all(test, feature = "ledger"))]
+mod test_support;

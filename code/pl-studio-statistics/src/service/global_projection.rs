@@ -312,7 +312,6 @@ mod tests {
     use crate::InferenceBillingRecord;
     use crate::PerformanceSummaryRow;
     use crate::ledger::calls::{CallRetention, CallStatus};
-    use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 
     fn summary_row(account: &str, model: &str, effort: Option<&str>) -> PerformanceSummaryRow {
         PerformanceSummaryRow {
@@ -460,8 +459,7 @@ mod tests {
     async fn owner_shares_frozen_material_and_only_publishes_visible_changes() -> anyhow::Result<()>
     {
         let temp = tempfile::tempdir()?;
-        let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-        let writer = ThreadWriteBehindWriter::new(store.clone());
+        let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
         let owner = GlobalStatisticsProjection::new(store.clone(), "shared-material".into());
         let summaries = summary_snapshots(&[summary_row("account", "model", None)]);
         let projection = || PerformanceProjection {
@@ -541,7 +539,6 @@ mod tests {
         scope.close().await?;
         feed.close().await?;
         owner.close().await?;
-        writer.shutdown().await?;
         store.close().await?;
         Ok(())
     }
@@ -549,8 +546,7 @@ mod tests {
     #[tokio::test]
     async fn forced_equal_read_does_not_wake_observers() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-        let writer = ThreadWriteBehindWriter::new(store.clone());
+        let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
         let owner = GlobalStatisticsProjection::new(store.clone(), "equal-refresh".into());
         let mut updates = owner.subscribe_state();
         owner.initialize_projection().await;
@@ -560,7 +556,6 @@ mod tests {
         assert!(!updates.has_changed()?);
         assert_eq!(owner.snapshot().await.revision, initial.revision);
         owner.close().await?;
-        writer.shutdown().await?;
         store.close().await?;
         Ok(())
     }
@@ -568,14 +563,13 @@ mod tests {
     #[tokio::test]
     async fn no_read_wakeup_preserves_a_real_same_version_read_failure() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-        let writer = ThreadWriteBehindWriter::new(store.clone());
+        let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
         let owner = GlobalStatisticsProjection::new(store.clone(), "read-failure".into());
         // Use the production forced-read path without starting the background observer.
         owner.publish_locked_projection(true).await;
         let initial = owner.snapshot().await;
         assert!(!initial.read_failed);
-        store.calls().close().await?;
+        store.close().await?;
         owner.publish_locked_projection(true).await;
         let failed = owner.snapshot().await;
         assert!(failed.read_failed);
@@ -596,7 +590,6 @@ mod tests {
         owner.publish_locked_projection(false).await;
         assert!(owner.snapshot().await.read_failed);
         owner.close().await?;
-        writer.shutdown().await?;
         store.close().await?;
         Ok(())
     }

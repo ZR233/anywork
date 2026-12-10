@@ -3,6 +3,7 @@
 use super::storage_fault_tests::apply_batch;
 use super::test_support::{native_call_fixture as native_event, native_receipt, receipt_event};
 use super::*;
+use crate::test_support::TraceCollector;
 use crate::{Evidence, ObservationUnit};
 use any_agent::thread::ApiCallEventSink;
 use pl_model::completion::InferenceAttemptOutcome;
@@ -2108,50 +2109,10 @@ fn scoped_cost_report(amount: f64, sequence: i64, end: u64) -> Result<AcpCostFac
     Ok(report)
 }
 
-#[derive(Clone, Default)]
-struct CostReadTrace(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for CostReadTrace {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl CostReadTrace {
-    fn dispatch(&self) -> tracing::Dispatch {
-        tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::DEBUG)
-                .with_writer({
-                    let writer = self.clone();
-                    move || writer.clone()
-                })
-                .finish(),
-        )
-    }
-
-    fn take(&self, operation: &str) -> Vec<String> {
-        let buffered = std::mem::take(&mut *self.0.lock().unwrap());
-        String::from_utf8(buffered)
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains(operation))
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
 #[tokio::test]
 async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletion() -> Result<()> {
     use crate::{CostGroupBy, CostQuery, CostScope};
-    let trace = CostReadTrace::default();
+    let trace = TraceCollector::default();
     let dispatch = trace.dispatch();
     let _trace = tracing::dispatcher::set_default(&dispatch);
     let temp = tempfile::tempdir()?;
@@ -2253,7 +2214,7 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
 async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Result<()> {
     use crate::{CostGroupBy, CostQuery, CostScope};
     use std::time::Instant;
-    let trace = CostReadTrace::default();
+    let trace = TraceCollector::default();
     let dispatch = trace.dispatch();
     let _trace = tracing::dispatcher::set_default(&dispatch);
     let temp = tempfile::tempdir()?;
@@ -2632,7 +2593,7 @@ async fn schema_14_v3_migrates_remote_history_measurements_and_tombstones_atomic
 #[tokio::test]
 async fn report_expansion_reselects_when_a_prompt_crosses_the_new_right_boundary() -> Result<()> {
     use crate::{AcpCostGap, CostQuery};
-    let trace = CostReadTrace::default();
+    let trace = TraceCollector::default();
     let dispatch = trace.dispatch();
     let _trace = tracing::dispatcher::set_default(&dispatch);
     let directory = tempfile::tempdir()?;
@@ -2828,9 +2789,7 @@ async fn historical_cost_report_details_keep_agent_order_across_candidate_indexe
 }
 
 #[tokio::test]
-async fn run_capture_ledger_isolates_run_and_folds_committed_retry_receipts() -> Result<()> {
-    use pl_protocol::run_capture::RunLedgerSource;
-
+async fn run_ledger_isolates_run_and_folds_committed_retry_receipts() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
     let sink = store.native_call_sink("root", "thread", Some(Arc::from("run")));
@@ -2848,20 +2807,20 @@ async fn run_capture_ledger_isolates_run_and_folds_committed_retry_receipts() ->
 
     store.stop_best_effort();
     store.join_stopped_writer().await?;
-    assert!(!store.has_statistics_gap(), "{:?}", store.last_error());
+    assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let mut summary = any_agent::thread::UsageSummary::default();
-    let page = store.read_page("thread", "run", None, &mut summary).await?;
+    let page = store
+        .read_capture_page("thread", "run", None, &mut summary)
+        .await?;
     assert_eq!(page.len(), 2);
-    assert!(page.iter().any(|fact| fact.status == "failed"));
-    assert!(page.iter().any(|fact| fact.status == "committed"));
+    assert!(page.iter().any(|row| row.status == "failed"));
+    assert!(page.iter().any(|row| row.status == "committed"));
     assert_eq!(summary.totals.completion_tokens, 5);
+    let cursor = page
+        .last()
+        .map(|row| (row.recorded_at, row.inference_id.clone()));
     let next = store
-        .read_page(
-            "thread",
-            "run",
-            page.last().map(|fact| &fact.position),
-            &mut summary,
-        )
+        .read_capture_page("thread", "run", cursor.as_ref(), &mut summary)
         .await?;
     assert!(next.is_empty());
     assert_eq!(summary.totals.completion_tokens, 5);

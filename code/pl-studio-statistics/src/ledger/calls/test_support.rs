@@ -3,7 +3,7 @@ use super::*;
 use crate::{InferenceAccounting, InferenceTiming, UsageReport};
 use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
 
-fn estimated_usd(amount: &str) -> crate::UsageCosts {
+pub(crate) fn estimated_usd(amount: &str) -> crate::UsageCosts {
     crate::UsageCosts {
         standard: crate::CostAssessment {
             value: crate::CostValue::Known {
