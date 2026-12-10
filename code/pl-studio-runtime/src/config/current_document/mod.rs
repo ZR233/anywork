@@ -1,9 +1,7 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
 
 use anyhow::Result;
-pub(super) use pl_studio_config::current_document::{
-    MainDocument, ProfileDocument, VERSION_KEY, decode_main, decode_profile, into_current,
-};
+pub(super) use pl_studio_config::current_document::{MainDocument, VERSION_KEY, decode_main};
 
 pub(super) fn read_error(error: anyhow::Error) -> super::ConfigRuntimeError {
     if error.is::<pl_studio_config::current_document::LegacyDocument>() {
@@ -25,35 +23,8 @@ impl MainDocumentExt for MainDocument {
 
 pub(in crate::config) use pl_studio_config::current_document::main::main_from_config;
 
-pub(in crate::config) trait ProfileDocumentExt {
-    fn into_profile(self) -> Result<crate::config::UserAgentProfile>;
-}
-
-impl ProfileDocumentExt for ProfileDocument {
-    fn into_profile(self) -> Result<crate::config::UserAgentProfile> {
-        Ok(crate::config::UserAgentProfile {
-            enabled: self.enabled,
-            display_name: self.display_name,
-            description: self.description,
-            when_to_use: self.when_to_use,
-            workspace_mode: into_current(&self.workspace_mode)?,
-            binding: self.binding.into(),
-        })
-    }
-}
-
-pub(in crate::config) fn profile_from_current(
-    profile: &crate::config::UserAgentProfile,
-) -> Result<ProfileDocument> {
-    Ok(ProfileDocument {
-        enabled: profile.enabled,
-        display_name: profile.display_name.clone(),
-        description: profile.description.clone(),
-        when_to_use: profile.when_to_use.clone(),
-        workspace_mode: into_current(&profile.workspace_mode)?,
-        binding: (&profile.binding).into(),
-    })
-}
+#[cfg(test)]
+use pl_studio_config::current_document::{decode_profile, profile_from_current};
 
 #[cfg(test)]
 mod tests {
