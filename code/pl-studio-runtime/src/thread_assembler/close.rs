@@ -1,7 +1,7 @@
 //! Close admission and operation serialization; guarded by the session transaction lock.
 
 use super::*;
-use crate::session::{AcpHostExt, NativeHostExt};
+use crate::session::{AcpHostExt, NativeHostExt, PreparedResourcesExt};
 
 impl SessionRuntime {
     /// Evicts a leaf only after core atomically seals idle admission and saves its final facts.
@@ -41,7 +41,6 @@ impl SessionRuntime {
                         .preparing_children()
                         .any(|(_, entry)| entry.parent == id)
                     || state
-                        .activation
                         .unpublished_children()
                         .any(|(_, entry)| entry.parent == id)
                 {
@@ -182,9 +181,7 @@ impl SessionRuntime {
                         let state = self.0.state();
                         for member in members {
                             let id = &member.thread_id;
-                            if state.members.entries.contains_key(id)
-                                || state.activation.is_admitted(id)
-                            {
+                            if state.members.entries.contains_key(id) || state.is_admitted(id) {
                                 return Err(ThreadAssemblyError::Preparing(id.clone()));
                             }
                         }
@@ -349,7 +346,6 @@ impl SessionRuntime {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         if let Some((child, _)) = state
-            .activation
             .unpublished_children()
             .find(|(_, child)| child.parent == id)
         {
@@ -679,11 +675,10 @@ impl SessionRuntime {
                     state
                         .activation
                         .preparations()
-                        .filter_map(|(_, preparation)| preparation.resources.native().cloned()),
+                        .filter_map(|(_, preparation)| preparation.resources.native_scope()),
                 )
                 .chain(
                     state
-                        .activation
                         .unpublished_children()
                         .map(|(_, child)| child.workspace.native_resources()),
                 )
@@ -691,7 +686,7 @@ impl SessionRuntime {
                     state
                         .activation
                         .failures()
-                        .filter_map(|(_, failed)| failed.resources.native().cloned()),
+                        .filter_map(|(_, failed)| failed.resources.native_scope()),
                 )
                 .collect::<Vec<_>>();
             (preparing, executing, resources)
@@ -772,7 +767,6 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         pl_studio_session::shutdown::select_uncovered(
             &state.members,
             state
-                .activation
                 .unpublished_children()
                 .map(|(id, child)| (id, child.parent.as_str())),
             covered,
@@ -807,7 +801,6 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
             <[String]>::to_vec,
         );
         let unpublished = state
-            .activation
             .unpublished_children()
             .filter(|(_, child)| child.parent == id)
             .map(|(child, _)| child.clone())

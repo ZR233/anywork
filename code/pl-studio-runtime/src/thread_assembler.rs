@@ -127,62 +127,36 @@ impl std::fmt::Debug for StudioThreadSpec {
     }
 }
 
-type ActivationOutcome = Result<AgentHost, Arc<ThreadAssemblyError>>;
-#[derive(Debug)]
-pub(crate) struct Preparation {
-    pub(crate) resources: crate::session::PreparedResources,
-    pub(crate) identity: Option<crate::AgentThreadIdentity>,
-    /// The factory has stopped; its original preparation still owns settlement until ACK.
-    pub(crate) settlement: Option<WorkspacePreparationOwner>,
-    pub(crate) parent_id: Option<String>,
-    pub(crate) cancellation: tokio_util::sync::CancellationToken,
-    pub(crate) result: Option<tokio::sync::watch::Receiver<Option<ActivationOutcome>>>,
-}
-
-#[derive(Debug)]
-pub(crate) struct FailedPreparation {
-    pub(crate) resources: crate::session::PreparedResources,
-    pub(crate) identity: Option<crate::AgentThreadIdentity>,
-    pub(crate) settlement: Option<WorkspacePreparationOwner>,
-    pub(crate) gate: tokio::sync::Mutex<()>,
-}
+pub(crate) use pl_studio_session::session_service::FailedPreparation;
+#[cfg(test)]
+pub(crate) use pl_studio_session::session_service::Preparation;
 
 /// One transaction boundary for registration, activation publication and close admission.
 /// Sub-owners never acquire independent locks: a commit spanning them remains atomic.
 #[derive(Debug)]
 pub(crate) struct State {
-    pub(crate) members: EntryRegistry,
-    pub(crate) activation: ActivationCoordinator,
-    pub(crate) close: MemberAdmission,
+    pub(crate) service: pl_studio_session::SessionService,
+    unpublished_children: BTreeMap<String, child_resources::UnpublishedChild>,
     pub(crate) storage_attachment: Arc<dyn close_storage::StorageAttachment>,
-    pub(crate) dispatch: agent_operations::ReviewDispatcher,
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
-    pub(crate) child_wake_leases: pl_studio_session::wake_leases::ChildWakeLeases,
-    pub(crate) parent_wake_gates: BTreeMap<String, pl_studio_session::wake_gate::ParentWakeGate>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            members: Default::default(),
-            activation: Default::default(),
-            close: Default::default(),
+            service: Default::default(),
+            unpublished_children: Default::default(),
             storage_attachment: Arc::new(close_storage::NativeStorageAttachment),
-            dispatch: Default::default(),
             agent_services: None,
             observation: None,
             child_factory: None,
-            child_wake_leases: Default::default(),
-            parent_wake_gates: Default::default(),
         }
     }
 }
 
-pub(crate) use activation::ActivationCoordinator;
-
-pub(crate) use pl_studio_session::members::{EntryPurpose, EntryRegistry, MemberAdmission};
+pub(crate) use pl_studio_session::members::EntryPurpose;
 
 pub(crate) type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 
@@ -210,14 +184,6 @@ impl SessionAssignment {
     }
 }
 
-/// Outcome of admitting one assignment onto one generation.
-pub(crate) enum AssignmentAdmission {
-    Ready,
-    /// The generation is already leaving and is not an installation target.
-    Skipping,
-    Rejected(ThreadAssemblyError),
-}
-
 pub(crate) struct AssignmentGuard<'a> {
     state: std::sync::MutexGuard<'a, State>,
 }
@@ -229,21 +195,18 @@ impl<'a> AssignmentGuard<'a> {
 }
 
 impl AssignmentGuard<'_> {
-    pub(crate) fn admission(&self, assignment: &SessionAssignment) -> AssignmentAdmission {
-        if self.state.close.closing {
-            return AssignmentAdmission::Skipping;
-        }
-        match self.reject_reason(assignment) {
-            Some(error) => AssignmentAdmission::Rejected(error),
-            None => AssignmentAdmission::Ready,
-        }
+    pub(crate) fn admission(
+        &self,
+        assignment: &SessionAssignment,
+    ) -> pl_studio_session::AssignmentAdmission<ThreadAssemblyError> {
+        self.state.assignment_admission(self.slots_fit(assignment))
     }
 
     pub(crate) fn accepts(
         &self,
         assignment: &SessionAssignment,
     ) -> Result<(), ThreadAssemblyError> {
-        self.reject_reason(assignment).map_or(Ok(()), Err)
+        self.state.require_assignment(self.slots_fit(assignment))
     }
 
     pub(crate) fn commit(&mut self, assignment: &SessionAssignment) {
@@ -272,30 +235,75 @@ impl AssignmentGuard<'_> {
         }
     }
 
-    fn reject_reason(&self, assignment: &SessionAssignment) -> Option<ThreadAssemblyError> {
-        let busy = self.state.close.closing
-            || !self.state.members.entries.is_empty()
-            || self.state.activation.has_root_preparations();
-        let rejected = match assignment.kind() {
+    // The host binds its actual factory/observation/recovery slots under the table's
+    // existing assignment guard. Session evaluates domain availability for every slot.
+    fn slots_fit(&self, assignment: &SessionAssignment) -> bool {
+        match assignment.kind() {
             AssignmentKind::Installation { services, .. } => {
-                busy || (services.is_some() && self.state.agent_services.is_some())
-                    || self.state.child_factory.is_some()
+                (services.is_none() || self.state.agent_services.is_none())
+                    && self.state.child_factory.is_none()
             }
-            AssignmentKind::Observation(_) => busy || self.state.observation.is_some(),
-            AssignmentKind::WorkspaceRecovery(_) => {
-                busy || self
-                    .state
-                    .agent_services
-                    .as_ref()
-                    .is_none_or(|services| services.workspace_recovery.is_some())
-            }
-        };
-        rejected.then_some(ThreadAssemblyError::Closed)
+            AssignmentKind::Observation(_) => self.state.observation.is_none(),
+            AssignmentKind::WorkspaceRecovery(_) => self
+                .state
+                .agent_services
+                .as_ref()
+                .is_some_and(|services| services.workspace_recovery.is_none()),
+        }
     }
 }
 
 pub(crate) type Registry =
     pl_studio_session::generation::GenerationRegistry<State, SessionCloseReport>;
+
+impl std::ops::Deref for State {
+    type Target = pl_studio_session::SessionService;
+
+    fn deref(&self) -> &Self::Target {
+        &self.service
+    }
+}
+impl std::ops::DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.service
+    }
+}
+
+impl State {
+    // The original map of physical resources not yet transferred to Session membership.
+    pub(crate) fn unpublished_child(&self, id: &str) -> Option<&child_resources::UnpublishedChild> {
+        self.unpublished_children.get(id)
+    }
+
+    pub(crate) fn is_unpublished_child(&self, id: &str) -> bool {
+        self.unpublished_children.contains_key(id)
+    }
+
+    pub(crate) fn unpublished_children(
+        &self,
+    ) -> impl Iterator<Item = (&String, &child_resources::UnpublishedChild)> {
+        self.unpublished_children.iter()
+    }
+
+    fn hold_unpublished_child(&mut self, id: &str, child: child_resources::UnpublishedChild) {
+        self.unpublished_children.insert(id.to_owned(), child);
+    }
+
+    pub(crate) fn take_unpublished_child(
+        &mut self,
+        id: &str,
+    ) -> Option<child_resources::UnpublishedChild> {
+        self.unpublished_children.remove(id)
+    }
+
+    pub(crate) fn is_held(&self, id: &str) -> bool {
+        self.activation.is_held(id) || self.is_unpublished_child(id)
+    }
+
+    pub(crate) fn is_admitted(&self, id: &str) -> bool {
+        self.activation.is_admitted(id) || self.is_unpublished_child(id)
+    }
+}
 
 impl pl_studio_session::generation::GenerationResources for State {
     fn seal(&mut self) {
@@ -303,16 +311,7 @@ impl pl_studio_session::generation::GenerationResources for State {
     }
 
     fn cancel_on_drop(&mut self) {
-        self.seal();
-        for (_, preparation) in self.activation.preparations() {
-            preparation.cancellation.cancel();
-        }
-        for (_, child) in self.activation.preparing_children() {
-            child.cancellation.cancel();
-        }
-        for entry in self.members.entries.values() {
-            entry.cancel();
-        }
+        self.service.cancel_preparations_and_members();
     }
 }
 

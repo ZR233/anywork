@@ -1,33 +1,11 @@
 //! Owned, coalesced preparation before publishing a root or restored Thread.
 use super::*;
 
-/// 本代次的激活准入状态机：阶段与转换由 `pl-studio-session` 持有，载荷都在 runtime。
-pub(crate) type ActivationCoordinator = pl_studio_session::ActivationCoordinator<
-    Preparation,
-    children::PreparingChild,
-    child_resources::UnpublishedChild,
-    ThreadActivation,
-    FailedPreparation,
->;
-
-impl pl_studio_session::PreparationAdmission for Preparation {
-    type Failed = FailedPreparation;
-
-    fn retains_obligations(&self, registered_owner: bool) -> bool {
-        self.settlement.is_some() || (!registered_owner && self.resources.has_obligations())
-    }
-
-    fn into_failed(self) -> FailedPreparation {
-        FailedPreparation {
-            resources: self.resources,
-            identity: self.identity,
-            settlement: self.settlement,
-            gate: Default::default(),
-        }
-    }
-}
-
+use crate::session::native_preparation_scope;
 use futures::FutureExt;
+use pl_studio_session::session_service::{
+    NativeActivationAdmission, PreparationSettlement, await_activation,
+};
 use std::future::Future;
 
 pub use pl_studio_session::members::ThreadActivation;
@@ -90,65 +68,20 @@ impl SessionRuntime {
             let changed = self.0.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let waiting = {
-                let state = self.0.state();
-                if state.close.closing {
-                    return Err(ThreadAssemblyError::Closed);
+            let admission = self.0.state().native_activation(&identity)?;
+            match admission {
+                NativeActivationAdmission::Existing(thread) => return Ok(thread),
+                NativeActivationAdmission::RetireReportReceiver => {
+                    // Keep the receiver's retained cleanup out of this activation waiter frame.
+                    Box::pin(self.finish_report_receiver(identity.id())).await?;
+                    continue;
                 }
-                if let Some(entry) = state.members.entries.get(identity.id()) {
-                    if entry.native()?.parent_id.as_deref() != identity.parent_id()
-                        || entry.identity != identity.agent
-                        || entry.binding != identity.binding
-                    {
-                        return Err(ThreadAssemblyError::Identity(identity.id().to_owned()));
-                    }
-                    if entry.native()?.purpose != super::EntryPurpose::ReportReceiver
-                        && entry.native()?.ready
-                        && entry.native()?.thread.snapshot().lifecycle == ThreadLifecycle::Open
-                    {
-                        return Ok(entry.native()?.thread.clone());
-                    }
-                    if entry.native()?.purpose != super::EntryPurpose::ReportReceiver
-                        && !state.activation.is_creating(identity.id())
-                    {
-                        return Err(ThreadAssemblyError::Unpublished(identity.id().to_owned()));
-                    }
-                }
-                let preparation = match state.activation.preparation(identity.id()) {
-                    Some(preparation)
-                        if preparation.parent_id.as_deref() == identity.parent_id() =>
-                    {
-                        Some(preparation.result.clone())
-                    }
-                    Some(_) => return Err(ThreadAssemblyError::Identity(identity.id().to_owned())),
-                    None => None,
-                };
-                (
-                    state
-                        .members
-                        .entries
-                        .get(identity.id())
-                        .is_some_and(|entry| {
-                            entry.native().is_ok_and(|native| {
-                                native.purpose == super::EntryPurpose::ReportReceiver
-                            })
-                        }),
-                    preparation,
-                )
-            };
-            if waiting.0 {
-                // Receiver cleanup retains storage/transport state. Do not inline it beside
-                // the activation reservation and restricted workspace proof in this waiter.
-                Box::pin(self.finish_report_receiver(identity.id())).await?;
-                continue;
-            }
-            match waiting.1 {
-                Some(Some(result)) => return await_result(result).await,
-                Some(None) => {
+                NativeActivationAdmission::Join(result) => return await_activation(result).await,
+                NativeActivationAdmission::AwaitRegistration => {
                     changed.await;
                     continue;
                 }
-                None => {}
+                NativeActivationAdmission::Reserve => {}
             }
             let reservation = match self.reserve(identity.id(), identity.parent_id()) {
                 Ok(reservation) => reservation,
@@ -163,16 +96,8 @@ impl SessionRuntime {
                 }
                 Err(error) => return Err(error),
             };
-            let (publication, result) = tokio::sync::watch::channel(None);
-            let cancellation = {
-                let mut state = self.0.state();
-                let preparation = state
-                    .activation
-                    .preparation_mut(identity.id())
-                    .ok_or(ThreadAssemblyError::Closed)?;
-                preparation.result = Some(result.clone());
-                preparation.cancellation.clone()
-            };
+            let (publication, result, cancellation) =
+                self.0.state().start_activation(identity.id())?;
             self.0.changed.notify_waiters();
             let owner = self.clone();
             tokio::spawn(async move {
@@ -196,15 +121,9 @@ impl SessionRuntime {
                     if cancellation.is_cancelled() {
                         return Err(ThreadAssemblyError::Closed);
                     }
-                    let resources = owner
-                        .0
-                        .state()
-                        .activation
-                        .preparation(identity.id())
-                        .ok_or(ThreadAssemblyError::Closed)?
-                        .resources
-                        .require_native()?
-                        .clone();
+                    let resources = native_preparation_scope(
+                        owner.0.state().native_preparation(identity.id())?,
+                    );
                     let agent_controls = match delegation {
                         Some(selection) => {
                             let profiles = owner.agent_profiles_snapshot()?;
@@ -255,63 +174,45 @@ impl SessionRuntime {
                 })
                 .catch_unwind()
                 .await;
-                let mut outcome = operation.unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
-                if outcome.is_err() {
-                    let cancellation = {
-                        let mut state = owner.0.state();
-                        let preparation = state
-                            .activation
-                            .preparation_mut(identity.id())
-                            .expect("settlement retains its original preparation");
-                        preparation.settlement = Some(workspace_owner.clone());
-                        preparation.cancellation.clone()
-                    };
+                let outcome = operation.unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
+                let outcome = if let Err(setup) = outcome {
+                    // Capture only this workspace's physical rollback. Use a weak
+                    // generation reference because failure may retain the action for retry.
+                    let registry = Arc::downgrade(&owner.0);
+                    let id = identity.id().to_owned();
+                    let rollback_workspace = workspace_owner.clone();
+                    let settlement = PreparationSettlement::new(move || {
+                        let registry = registry.clone();
+                        let id = id.clone();
+                        let workspace = rollback_workspace.clone();
+                        Box::pin(async move {
+                            let owner = SessionRuntime(
+                                registry.upgrade().ok_or(ThreadAssemblyError::Closed)?,
+                            );
+                            owner.settle_failed_activation(&id, &workspace).await
+                        })
+                    });
+                    let cancellation = owner
+                        .0
+                        .state()
+                        .retain_activation_rollback(identity.id(), settlement.clone());
                     cancellation.cancel();
-                    let settlement = std::panic::AssertUnwindSafe(
-                        owner.settle_failed_activation(identity.id(), &workspace_owner),
-                    )
-                    .catch_unwind()
-                    .await
-                    .unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
-                    match settlement {
-                        Ok(()) => {
-                            owner
-                                .0
-                                .state()
-                                .activation
-                                .preparation_mut(identity.id())
-                                .expect("settlement retains its original preparation")
-                                .settlement = None;
-                        }
-                        Err(cleanup) => {
-                            outcome = Err(ThreadAssemblyError::Cleanup {
-                                id: identity.id().to_owned(),
-                                setup: Box::new(outcome.err().unwrap()),
-                                cleanup: Box::new(cleanup),
-                            });
-                        }
-                    }
-                }
-                // No async cleanup remains after releasing preparation admission.
-                drop(reservation);
-                publication.send_replace(Some(outcome.map_err(Arc::new)));
+                    let settlement = std::panic::AssertUnwindSafe(settlement.settle())
+                        .catch_unwind()
+                        .await
+                        .unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
+                    Err(owner.0.state().finish_activation_rollback(
+                        identity.id(),
+                        setup,
+                        settlement,
+                    ))
+                } else {
+                    outcome
+                };
+                publication.finish(reservation, outcome);
             });
-            return await_result(result).await;
+            return await_activation(result).await;
         }
-    }
-}
-
-async fn await_result(
-    mut result: tokio::sync::watch::Receiver<Option<ActivationOutcome>>,
-) -> Result<AgentHost, ThreadAssemblyError> {
-    loop {
-        if let Some(outcome) = result.borrow_and_update().clone() {
-            return outcome.map_err(ThreadAssemblyError::ActivationFailed);
-        }
-        result
-            .changed()
-            .await
-            .map_err(|_| ThreadAssemblyError::Closed)?;
     }
 }
 

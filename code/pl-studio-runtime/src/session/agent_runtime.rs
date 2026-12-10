@@ -5,48 +5,10 @@ pub(crate) use resources::NativeResources;
 
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
-pub(crate) enum PreparedResources {
-    Native(Arc<NativeResources>),
-    Acp(Arc<crate::studio::runtime::acp_business::AcpResources>),
-}
-
-impl PreparedResources {
-    pub(crate) fn require_native(
-        &self,
-    ) -> Result<&Arc<NativeResources>, crate::thread_assembler::ThreadAssemblyError> {
-        self.native().ok_or(
-            crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                backend: crate::AgentBackendKind::Acp,
-            },
-        )
-    }
-
-    pub(crate) fn native(&self) -> Option<&Arc<NativeResources>> {
-        match self {
-            Self::Native(native) => Some(native),
-            Self::Acp(_) => None,
-        }
-    }
-
-    pub(crate) fn has_obligations(&self) -> bool {
-        match self {
-            Self::Native(native) => native.has_obligations(),
-            Self::Acp(acp) => acp.has_obligations(),
-        }
-    }
-
-    pub(crate) fn cancel(&self) {
-        match self {
-            Self::Native(native) => native.cancel_tool_producers(),
-            Self::Acp(acp) => acp.cancel(),
-        }
-    }
-}
-
 use crate::studio::{WorkspaceUsageLease, runtime::acp_business::AcpResources};
 use crate::thread_assembler::CloseStorage;
 use pl_studio_session::members::{AcpMemberHost, NativeThreadRuntime};
+use pl_studio_session::session_service::{NativePreparationHost, PreparedResources};
 
 /// Native member attachments whose physical owners remain in Runtime.
 pub(crate) struct NativeHostResources {
@@ -89,6 +51,10 @@ impl AcpMemberHost for AcpResources {
     fn has_session(&self) -> bool {
         self.session().is_ok()
     }
+
+    fn has_preparation_obligations(&self) -> bool {
+        self.has_obligations()
+    }
 }
 
 pub(crate) trait AcpHostExt {
@@ -107,5 +73,32 @@ impl AcpHostExt for Arc<dyn AcpMemberHost> {
         (self.clone() as Arc<dyn std::any::Any + Send + Sync>)
             .downcast()
             .expect("Runtime-installed ACP member")
+    }
+}
+
+impl NativePreparationHost for NativeResources {
+    fn has_obligations(&self) -> bool {
+        NativeResources::has_obligations(self)
+    }
+
+    fn cancel_tool_producers(&self) {
+        NativeResources::cancel_tool_producers(self)
+    }
+}
+
+pub(crate) fn native_preparation_scope(
+    scope: &Arc<dyn NativePreparationHost>,
+) -> Arc<NativeResources> {
+    (scope.clone() as Arc<dyn std::any::Any + Send + Sync>)
+        .downcast()
+        .expect("Runtime-installed Native preparation scope")
+}
+
+pub(crate) trait PreparedResourcesExt {
+    fn native_scope(&self) -> Option<Arc<NativeResources>>;
+}
+impl PreparedResourcesExt for PreparedResources {
+    fn native_scope(&self) -> Option<Arc<NativeResources>> {
+        self.native().map(native_preparation_scope)
     }
 }

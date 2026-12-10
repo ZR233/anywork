@@ -1,38 +1,15 @@
-//! The concrete session generation owner: its reservation and member-level operations.
-//!
-//! `SessionRuntime` is one generation of the application-wide `SessionTable`. The
-//! generation state and its assembly payload types stay with `crate::thread_assembler`;
-//! this module owns the generation's own behavior.
+//! Runtime adapters for the Session generation: physical retirement and service installation.
 
-use crate::session::NativeHostExt;
+use crate::session::{NativeHostExt, PreparedResourcesExt};
 use std::sync::Arc;
 
 use any_agent::thread::AgentHost;
 use pl_studio_session::ThreadAssemblyError;
 
 use super::SessionRuntime;
-use crate::thread_assembler::{
-    AcpCloseWait, AssignmentGuard, FailedPreparation, Registry, ThreadActivation,
-};
+use crate::thread_assembler::{AcpCloseWait, AssignmentGuard, FailedPreparation, ThreadActivation};
 #[cfg(test)]
 use crate::thread_assembler::{SessionAssignment, StudioChildFactory};
-
-pub(crate) struct Reservation {
-    pub(crate) registry: Arc<Registry>,
-    pub(crate) id: String,
-}
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        let mut state = self.registry.state();
-        let registered_owner = state.members.entries.contains_key(&self.id)
-            || state.activation.is_unpublished_child(&self.id);
-        state
-            .activation
-            .release_reservation(&self.id, registered_owner);
-        drop(state);
-        self.registry.changed.notify_waiters();
-    }
-}
 
 impl SessionRuntime {
     /// Retains the canonical default Thread address of a cold directory member,
@@ -42,7 +19,7 @@ impl SessionRuntime {
         identity: &crate::AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        let crate::thread_assembler::State { close, members, .. } = &mut *state;
+        let pl_studio_session::SessionService { close, members, .. } = &mut state.service;
         close.retain_directory_identity(members, self.id(), identity)
     }
 
@@ -124,37 +101,19 @@ impl SessionRuntime {
         failed: Arc<FailedPreparation>,
         wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
-        // ACP already serializes its own close, including retries. Do not hold the
-        // preparation gate while waiting for its persistent coordinator.
-        let _permit = match &failed.resources {
-            crate::session::PreparedResources::Acp(_) => None,
-            crate::session::PreparedResources::Native(_) => Some(failed.gate.lock().await),
-        };
-        // A waiter can retain an obsolete gate after another retry retired this owner.
-        // Keep the qualified owner registered until cleanup ACKs so reserve stays blocked.
-        if !self
-            .0
-            .state()
-            .activation
-            .failed(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &failed))
-        {
+        // An obsolete waiter can retain the old gate even after another retry
+        // retired this owner. Keep the qualified owner registered until ACK.
+        let _permit = failed.retry_gate().await;
+        if !self.0.state().failed_preparation_is_current(id, &failed) {
             return Ok(());
         }
         if let Some(workspace) = &failed.settlement {
-            self.settle_failed_activation(id, workspace).await?;
+            workspace.settle().await?;
         } else {
             self.close_prepared_resources(id, &failed.resources, wait)
                 .await?;
         }
-        let mut state = self.0.state();
-        if state
-            .activation
-            .failed(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &failed))
-        {
-            state.activation.take_failed(id);
-        }
+        self.0.state().acknowledge_failed_preparation(id, &failed);
         Ok(())
     }
 
@@ -172,11 +131,10 @@ impl SessionRuntime {
                 state
                     .activation
                     .preparations()
-                    .filter_map(|(_, preparing)| preparing.resources.native().cloned()),
+                    .filter_map(|(_, preparing)| preparing.resources.native_scope()),
             )
             .chain(
                 state
-                    .activation
                     .unpublished_children()
                     .map(|(_, child)| child.workspace.native_resources()),
             )
@@ -184,14 +142,14 @@ impl SessionRuntime {
                 state
                     .activation
                     .failures()
-                    .filter_map(|(_, failed)| failed.resources.native().cloned()),
+                    .filter_map(|(_, failed)| failed.resources.native_scope()),
             )
             .collect()
     }
     pub(crate) fn hosts(&self, thread_id: &str) -> bool {
         let state = self.0.state();
         state.members.entries.contains_key(thread_id)
-            || state.activation.is_held(thread_id)
+            || state.is_held(thread_id)
             || state.activation.is_failed(thread_id)
     }
 
@@ -220,13 +178,13 @@ impl SessionRuntime {
         thread_id: &str,
     ) -> Result<ThreadActivation, ThreadAssemblyError> {
         let mut state = self.0.state();
-        let explicit = state.activation.end_publication(thread_id);
-        ThreadActivation::resolve_native(
-            explicit,
-            state
-                .agent_services
-                .as_ref()
-                .map(|services| &*services.events),
+        let crate::thread_assembler::State {
+            service,
+            agent_services,
+            ..
+        } = &mut *state;
+        service.consume_native_activation(
+            agent_services.as_ref().map(|services| &*services.events),
             self.id(),
             thread_id,
         )

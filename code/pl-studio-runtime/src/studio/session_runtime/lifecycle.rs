@@ -1,5 +1,6 @@
 //! Studio resource handoff, preservation and publication around Core transactions.
 use super::*;
+use crate::session::{AcpHostExt, native_preparation_scope};
 
 impl SessionRuntime {
     pub(crate) async fn close_acp_resources(
@@ -22,11 +23,11 @@ impl SessionRuntime {
         wait: crate::thread_assembler::AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let scope = match resources {
-            crate::session::PreparedResources::Native(native) => native,
+            crate::session::PreparedResources::Native(native) => native_preparation_scope(native),
             crate::session::PreparedResources::Acp(acp) => {
                 let purpose = self
                     .operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-                return Self::close_acp_resources(acp, purpose, wait).await;
+                return Self::close_acp_resources(&acp.host_arc(), purpose, wait).await;
             }
         };
         scope
@@ -41,7 +42,7 @@ impl SessionRuntime {
         if let Some(services) = services {
             services
                 .factory
-                .close_scope_tools(id, scope)
+                .close_scope_tools(id, &scope)
                 .await
                 .map_err(|source| ThreadAssemblyError::Resource {
                     operation: "close preparation binding and MCP",
@@ -125,7 +126,7 @@ impl SessionRuntime {
             self.join_close_storage_for_purpose(id, purpose).await?;
         }
         self.close_published_resources(id, incarnation).await?;
-        let retired = !self.0.state().activation.is_unpublished_child(id);
+        let retired = !self.0.state().is_unpublished_child(id);
         self.confirm_preparation_close_for_purpose(id, retired, purpose)
             .await?;
         if resources.has_obligations() {

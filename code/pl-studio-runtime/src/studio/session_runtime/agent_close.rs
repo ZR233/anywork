@@ -287,7 +287,7 @@ impl StudioSessionOwner {
     ) -> Result<()> {
         let state = owner.0.state();
         ensure!(
-            !(state.activation.is_held(id) || state.activation.is_failed(id)),
+            !(state.is_held(id) || state.activation.is_failed(id)),
             "child worktree preparation is still settling; wait before closing"
         );
         drop(state);

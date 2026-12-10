@@ -3,8 +3,7 @@
 //! 应用只持有唯一的 [`SessionTable`]；每个代次实现 [`SessionGeneration`]，表只负责代次
 //! 生命周期、计划登记与「先检查、后提交」的安装顺序，不运行任何回调，也不持有成员资源。
 //! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`members::EntryRegistry`]）、成员操作门
-//! （[`OperationGates`]）与激活准入状态机（[`ActivationCoordinator`]）也只保存状态，不运行、
-//! 不取消、不解释业务结果。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
+//! （[`OperationGates`]）与准备事务由 [`SessionService`] 管理，不重复成员表或代次锁。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
 //! 时间线从同一事件契约交付冷读和增量，资源授权由装配方负责。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
@@ -63,6 +62,8 @@ pub mod prompt_input;
 pub mod records;
 pub mod residency;
 pub mod session_data_error;
+pub mod session_service;
+pub use session_service::SessionService;
 pub mod shutdown;
 pub mod user_input;
 pub mod wake_gate;
@@ -106,176 +107,6 @@ impl OperationGates {
         self.gates
             .insert(id.to_owned(), std::sync::Arc::downgrade(&gate));
         gate
-    }
-}
-
-/// 预备载荷向激活准入状态机暴露的事实。只读本体字段，不做 IO：工厂停止后是否仍持有
-/// 未结算的义务，以及如何变成保留的失败 owner 等待宿主重试结算。
-pub trait PreparationAdmission: Sized {
-    type Failed;
-    /// 结算尚未 ACK，或资源已承担义务而成员尚未登记时，退役不能丢弃这份预备。
-    fn retains_obligations(&self, registered_owner: bool) -> bool;
-    fn into_failed(self) -> Self::Failed;
-}
-
-/// 一个代次内的激活准入状态机：root 预备、子预备、未发布子资源、发布中的激活与保留的
-/// 失败预备。只记录谁处于哪个阶段以及它们之间的转换；载荷（资源、工厂、取消令牌、
-/// 结算 owner）由宿主提供，成员的实际 IO 与资源工厂不在这里。所有方法都由调用者在
-/// 同一代次锁内调用，不另持锁；取消、排他与发布顺序由调用点保持。
-#[derive(Debug)]
-pub struct ActivationCoordinator<P, C, U, A, F> {
-    creating: BTreeMap<String, P>,
-    preparing_children: BTreeMap<String, C>,
-    unpublished_children: BTreeMap<String, U>,
-    pending_activation: BTreeMap<String, A>,
-    failed_preparations: BTreeMap<String, Arc<F>>,
-}
-
-impl<P, C, U, A, F> Default for ActivationCoordinator<P, C, U, A, F> {
-    fn default() -> Self {
-        Self {
-            creating: BTreeMap::new(),
-            preparing_children: BTreeMap::new(),
-            unpublished_children: BTreeMap::new(),
-            pending_activation: BTreeMap::new(),
-            failed_preparations: BTreeMap::new(),
-        }
-    }
-}
-
-impl<P, C, U, A, F> ActivationCoordinator<P, C, U, A, F> {
-    /// 登记一份新的 root 预备；调用者已确认该身份没有成员条目或在途预备。
-    pub fn reserve(&mut self, id: &str, preparation: P) {
-        self.creating.insert(id.to_owned(), preparation);
-    }
-
-    pub fn preparation(&self, id: &str) -> Option<&P> {
-        self.creating.get(id)
-    }
-
-    pub fn preparation_mut(&mut self, id: &str) -> Option<&mut P> {
-        self.creating.get_mut(id)
-    }
-
-    pub fn is_creating(&self, id: &str) -> bool {
-        self.creating.contains_key(id)
-    }
-
-    pub fn preparations(&self) -> impl Iterator<Item = (&String, &P)> {
-        self.creating.iter()
-    }
-
-    pub fn has_root_preparations(&self) -> bool {
-        !self.creating.is_empty()
-    }
-
-    /// 结算完成后交还保留的失败 owner。
-    pub fn take_failed(&mut self, id: &str) -> Option<Arc<F>> {
-        self.failed_preparations.remove(id)
-    }
-
-    pub fn failed(&self, id: &str) -> Option<&Arc<F>> {
-        self.failed_preparations.get(id)
-    }
-
-    pub fn failures(&self) -> impl Iterator<Item = (&String, &Arc<F>)> {
-        self.failed_preparations.iter()
-    }
-
-    pub fn is_failed(&self, id: &str) -> bool {
-        self.failed_preparations.contains_key(id)
-    }
-
-    /// 释放一份 root 预备并撤销其发布窗口标记；工厂已停但义务未结清的预备转为保留的
-    /// 失败 owner，让后续准入先重试结算而不是覆盖现场。
-    pub fn release_reservation(&mut self, id: &str, registered_owner: bool)
-    where
-        P: PreparationAdmission<Failed = F>,
-    {
-        if let Some(preparation) = self.creating.remove(id)
-            && preparation.retains_obligations(registered_owner)
-        {
-            self.failed_preparations
-                .insert(id.to_owned(), Arc::new(preparation.into_failed()));
-        }
-        self.pending_activation.remove(id);
-    }
-
-    /// 登记一份子预备；子预备与未发布子资源分别跟踪。
-    pub fn admit_child(&mut self, id: &str, child: C) {
-        self.preparing_children.insert(id.to_owned(), child);
-    }
-
-    pub fn preparing_child(&self, id: &str) -> Option<&C> {
-        self.preparing_children.get(id)
-    }
-
-    pub fn is_preparing_child(&self, id: &str) -> bool {
-        self.preparing_children.contains_key(id)
-    }
-
-    pub fn preparing_children(&self) -> impl Iterator<Item = (&String, &C)> {
-        self.preparing_children.iter()
-    }
-
-    /// 子预备结束（发布或放弃）时撤销登记。
-    pub fn take_child(&mut self, id: &str) -> Option<C> {
-        self.preparing_children.remove(id)
-    }
-
-    /// 持有一份尚未发布到成员条目的子资源。
-    pub fn hold_unpublished_child(&mut self, id: &str, child: U) {
-        self.unpublished_children.insert(id.to_owned(), child);
-    }
-
-    pub fn unpublished_child(&self, id: &str) -> Option<&U> {
-        self.unpublished_children.get(id)
-    }
-
-    pub fn is_unpublished_child(&self, id: &str) -> bool {
-        self.unpublished_children.contains_key(id)
-    }
-
-    pub fn unpublished_children(&self) -> impl Iterator<Item = (&String, &U)> {
-        self.unpublished_children.iter()
-    }
-
-    /// 发布或丢弃未发布子资源时交还载荷。
-    pub fn take_unpublished_child(&mut self, id: &str) -> Option<U> {
-        self.unpublished_children.remove(id)
-    }
-
-    /// 进入发布窗口：装配期间身份从这里取出，排他由成员操作门保证。
-    pub fn begin_publication(&mut self, id: &str, activation: A) {
-        self.pending_activation.insert(id.to_owned(), activation);
-    }
-
-    pub fn pending_activation(&self, id: &str) -> Option<&A> {
-        self.pending_activation.get(id)
-    }
-
-    pub fn is_publishing(&self, id: &str) -> bool {
-        self.pending_activation.contains_key(id)
-    }
-
-    /// 装配取出本次发布的目录身份，窗口随之关闭。
-    pub fn end_publication(&mut self, id: &str) -> Option<A> {
-        self.pending_activation.remove(id)
-    }
-
-    /// 身份正处于 root 预备、子预备或持有未发布资源。
-    pub fn is_held(&self, id: &str) -> bool {
-        self.is_creating(id) || self.is_preparing_child(id) || self.is_unpublished_child(id)
-    }
-
-    /// 身份处于任一准入阶段：持有中、保留的失败 owner 或发布窗口内。
-    pub fn is_admitted(&self, id: &str) -> bool {
-        self.is_held(id) || self.is_failed(id) || self.is_publishing(id)
-    }
-
-    /// 仍有 root 或子预备在途。
-    pub fn has_live_preparations(&self) -> bool {
-        !(self.creating.is_empty() && self.preparing_children.is_empty())
     }
 }
 

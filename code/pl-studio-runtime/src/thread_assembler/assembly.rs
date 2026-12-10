@@ -1,6 +1,6 @@
 //! Paused Native installation: validate, transfer resources, configure, publish or retain cleanup.
 use super::*;
-use crate::session::Reservation;
+use crate::session::{AcpHostExt, Reservation, native_preparation_scope};
 use pl_studio_session::native_resources::{NativeBundle, NativeInstallation};
 
 impl SessionRuntime {
@@ -38,15 +38,7 @@ impl SessionRuntime {
         // observation becomes visible. Its retirement path also owns failed candidates.
         let thread =
             pl_studio_session::native_resources::open_paused_native(&spec.id, spec.current.take())?;
-        let resources = self
-            .0
-            .state()
-            .activation
-            .preparation(&spec.id)
-            .expect("reserved preparation")
-            .resources
-            .require_native()?
-            .clone();
+        let resources = native_preparation_scope(self.0.state().native_preparation(&spec.id)?);
         let mut state = self.0.state();
         // The factory's History writer already exists, even if Core setup fails before attach.
         // Retain the exact binding now, without polling its History/Current attachment.
@@ -141,9 +133,8 @@ impl SessionRuntime {
             guard.disarm();
         }
         let mut state = self.0.state();
-        let ready = !state.activation.is_unpublished_child(&spec.id);
-        let State { close, members, .. } = &mut *state;
-        close.finish_native_installation(members, &spec.id, ready)?;
+        let unpublished = state.is_unpublished_child(&spec.id);
+        let ready = state.complete_native_installation(&spec.id, unpublished)?;
         if ready && let Some(services) = &state.agent_services {
             services.factory.publish_native_tool_admission(&spec.id);
         }
@@ -172,15 +163,7 @@ impl SessionRuntime {
         }
         spec.tools.append(&mut spec.agent_controls);
         if !is_root {
-            let resources = self
-                .0
-                .state()
-                .activation
-                .preparation(&spec.id)
-                .ok_or(ThreadAssemblyError::Closed)?
-                .resources
-                .require_native()?
-                .clone();
+            let resources = native_preparation_scope(self.0.state().native_preparation(&spec.id)?);
             spec.tools
                 .extend(self.child_session_tools(&activation.agent, &resources)?);
         }
@@ -216,16 +199,12 @@ impl SessionRuntime {
                     .await
             }
             .await;
-            if let Err(cleanup) = settled {
-                return Err(ThreadAssemblyError::Cleanup {
-                    id,
-                    setup: Box::new(setup),
-                    cleanup: Box::new(cleanup),
-                });
-            }
-            let removed = { self.0.state().members.remove_entry(&id) };
+            let (removed, error) = self
+                .0
+                .state()
+                .rollback_native_installation(id, setup, settled);
             drop(removed);
-            return Err(setup);
+            return Err(error);
         }
         if is_root {
             self.publish_prepared_root(&id).await?;
@@ -270,50 +249,39 @@ impl SessionRuntime {
         parent: Option<&str>,
         resources: Option<crate::session::PreparedResources>,
     ) -> Result<Reservation, ThreadAssemblyError> {
-        if id.is_empty() || parent.is_some_and(|parent| parent.is_empty() || parent == id) {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
+        use crate::session::PreparedResources;
         let mut state = self.0.state();
-        state.close.check_reservation(
-            &state.members,
+        let State {
+            service,
+            unpublished_children,
+            ..
+        } = &mut *state;
+        let registry = self.0.clone();
+        service.reserve(
             id,
             parent,
-            state.activation.is_failed(id),
-            state.activation.is_creating(id),
-            |parent| {
-                state
-                    .activation
-                    .preparation(parent)
-                    .and_then(|entry| entry.parent_id.as_deref())
+            || {
+                let resources = resources.unwrap_or_else(|| {
+                    PreparedResources::Native(
+                        unpublished_children
+                            .get(id)
+                            .map(|child| child.workspace.native_resources())
+                            .unwrap_or_default(),
+                    )
+                });
+                let cancellation = match &resources {
+                    PreparedResources::Native(_) => Default::default(),
+                    PreparedResources::Acp(acp) => acp.host().cancellation.clone(),
+                };
+                (resources, cancellation)
             },
-        )?;
-        let resources = resources.unwrap_or_else(|| {
-            crate::session::PreparedResources::Native(
-                state
-                    .activation
-                    .unpublished_child(id)
-                    .map(|child| child.workspace.native_resources())
-                    .unwrap_or_default(),
-            )
-        });
-        let cancellation = match &resources {
-            crate::session::PreparedResources::Native(_) => Default::default(),
-            crate::session::PreparedResources::Acp(acp) => acp.cancellation.clone(),
-        };
-        state.activation.reserve(
-            id,
-            Preparation {
-                resources,
-                identity: None,
-                settlement: None,
-                parent_id: parent.map(str::to_owned),
-                cancellation,
-                result: None,
+            move |id| {
+                let mut state = registry.state();
+                let unpublished = state.is_unpublished_child(id);
+                state.service.release_reservation(id, unpublished);
+                drop(state);
+                registry.changed.notify_waiters();
             },
-        );
-        Ok(Reservation {
-            registry: self.0.clone(),
-            id: id.to_owned(),
-        })
+        )
     }
 }

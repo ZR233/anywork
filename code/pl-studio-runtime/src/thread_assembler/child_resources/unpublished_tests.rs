@@ -71,7 +71,7 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
     resources.install(&owner)?;
     let (entered, mut observed) = tokio::sync::watch::channel(false);
     let release = Arc::new(tokio::sync::Semaphore::new(0));
-    owner.0.state().activation.unpublished_children.insert(
+    owner.0.state().unpublished_children.insert(
         "unpublished-directory".into(),
         super::super::child_resources::UnpublishedChild {
             retirement: Default::default(),

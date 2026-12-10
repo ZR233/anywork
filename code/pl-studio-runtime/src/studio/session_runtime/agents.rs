@@ -624,7 +624,6 @@ impl StudioAgentHost {
         let workspace_owner = owner
             .0
             .state()
-            .activation
             .unpublished_child(&reservation.id)
             .expect("a child reservation holds unpublished resources")
             .workspace
@@ -885,7 +884,6 @@ impl StudioAgentHost {
             owner
                 .0
                 .state()
-                .activation
                 .unpublished_child(&reservation.id)
                 .ok_or_else(|| ControlError::Missing(reservation.id.clone()))?
                 .workspace
@@ -1332,7 +1330,7 @@ impl AgentControlHost for StudioAgentHost {
             // activations that already hold tree capacity but are not published yet. They carry
             // no Thread snapshot, so only identity and the explicit preparing fact are projected.
             let mut rows = std::collections::BTreeMap::new();
-            for (id, child) in state.activation.unpublished_children() {
+            for (id, child) in state.unpublished_children() {
                 push_preparing_row(&state, root, &mut rows, id, Some(child.parent.as_str()))?;
             }
             for (id, preparation) in state.activation.preparations() {

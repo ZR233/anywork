@@ -171,25 +171,9 @@ impl ChildFactory {
     }
 }
 
-/// Preparation is a product-owned resource before the core Thread exists.
-#[derive(Debug)]
-pub(crate) struct PreparingChild {
-    pub(crate) parent: String,
-    pub(crate) cancellation: tokio_util::sync::CancellationToken,
-}
-
-pub(crate) struct ChildReservation {
-    registry: Arc<super::Registry>,
-    pub(crate) id: String,
-    pub(crate) cancellation: tokio_util::sync::CancellationToken,
-}
-
-impl Drop for ChildReservation {
-    fn drop(&mut self) {
-        self.registry.state().activation.take_child(&self.id);
-        self.registry.changed.notify_waiters();
-    }
-}
+pub(crate) use pl_studio_session::session_service::ChildReservation;
+#[cfg(test)]
+pub(crate) use pl_studio_session::session_service::PreparingChild;
 
 impl super::State {
     fn child_admission(
@@ -270,7 +254,6 @@ impl super::SessionRuntime {
         );
         occupied.extend(
             state
-                .activation
                 .unpublished_children()
                 .filter(|(_, child)| child.parent == caller)
                 .map(|(id, _)| id.as_str()),
@@ -283,7 +266,7 @@ impl super::SessionRuntime {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let workspace = super::WorkspacePreparationOwner::default();
         workspace.bind_admission(self, &id, &cancellation)?;
-        state.activation.hold_unpublished_child(
+        state.hold_unpublished_child(
             &id,
             UnpublishedChild {
                 retirement: Default::default(),
@@ -294,21 +277,12 @@ impl super::SessionRuntime {
                 cleanup: Arc::new(CleanupGate::default()),
             },
         );
-        state.activation.admit_child(
-            &id,
-            PreparingChild {
-                parent: caller.clone(),
-                cancellation: cancellation.clone(),
-            },
-        );
-        Ok((
-            factory,
-            ChildReservation {
-                registry: self.0.clone(),
-                id,
-                cancellation,
-            },
-        ))
+        let registry = self.0.clone();
+        let reservation = state.reserve_child(&id, caller, cancellation, move |id| {
+            registry.state().release_child_reservation(id);
+            registry.changed.notify_waiters();
+        });
+        Ok((factory, reservation))
     }
 }
 

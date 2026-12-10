@@ -91,37 +91,16 @@ impl AcpPreparation {
     /// Checks this reservation's original ACP resources under the session transaction lock.
     /// Successful task completion alone does not grant permission to hand off or publish.
     fn validate_preparation(&self, state: &super::State) -> Result<(), ThreadAssemblyError> {
-        let id = self.identity.thread_id.as_str();
-        if state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || self.resources.cancellation.is_cancelled()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        let original = state
-            .activation
-            .preparation(id)
-            .and_then(|preparation| match &preparation.resources {
-                PreparedResources::Acp(acp) => Some(acp),
-                PreparedResources::Native(_) => None,
-            })
-            .is_some_and(|current| Arc::ptr_eq(current, &self.resources));
-        if !original {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
-        Ok(())
+        state.validate_acp_preparation(self.identity.thread_id.as_str(), self.resources.as_ref())
     }
 
     /// Publication returns product membership, never a fabricated Native handle.
     pub(crate) fn publish(&self) -> Result<crate::AgentThreadIdentity, ThreadAssemblyError> {
-        let mut state = self.owner.0.state();
-        self.validate_preparation(&state)?;
-        state.members.register_acp(
-            self.identity.clone(),
+        self.owner.0.state().publish_acp(
+            &self.identity,
             self.binding.clone(),
             self.resources.clone(),
-        );
-        Ok(self.identity.clone())
+        )
     }
 }
 
@@ -143,7 +122,7 @@ impl SessionRuntime {
                     .activation
                     .preparations()
                     .filter_map(|(id, preparation)| match &preparation.resources {
-                        PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
+                        PreparedResources::Acp(acp) if acp.host().workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
@@ -154,7 +133,7 @@ impl SessionRuntime {
                     .activation
                     .failures()
                     .filter_map(|(id, failed)| match &failed.resources {
-                        PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
+                        PreparedResources::Acp(acp) if acp.host().workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
@@ -207,7 +186,7 @@ impl SessionRuntime {
                     .map(|failed| &failed.resources)
             });
         match resources {
-            Some(PreparedResources::Acp(acp)) => Ok(Some(acp.clone())),
+            Some(PreparedResources::Acp(acp)) => Ok(Some(acp.host_arc())),
             Some(PreparedResources::Native(_)) => Err(ThreadAssemblyError::UnsupportedBackend {
                 backend: crate::AgentBackendKind::Native,
             }),
@@ -271,7 +250,7 @@ impl SessionRuntime {
         } else if !state.members.entries.contains_key(id)
             && !state.activation.is_creating(id)
             && state.activation.failed(id).is_some_and(|failed| {
-                matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
+                matches!(&failed.resources, PreparedResources::Acp(current) if std::ptr::eq(current.host(), acp.as_ref()))
             })
         {
             state.activation.take_failed(id);
@@ -344,16 +323,9 @@ impl SessionRuntime {
 
     pub(crate) fn publish_acp_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        state.close.check_acp_child_publication(
-            &state.members,
-            id,
-            state
-                .activation
-                .preparing_child(id)
-                .is_some_and(|child| child.cancellation.is_cancelled()),
-        )?;
+        state.require_acp_child_publication(id)?;
         // A cold ACP member has no new-child reservation.
-        let unpublished = state.activation.take_unpublished_child(id);
+        let unpublished = state.take_unpublished_child(id);
         drop(state);
         drop(unpublished);
         Ok(())

@@ -92,6 +92,7 @@ pub trait AcpMemberHost: Any + fmt::Debug + Send + Sync {
     fn is_cancelled(&self) -> bool;
     fn instance(&self) -> u64;
     fn has_session(&self) -> bool;
+    fn has_preparation_obligations(&self) -> bool;
 }
 
 /// The host's per-member workspace lease, close storage and physical tool attachments.

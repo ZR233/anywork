@@ -9,9 +9,7 @@ use crate::SessionId;
 use any_agent::thread::AgentHost;
 
 use super::{SessionPhase, SessionRuntime};
-use crate::thread_assembler::{
-    AssignmentAdmission, AssignmentGuard, SessionAssignment, ThreadAssemblyError,
-};
+use crate::thread_assembler::{AssignmentGuard, SessionAssignment, ThreadAssemblyError};
 use pl_studio_session::{
     AssignmentAdmission as GenerationAdmission, AssignmentSlot, SessionGeneration,
 };
@@ -66,11 +64,7 @@ impl AssignmentSlot<SessionAssignment, ThreadAssemblyError> for AssignmentGuard<
         &mut self,
         assignment: &SessionAssignment,
     ) -> GenerationAdmission<ThreadAssemblyError> {
-        match AssignmentGuard::admission(&*self, assignment) {
-            AssignmentAdmission::Ready => GenerationAdmission::Ready,
-            AssignmentAdmission::Skipping => GenerationAdmission::Skipping,
-            AssignmentAdmission::Rejected(error) => GenerationAdmission::Rejected(error),
-        }
+        AssignmentGuard::admission(&*self, assignment)
     }
 
     fn accepts(&mut self, assignment: &SessionAssignment) -> Result<(), ThreadAssemblyError> {

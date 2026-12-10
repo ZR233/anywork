@@ -105,7 +105,7 @@ impl SessionRuntime {
             for (id, entry) in state.activation.preparing_children() {
                 observe(id, Some(&entry.parent))?;
             }
-            for (id, entry) in state.activation.unpublished_children() {
+            for (id, entry) in state.unpublished_children() {
                 observe(id, Some(&entry.parent))?;
             }
             let roots = roots.iter().cloned().collect::<BTreeSet<_>>();
@@ -151,7 +151,7 @@ impl SessionRuntime {
                             )
                         })
                         || state.activation.is_preparing_child(*id)
-                        || state.activation.is_unpublished_child(*id)
+                        || state.is_unpublished_child(*id)
                 })
                 .cloned()
                 .collect();
@@ -167,7 +167,7 @@ impl SessionRuntime {
                 identities.push((id.clone(), parents.get(id).cloned().flatten(), root.clone()));
             }
             for id in &ids {
-                if let Some(pending) = state.activation.unpublished_child(id)
+                if let Some(pending) = state.unpublished_child(id)
                     && *pending
                         .retirement
                         .lock()
@@ -178,7 +178,7 @@ impl SessionRuntime {
                 }
             }
             for id in &ids {
-                if let Some(pending) = state.activation.unpublished_child(id) {
+                if let Some(pending) = state.unpublished_child(id) {
                     *pending
                         .retirement
                         .lock()
@@ -369,7 +369,7 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         let cleanup = {
             let state = self.0.state();
-            if state.activation.is_unpublished_child(id) {
+            if state.is_unpublished_child(id) {
                 return Ok(());
             }
             state
@@ -612,7 +612,7 @@ mod archive_scope_tests {
                     cancellation: child_cancel.clone(),
                 },
             );
-            state.activation.unpublished_children.insert(
+            state.unpublished_children.insert(
                 "unpublished-grandchild".into(),
                 UnpublishedChild {
                     retirement: Default::default(),
@@ -726,7 +726,7 @@ mod archive_scope_tests {
                     )),
                 },
             );
-            state.activation.unpublished_children.insert(
+            state.unpublished_children.insert(
                 "child".into(),
                 UnpublishedChild {
                     retirement: Default::default(),
@@ -773,7 +773,7 @@ mod archive_scope_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let (entered, mut observed) = tokio::sync::watch::channel(false);
         let release = Arc::new(tokio::sync::Semaphore::new(0));
-        owner.0.state().activation.unpublished_children.insert(
+        owner.0.state().unpublished_children.insert(
             "child".into(),
             UnpublishedChild {
                 retirement: Default::default(),
