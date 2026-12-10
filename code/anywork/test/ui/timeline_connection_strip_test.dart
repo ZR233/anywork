@@ -9,7 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _host(Widget child, {Locale locale = const Locale('zh')}) => MaterialApp(
+Widget _host(
+  Widget child, {
+  Locale locale = const Locale('zh'),
+  double width = 720,
+}) => MaterialApp(
   theme: pureStudioTheme(locale: locale),
   locale: locale,
   localizationsDelegates: [
@@ -18,7 +22,9 @@ Widget _host(Widget child, {Locale locale = const Locale('zh')}) => MaterialApp(
   ],
   supportedLocales: AppLocalizations.supportedLocales,
   home: Scaffold(
-    body: Center(child: SizedBox(width: 720, child: child)),
+    body: Center(
+      child: SizedBox(width: width, child: child),
+    ),
   ),
 );
 
@@ -89,9 +95,9 @@ void main() {
       await tester.pumpWidget(_host(ChatItemView(item: item)));
 
       expect(find.text('模型连接已中断并恢复'), findsOneWidget);
-      expect(find.text('· WebSocket 连接已达时长上限'), findsOneWidget);
-      expect(find.text('WS → HTTP'), findsOneWidget);
-      expect(find.text('1 次重试'), findsOneWidget);
+      expect(find.text('· WebSocket 连接已达时长上限'), findsNothing);
+      expect(find.text('WS → HTTP'), findsNothing);
+      expect(find.text('1 次重试'), findsNothing);
       expect(find.text('1.8 秒'), findsOneWidget);
       expect(
         find.textContaining('Responses websocket connection limit reached'),
@@ -150,8 +156,8 @@ void main() {
       await tester.pumpWidget(_host(ChatItemView(item: item)));
 
       expect(find.text('模型连接已断开'), findsOneWidget);
-      expect(find.text('· 上游服务暂不可用'), findsOneWidget);
-      expect(find.text('第 5/5 次重连'), findsOneWidget);
+      expect(find.text('· 上游服务暂不可用'), findsNothing);
+      expect(find.text('第 5/5 次重连'), findsNothing);
       expect(
         tester.widgetList<DecoratedBox>(find.byType(DecoratedBox)).any((box) {
           final dec = box.decoration;
@@ -169,6 +175,7 @@ void main() {
 
       expect(find.text('错误代码'), findsOneWidget);
       expect(find.text('503'), findsOneWidget);
+      expect(find.text('第 5 次（上限 5 次）'), findsOneWidget);
     },
   );
 
@@ -191,8 +198,8 @@ void main() {
       await tester.pumpWidget(_host(ChatItemView(item: item)));
 
       expect(find.text('模型连接中断，正在重连'), findsOneWidget);
-      expect(find.text('第 2/5 次重连'), findsOneWidget);
-      expect(find.text('· 连接超时'), findsOneWidget);
+      expect(find.text('第 2/5 次重连'), findsNothing);
+      expect(find.text('· 连接超时'), findsNothing);
       expect(find.byType(TimelineActivityIndicator), findsOneWidget);
     },
   );
@@ -234,7 +241,7 @@ void main() {
       );
 
       expect(find.text('SSH 连接已断开'), findsOneWidget);
-      expect(find.text('· SSH 隧道连接断开'), findsOneWidget);
+      expect(find.text('· SSH 隧道连接断开'), findsNothing);
       expect(find.text('自动重连中'), findsOneWidget);
       expect(find.text('SSH 连接已恢复'), findsOneWidget);
       expect(find.text('4.2 秒'), findsOneWidget);
@@ -268,9 +275,9 @@ void main() {
       await tester.pumpWidget(_host(ChatItemView(item: presentation)));
 
       expect(find.text('模型连接已中断并恢复'), findsOneWidget);
-      expect(find.text('· WebSocket 连接已达时长上限'), findsOneWidget);
-      expect(find.text('WS → HTTP'), findsOneWidget);
-      expect(find.text('2 次重试'), findsOneWidget);
+      expect(find.text('· WebSocket 连接已达时长上限'), findsNothing);
+      expect(find.text('WS → HTTP'), findsNothing);
+      expect(find.text('2 次重试'), findsNothing);
       expect(find.text('2.4 秒'), findsOneWidget);
 
       await tester.tap(
@@ -280,6 +287,34 @@ void main() {
       expect(find.text('过程记录'), findsOneWidget);
       expect(find.text('模型连接已断开'), findsOneWidget);
       expect(find.text('模型连接已恢复'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'narrow connection row keeps failure status and expands without overflow',
+    (tester) async {
+      final item = _connectionItem(
+        id: 'narrow-failed',
+        data: {
+          'scope': 'model',
+          'state': 'disconnected',
+          'recoverable': false,
+          'reasonKind': 'serviceUnavailable',
+          'reason': 'upstream overloaded',
+          'code': '503',
+        },
+      );
+      await tester.pumpWidget(_host(ChatItemView(item: item), width: 245));
+      expect(find.text('模型连接已断开'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(
+        find.byKey(const ValueKey('connection-strip-toggle-narrow-failed')),
+      );
+      await tester.pump();
+      expect(find.text('原始诊断信息'), findsOneWidget);
+      expect(find.text('503'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }

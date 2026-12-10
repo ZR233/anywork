@@ -39,7 +39,6 @@ final class TimelineConnectionSpec {
     required this.pills,
     required this.details,
     required this.traceSteps,
-    this.reasonSummary,
     this.rawDiagnostic,
   });
 
@@ -47,7 +46,6 @@ final class TimelineConnectionSpec {
   final TimelineConnectionOutcome outcome;
   final bool isPairedIncident;
   final String title;
-  final String? reasonSummary;
   final List<String> pills;
   final List<TimelineConnectionKv> details;
   final List<TimelineConnectionTraceStep> traceSteps;
@@ -183,43 +181,19 @@ final class TimelineConnectionSpec {
 
     final reasonSummary = localizedReasonKind(l10n, reasonKind);
 
-    final pills = <String>[
-      if (transportLabel != null) transportLabel else ?target,
-    ];
-    if (attempt != null && attempt > 0) {
-      if (outcome == TimelineConnectionOutcome.recovered) {
-        pills.add(l10n.timelineConnectionPillRetryCount(attempt));
-      } else if (maxAttempts != null && maxAttempts > 0) {
-        pills.add(
-          l10n.timelineConnectionPillAttemptProgress(attempt, maxAttempts),
-        );
-      } else {
-        pills.add(l10n.timelineConnectionAttemptSingle(attempt));
-      }
-    } else if (outcome == TimelineConnectionOutcome.reconnecting) {
-      pills.add(l10n.timelineConnectionPillRecoverable);
-    } else if (outcome == TimelineConnectionOutcome.disconnected) {
-      pills.add(l10n.timelineConnectionPillUnrecoverable);
-    }
     final durationLabel = formatConnectionDuration(l10n, durationMs);
-    if (durationLabel != null) {
-      pills.add(durationLabel);
-    }
+    final pills = <String>[
+      if (outcome == TimelineConnectionOutcome.reconnecting &&
+          scope == TimelineConnectionScope.ssh)
+        l10n.timelineConnectionPillRecoverable,
+      if (durationLabel != null) durationLabel,
+    ];
 
     final scopeLabel = switch (scope) {
       TimelineConnectionScope.model => l10n.timelineConnectionScopeModel,
       TimelineConnectionScope.ssh => l10n.timelineConnectionScopeSsh,
       TimelineConnectionScope.generic => l10n.timelineConnectionScopeGeneric,
     };
-    final statusLabel = switch (outcome) {
-      TimelineConnectionOutcome.recovered =>
-        l10n.timelineConnectionStatusRecovered,
-      TimelineConnectionOutcome.reconnecting =>
-        l10n.timelineConnectionStatusRetrying,
-      TimelineConnectionOutcome.disconnected =>
-        l10n.timelineConnectionStatusFailed,
-    };
-
     final details = <TimelineConnectionKv>[
       TimelineConnectionKv(
         label: l10n.timelineConnectionFieldScope,
@@ -238,11 +212,6 @@ final class TimelineConnectionSpec {
               ? l10n.timelineConnectionAttemptSummary(attempt, maxAttempts)
               : l10n.timelineConnectionAttemptSingle(attempt),
         ),
-      if (durationLabel != null)
-        TimelineConnectionKv(
-          label: l10n.timelineConnectionFieldDuration,
-          value: durationLabel,
-        ),
       if (target != null)
         TimelineConnectionKv(
           label: l10n.timelineConnectionFieldTarget,
@@ -255,10 +224,11 @@ final class TimelineConnectionSpec {
           value: code,
           monospace: true,
         ),
-      TimelineConnectionKv(
-        label: l10n.timelineConnectionFieldStatus,
-        value: statusLabel,
-      ),
+      if (rawEvents.length < 2 && reasonSummary != null)
+        TimelineConnectionKv(
+          label: l10n.timelineConnectionFieldStatus,
+          value: reasonSummary,
+        ),
     ];
 
     final traceSteps = rawEvents.length > 1
@@ -272,7 +242,6 @@ final class TimelineConnectionSpec {
       outcome: outcome,
       isPairedIncident: isPairedIncident,
       title: title,
-      reasonSummary: reasonSummary,
       pills: pills,
       details: details,
       traceSteps: traceSteps,

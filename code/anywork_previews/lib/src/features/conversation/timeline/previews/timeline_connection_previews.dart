@@ -34,7 +34,7 @@ ChatItemPresentation _item(String id, Map<String, Object?> data) =>
 @Preview(
   name: 'Conn-History-All · 主时间线重连状态合集',
   group: 'Timeline · 连接与重连',
-  size: Size(840, 560),
+  size: Size(840, 660),
 )
 Widget timelineConnectionStatesPreview() => _previewHost(
   Column(

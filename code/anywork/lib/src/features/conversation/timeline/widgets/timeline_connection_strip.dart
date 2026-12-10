@@ -10,9 +10,14 @@ import '../state/timeline_connection_spec.dart';
 import 'timeline_activity_row.dart';
 
 class TimelineConnectionStrip extends StatefulWidget {
-  const TimelineConnectionStrip({required this.item, super.key});
+  const TimelineConnectionStrip({
+    required this.item,
+    this.resourceDiagnostic,
+    super.key,
+  });
 
   final ChatItemPresentation item;
+  final Widget? resourceDiagnostic;
 
   @override
   State<TimelineConnectionStrip> createState() =>
@@ -64,7 +69,8 @@ class _TimelineConnectionStripState extends State<TimelineConnectionStrip> {
       ),
     };
 
-    final canExpand = spec.hasExpandableContent;
+    final canExpand =
+        spec.hasExpandableContent || widget.resourceDiagnostic != null;
 
     final header = InkWell(
       key: ValueKey('connection-strip-toggle-${widget.item.id}'),
@@ -120,15 +126,6 @@ class _TimelineConnectionStripState extends State<TimelineConnectionStrip> {
                         height: 1.35,
                       ),
                     ),
-                    if (spec.reasonSummary != null)
-                      Text(
-                        '· ${spec.reasonSummary}',
-                        style: textTheme.bodySmall?.copyWith(
-                          fontSize: 12.5,
-                          color: colors.onSurfaceVariant,
-                          height: 1.35,
-                        ),
-                      ),
                     for (final pill in spec.pills)
                       _ConnectionPill(
                         label: pill,
@@ -139,6 +136,7 @@ class _TimelineConnectionStripState extends State<TimelineConnectionStrip> {
                     if (canExpand)
                       Tooltip(
                         message: l10n.timelineConnectionDetailsToggle,
+                        excludeFromSemantics: true,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 2,
@@ -166,7 +164,10 @@ class _TimelineConnectionStripState extends State<TimelineConnectionStrip> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        header,
+        if (canExpand)
+          Semantics(button: true, expanded: _expanded, child: header)
+        else
+          header,
         if (_expanded && canExpand)
           Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 4),
@@ -175,6 +176,7 @@ class _TimelineConnectionStripState extends State<TimelineConnectionStrip> {
               details: spec.details,
               traceSteps: spec.traceSteps,
               rawDiagnostic: spec.rawDiagnostic,
+              resourceDiagnostic: widget.resourceDiagnostic,
               accentColor: iconColor,
             ),
           ),
@@ -218,6 +220,7 @@ class TimelineConnectionDetailsPanel extends StatefulWidget {
     required this.details,
     this.traceSteps = const [],
     this.rawDiagnostic,
+    this.resourceDiagnostic,
     this.showRail = true,
     this.accentColor,
     super.key,
@@ -226,6 +229,7 @@ class TimelineConnectionDetailsPanel extends StatefulWidget {
   final List<TimelineConnectionKv> details;
   final List<TimelineConnectionTraceStep> traceSteps;
   final String? rawDiagnostic;
+  final Widget? resourceDiagnostic;
   final bool showRail;
   final Color? accentColor;
 
@@ -336,7 +340,11 @@ class _TimelineConnectionDetailsPanelState
                 if (i + 1 < widget.traceSteps.length) const SizedBox(height: 4),
               ],
             ],
-            if (widget.rawDiagnostic != null &&
+            if (widget.resourceDiagnostic case final diagnostic?) ...[
+              if (widget.details.isNotEmpty || widget.traceSteps.length > 1)
+                const SizedBox(height: 10),
+              diagnostic,
+            ] else if (widget.rawDiagnostic != null &&
                 widget.rawDiagnostic!.isNotEmpty) ...[
               if (widget.details.isNotEmpty ||
                   widget.traceSteps.length > 1) ...[
