@@ -12,12 +12,12 @@ use crate::manager::{
 use crate::platforms::feishu::protocol::download::LocalResourceFiles;
 use tokio_util::sync::CancellationToken;
 
-use pl_model::completion::AttachmentModality;
 use crate::channel_output::{ChannelAdapter, FileCapabilities};
 use crate::platforms::feishu::protocol::{
     endpoint::EndpointPolicy, files::FeishuFileAdapter, http::FeishuHttp,
 };
 use any_agent::context::ResourceReference;
+use pl_model::completion::AttachmentModality;
 use pl_provider_fixture::feishu::{
     CallKind, DIRECT_CHAT_ID, FeishuPeer, SendDisposition, TENANT_ACCESS_TOKEN,
 };
@@ -117,10 +117,10 @@ struct BindingFixture {
 
 impl BindingFixture {
     async fn new() -> anyhow::Result<Self> {
-        use pl_studio_protocol::{BotSecretUpdate, SaveBotRequest};
         use pl_provider_fixture::feishu::{
             DEFAULT_APP_ID, DEFAULT_APP_SECRET, TRUSTED_USER_OPEN_ID,
         };
+        use pl_studio_protocol::{BotSecretUpdate, SaveBotRequest};
         let fixture = crate::manager::test_support::Fixture::new().await?;
         let workspace_id = fixture
             .bots

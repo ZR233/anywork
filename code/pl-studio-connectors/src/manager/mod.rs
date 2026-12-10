@@ -26,13 +26,13 @@ mod send;
 mod storage;
 mod workspace;
 
+pub use crate::platforms::feishu::protocol::error::FeishuError;
 pub use backend::{ConnectorLaneHost, ConnectorLaneTurn, ConnectorTurnBackend};
 pub use compat::BotCompatibility;
-pub use crate::platforms::feishu::protocol::error::FeishuError;
 pub use config::validate_bot_id;
 pub use feishu_turn::FeishuConversation;
-pub use ingress::connector_operation;
 pub use host::StudioBotSessionHost;
+pub use ingress::connector_operation;
 pub use owner::{ConnectorAssembly, ConnectorManager, DefaultModelRoute, ManagedBot};
 pub(super) use send::SendRate;
 

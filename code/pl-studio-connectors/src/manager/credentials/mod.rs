@@ -5,10 +5,7 @@ mod legacy_migration;
 
 use crate::manager::compat::BotCompatibility;
 use crate::manager::config::BotConfigFile;
-use pl_studio_config::bot_credentials::{BotCredentialCapability, BotCredentialRef};
-use pl_studio_config::credential::{BotCredentialIoError, BotCredentialIoKind};
 use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use pl_studio_protocol::{BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate};
 use commit::{
     CredentialChange, abandon_prepared_credentials_with_fs, commit_prepared_credentials_with_fs,
     ensure_journal_identity, inspect_decided, missing_secret_error,
@@ -18,6 +15,11 @@ pub use journal::has_credential_journal;
 use journal::{CredentialJournal, JournalFs, LocalJournalFs, read_journal};
 use legacy_migration::{
     VERSIONED_CREDENTIAL_CONFIG_SCHEMA, migrate_legacy_config, retry_completed_migration_cleanup,
+};
+use pl_studio_config::bot_credentials::{BotCredentialCapability, BotCredentialRef};
+use pl_studio_config::credential::{BotCredentialIoError, BotCredentialIoKind};
+use pl_studio_protocol::{
+    BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate,
 };
 use std::path::Path;
 
@@ -230,8 +232,12 @@ fn ref_for_persist(
     version: String,
 ) -> BotCredentialRef {
     match persist {
-        pl_studio_config::credential::BotProtectedPersist::Stored => BotCredentialRef::system(version),
-        pl_studio_config::credential::BotProtectedPersist::SessionOnly => BotCredentialRef::session(version),
+        pl_studio_config::credential::BotProtectedPersist::Stored => {
+            BotCredentialRef::system(version)
+        }
+        pl_studio_config::credential::BotProtectedPersist::SessionOnly => {
+            BotCredentialRef::session(version)
+        }
     }
 }
 

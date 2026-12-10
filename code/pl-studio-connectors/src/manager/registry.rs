@@ -2,9 +2,9 @@
 use super::operation::{BotDiagnosticSet, BotOperationOwner};
 use super::owner::{ConnectorManager, ManagedBot};
 use super::storage::BotStateStore;
+use crate::connection_owner::ConnectionWatch;
 use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use pl_studio_protocol::{BotCredentialOperation, BotPendingCredentialOperation};
-use crate::connection_owner::ConnectionWatch;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

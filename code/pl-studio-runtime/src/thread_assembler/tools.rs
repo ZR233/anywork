@@ -235,9 +235,8 @@ impl StudioThreadTools {
         runtime: pl_studio_connectors::manager::ConnectorManager,
         workspace_id: String,
     ) -> Result<Self, ThreadAssemblyError> {
-        let host = std::sync::Arc::new(pl_studio_connectors::manager::StudioBotSessionHost {
-            runtime,
-        });
+        let host =
+            std::sync::Arc::new(pl_studio_connectors::manager::StudioBotSessionHost { runtime });
         for kind in [
             pl_tool::bots::BotToolKind::ListBots,
             pl_tool::bots::BotToolKind::ListConversations,

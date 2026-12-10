@@ -4,9 +4,9 @@
 //! 快照投影与入站 host。
 
 use super::backend::ConnectorTurnBackend;
-use super::lane::ConnectorLane;
 use super::compat::BotCompatibility;
 use super::config::{BotConfigFile, validate_bot_id};
+use super::lane::ConnectorLane;
 use super::occupancy::OccupancyTasks;
 use super::operation::BotDiagnosticSet;
 use super::registration::ActiveRegistration;

@@ -1,7 +1,7 @@
 use super::FeishuErrorKind;
 use crate::manager::test_support::Fixture;
-use pl_studio_protocol::prelude::*;
 use anyhow::Result;
+use pl_studio_protocol::prelude::*;
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]

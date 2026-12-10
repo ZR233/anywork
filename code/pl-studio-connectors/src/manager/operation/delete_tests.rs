@@ -1,21 +1,17 @@
 use super::DELETED_CONFIG;
 use crate::agent_host::session::ComposedAgentSession;
+use crate::connectors::session::ResidentSession;
+use crate::history::{
+    HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventsQuery, HistoryStore,
+    HistoryTimelineRole,
+};
 use crate::manager::owner::ConnectorManager;
 use crate::manager::storage::{BotStateStore, SendRecord, SendRecordStatus};
 use crate::manager::test_support::Fixture;
 use crate::platforms::feishu::protocol::{
     download::LocalResourceFiles, endpoint::EndpointPolicy, http::FeishuHttp,
 };
-use crate::connectors::session::ResidentSession;
-use crate::history::{
-    HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventsQuery, HistoryStore,
-    HistoryTimelineRole,
-};
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
-use pl_studio_protocol::{
-    BotSecretUpdate, BotSendStatus, BotSnapshot, DeleteBotRequest, SaveBotRequest, StudioError,
-    StudioErrorCode,
-};
 use any_agent::context::{ContextContent, OpaquePayload};
 use any_agent::thread::{
     ThreadLifecycle,
@@ -24,6 +20,10 @@ use any_agent::thread::{
 use anyhow::Result;
 use pl_provider_fixture::feishu::{
     CallKind, DEFAULT_APP_ID, DEFAULT_APP_SECRET, DIRECT_CHAT_ID, FeishuPeer, TRUSTED_USER_OPEN_ID,
+};
+use pl_studio_protocol::{
+    BotSecretUpdate, BotSendStatus, BotSnapshot, DeleteBotRequest, SaveBotRequest, StudioError,
+    StudioErrorCode,
 };
 use pl_studio_storage::resource_store::FileResourceStore;
 use sea_orm::{ConnectionTrait, Database};

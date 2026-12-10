@@ -95,13 +95,11 @@ impl ChannelOutputPort for FeishuOutputPort {
                 pl_studio_protocol::BotSendStatus::Unknown => ChannelDeliveryResult::Unknown {
                     diagnostic: "caption message acceptance is unknown".into(),
                 },
-                pl_studio_protocol::BotSendStatus::Rejected | pl_studio_protocol::BotSendStatus::Partial => {
-                    ChannelDeliveryResult::Rejected {
-                        diagnostic: "caption delivery was rejected or only partially confirmed"
-                            .into(),
-                        retryable: false,
-                    }
-                }
+                pl_studio_protocol::BotSendStatus::Rejected
+                | pl_studio_protocol::BotSendStatus::Partial => ChannelDeliveryResult::Rejected {
+                    diagnostic: "caption delivery was rejected or only partially confirmed".into(),
+                    retryable: false,
+                },
             },
             Err(error) => self.failed_send(&target.account_id, operation, error).await,
         }

@@ -1,9 +1,9 @@
 //! Runtime assembly of the connector occupancy task owner.
 use super::owner::ConnectorManager;
-use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 pub(crate) use crate::occupancy::{
     OCCUPANCY_TEXT_BYTES, OccupancyBudget, OccupancyTasks, counted_text_bytes, freeze_budget_error,
 };
+use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use std::future::Future;
 use std::sync::atomic::Ordering;
 

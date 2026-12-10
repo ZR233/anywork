@@ -5,8 +5,8 @@ use crate::manager::occupancy::OccupancyBudget;
 use crate::manager::owner::{ConnectorManager, ManagedBot};
 use crate::manager::query::ChatAuthorizer;
 use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use pl_studio_protocol::prelude::*;
 use crate::send_ledger::{SendRecord, SendRecordStatus, SendSegmentFact};
+use pl_studio_protocol::prelude::*;
 use std::sync::Arc;
 
 /// 发送认领占用区冻结的材料：只含身份/授权与记录本身，不含整份配置或 secret。
@@ -106,8 +106,7 @@ impl ConnectorManager {
         if cancel.is_cancelled() {
             return Err(file_delivery_cancelled());
         }
-        let initial =
-            crate::manager::files::initial_record(operation_id, target, file)?;
+        let initial = crate::manager::files::initial_record(operation_id, target, file)?;
         if let Some(existing) = managed.store.load_send(&initial.operation_id).await? {
             crate::send_ledger::verify_send_identity(
                 &existing,
@@ -128,8 +127,7 @@ impl ConnectorManager {
             .prepare_chat_access(&managed, &config, &initial.chat_id)
             .await?;
         let token = self.token(&managed, &config).await?;
-        let facts_bytes =
-            crate::send_ledger::segment_facts_bytes(&initial.segments)?;
+        let facts_bytes = crate::send_ledger::segment_facts_bytes(&initial.segments)?;
         let frozen_bytes = send_claim_freeze_bytes(
             &initial,
             &SendAuthority::AutoReply,
@@ -250,8 +248,7 @@ impl ConnectorManager {
         let workspace_id = config.workspace_id;
         let expected_config_revision = config.config_revision;
         // 首次认领会把分段事实编码成 SQL 参数：按与持久化同一实现的真实长度计权。
-        let facts_bytes =
-            crate::send_ledger::segment_facts_bytes(&initial.segments)?;
+        let facts_bytes = crate::send_ledger::segment_facts_bytes(&initial.segments)?;
         // plan 分段会跨占用等待并交给统一发送 owner：按实际 UTF-8 段总长计入首次预算。
         let body_bytes = plan.segments.iter().map(String::len).sum::<usize>();
         let text_bytes = send_claim_freeze_bytes(

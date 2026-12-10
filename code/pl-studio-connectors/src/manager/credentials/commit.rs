@@ -1,11 +1,11 @@
 //! Candidate preparation, durable commit, and journal reconciliation.
 use super::journal::{CredentialJournalPhase, JOURNAL_SCHEMA, remove_journal};
 use super::*;
+use crate::manager::config::BOT_CONFIG_SCHEMA_VERSION;
+use crate::new_id;
 use pl_studio_config::bot_credentials::{
     BotCredentialRefKind, BotSecretVersion, SelectedBotCredential,
 };
-use crate::manager::config::BOT_CONFIG_SCHEMA_VERSION;
-use crate::new_id;
 
 pub(super) fn unsettled_credential_error() -> FeishuError {
     FeishuError::new(

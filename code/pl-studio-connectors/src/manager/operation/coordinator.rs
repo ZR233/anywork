@@ -5,6 +5,7 @@ pub(super) use delete::recover_removed_config;
 
 use super::diagnostics::*;
 use super::{BotMutation, BotOperationOwner, RegistrationSave};
+use crate::connection_owner::BotConnectionOwner;
 use crate::manager::compat::BotCompatibility;
 use crate::manager::config::BotConfigFile;
 use crate::manager::credentials::{
@@ -22,7 +23,6 @@ use pl_studio_protocol::{
     BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate,
     BotsCommandReply, SaveBotRequest,
 };
-use crate::connection_owner::BotConnectionOwner;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -916,13 +916,7 @@ impl BotOperationOwner {
         let recovered = match self
             .executor
             .run_blocking(&self.bot_id, move || {
-                recover_bot_directory(
-                    &dir,
-                    &expected_bot_id,
-                    &credentials,
-                    loaded,
-                    compatibility,
-                )
+                recover_bot_directory(&dir, &expected_bot_id, &credentials, loaded, compatibility)
             })
             .await
         {
@@ -1121,7 +1115,11 @@ impl BotOperationOwner {
         let dir = self.runtime.inner.paths.bot_dir(&self.bot_id);
         let managed = Arc::new(ManagedBot {
             config: Mutex::new(config.clone()),
-            store: self.runtime.inner.compatibility.bot_store(dir.join("send.sqlite")),
+            store: self
+                .runtime
+                .inner
+                .compatibility
+                .bot_store(dir.join("send.sqlite")),
             connection: BotConnectionOwner::new(),
             credential: Mutex::new(BotCredentialAvailability::Missing),
             credential_operation: Mutex::new(BotCredentialOperation::Idle),
@@ -1492,11 +1490,11 @@ mod tests {
     use crate::platforms::feishu::protocol::{
         download::LocalResourceFiles, endpoint::EndpointPolicy, http::FeishuHttp,
     };
+    use pl_provider_fixture::feishu::{DEFAULT_APP_ID, DEFAULT_APP_SECRET, FeishuPeer};
     use pl_studio_protocol::{
         BotConnectionState, BotSecretUpdate, BotsStateSnapshot, RetryBotConnectionRequest,
         SaveBotRequest,
     };
-    use pl_provider_fixture::feishu::{DEFAULT_APP_ID, DEFAULT_APP_SECRET, FeishuPeer};
 
     #[tokio::test]
     async fn retry_without_state_change_keeps_the_authoritative_revision() -> anyhow::Result<()> {

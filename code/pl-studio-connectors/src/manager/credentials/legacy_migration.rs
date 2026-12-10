@@ -2,13 +2,13 @@
 use super::journal::remove_path;
 use super::{io_error, map_io, ref_for_persist};
 use crate::manager::config::{BOT_CONFIG_SCHEMA_VERSION, BotConfigFile, save_current_config};
+use crate::new_id;
+use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use pl_studio_config::bot_credentials::{
     BotCredentialCapability, BotCredentialRef, BotCredentialRefKind, BotProtectedPayload,
     BotSecretVersion, try_decode_current_payload,
 };
 use pl_studio_config::credential::BotCredentialIoKind;
-use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::new_id;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -97,7 +97,9 @@ fn migrate_sources(
 ) -> Result<Option<BotCredentialRef>, FeishuError> {
     let system_payload = match system {
         pl_studio_config::credential::BotProtectedRead::Missing => None,
-        pl_studio_config::credential::BotProtectedRead::System(raw) => Some(classify_legacy_raw(&raw, intent)?),
+        pl_studio_config::credential::BotProtectedRead::System(raw) => {
+            Some(classify_legacy_raw(&raw, intent)?)
+        }
     };
     let lease_payload = match lease {
         None => None,

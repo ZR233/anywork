@@ -1,5 +1,5 @@
-use pl_studio_protocol::BotDiagnostic;
 use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use pl_studio_protocol::BotDiagnostic;
 
 /// 凭据/提交状态无法核实时的固定安全诊断文案。
 const CREDENTIAL_STATE_UNVERIFIED: &str =
@@ -52,11 +52,7 @@ pub(in crate::manager) enum DiagnosticSlot {
 }
 
 impl BotDiagnosticSet {
-    pub(in crate::manager) fn set(
-        &mut self,
-        slot: DiagnosticSlot,
-        value: Option<BotDiagnostic>,
-    ) {
+    pub(in crate::manager) fn set(&mut self, slot: DiagnosticSlot, value: Option<BotDiagnostic>) {
         *match slot {
             DiagnosticSlot::Connection => &mut self.connection,
             DiagnosticSlot::Pairing => &mut self.pairing,

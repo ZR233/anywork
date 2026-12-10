@@ -3,10 +3,10 @@ mod worker;
 
 use self::worker::{RegistrationJob, RegistrationWorker};
 use crate::manager::owner::{ConnectorManager, ReceiptDurability};
-use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::new_id;
-use pl_studio_protocol::{BotRegistrationAttempt, BotsCommandReply};
+use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::registration::RegistrationStateMachine;
+use pl_studio_protocol::{BotRegistrationAttempt, BotsCommandReply};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 

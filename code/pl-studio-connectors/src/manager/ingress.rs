@@ -48,11 +48,7 @@ impl ConnectorManager {
                     managed
                         .store
                         .runtime_state
-                        .record_pairing(
-                            &crate::new_id("pair"),
-                            &open_id,
-                            display_name.as_deref(),
-                        )
+                        .record_pairing(&crate::new_id("pair"), &open_id, display_name.as_deref())
                         .await?;
                     self.request_publish();
                     return Ok(());

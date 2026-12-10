@@ -3,14 +3,14 @@
 //! The connector owner keeps admission, lanes, platform delivery, persistence and the
 //! inbound failure reply; this adapter only supplies the resident state a lane's turns
 //! run on, and retires it.
+use crate::connectors::port::PlatformConversation;
+use crate::connectors::types::ChatKind;
 use any_agent::context::ContextContent;
 use anyhow::{Context, Result, ensure};
 use pl_studio_connectors::manager::{
     ConnectorLaneHost, ConnectorLaneTurn, ConnectorTurnBackend, connector_operation,
 };
 use pl_studio_connectors::native_turn::{self, NativeTurn};
-use crate::connectors::port::PlatformConversation;
-use crate::connectors::types::ChatKind;
 use pl_tool::workspace::{AgentWorkspace, SessionFiles, ToolWorkspace};
 use std::future::Future;
 use std::pin::Pin;
@@ -85,10 +85,7 @@ impl StudioConnectorLane {
         let cancel = turn.cancel;
         let bot_config = bot.config.lock().await.clone();
         let trusted = match turn.chat_kind {
-            ChatKind::Direct => bot_config
-                .feishu()
-                .trusted_open_ids
-                .contains(turn.open_id),
+            ChatKind::Direct => bot_config.feishu().trusted_open_ids.contains(turn.open_id),
             ChatKind::Group => bot_config.feishu().trusted_chat_ids.contains(turn.chat_id),
         };
         ensure!(
@@ -263,12 +260,7 @@ impl StudioConnectorLane {
         if capabilities.mcp {
             let resolved = self
                 .config
-                .resolve_thread_mcp_snapshot(
-                    &crate::McpScope::Host,
-                    &workspace,
-                    &self.home,
-                    None,
-                )
+                .resolve_thread_mcp_snapshot(&crate::McpScope::Host, &workspace, &self.home, None)
                 .map_err(|error| anyhow::anyhow!("resolve connector MCP configuration: {error}"))?;
             if self.session.mcp.is_some() || !resolved.servers.is_empty() {
                 use pl_tool::mcp::{McpAvailabilityKind, McpConnector, McpRuntime};
@@ -368,8 +360,8 @@ impl StudioConnectorLane {
 #[cfg(test)]
 mod tests {
     // The connector fixture now lives with the connector owner; see the unified test list.
-    use crate::connectors::test_support::Fixture;
     use crate::agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile};
+    use crate::connectors::test_support::Fixture;
     #[cfg(feature = "history-migration")]
     use crate::history::{HistoryDemand, HistoryEventKind, HistoryStore};
     use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};

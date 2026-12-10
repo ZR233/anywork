@@ -8,10 +8,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pl_protocol::Result;
-use pl_studio_config::ports::{
-    AgentDefinitionCatalog, BuiltinChildAgent, StartupMaintenance, ThreadModeRegistry,
-};
-use pl_studio_config::store::{ConfigEnvironment, ConfigPaths};
+#[cfg(feature = "config-document-migration")]
+use pl_studio_config::ports::StartupMaintenance;
+use pl_studio_config::ports::{AgentDefinitionCatalog, BuiltinChildAgent, ThreadModeRegistry};
+use pl_studio_config::store::ConfigEnvironment;
+#[cfg(feature = "config-document-migration")]
+use pl_studio_config::store::ConfigPaths;
 use pl_studio_protocol::mode_types::{
     ThreadModeCatalogSnapshot, ThreadModeDefinition, ThreadModeDescriptor, ThreadModeDocument,
     ThreadModeValidationIssue, ThreadModeValidationResult,

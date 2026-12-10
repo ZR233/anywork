@@ -19,7 +19,9 @@ pub struct ClaimedSend<'a> {
     pub facts: Vec<SendSegmentFact>,
 }
 
-pub async fn send_text(claimed: ClaimedSend<'_>) -> Result<pl_studio_protocol::BotSendResult, FeishuError> {
+pub async fn send_text(
+    claimed: ClaimedSend<'_>,
+) -> Result<pl_studio_protocol::BotSendResult, FeishuError> {
     let ClaimedSend {
         http,
         token,
@@ -163,17 +165,19 @@ pub(crate) fn replay_send(
                 index: fact.index,
                 status: product_send_status(fact.status),
                 platform_message_id: fact.platform_message_id,
-                diagnostic: fact.diagnostic.map(|message| pl_studio_protocol::BotDiagnostic {
-                    code: "sendSegment".to_string(),
-                    message,
-                    retryable: false,
-                    platform_code: None,
-                    guidance: if facts_complete {
-                        None
-                    } else {
-                        Some("legacySegmentFactsUnproven".to_string())
-                    },
-                }),
+                diagnostic: fact
+                    .diagnostic
+                    .map(|message| pl_studio_protocol::BotDiagnostic {
+                        code: "sendSegment".to_string(),
+                        message,
+                        retryable: false,
+                        platform_code: None,
+                        guidance: if facts_complete {
+                            None
+                        } else {
+                            Some("legacySegmentFactsUnproven".to_string())
+                        },
+                    }),
             })
             .collect(),
         receipt: pl_studio_protocol::StudioCommandReceipt {

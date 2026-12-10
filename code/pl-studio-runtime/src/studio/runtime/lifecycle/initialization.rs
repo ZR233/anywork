@@ -142,12 +142,14 @@ impl StudioRuntime {
             crate::StudioConfigurationSource::User
         ) {
             let paths = resolved.paths.config_paths();
-            tokio::task::spawn_blocking(move || ConfigStore::check_current_startup(paths))
-                .await
-                .map_err(|error| internal("prepare_configuration", error))?
-                .map_err(|error| {
-                    StudioStartupError::input("prepare_configuration", input_error(error))
-                })?;
+            tokio::task::spawn_blocking(move || {
+                ConfigStore::check_current_startup(paths, crate::config::config_environment())
+            })
+            .await
+            .map_err(|error| internal("prepare_configuration", error))?
+            .map_err(|error| {
+                StudioStartupError::input("prepare_configuration", input_error(error))
+            })?;
         }
         let mut backup = tokio::task::spawn_blocking(move || {
             if !interactive_recovery {

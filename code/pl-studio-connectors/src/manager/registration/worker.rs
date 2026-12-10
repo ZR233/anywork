@@ -7,9 +7,9 @@ use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::platforms::feishu::protocol::registration::{
     PollRegistration, PollRegistrationOutcome, RegistrationClient,
 };
+use crate::registration::RegistrationFinish;
 use crate::{new_id, unix_seconds};
 use pl_studio_protocol::{BotDiagnostic, BotRegistrationStatus};
-use crate::registration::RegistrationFinish;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
