@@ -1,4 +1,5 @@
 use super::*;
+use crate::platforms::feishu::protocol::error::FeishuErrorKind;
 
 fn text_record(operation_id: &str, content_hash: &str, status: SendRecordStatus) -> SendRecord {
     SendRecord {
@@ -19,7 +20,7 @@ fn text_record(operation_id: &str, content_hash: &str, status: SendRecordStatus)
 async fn save_send_keeps_identity_verification_and_upsert_in_one_transaction() -> anyhow::Result<()>
 {
     let directory = tempfile::tempdir()?;
-    let store = BotStateStore::new(directory.path().join("ledger.sqlite"));
+    let store = crate::bot_store::test_store(directory.path().join("ledger.sqlite"));
     store
         .save_send(&text_record(
             "operation",

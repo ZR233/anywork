@@ -117,6 +117,26 @@ impl BotStateStore {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_store(path: PathBuf) -> BotStateStore {
+    use crate::state_file::LegacyStateRows;
+
+    fn load_state(
+        _: &Path,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<LegacyStateRows>> + Send + '_>> {
+        Box::pin(async { Ok((Default::default(), Default::default())) })
+    }
+    fn load_legacy(
+        _: &Path,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LegacyState>, FeishuError>> + Send + '_>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn migration_error(error: DbErr) -> anyhow::Error {
+        anyhow::Error::new(error)
+    }
+    BotStateStore::new(path, load_state, load_legacy, migration_error)
+}
+
 impl BotStateStore {
     /// 只读发送记录：首次认领的权威判定在准入内用它区分“首次”与“已持久同操作”。当前
     /// 库没有该操作时回看旧版账本保留的原结果。

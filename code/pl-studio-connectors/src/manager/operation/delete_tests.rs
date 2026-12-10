@@ -344,7 +344,7 @@ async fn delete_bot_rejects_stale_and_preserves_local_data_across_reopen() -> Re
         HistoryEventKind::RunStarted
     );
     reader.close().await;
-    let ledger_after = BotStateStore::new(bot_dir.join("send.sqlite"))
+    let ledger_after = crate::bot_store::test_store(bot_dir.join("send.sqlite"))
         .load_send("saved-send")
         .await?
         .expect("preexisting send receipt");
@@ -492,6 +492,7 @@ async fn delete_bot_leaves_in_flight_send_to_its_ledger_and_prevents_later_segme
     let managed = runtime.managed(&bot.id).await?;
     managed
         .store
+        .runtime_state
         .observe_direct(DIRECT_CHAT_ID, Some(TRUSTED_USER_OPEN_ID), None)
         .await?;
     control.hang_send().await;

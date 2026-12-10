@@ -1,7 +1,7 @@
 //! Connector state store; retained legacy decoders are assembled by the host.
 pub(super) use crate::bot_store::BotStateStore;
 #[cfg(test)]
-pub(super) use crate::send_ledger::{SendRecord, SendRecordStatus, SendSegmentFact};
+pub(super) use crate::send_ledger::{SendRecord, SendRecordStatus};
 
 #[cfg(test)]
 #[path = "send/tests.rs"]
