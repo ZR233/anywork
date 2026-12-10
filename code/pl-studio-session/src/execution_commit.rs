@@ -104,3 +104,63 @@ pub async fn finish_pending<C: Copy>(
     }
     Ok(())
 }
+
+/// The one outstanding transfer of a retained terminal effect. Staging moves responsibility
+/// from the prepared batch before external admission. A failed or cancelled wait leaves the
+/// original transfer present; an accepted handoff can clear only that exact entry.
+pub struct TerminalHandoff<T> {
+    pending: std::sync::Mutex<Option<std::sync::Arc<T>>>,
+}
+
+impl<T> Default for TerminalHandoff<T> {
+    fn default() -> Self {
+        Self {
+            pending: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl<T> TerminalHandoff<T> {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<std::sync::Arc<T>>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slot().is_none()
+    }
+
+    pub fn stage(&self, terminal: std::sync::Arc<T>) {
+        let mut slot = self.slot();
+        assert!(
+            slot.is_none(),
+            "terminal responsibility was validated before admission"
+        );
+        *slot = Some(terminal);
+    }
+
+    /// `accept` validates the original writer fence and transfers to the existing terminal owner.
+    /// No slot lock is held while awaiting that owner.
+    pub async fn transfer<F>(
+        &self,
+        accept: impl FnOnce(std::sync::Arc<T>) -> F,
+    ) -> anyhow::Result<()>
+    where
+        F: std::future::Future<Output = anyhow::Result<()>>,
+    {
+        let pending = self.slot().clone();
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        accept(pending.clone()).await?;
+        let mut slot = self.slot();
+        if slot
+            .as_ref()
+            .is_some_and(|active| std::sync::Arc::ptr_eq(active, &pending))
+        {
+            *slot = None;
+        }
+        Ok(())
+    }
+}

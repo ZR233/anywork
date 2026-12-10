@@ -72,8 +72,8 @@ pub(super) struct WorkerState {
     pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
     pub(super) deletion: tokio_util::sync::CancellationToken,
     pub(super) join_failure: std::sync::Mutex<Option<Arc<anyhow::Error>>>,
-    pub(super) terminal_transfer: Arc<
-        std::sync::Mutex<Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>>,
+    pub(super) terminal_transfer: pl_studio_session::execution_commit::TerminalHandoff<
+        crate::thread_assembler::review_dispatch::TerminalDelivery,
     >,
     pub(super) progress: watch::Sender<Progress>,
     pub(super) retry: Notify,
@@ -485,38 +485,24 @@ pub(super) async fn transfer_terminal(
     services: &ObservationServices,
     state: &WorkerState,
 ) -> Result<()> {
-    let pending = state
+    state
         .terminal_transfer
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let Some(pending) = pending else {
-        return Ok(());
-    };
-    let channel = pending
-        .channel
-        .as_ref()
-        .context("terminal transfer has no history channel")?;
-    anyhow::ensure!(
-        channel.handoff_ticket() >= pending.sequence
-            || channel.delivery_retry_mark().0 >= pending.sequence,
-        "terminal transfer precedes handoff"
-    );
-    services
-        .require_session(&pending.thread.id)?
-        .start_terminal_delivery(pending.clone())
-        .await?;
-    let mut slot = state
-        .terminal_transfer
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot
-        .as_ref()
-        .is_some_and(|current| Arc::ptr_eq(current, &pending))
-    {
-        *slot = None;
-    }
-    Ok(())
+        .transfer(|pending| async move {
+            let channel = pending
+                .channel
+                .as_ref()
+                .context("terminal transfer has no history channel")?;
+            anyhow::ensure!(
+                channel.handoff_ticket() >= pending.sequence
+                    || channel.delivery_retry_mark().0 >= pending.sequence,
+                "terminal transfer precedes handoff"
+            );
+            services
+                .require_session(&pending.thread.id)?
+                .start_terminal_delivery(pending)
+                .await
+        })
+        .await
 }
 
 /// Waits until the history writer's durable watermark covers the handoff ticket `sequence`.

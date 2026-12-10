@@ -54,9 +54,6 @@ impl Drop for ProjectionLease {
 pub(super) struct LiveOwner {
     pub(super) export_history: Option<crate::history::RunHistoryLease>,
     pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
-    terminal_transfer: Arc<
-        std::sync::Mutex<Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>>,
-    >,
     terminal_revocation: Arc<std::sync::atomic::AtomicU64>,
     terminal_floor: u64,
     pub(super) first_send: bool,
@@ -201,7 +198,6 @@ impl LiveOwner {
             let owner = Self {
                 export_history,
                 native_directory: state.native_directory.clone(),
-                terminal_transfer: state.terminal_transfer.clone(),
                 terminal_revocation: state.reconciliation_through.clone(),
                 terminal_floor: state.progress.borrow().applied,
                 first_send: state.observed_before_execution,
@@ -409,15 +405,7 @@ impl LiveOwner {
         }
         let terminal = pending.terminal.clone();
         if let Some(terminal) = terminal {
-            let mut transfer = self
-                .terminal_transfer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert!(
-                transfer.is_none(),
-                "terminal responsibility was validated before admission"
-            );
-            *transfer = Some(terminal);
+            self.state.terminal_transfer.stage(terminal);
         }
         if let Some(pending) = self.retained.pending.as_mut() {
             pending.batch.stage_terminal();
@@ -544,10 +532,7 @@ impl LiveOwner {
             .as_mut()
             .expect("terminal batch was checked above");
         anyhow::ensure!(
-            self.terminal_transfer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
+            self.state.terminal_transfer.is_empty(),
             "terminal responsibility has not been handed over"
         );
         let authority = Arc::new(
