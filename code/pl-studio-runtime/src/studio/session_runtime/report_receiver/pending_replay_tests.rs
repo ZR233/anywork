@@ -105,7 +105,7 @@ async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Re
             original.clone(),
             crate::studio::agent_close::terminal_report_run_id(&original)
                 .and_then(|run_id| run_id.parse().ok())
-                .unwrap_or_else(any_agent::thread::current::RuntimeEpoch::new),
+                .unwrap_or_default(),
         )
         .await?;
         assert_eq!(

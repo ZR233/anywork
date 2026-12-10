@@ -370,7 +370,7 @@ pub(in crate::studio) async fn stage_terminal_report_with_run_id(
     let mut projection = crate::studio::thread_projection::LiveProjection::new();
     projection.bind_execution(
         sink.0.channel.order_index(),
-        run_id.unwrap_or_else(RuntimeEpoch::new),
+        run_id.unwrap_or_default(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
     let prepared =

@@ -794,10 +794,12 @@ impl SessionRuntime {
                 &request.reviewer.id,
                 &request.turn.turn_id,
                 request.turn.input_id.as_deref(),
-                request.terminal_sequence,
-                crate::studio::agent_close::terminal_report_run_id(&request.original)
-                    .is_some()
-                    .then_some(request.original.id.as_str()),
+                (
+                    request.terminal_sequence,
+                    crate::studio::agent_close::terminal_report_run_id(&request.original)
+                        .is_some()
+                        .then_some(request.original.id.as_str()),
+                ),
                 &target.agent_id,
                 request.source,
                 &forward,
@@ -1034,10 +1036,12 @@ impl SessionRuntime {
                         &reviewer.id,
                         &turn.turn_id,
                         turn.input_id.as_deref(),
-                        sequence,
-                        crate::studio::agent_close::terminal_report_run_id(&request.original)
-                            .is_some()
-                            .then_some(request.original.id.as_str()),
+                        (
+                            sequence,
+                            crate::studio::agent_close::terminal_report_run_id(&request.original)
+                                .is_some()
+                                .then_some(request.original.id.as_str()),
+                        ),
                         &target_id,
                         source,
                         &forward,

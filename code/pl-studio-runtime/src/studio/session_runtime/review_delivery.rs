@@ -89,12 +89,12 @@ impl ReviewDeliveryException {
         reviewer: &str,
         turn: &str,
         input: Option<&str>,
-        terminal_sequence: u64,
-        original_report_id: Option<&str>,
+        source_terminal: (u64, Option<&str>),
         target: &str,
         observation: ReviewDeliverySource,
         forward: &ReviewForward,
     ) -> Option<Self> {
+        let (terminal_sequence, original_report_id) = source_terminal;
         let (message_id, outcome) = match forward {
             ReviewForward::Rejected { message_id, reason } => (
                 message_id,

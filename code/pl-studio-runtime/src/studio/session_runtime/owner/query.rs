@@ -533,7 +533,7 @@ pub(in crate::studio::session_runtime) async fn read_native_report(
         (1..=MAX_SLICE_MAX_BYTES).contains(&max_bytes),
         "maxBytes is out of range"
     );
-    let terminal = crate::studio::agent_close::terminal_report_sequence(thread_id, &report_ref)
+    let terminal = crate::studio::agent_close::terminal_report_sequence(thread_id, report_ref)
         .context("reportRef does not identify a terminal report for the authorized target")?;
     let event_id = format!("parent_report:{report_ref}");
     let reader = store.open_history_reader(thread_id).await?;
