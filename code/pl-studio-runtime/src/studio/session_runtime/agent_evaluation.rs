@@ -100,7 +100,7 @@ impl StudioSessionOwner {
             created_at: now,
             updated_at: now,
         };
-        self.store.write_agent_evaluation(&request, candidate).await
+        self.store.evaluations().write(&request, candidate).await
     }
 }
 

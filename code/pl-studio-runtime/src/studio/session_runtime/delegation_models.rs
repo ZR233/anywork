@@ -176,10 +176,11 @@ impl DelegationModels {
         }
         let recent_evaluations = self
             .store
-            .recent_agent_evaluations(&key.account_id, &key.model_id)
+            .evaluations()
+            .recent(&key.account_id, &key.model_id)
             .await?;
         let evaluations =
-            crate::studio::store::agent_evaluations::summarize_window(&recent_evaluations)?;
+            pl_studio_storage::agent_evaluations::summarize_window(&recent_evaluations)?;
         let official_usd_price =
             pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at).ok();
         let mut descriptor = pl_model::config::model_descriptor(&entry);
