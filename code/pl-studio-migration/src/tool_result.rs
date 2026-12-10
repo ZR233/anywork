@@ -1,15 +1,24 @@
 //! Frozen pre-ToolResult encoding. Only the storage upgrade paths call this decoder.
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
+use any_agent::context::OpaquePayload;
 #[cfg(feature = "history-migration")]
 use any_agent::thread::ToolDelivery;
+#[cfg(feature = "current-migration")]
 use any_agent::{
-    context::{AgentMessageKind, ContextContent, OpaquePayload},
+    context::{AgentMessageKind, ContextContent},
     thread::{ToolDeliveryTarget, current::ThreadCurrentState, inbox::ThreadMessage},
 };
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 use anyhow::{Context, Result, ensure};
-use serde_json::{Map, Value, json};
+#[cfg(feature = "current-migration")]
+use serde_json::Map;
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
+use serde_json::{Value, json};
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 const MODEL_ATTACHMENT_FORMAT: &str = "pl.model.attachment";
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 const LEGACY_PAYLOAD_FIELD: &str = "legacyPayload";
 
 /// Converts only the two known producer artifacts. The archived query page has a different
@@ -53,6 +62,7 @@ pub(crate) fn upgrade_artifacts(tool_id: &str, encoded: &[u8]) -> Result<Option<
         .transpose()
 }
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 fn file_display_details(payload: &OpaquePayload) -> Result<Value> {
     use pl_tool::file_display::{
         FileDisplayReceipt, FileDisplayResult, saved_file_display_receipt,
@@ -84,6 +94,7 @@ pub(crate) fn decode_delivery(encoded: &[u8]) -> Result<ToolDelivery> {
     Ok(serde_json::from_value(value)?)
 }
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 fn upgrade_delivery(delivery: &mut Value) -> Result<()> {
     let tool_id = delivery
         .get("toolId")
@@ -127,6 +138,7 @@ fn upgrade_delivery(delivery: &mut Value) -> Result<()> {
 
 /// The old inbox copied the entire result payload into the notification. Verify its association
 /// with the delivery before changing it to the Core's reference to that same original.
+#[cfg(feature = "current-migration")]
 pub fn upgrade_pending_tool_messages(state: &mut ThreadCurrentState) -> Result<()> {
     for delivery in state.deliveries.iter() {
         let ToolDeliveryTarget::Inbox { message_id } = &delivery.target else {
@@ -200,6 +212,7 @@ pub fn upgrade_pending_tool_messages(state: &mut ThreadCurrentState) -> Result<(
 
 /// Schema 24 verified the identities of pending input/inbox bytes before external migration.
 /// The old hash included the serialized variant tags, so recompute it with that old media tag.
+#[cfg(feature = "current-migration")]
 fn restore_opaque_for_digest(content: &mut [ContextContent]) {
     for item in content {
         if let ContextContent::Media { payload } = item
@@ -212,6 +225,7 @@ fn restore_opaque_for_digest(content: &mut [ContextContent]) {
     }
 }
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 fn legacy_details(tool_id: &str, payload: OpaquePayload) -> Result<Value> {
     use pl_tool::{file_display, image, image_card};
     let mut details = match (tool_id, payload.format(), payload.content().is_empty()) {
@@ -251,6 +265,7 @@ fn legacy_details(tool_id: &str, payload: OpaquePayload) -> Result<Value> {
     Ok(details)
 }
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 fn legacy_command_details(payload: &OpaquePayload) -> Result<Value> {
     #[derive(serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -270,6 +285,7 @@ fn legacy_command_details(payload: &OpaquePayload) -> Result<Value> {
     Ok(details)
 }
 
+#[cfg(feature = "current-migration")]
 fn upgrade_record(record: &mut Value) -> Result<()> {
     ensure!(
         record.get("toolData").is_none(),
@@ -281,6 +297,7 @@ fn upgrade_record(record: &mut Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "current-migration")]
 pub fn upgrade_state(root: &mut Value) -> Result<()> {
     let state = root
         .get_mut("state")
@@ -311,6 +328,7 @@ pub fn upgrade_state(root: &mut Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "current-migration")]
 fn upgrade_slot_list(state: &mut Map<String, Value>, key: &str, slot: &[&str]) -> Result<()> {
     if let Some(records) = state.get_mut(key) {
         upgrade_list(records, |record| {
@@ -323,10 +341,12 @@ fn upgrade_slot_list(state: &mut Map<String, Value>, key: &str, slot: &[&str]) -
     Ok(())
 }
 
+#[cfg(feature = "current-migration")]
 fn lookup<'a>(value: &'a mut Value, keys: &[&str]) -> Option<&'a mut Value> {
     keys.iter().try_fold(value, |value, key| value.get_mut(key))
 }
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 fn upgrade_list(
     value: &mut Value,
     mut upgrade: impl FnMut(&mut Value) -> Result<()>,
@@ -337,6 +357,7 @@ fn upgrade_list(
     Ok(())
 }
 
+#[cfg(any(feature = "history-migration", feature = "current-migration"))]
 fn upgrade_content(content: &mut Value) -> Result<()> {
     upgrade_list(content, |item| {
         let item = item

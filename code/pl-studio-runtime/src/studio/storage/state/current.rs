@@ -202,6 +202,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "current-migration")]
     async fn tool_result_current_maintenance_respects_registered_writer_and_directory_alias()
     -> Result<()> {
         let temp = tempfile::tempdir()?;

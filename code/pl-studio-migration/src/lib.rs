@@ -8,6 +8,7 @@ pub mod attachment;
 pub mod bot_config;
 pub mod catalog;
 pub mod config;
+pub mod current;
 pub mod history;
 pub mod records;
 pub mod resource;

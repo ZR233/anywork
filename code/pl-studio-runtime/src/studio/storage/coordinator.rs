@@ -1586,6 +1586,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[cfg(feature = "current-migration")]
     async fn tool_result_current_migration_orders_registration_behind_the_same_admission()
     -> Result<()> {
         use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};

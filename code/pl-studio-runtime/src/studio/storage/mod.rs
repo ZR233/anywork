@@ -1,7 +1,6 @@
 pub(crate) mod calls;
 pub(crate) mod coordinator;
 pub(crate) mod history_migration;
-pub(crate) mod saved_tools;
 pub(crate) mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;

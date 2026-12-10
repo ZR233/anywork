@@ -27,6 +27,7 @@ const THREAD: &str = "attachment-current";
 const MATERIAL: &[u8] = b"complete retained attachment";
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
     use any_agent::context::{ResourceReader, content_hash};
@@ -83,6 +84,61 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
         )?,
         original,
     );
+    Ok(())
+}
+
+/// A build without the Current migration capability refuses the same real legacy document before
+/// it materializes a resource, publishes a backup or replaces the original bytes.
+#[cfg(not(feature = "current-migration"))]
+#[tokio::test]
+async fn refuses_current_v3_resource_and_preserves_originals() -> Result<()> {
+    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use any_agent::context::content_hash;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    std::fs::create_dir(&resources)?;
+    let digest = content_hash(MATERIAL);
+    let key = digest.strip_prefix("sha256:").unwrap();
+    let legacy_file = resources.join(key);
+    std::fs::write(&legacy_file, MATERIAL)?;
+    let legacy_id = format!("{RESOURCE_ID_PREFIX}{key}");
+    let reference = ResourceReference::new(
+        legacy_id.clone(),
+        MATERIAL.len() as u64,
+        "text/plain".into(),
+    )?;
+    let mut document = serde_json::to_value(current_in(
+        Slot::Context,
+        ContextContent::Resource { reference },
+        RuntimeEpoch::new(),
+    ))?;
+    document["schemaVersion"] = 3.into();
+    document["state"]["context"]["records"][0]["content"][0]["reference"] = serde_json::json!({"id": legacy_id, "contentDigest": digest, "byteLen": MATERIAL.len(), "mediaType": "text/plain"});
+    let original = serde_json::to_vec_pretty(&document)?;
+    std::fs::write(root.join(CURRENT_FILE_NAME), &original)?;
+
+    let error = ThreadPersistenceCoordinator::default()
+        .upgrade_current_for_recovery(THREAD, root.to_owned())
+        .await
+        .expect_err("a build without current-migration cannot upgrade a legacy Current");
+    assert!(
+        format!("{error:#}").contains("current-migration"),
+        "the refusal must name the missing capability: {error}"
+    );
+    assert!(
+        file(root).load().await.is_err(),
+        "the strict reader must still reject the untouched legacy document"
+    );
+    assert_eq!(std::fs::read(root.join(CURRENT_FILE_NAME))?, original);
+    assert_eq!(std::fs::read(&legacy_file)?, MATERIAL);
+    assert_eq!(
+        std::fs::read_dir(&resources)?.count(),
+        1,
+        "no legacy resource may be materialized before the refusal"
+    );
+    assert!(!root.join("migration-backups").exists());
     Ok(())
 }
 
@@ -146,6 +202,7 @@ async fn tool_result_current_verifies_command_detail_resources_without_model_res
 }
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources() -> Result<()> {
     use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
     use serde_json::json;
