@@ -39,20 +39,38 @@ impl ConnectorTurnResources {
             .await
     }
 
-    /// Use the same maintenance admission as other Current readers; strict open is unchanged.
-    pub(crate) async fn prepare_current(
+    /// Keep the Bot turn on the same storage admission and statistics owners as the host:
+    /// reject unsupported History first, then prepare Current, then open its sole writer.
+    pub(crate) async fn open_isolated_session(
         &self,
-        thread_id: &str,
+        id: String,
         directory: std::path::PathBuf,
-    ) -> Result<()> {
+        history_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        resources: pl_studio_storage::resource_store::FileResourceStore,
+        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    ) -> Result<crate::connectors::session::ResidentSession> {
+        pl_studio_migration::history::prepare_isolated_history(
+            &directory.join("history.sqlite"),
+            &id,
+            &directory,
+        )
+        .await?;
         self.store
             .thread_persistence()
-            .upgrade_current_for_recovery(thread_id, directory)
-            .await
-    }
-
-    pub(crate) fn statistics(&self) -> &StatisticsService {
-        &self.statistics
+            .upgrade_current_for_recovery(&id, directory.clone())
+            .await?;
+        let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
+        let agent = crate::agent_host::session::ComposedAgentSession::open(
+            id,
+            directory,
+            history_budget,
+            &self.statistics,
+            resources,
+            file_tx,
+            commands,
+        )
+        .await?;
+        Ok(crate::connectors::session::ResidentSession { agent, files })
     }
 }
 

@@ -8,14 +8,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ConnectorManager, feishu_turn::FeishuConversation, owner::ManagedBot};
 use crate::{
-    agent_host::{configured_model, session::ComposedAgentSession},
+    agent_host::configured_model,
     connectors::{
         platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind},
         port::PlatformConversation,
         session::{ConversationState, LaneSession, ResidentSession},
         types::{ChatKind, InboundAttachment, InboundDecision},
     },
-    studio::{delegation::validate_credential, new_id, runtime::ConnectorTurnResources},
+    studio::{delegation::validate_credential, new_id},
     thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
 };
 
@@ -380,10 +380,17 @@ impl ConnectorManager {
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
         if lane.resident.is_none() {
-            let (agent, files) = self
-                .open_connector_session(&turn_resources, id, directory, resources.clone(), commands)
-                .await?;
-            lane.resident = Some(ResidentSession { agent, files });
+            lane.resident = Some(
+                turn_resources
+                    .open_isolated_session(
+                        id,
+                        directory,
+                        self.inner.lanes.history_budget(),
+                        resources.clone(),
+                        commands,
+                    )
+                    .await?,
+            );
         }
         drop(turn_resources);
         let resident = lane
@@ -417,43 +424,6 @@ impl ConnectorManager {
             tracing::warn!(%bot_id, %error, "connector native turn or reply failed");
         }
         Ok(())
-    }
-
-    async fn open_connector_session(
-        &self,
-        turn_resources: &ConnectorTurnResources,
-        id: String,
-        directory: std::path::PathBuf,
-        resources: pl_studio_storage::resource_store::FileResourceStore,
-        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
-    ) -> Result<(
-        ComposedAgentSession,
-        tokio::sync::mpsc::UnboundedReceiver<
-            crate::studio::storage::thread_writer::FileDisplayFact,
-        >,
-    )> {
-        // Reject unsupported History before touching Current; open the writer only after maintenance.
-        pl_studio_migration::history::prepare_isolated_history(
-            &directory.join("history.sqlite"),
-            &id,
-            &directory,
-        )
-        .await?;
-        turn_resources
-            .prepare_current(&id, directory.clone())
-            .await?;
-        let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
-        let agent = ComposedAgentSession::open(
-            id,
-            directory,
-            self.inner.lanes.history_budget(),
-            turn_resources.statistics(),
-            resources,
-            file_tx,
-            commands,
-        )
-        .await?;
-        Ok((agent, files))
     }
 }
 
