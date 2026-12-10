@@ -351,8 +351,12 @@ pub(crate) fn run_gui(options: RunGuiOptions) -> Result<()> {
     let remote_helper_bundle_dir = prepare_remote_helpers(&workspace_root, demo_mode)?;
     let host_mcp_bundle_dir = prepare_host_mcp(&workspace_root, demo_mode)?;
     let run_args = run_gui_args(target, &version_define, &options);
-    let bridge_artifacts =
-        prepare_bridge_artifacts(&workspace_root, demo_mode, BridgeConfiguration::Debug)?;
+    let bridge_artifacts = prepare_bridge_artifacts(
+        &workspace_root,
+        demo_mode,
+        BridgeConfiguration::Debug,
+        options.no_full_migration,
+    )?;
     run_flutter_with_process_mode(
         &workspace_root,
         &app_dir,
@@ -394,6 +398,10 @@ fn run_gui_native_launch(
     let demo_mode = spec.demo_mode;
     let (bundle_dir, bridge_artifacts, remote_helper_bundle_dir, host_mcp_bundle_dir) =
         if let Some(preparation) = DesktopTestPreparation::from_environment(workspace_root)? {
+            ensure!(
+                !options.no_full_migration,
+                "--no-full-migration cannot use prebuilt desktop test inputs"
+            );
             ensure!(
                 !spec.profile && spec.demo_mode == DemoMode::Native,
                 "the live test preparation requires a native debug build; profile/demo needs its own preparation"
@@ -452,6 +460,7 @@ fn run_gui_native_launch(
                 } else {
                     BridgeConfiguration::Debug
                 },
+                options.no_full_migration,
             )?;
             let bundle = build_native_bundle(
                 workspace_root,
@@ -738,7 +747,8 @@ pub(crate) fn build_gui(options: BuildGuiOptions) -> Result<()> {
         BridgeConfiguration::Release
     };
     let args = build_gui_args(target, &version_define, configuration);
-    let bridge_artifacts = prepare_bridge_artifacts(&workspace_root, demo_mode, configuration)?;
+    let bridge_artifacts =
+        prepare_bridge_artifacts(&workspace_root, demo_mode, configuration, false)?;
     run_flutter_with_process_mode(
         &workspace_root,
         &app_dir,
@@ -861,11 +871,16 @@ fn prepare_bridge_artifacts(
     workspace_root: &Path,
     demo_mode: DemoMode,
     configuration: BridgeConfiguration,
+    no_full_migration: bool,
 ) -> Result<Option<RustBridgeArtifacts>> {
     if matches!(demo_mode, DemoMode::Native) {
         let started = std::time::Instant::now();
-        let result =
-            rust_bridge::build_workspace_artifacts(workspace_root, configuration).map(Some);
+        let result = rust_bridge::build_workspace_artifacts(
+            workspace_root,
+            configuration,
+            no_full_migration,
+        )
+        .map(Some);
         println!(
             "startup_stage=build_bridge elapsed_ms={}",
             started.elapsed().as_millis()

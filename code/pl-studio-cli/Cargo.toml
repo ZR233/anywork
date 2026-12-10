@@ -8,6 +8,10 @@ license.workspace = true
 name = "anywk"
 path = "src/main.rs"
 
+[features]
+default = ["full-migration"]
+full-migration = ["pl-studio-runtime/full-migration"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true

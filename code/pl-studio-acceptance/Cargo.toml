@@ -10,7 +10,7 @@ pl-dev-support = { workspace = true }
 any-agent = { workspace = true }
 pl-model = { workspace = true }
 pl-provider-fixture = { workspace = true }
-pl-studio-runtime = { workspace = true }
+pl-studio-runtime = { workspace = true, features = ["full-migration"] }
 pl-studio-storage = { workspace = true }
 pl-tool = { workspace = true }
 anyhow = { workspace = true }

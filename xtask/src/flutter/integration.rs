@@ -91,9 +91,13 @@ impl DesktopTestPreparation {
         let host_mcp = prepare_host_mcp(&workspace, DemoMode::Native)?
             .context("desktop tests require Host MCP inputs")?
             .canonicalize()?;
-        let bridge =
-            prepare_bridge_artifacts(&workspace, DemoMode::Native, BridgeConfiguration::Debug)?
-                .context("desktop tests require a debug bridge")?;
+        let bridge = prepare_bridge_artifacts(
+            &workspace,
+            DemoMode::Native,
+            BridgeConfiguration::Debug,
+            false,
+        )?
+        .context("desktop tests require a debug bridge")?;
         let artifacts = artifact_identity(&bridge, &helpers, &host_mcp)?;
         let inputs = Inputs {
             source: source_identity(&workspace)?,

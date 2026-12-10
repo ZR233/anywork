@@ -8,6 +8,10 @@ license.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 doctest = false
 
+[features]
+default = ["full-migration"]
+full-migration = ["pl-studio-runtime/full-migration"]
+
 [dependencies]
 pl-model = { workspace = true }
 pl-studio-update = { workspace = true }

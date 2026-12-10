@@ -8,7 +8,8 @@ license.workspace = true
 doctest = false
 
 [features]
-default = ["config-document-migration", "current-migration", "history-migration"]
+default = ["full-migration"]
+full-migration = ["config-document-migration", "current-migration", "history-migration"]
 # Gates decoding of retained Current schema 1-3 documents, not Current admission or resources.
 current-migration = ["pl-studio-migration/current-migration"]
 # Gates old History decoding and journal recovery, not current History or other data domains.

@@ -211,7 +211,7 @@ pl-studio-config = { path = "code/pl-studio-config" }
 pl-studio-migration = { path = "code/pl-studio-migration", default-features = false }
 pl-studio-run-export = { path = "code/pl-studio-run-export" }
 pl-studio-protocol = { path = "code/pl-studio-protocol" }
-pl-studio-runtime = { path = "code/pl-studio-runtime" }
+pl-studio-runtime = { path = "code/pl-studio-runtime", default-features = false }
 pl-studio-session = { path = "code/pl-studio-session" }
 pl-studio-storage = { path = "code/pl-studio-storage" }
 pl-studio-update = { path = "code/pl-studio-update" }
