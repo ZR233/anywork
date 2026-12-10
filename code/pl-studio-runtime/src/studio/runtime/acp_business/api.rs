@@ -17,8 +17,8 @@ use super::{AcpResources, AcpSessionCompletion, AcpSessionObservation, projectio
 use crate::studio::records::{
     AcpDirectoryTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
 };
-use crate::studio::runtime::StudioRuntime;
 use crate::studio::runtime::thread_title::provisional_title;
+use crate::studio::runtime::{SessionReadOwner, StudioRuntime};
 
 /// An accepted product member and its SDK observation, when available.
 pub struct AcpSessionOpen {
@@ -727,93 +727,7 @@ impl StudioRuntime {
         &self,
         target: &AcpSessionTarget,
     ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
-        let id = crate::SessionId::new(target.session_id.clone())
-            .map_err(|_| projection::failure(sdk::Error::Stale))?;
-        let owner = self
-            .sessions
-            .get(&id)
-            .ok_or_else(|| projection::failure(sdk::Error::Closed))?;
-        owner
-            .acp_resources(&target.thread_id, &target.agent_id, target.instance)
-            .map_err(|error| {
-                projection::failure(match error {
-                    crate::thread_assembler::ThreadAssemblyError::Preparing(_) => {
-                        sdk::Error::NotReady
-                    }
-                    crate::thread_assembler::ThreadAssemblyError::Closed => sdk::Error::Closed,
-                    crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend { .. } => {
-                        sdk::Error::Unsupported
-                    }
-                    _ => sdk::Error::Stale,
-                })
-            })
-    }
-
-    pub(crate) fn acp_history_page(
-        &self,
-        target: &AcpSessionTarget,
-        cut: Option<sdk::HistoryCut>,
-        before: Option<usize>,
-        limit: usize,
-    ) -> Result<sdk::HistoryPage, AcpBusinessFailure> {
-        self.business_resources(target)?
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .history_page(cut, before, limit)
-            .map_err(projection::failure)
-    }
-
-    pub(crate) fn acp_history_entry(
-        &self,
-        target: &AcpSessionTarget,
-        cut: sdk::HistoryCut,
-        index: usize,
-    ) -> Result<sdk::HistoryEntry, AcpBusinessFailure> {
-        self.business_resources(target)?
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .history_entry(cut, index)
-            .map_err(projection::failure)
-    }
-
-    pub(crate) fn acp_history_text(
-        &self,
-        target: &AcpSessionTarget,
-        cut: sdk::HistoryCut,
-        index: usize,
-        offset: usize,
-        max_bytes: usize,
-    ) -> Result<sdk::HistoryText, AcpBusinessFailure> {
-        self.business_resources(target)?
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .history_text(cut, index, offset, max_bytes)
-            .map_err(projection::failure)
-    }
-
-    pub(crate) async fn acp_history_replay_incomplete(
-        &self,
-        target: &AcpSessionTarget,
-    ) -> Result<bool, AcpBusinessFailure> {
-        Ok(self
-            .business_resources(target)?
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .snapshot()
-            .await
-            .map_err(projection::failure)?
-            .resumed_without_history)
-    }
-
-    pub(crate) fn acp_pending_permissions(
-        &self,
-        target: &AcpSessionTarget,
-    ) -> Result<Vec<sdk::PendingPermission>, AcpBusinessFailure> {
-        Ok(self
-            .business_resources(target)?
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .pending_permissions())
+        self.session_reads.business_resources(target)
     }
 
     async fn acp_child_publication(
@@ -1134,18 +1048,7 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
     ) -> Result<AcpBusinessSnapshot, AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        let workflow_state = resources.workflow_snapshot();
-        resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .snapshot()
-            .await
-            .map(|snapshot| {
-                let active_skills = resources.observe_active_skills();
-                projection::snapshot(target, snapshot, workflow_state, active_skills)
-            })
-            .map_err(projection::failure)
+        self.session_reads.acp_session_snapshot(target).await
     }
     pub async fn close_acp_session(&self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
         let id = crate::SessionId::new(target.session_id)?;
@@ -1217,6 +1120,122 @@ impl StudioRuntime {
             })
             .collect();
         Ok(result)
+    }
+}
+
+impl SessionReadOwner {
+    /// Resolves the current incarnation of an accepted member. Every read resolves again by
+    /// target, so a replaced, sealed or closing owner is reported instead of read.
+    pub(in crate::studio::runtime) fn business_resources(
+        &self,
+        target: &AcpSessionTarget,
+    ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
+        let id = crate::SessionId::new(target.session_id.clone())
+            .map_err(|_| projection::failure(sdk::Error::Stale))?;
+        let owner = self
+            .sessions
+            .upgrade()
+            .and_then(|sessions| sessions.get(&id))
+            .ok_or_else(|| projection::failure(sdk::Error::Closed))?;
+        owner
+            .acp_resources(&target.thread_id, &target.agent_id, target.instance)
+            .map_err(|error| {
+                projection::failure(match error {
+                    crate::thread_assembler::ThreadAssemblyError::Preparing(_) => {
+                        sdk::Error::NotReady
+                    }
+                    crate::thread_assembler::ThreadAssemblyError::Closed => sdk::Error::Closed,
+                    crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend { .. } => {
+                        sdk::Error::Unsupported
+                    }
+                    _ => sdk::Error::Stale,
+                })
+            })
+    }
+
+    pub(in crate::studio::runtime) fn acp_history_page(
+        &self,
+        target: &AcpSessionTarget,
+        cut: Option<sdk::HistoryCut>,
+        before: Option<usize>,
+        limit: usize,
+    ) -> Result<sdk::HistoryPage, AcpBusinessFailure> {
+        self.business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .history_page(cut, before, limit)
+            .map_err(projection::failure)
+    }
+
+    pub(in crate::studio::runtime) fn acp_history_entry(
+        &self,
+        target: &AcpSessionTarget,
+        cut: sdk::HistoryCut,
+        index: usize,
+    ) -> Result<sdk::HistoryEntry, AcpBusinessFailure> {
+        self.business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .history_entry(cut, index)
+            .map_err(projection::failure)
+    }
+
+    pub(in crate::studio::runtime) fn acp_history_text(
+        &self,
+        target: &AcpSessionTarget,
+        cut: sdk::HistoryCut,
+        index: usize,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<sdk::HistoryText, AcpBusinessFailure> {
+        self.business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .history_text(cut, index, offset, max_bytes)
+            .map_err(projection::failure)
+    }
+
+    pub(in crate::studio::runtime) async fn acp_history_replay_incomplete(
+        &self,
+        target: &AcpSessionTarget,
+    ) -> Result<bool, AcpBusinessFailure> {
+        Ok(self
+            .business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .snapshot()
+            .await
+            .map_err(projection::failure)?
+            .resumed_without_history)
+    }
+
+    pub(in crate::studio::runtime) fn acp_pending_permissions(
+        &self,
+        target: &AcpSessionTarget,
+    ) -> Result<Vec<sdk::PendingPermission>, AcpBusinessFailure> {
+        Ok(self
+            .business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .pending_permissions())
+    }
+
+    pub(in crate::studio::runtime) async fn acp_session_snapshot(
+        &self,
+        target: AcpSessionTarget,
+    ) -> Result<AcpBusinessSnapshot, AcpBusinessFailure> {
+        let resources = self.business_resources(&target)?;
+        let workflow_state = resources.workflow_snapshot();
+        resources
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .snapshot()
+            .await
+            .map(|snapshot| {
+                let active_skills = resources.observe_active_skills();
+                projection::snapshot(target, snapshot, workflow_state, active_skills)
+            })
+            .map_err(projection::failure)
     }
 }
 

@@ -62,6 +62,7 @@ pub(crate) mod rejected_tools;
 mod residency;
 mod session_draft;
 mod session_entry;
+mod session_read;
 use latest_observation::{LatestObservation, validate_scope};
 pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
@@ -86,6 +87,7 @@ mod updater;
 
 pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
+pub(crate) use session_read::SessionReadOwner;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
@@ -286,6 +288,8 @@ pub struct StudioRuntime {
     title_tasks: ThreadTitleTasks,
     // The manager holds a weak lease to the resources for its isolated native turn.
     connector_turn_resources: std::sync::Arc<ConnectorTurnResources>,
+    // Cross-session reads take these owner leases; the manager holds them weakly with the host.
+    session_reads: std::sync::Arc<SessionReadOwner>,
     // Only the cross-session tool command path still uses a weak Runtime.
     bot_host: Option<std::sync::Arc<StudioRuntime>>,
 }
@@ -320,6 +324,12 @@ struct ProjectActivation {
 }
 
 impl StudioRuntime {
+    /// The narrow cross-session read owner shared with external readers; it exposes none of
+    /// this runtime's command surface.
+    pub(in crate::studio::runtime) fn session_reads(&self) -> &SessionReadOwner {
+        &self.session_reads
+    }
+
     /// Refreshes committed performance materials and opens the native statistics feed.
     pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
         self.statistics.subscribe_global().await

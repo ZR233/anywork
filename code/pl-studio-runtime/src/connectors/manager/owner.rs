@@ -22,6 +22,7 @@ use crate::protocol::{
 };
 use crate::studio::StudioPaths;
 use crate::studio::StudioRuntime;
+use crate::studio::runtime::SessionReadOwner;
 use crate::studio::runtime::{ConnectorTurnResources, latest_observation::LatestObservation};
 use crate::studio::unix_seconds;
 use crate::{
@@ -62,8 +63,10 @@ pub(crate) struct ConnectorManagerInner {
 }
 
 struct ConnectorHostBindings {
-    // Still required by SessionTool until its canonical command owners can be injected.
+    // Still required by the cross-session command tools until their command owners can be injected.
     session_tools: Weak<StudioRuntime>,
+    // Cross-session reads resolve the narrow owner and never the Runtime.
+    session_reads: Weak<SessionReadOwner>,
     turn_resources: Weak<ConnectorTurnResources>,
 }
 
@@ -186,6 +189,7 @@ impl ConnectorManager {
     pub(crate) fn attach_host(
         &self,
         session_tools: Weak<StudioRuntime>,
+        session_reads: Weak<SessionReadOwner>,
         turn_resources: Weak<ConnectorTurnResources>,
     ) {
         *self
@@ -194,6 +198,7 @@ impl ConnectorManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ConnectorHostBindings {
             session_tools,
+            session_reads,
             turn_resources,
         });
     }
@@ -689,6 +694,15 @@ impl ConnectorManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .and_then(|bindings| bindings.session_tools.upgrade())
+    }
+
+    pub(crate) fn session_reads(&self) -> Option<Arc<SessionReadOwner>> {
+        self.inner
+            .host
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|bindings| bindings.session_reads.upgrade())
     }
 
     pub(super) fn turn_resources(&self) -> Option<Arc<ConnectorTurnResources>> {

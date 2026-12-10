@@ -7,15 +7,15 @@ use any_agent::thread::UsageSummary;
 use anyhow::Result;
 
 use crate::history::{HistoryBusinessRowHead, HistoryDemand, HistoryReader};
-use crate::studio::StudioRuntime;
+use crate::studio::runtime::{SessionReadOwner, StudioRuntime};
 use crate::timeline::{ConversationFeed, SessionMetaLayer, SessionMetaSnapshot};
 
 #[cfg(test)]
 mod tests;
 
-impl StudioRuntime {
+impl SessionReadOwner {
     /// Read a committed visible resource or an owned attachment without opening a feed.
-    pub async fn read_resource_window(
+    pub(in crate::studio::runtime) async fn read_resource_window(
         &self,
         thread_id: &str,
         resource_id: &str,
@@ -52,7 +52,7 @@ impl StudioRuntime {
         };
         let resolved = crate::timeline::TimelineDataLayer::resolve_resource(
             &self.store,
-            &self.sessions.downgrade(),
+            &self.sessions,
             reader.as_ref(),
             thread_id,
             resource_id,
@@ -73,7 +73,7 @@ impl StudioRuntime {
 
     /// Opens a product conversation and first runs storage maintenance for saved history when
     /// needed. This can upgrade an existing database without starting Thread execution.
-    pub async fn open_conversation_feed_with_maintenance(
+    pub(in crate::studio::runtime) async fn open_conversation_feed_with_maintenance(
         &self,
         thread_id: &str,
         initial_limit: u32,
@@ -85,7 +85,7 @@ impl StudioRuntime {
     }
 
     /// Opens a conversation feed whose timeline reads committed SQLite rows.
-    pub async fn open_conversation_feed(
+    pub(in crate::studio::runtime) async fn open_conversation_feed(
         &self,
         thread_id: &str,
         initial_limit: u32,
@@ -103,12 +103,9 @@ impl StudioRuntime {
         prepare_saved_history: bool,
     ) -> Result<ConversationFeed> {
         let thread_id = thread.id.as_str();
-        let slot = self.thread_observations.observation_slot(thread_id);
+        let slot = self.observations.observation_slot(thread_id);
         let mut bus_rx = slot.subscribe_bus();
-        let bus = self
-            .thread_observations
-            .ready_bus(thread_id, &mut bus_rx)
-            .await?;
+        let bus = self.observations.ready_bus(thread_id, &mut bus_rx).await?;
         let (reader, initial_meta) = if let Some(bus) = bus {
             (
                 self.store.open_committed_history_reader(thread_id).await?,
@@ -134,7 +131,7 @@ impl StudioRuntime {
             bus_rx,
             initial_meta,
             initial_limit.max(1),
-            self.sessions.downgrade(),
+            self.sessions.clone(),
         )
         .await?;
         slot.register_feed(feed.close_handle());
@@ -142,16 +139,15 @@ impl StudioRuntime {
     }
 
     /// Reads the prepared observation's metadata, or saved pause information when not running.
-    pub async fn thread_session_meta(&self, thread_id: &str) -> Result<SessionMetaSnapshot> {
+    pub(in crate::studio::runtime) async fn thread_session_meta(
+        &self,
+        thread_id: &str,
+    ) -> Result<SessionMetaSnapshot> {
         let thread = self.read_protocol_thread(thread_id).await?;
         self.check_thread_read_access(&thread)?;
-        let slot = self.thread_observations.observation_slot(thread_id);
+        let slot = self.observations.observation_slot(thread_id);
         let mut bus_rx = slot.subscribe_bus();
-        if let Some(bus) = self
-            .thread_observations
-            .ready_bus(thread_id, &mut bus_rx)
-            .await?
-        {
+        if let Some(bus) = self.observations.ready_bus(thread_id, &mut bus_rx).await? {
             return Ok((*bus.latest_meta().expect("published observation metadata")).clone());
         }
         let reader = match self.store.open_history_reader(thread_id).await {
@@ -169,11 +165,7 @@ impl StudioRuntime {
         if let Some(reader) = reader {
             reader.close().await;
         }
-        if let Some(bus) = self
-            .thread_observations
-            .ready_bus(thread_id, &mut bus_rx)
-            .await?
-        {
+        if let Some(bus) = self.observations.ready_bus(thread_id, &mut bus_rx).await? {
             return Ok((*bus.latest_meta().expect("published observation metadata")).clone());
         }
         snapshot
@@ -216,7 +208,7 @@ impl StudioRuntime {
                 &meta.usage,
             )?;
             let mut model_route = crate::studio::model_route::projected(&paused)?;
-            if let Ok((config, _)) = self.config_runtime.read_with_catalog() {
+            if let Ok((config, _)) = self.config.read_with_catalog() {
                 let _ = crate::studio::model_route::annotate_availability(
                     model_route.as_mut(),
                     thread,
@@ -273,5 +265,49 @@ impl StudioRuntime {
             }
         }
         Ok(meta)
+    }
+}
+
+impl StudioRuntime {
+    /// Read a committed visible resource or an owned attachment without opening a feed.
+    pub async fn read_resource_window(
+        &self,
+        thread_id: &str,
+        resource_id: &str,
+        offset: u64,
+        max_bytes: u32,
+    ) -> std::result::Result<pl_studio_storage::resource_store::ResourceWindow, crate::StudioError>
+    {
+        self.session_reads
+            .read_resource_window(thread_id, resource_id, offset, max_bytes)
+            .await
+    }
+
+    /// Opens a product conversation and first runs storage maintenance for saved history when
+    /// needed. This can upgrade an existing database without starting Thread execution.
+    pub async fn open_conversation_feed_with_maintenance(
+        &self,
+        thread_id: &str,
+        initial_limit: u32,
+    ) -> Result<ConversationFeed> {
+        self.session_reads
+            .open_conversation_feed_with_maintenance(thread_id, initial_limit)
+            .await
+    }
+
+    /// Opens a conversation feed whose timeline reads committed SQLite rows.
+    pub async fn open_conversation_feed(
+        &self,
+        thread_id: &str,
+        initial_limit: u32,
+    ) -> Result<ConversationFeed> {
+        self.session_reads
+            .open_conversation_feed(thread_id, initial_limit)
+            .await
+    }
+
+    /// Reads the prepared observation's metadata, or saved pause information when not running.
+    pub async fn thread_session_meta(&self, thread_id: &str) -> Result<SessionMetaSnapshot> {
+        self.session_reads.thread_session_meta(thread_id).await
     }
 }

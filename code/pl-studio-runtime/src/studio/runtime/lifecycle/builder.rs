@@ -162,6 +162,16 @@ impl StudioRuntime {
             skills: skills.clone(),
             statistics: statistics.clone(),
         });
+        // Cross-session readers lease the same owners as the runtime; the weak table keeps
+        // the reader from prolonging any session's life.
+        let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
+            directory: directory_state.clone(),
+            store: store.clone(),
+            sessions: sessions.downgrade(),
+            recovery: recovery.clone(),
+            observations: thread_observations.clone(),
+            config: config_runtime.clone(),
+        });
         let mut runtime = Self {
             owner_epoch,
             startup_recovery: None,
@@ -211,11 +221,13 @@ impl StudioRuntime {
             early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
             connector_turn_resources,
+            session_reads,
             bot_host: None,
         };
         let keep = std::sync::Arc::new(runtime.clone());
         runtime.bots.attach_host(
             std::sync::Arc::downgrade(&keep),
+            std::sync::Arc::downgrade(&runtime.session_reads),
             std::sync::Arc::downgrade(&runtime.connector_turn_resources),
         );
         runtime.bot_host = Some(keep);

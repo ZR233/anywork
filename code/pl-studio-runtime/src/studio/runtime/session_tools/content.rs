@@ -1,6 +1,6 @@
 //! Thread-tool reads over unified ConversationFeed and immutable History ports.
 
-use super::{StudioRuntime, acp, output};
+use super::{SessionReadOwner, acp, output};
 use crate::timeline::ConversationFeed;
 use crate::{ChatScope, ContentRange, ReadDemand};
 use anyhow::{Context, Result, ensure};
@@ -102,7 +102,7 @@ async fn search_read<T, E: Into<anyhow::Error>>(
 impl ReadOwners {
     async fn open(
         &self,
-        runtime: &StudioRuntime,
+        product: &SessionReadOwner,
         session: &str,
         demand: ReadDemand,
     ) -> Result<(String, Arc<ReadResource>)> {
@@ -118,11 +118,11 @@ impl ReadOwners {
         })?;
         let feed = tokio::select! { biased;
             _=self.stopping.cancelled()=>return Err(stale_scope()),
-            result=runtime.open_conversation_feed(session, demand.max_items)=>result?
+            result=product.open_conversation_feed(session, demand.max_items)=>result?
         };
         let history_result = tokio::select! { biased;
             _=self.stopping.cancelled()=>return Err(stale_scope()),
-            result=runtime.open_history_reader(session, crate::history::HISTORY_PROTOCOL_VERSION)=>result
+            result=product.open_history_reader(session, crate::history::HISTORY_PROTOCOL_VERSION)=>result
         };
         let history = match history_result {
             Ok(history) => history,
@@ -276,24 +276,24 @@ fn demand(limit: u32) -> Result<ReadDemand> {
 }
 
 pub(super) async fn get(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     owners: &ReadOwners,
     session: &str,
 ) -> Result<any_agent::tool::ToolOutput> {
-    if let Some(row) = acp::directory_row(runtime, session)?.filter(acp::is_acp) {
-        acp::check_read(runtime, &row)?;
-        let resident = acp::resident(runtime, &row)?;
+    if let Some(row) = acp::directory_row(product, session)?.filter(acp::is_acp) {
+        acp::check_read(product, &row)?;
+        let resident = acp::resident(product, &row)?;
         let snapshot = match &resident {
-            Some(resident) => Some(resident.snapshot(runtime).await?),
+            Some(resident) => Some(resident.snapshot(product).await?),
             None => None,
         };
         let mut pending = Vec::new();
         let mut recent = Vec::new();
         let mut status = row.projected_status();
         if let (Some(resident), Some(snapshot)) = (&resident, &snapshot) {
-            pending = acp::pending_summary(runtime, resident, snapshot)?;
+            pending = acp::pending_summary(product, resident, snapshot)?;
             if snapshot.ready && !snapshot.closing {
-                recent = acp_history::recent(runtime, resident)?;
+                recent = acp_history::recent(product, resident)?;
             }
             status = Some(resident.status(snapshot, !pending.is_empty())?);
         }
@@ -339,7 +339,7 @@ pub(super) async fn get(
             "availability": resident.is_none().then_some(COLD_HISTORY),
         }));
     }
-    let (id, resource) = owners.open(runtime, session, demand(16)?).await?;
+    let (id, resource) = owners.open(product, session, demand(16)?).await?;
     let result = (|| {
         let meta = resource.feed.session_meta_snapshot();
         let pending = meta
@@ -391,7 +391,7 @@ const INCOMPLETE_ACP_HISTORY: HistoryAvailability = HistoryAvailability {
 };
 
 pub(super) async fn read(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     owners: &ReadOwners,
     args: ReadInput,
 ) -> Result<any_agent::tool::ToolOutput> {
@@ -399,8 +399,8 @@ pub(super) async fn read(
         let id = args
             .read_scope
             .context("readScope is required with closeReadScope")?;
-        if let Some(row) = acp::directory_row(runtime, &args.session_id)?.filter(acp::is_acp) {
-            acp::check_read(runtime, &row)?;
+        if let Some(row) = acp::directory_row(product, &args.session_id)?.filter(acp::is_acp) {
+            acp::check_read(product, &row)?;
             acp_history::close_scope(&row.thread_id, &id)?;
         } else {
             owners.close_target(&id, &args.session_id).await?;
@@ -416,25 +416,25 @@ pub(super) async fn read(
         page_demand.max_items <= 100,
         "limit must be between 1 and 100"
     );
-    if let Some(row) = acp::directory_row(runtime, &args.session_id)?.filter(acp::is_acp) {
-        acp::check_read(runtime, &row)?;
+    if let Some(row) = acp::directory_row(product, &args.session_id)?.filter(acp::is_acp) {
+        acp::check_read(product, &row)?;
         if let Some(resource_id) = &args.resource_id {
             let range = args
                 .range
                 .context("range is required for a resource read")?;
-            let window = runtime
+            let window = product
                 .read_resource_window(&row.thread_id, resource_id, range.offset, range.max_bytes)
                 .await?;
             return output(&serde_json::json!({"readScope": args.read_scope, "window": window}));
         }
-        let Some(resident) = acp::resident(runtime, &row)? else {
+        let Some(resident) = acp::resident(product, &row)? else {
             return output(&serde_json::json!({
                 "readScope": null, "historyPage": null, "availability": COLD_HISTORY,
             }));
         };
         if args.read_business_refs {
-            let snapshot = resident.snapshot(runtime).await?;
-            let pending = acp::pending_summary(runtime, &resident, &snapshot)?;
+            let snapshot = resident.snapshot(product).await?;
+            let pending = acp::pending_summary(product, &resident, &snapshot)?;
             let plan = snapshot.workflow_state.and_then(|workflow| workflow.plan);
             return output(&serde_json::json!({
                 "readScope": null,
@@ -442,7 +442,7 @@ pub(super) async fn read(
                 "currentRevision": plan.map(|plan| plan.revision),
             }));
         }
-        return acp_history::read(runtime, &resident, args, page_demand);
+        return acp_history::read(product, &resident, args, page_demand);
     }
     let (id, resource, created) = if let Some(id) = args.read_scope.clone() {
         (id.clone(), owners.get(&id, &args.session_id).await?, false)
@@ -454,7 +454,7 @@ pub(super) async fn read(
                 || args.item_id.is_some(),
             "scope is required when opening a history read"
         );
-        let (id, resource) = owners.open(runtime, &args.session_id, page_demand).await?;
+        let (id, resource) = owners.open(product, &args.session_id, page_demand).await?;
         (id, resource, true)
     };
     let result = async {
@@ -574,7 +574,7 @@ struct UnscannedSession {
 }
 
 pub(super) async fn search(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     args: SearchInput,
     cancel: &CancellationToken,
 ) -> Result<any_agent::tool::ToolOutput> {
@@ -615,7 +615,7 @@ pub(super) async fn search(
             }
             let page = search_read(
                 cancel,
-                runtime.agent_facility.directory_state.query_threads(
+                product.query_threads(
                     &crate::ThreadDirectoryQuery {
                         workspace_id: args.workspace_id.clone(),
                         archived: args.archived,
@@ -641,10 +641,10 @@ pub(super) async fn search(
             .session_id
             .clone()
             .context("search session missing")?;
-        if let Some(row) = acp::directory_row(runtime, &session)?.filter(acp::is_acp) {
-            acp::check_read(runtime, &row)?;
+        if let Some(row) = acp::directory_row(product, &session)?.filter(acp::is_acp) {
+            acp::check_read(product, &row)?;
             ensure!(cursor.history.is_none(), "search history owner changed");
-            let Some(resident) = acp::resident(runtime, &row)? else {
+            let Some(resident) = acp::resident(product, &row)? else {
                 unscanned_sessions.push(UnscannedSession {
                     session_id: session,
                     availability: COLD_HISTORY,
@@ -657,10 +657,10 @@ pub(super) async fn search(
             let boundary = match cursor.acp.take() {
                 Some(boundary) => boundary,
                 None => {
-                    let page = runtime
+                    let page = product
                         .acp_history_page(&resident.target, None, None, 1)
                         .map_err(acp::business_error)?;
-                    if runtime
+                    if product
                         .acp_history_replay_incomplete(&resident.target)
                         .await
                         .map_err(acp::business_error)?
@@ -687,7 +687,7 @@ pub(super) async fn search(
                     }
                 }
             };
-            let (next, hit) = boundary.scan(runtime, &resident, &session, &needle)?;
+            let (next, hit) = boundary.scan(product, &resident, &session, &needle)?;
             cursor.acp = next;
             matches.extend(hit);
             if cursor.acp.is_none() {
@@ -701,7 +701,7 @@ pub(super) async fn search(
         ensure!(cursor.acp.is_none(), "search history owner changed");
         let reader = search_read(
             cancel,
-            runtime.open_history_reader(&session, crate::history::HISTORY_PROTOCOL_VERSION),
+            product.open_history_reader(&session, crate::history::HISTORY_PROTOCOL_VERSION),
         )
         .await?;
         let observed = async {
@@ -730,7 +730,7 @@ pub(super) async fn search(
             if let Some(detail) = rows.pop() {
                 if let Some(text) = search_read(
                     cancel,
-                    search_text(&runtime.store.session_resources(&session)?, &detail),
+                    search_text(&product.session_resources(&session)?, &detail),
                 )
                 .await?
                     && let Some(snippet) = matched_snippet(&text, &needle)
@@ -784,7 +784,7 @@ struct AcpSearchBoundary {
 impl AcpSearchBoundary {
     fn scan(
         mut self,
-        runtime: &StudioRuntime,
+        product: &SessionReadOwner,
         resident: &acp::Resident,
         session: &str,
         needle: &str,
@@ -795,7 +795,7 @@ impl AcpSearchBoundary {
             self.tail.chars().count() <= overlap,
             "invalid search overlap"
         );
-        let window = runtime
+        let window = product
             .acp_history_text(
                 &resident.target,
                 self.cut.sdk(),
