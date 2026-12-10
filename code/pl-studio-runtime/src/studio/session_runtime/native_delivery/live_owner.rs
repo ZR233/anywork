@@ -15,7 +15,7 @@ use crate::thread_assembler::agent_review::ReviewDeliverySource;
 use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
-use pl_studio_session::execution_commit::{BatchStage, CommitBatch};
+use pl_studio_session::execution_commit::{self, BatchStage, CommitBatch, ExecutionCommitEffects};
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -323,36 +323,7 @@ impl LiveOwner {
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
-        // 仅 Prepared 阶段执行原四项准备、原资格检查与准入，并记录首次准入事实；其余阶段
-        // 从各自守卫重入，不再重读当前 generation 的显示目录 patch 或 Mode::Ready。
-        if self
-            .retained
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.batch.stage() == BatchStage::Prepared)
-        {
-            self.publish_retained()?;
-            self.prepare_parent_report()?;
-            self.prepare_terminal_delivery(services)?;
-            self.prepare_handoff(services, snapshot)?;
-            self.binding
-                .conversation
-                .admit_prepared(&self.binding, &mut self.retained)?;
-        }
-        // 可重入顺序：同一 retained handoff 只前进不回退，重入从当前阶段继续；
-        // 本批未结清前不会处理下一批（advance 要求 pending 为空）。
-        self.freeze_pending(services, snapshot)?;
-        self.issue_pending_window().await;
-        self.stage_local_handoff();
-        self.transfer_pending_terminal(services).await?;
-        self.publish_pending_display();
-        self.export_pending(services).await;
-        self.finish_pending_handoff();
-        // 未走完阶段就不返回成功：让本遍失败并按原水位重试，避免在同一保留批次上空转。
-        if self.retained.pending.is_some() {
-            anyhow::bail!("retained handoff has not reached its terminal stage");
-        }
-        Ok(())
+        execution_commit::finish_pending(self, (services, snapshot)).await
     }
 
     /// 阶段一：冻结本批事实（只一次）。时间戳换算失败时阶段仍为 `Admitted`，下一遍重试。
@@ -1068,6 +1039,45 @@ fn subscribe_model(
         })
         .transpose()
         .map_err(Into::into)
+}
+
+impl<'a> ExecutionCommitEffects<(&'a ObservationServices, &'a ThreadSnapshot)> for LiveOwner {
+    fn pending_stage(&self) -> Option<BatchStage> {
+        self.retained
+            .pending
+            .as_ref()
+            .map(|pending| pending.batch.stage())
+    }
+
+    async fn perform_stage(
+        &mut self,
+        stage: BatchStage,
+        (services, snapshot): (&'a ObservationServices, &'a ThreadSnapshot),
+    ) -> Result<()> {
+        match stage {
+            BatchStage::Prepared => {
+                // These are prepared against the original generation under the writer's
+                // normal qualification gate, only before the first successful admission.
+                self.publish_retained()?;
+                self.prepare_parent_report()?;
+                self.prepare_terminal_delivery(services)?;
+                self.prepare_handoff(services, snapshot)?;
+                self.binding
+                    .conversation
+                    .admit_prepared(&self.binding, &mut self.retained)?;
+            }
+            BatchStage::Admitted => self.freeze_pending(services, snapshot)?,
+            BatchStage::Frozen => {
+                self.issue_pending_window().await;
+                self.stage_local_handoff();
+            }
+            BatchStage::Staged => self.transfer_pending_terminal(services).await?,
+            BatchStage::Transferred => self.publish_pending_display(),
+            BatchStage::Displayed => self.export_pending(services).await,
+            BatchStage::Exported => self.finish_pending_handoff(),
+        }
+        Ok(())
+    }
 }
 
 impl Drop for LiveOwner {
