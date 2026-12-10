@@ -441,8 +441,8 @@ mod archive_scope_tests {
         let cancellation = CancellationToken::new();
         {
             let mut state = owner.0.state();
-            state.activation.creating.insert(
-                "child".into(),
+            state.activation.reserve(
+                "child",
                 Preparation {
                     resources: crate::session::PreparedResources::Native(Arc::new(
                         crate::session::NativeResources::default(),
@@ -454,8 +454,8 @@ mod archive_scope_tests {
                     result: None,
                 },
             );
-            state.activation.preparing_children.insert(
-                "child".into(),
+            state.activation.admit_child(
+                "child",
                 PreparingChild {
                     parent: "another-root".into(),
                     cancellation: cancellation.clone(),
@@ -475,10 +475,20 @@ mod archive_scope_tests {
         let owner = SessionRuntime::default();
         let reservation = owner.reserve("root", None).unwrap();
         let unrelated = owner.reserve("unrelated", None).unwrap();
-        let root_cancel = owner.0.state().activation.creating["root"]
+        let root_cancel = owner
+            .0
+            .state()
+            .activation
+            .preparation("root")
+            .unwrap()
             .cancellation
             .clone();
-        let unrelated_cancel = owner.0.state().activation.creating["unrelated"]
+        let unrelated_cancel = owner
+            .0
+            .state()
+            .activation
+            .preparation("unrelated")
+            .unwrap()
             .cancellation
             .clone();
         let permit = owner.agent_operation("root").await;
@@ -588,8 +598,8 @@ mod archive_scope_tests {
         let child_cancel = CancellationToken::new();
         {
             let mut state = owner.0.state();
-            state.activation.creating.insert(
-                "creating-child".into(),
+            state.activation.reserve(
+                "creating-child",
                 Preparation {
                     resources: crate::session::PreparedResources::Native(Arc::new(
                         crate::session::NativeResources::default(),
@@ -601,8 +611,8 @@ mod archive_scope_tests {
                     result: None,
                 },
             );
-            state.activation.preparing_children.insert(
-                "unpublished-grandchild".into(),
+            state.activation.admit_child(
+                "unpublished-grandchild",
                 PreparingChild {
                     parent: "creating-child".into(),
                     cancellation: child_cancel.clone(),
@@ -637,11 +647,10 @@ mod archive_scope_tests {
         assert!(futures::poll!(&mut drain).is_pending());
         {
             let mut state = owner.0.state();
-            state.activation.creating.remove("creating-child");
             state
                 .activation
-                .preparing_children
-                .remove("unpublished-grandchild");
+                .release_reservation_for_test("creating-child");
+            state.activation.take_child("unpublished-grandchild");
         }
         owner.0.changed.notify_waiters();
         assert!(drain.await.is_err());
@@ -650,7 +659,6 @@ mod archive_scope_tests {
             owner
                 .0
                 .state()
-                .activation
                 .unpublished_children
                 .contains_key("unpublished-grandchild")
         );
@@ -661,7 +669,6 @@ mod archive_scope_tests {
             !owner
                 .0
                 .state()
-                .activation
                 .unpublished_children
                 .contains_key("unpublished-grandchild")
         );
@@ -744,14 +751,7 @@ mod archive_scope_tests {
             owner.publish_child_resources("child"),
             Err(ThreadAssemblyError::Closed)
         ));
-        assert!(
-            owner
-                .0
-                .state()
-                .activation
-                .unpublished_children
-                .contains_key("child")
-        );
+        assert!(owner.0.state().unpublished_children.contains_key("child"));
         owner.drain_archive_preparations(&scope).await.unwrap();
         assert!(!owner.0.state().members.entries.contains_key("child"));
         assert!(!resource.exists());
@@ -794,14 +794,7 @@ mod archive_scope_tests {
         waiter.abort();
         assert!(waiter.await.unwrap_err().is_cancelled());
         assert!(resource.exists());
-        assert!(
-            owner
-                .0
-                .state()
-                .activation
-                .unpublished_children
-                .contains_key("child")
-        );
+        assert!(owner.0.state().unpublished_children.contains_key("child"));
         let retry_scope = owner.seal_archive_scope(&["root".into()]).unwrap();
         let retry = owner.drain_archive_preparations(&retry_scope);
         tokio::pin!(retry);

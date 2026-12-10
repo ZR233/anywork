@@ -868,7 +868,7 @@ mod conversation_read_tests {
         let transferred =
             shared_runtime_error(retained.clone()).context("private-reader-diagnostic");
         let adapter = transferred.downcast_ref::<SharedSessionError>().unwrap();
-        assert!(Arc::ptr_eq(&adapter.0, &retained));
+        assert!(std::ptr::eq(adapter.original(), retained.as_ref()));
         assert_eq!(
             serde_json::to_value(studio_error_from_anyhow_ref(&transferred)).unwrap(),
             expected

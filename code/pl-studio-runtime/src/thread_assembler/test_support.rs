@@ -416,9 +416,12 @@ impl Fixture {
         register_test_thread(&self.store, &protocol).await?;
         let sink = ThreadStorageSink::new(self.store.clone(), protocol.clone()).await?;
         let thread = AgentHost::start_current(id.into(), None)?;
-        thread
-            .attach_history(HistorySinkHandle::new(sink.clone().into_storage()))
-            .await?;
+        crate::studio::session_runtime::close_storage::NativeStorageAttachment::attach_history_for_test(
+            thread.clone(),
+            sink.clone(),
+        )
+        .await
+        .map_err(anyhow::Error::new)?;
         let channel = self.store.thread_persistence().history_channel(id);
         let conversation = self
             .store

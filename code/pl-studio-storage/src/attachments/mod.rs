@@ -17,3 +17,6 @@ pub use catalog_store::{
     AttachmentCatalogStore, AttachmentPublication, AttachmentPublicationUncertain, LegacyUpgrade,
     MAX_PREVIEW_BYTES, is_common_image_media_type,
 };
+
+#[cfg(feature = "test-support")]
+pub use catalog_store::AttachmentWriteFault;

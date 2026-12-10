@@ -653,12 +653,12 @@ async fn acp_delete_interrupts_an_admitted_history_drain_and_joins_the_writer() 
         result = &mut close => anyhow::bail!("Delete did not join every writer task: {result:?}"),
         result = tokio::time::timeout(Duration::from_secs(3), channel.stopping.cancelled()) => result?,
     }
-    assert!(!channel.deletion_joined());
+    assert!(!channel.deletion_joined_for_test());
     release
         .send(())
         .expect("the original worker must still be joined");
     tokio::time::timeout(Duration::from_secs(5), close).await??;
-    assert!(channel.deletion_joined());
+    assert!(channel.deletion_joined_for_test());
     assert_eq!(channel.subscribe().borrow().committed_sequence, 0);
     assert!(channel.workers.lock().await.is_empty());
     fixture.store.close().await?;

@@ -70,9 +70,10 @@ value = '''
 
     #[tokio::test]
     async fn historical_payload_failure_keeps_its_typed_source() {
-        let error = load_document(Path::new("settings.toml"), &v1_content("invalid json"))
-            .await
-            .expect_err("invalid nested JSON must fail before committing");
+        let Err(error) = load_document(Path::new("settings.toml"), &v1_content("invalid json"))
+        else {
+            panic!("invalid nested JSON must fail before committing");
+        };
         assert!(error.is::<toml_schema::DocumentMigrationFailed>());
         assert!(error.chain().any(|cause| cause.is::<serde_json::Error>()));
     }

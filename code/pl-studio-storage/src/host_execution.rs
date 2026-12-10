@@ -17,6 +17,9 @@ use crate::{
 };
 use pl_tool::workspace::path_safety;
 
+#[cfg(feature = "test-support")]
+pub const HOST_OWNERSHIP_FILE_FOR_TEST: &str = OWNERSHIP_FILE;
+
 const OWNERSHIP_FILE: &str = ".anywork-allocation.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +333,13 @@ impl<'a> HostExecutionStore<'a> {
         self.save_host_allocation(&owner).await
     }
 
+    #[cfg(feature = "test-support")]
+    pub async fn save_host_allocation_for_test(
+        &self,
+        value: &HostExecutionAllocation,
+    ) -> Result<()> {
+        self.save_host_allocation(value).await
+    }
     async fn save_host_allocation(&self, value: &HostExecutionAllocation) -> Result<()> {
         use sea_orm::TransactionTrait;
         let tx = self.db.connection().begin().await?;

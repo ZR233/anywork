@@ -101,7 +101,10 @@ mod tests {
         let encoded = encode(&expected)?;
         let table: toml::Table = toml::from_str(&encoded)?;
         assert_eq!(table[VERSION_KEY].as_integer(), Some(4));
-        let loaded = decode(std::path::Path::new("attachments.toml"), &encoded)?;
+        let loaded = decode::<crate::HostAttachmentAuthorization>(
+            std::path::Path::new("attachments.toml"),
+            &encoded,
+        )?;
         assert_eq!(loaded.thread_id, expected.thread_id);
         assert_eq!(loaded.records, expected.records);
         Ok(())
@@ -150,7 +153,7 @@ byteSize = {}
         assert_eq!(actual, bytes);
         assert_eq!(media_type, "text/plain");
         let upgraded = std::fs::read_to_string(&path)?;
-        let catalog = decode(&path, &upgraded)?;
+        let catalog = decode::<crate::HostAttachmentAuthorization>(&path, &upgraded)?;
         assert_eq!(catalog.schema_version, 4);
         let crate::AttachmentStorage::Snapshot { resource_id, .. } = &catalog.records[0].storage
         else {
@@ -177,8 +180,11 @@ byteSize = {}
             "schemaVersion = 99\nthreadId = 'thread-a'\nrecords = []\n",
             "threadId = 'thread-a'\nrecords = []\n",
         ] {
-            let error =
-                decode(std::path::Path::new("attachments.toml"), input).expect_err("must reject");
+            let error = decode::<crate::HostAttachmentAuthorization>(
+                std::path::Path::new("attachments.toml"),
+                input,
+            )
+            .expect_err("must reject");
             assert!(error.chain().any(|cause| {
                 cause
                     .downcast_ref::<crate::toml_schema::DocumentMigrationFailed>()

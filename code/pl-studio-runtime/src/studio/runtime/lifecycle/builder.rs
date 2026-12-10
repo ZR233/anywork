@@ -221,6 +221,7 @@ impl StudioRuntime {
         });
         #[cfg(feature = "bot")]
         let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
+            shutdown_latch: shutdown_latch.clone(),
             store: store.clone(),
             skills: skills.clone(),
             statistics: statistics.clone(),

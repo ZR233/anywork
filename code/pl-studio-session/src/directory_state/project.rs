@@ -94,7 +94,7 @@ impl StudioDirectoryState {
             .clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn apply_project_delta(
         &self,
         upserted: &[pl_studio_protocol::WorkspaceRecord],
@@ -158,7 +158,7 @@ impl StudioDirectoryState {
     }
 
     /// 把调用方已经提交的 Project 事实直接应用到内存目录。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_project_entry(&self, project: pl_studio_protocol::WorkspaceRecord) -> bool {
         self.apply_project_delta(std::slice::from_ref(&project), &[])
             .await

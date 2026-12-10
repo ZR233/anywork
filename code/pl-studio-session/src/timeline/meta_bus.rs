@@ -145,8 +145,8 @@ impl MetaEventBus {
         });
     }
 
-    #[cfg(test)]
-    pub(super) async fn emit_core_event(&self, event: CoreEvent) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn emit_core_event(&self, event: CoreEvent) {
         if let CoreEvent::Live(event) = event {
             let _ = self.inner.tx.send(BusInput::Event(event)).await;
         }
@@ -218,11 +218,8 @@ impl MetaEventBus {
         }
     }
 
-    #[cfg(test)]
-    pub(super) async fn admit_history(
-        &self,
-        events: Vec<HistoryEvent>,
-    ) -> anyhow::Result<Vec<u64>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn admit_history(&self, events: Vec<HistoryEvent>) -> anyhow::Result<Vec<u64>> {
         let positions = self.inner.history.accept_batch(&events).await?;
         self.observe_events(&events);
         Ok(positions)

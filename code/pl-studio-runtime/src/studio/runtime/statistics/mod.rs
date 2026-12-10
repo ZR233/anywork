@@ -211,7 +211,7 @@ pub(crate) async fn open_statistics_service(
         store.clone(),
         ThreadWriteBehindWriter::new(store.product().clone()),
     );
-    let calls = CallsStore::open(store.paths().calls_database()).await?;
+    let calls = CallsStore::open(&store.paths().calls_database()).await?;
     Ok(new_statistics_service(calls, directory_state, owner_epoch))
 }
 

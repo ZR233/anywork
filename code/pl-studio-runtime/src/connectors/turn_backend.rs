@@ -32,6 +32,13 @@ pub(crate) struct StudioConnectorTurnBackend {
 }
 
 impl StudioConnectorTurnBackend {
+    #[cfg(test)]
+    pub(crate) fn resources_for_test(
+        &self,
+    ) -> &Arc<crate::studio::runtime::ConnectorTurnResources> {
+        &self.turn_resources
+    }
+
     pub(crate) fn new(
         config: crate::config::ConfigRuntime,
         home: std::path::PathBuf,
@@ -370,7 +377,7 @@ mod tests {
     #[cfg(feature = "history-migration")]
     use crate::history::{HistoryDemand, HistoryEventKind, HistoryStore};
     use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
-    use anyhow::{Context, Result};
+    use anyhow::Result;
     use std::sync::Arc;
 
     async fn seed_schema27_run(path: &std::path::Path, thread: &str) -> Result<()> {
@@ -420,18 +427,14 @@ mod tests {
         let legacy = serde_json::to_vec(&legacy)?;
         tokio::fs::write(directory.join(CURRENT_FILE_NAME), &legacy).await?;
 
-        let turn_resources = fixture
-            .bots
-            .turn_resources()
-            .context("missing Bot turn resources")?;
+        let turn_resources = fixture.host.connector_resources_for_test();
         #[cfg(not(feature = "history-migration"))]
         let history_before = tokio::fs::read(&history_path).await?;
-        let opened = fixture
-            .bots
-            .open_connector_session(
-                &turn_resources,
+        let opened = turn_resources
+            .open_isolated_session(
                 id.into(),
                 directory.clone(),
+                Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 turn_resources.resources_at(directory.join("resources")),
                 Arc::new(pl_tool::command::CommandProcessManager::unbound()),
             )
@@ -455,7 +458,10 @@ mod tests {
         }
         #[cfg(feature = "history-migration")]
         {
-            let (mut session, files) = opened?;
+            let crate::connectors::session::ResidentSession {
+                agent: mut session,
+                files,
+            } = opened?;
             drop(files);
 
             let upgraded: ThreadCurrent =
@@ -488,7 +494,11 @@ mod tests {
 
         fixture.shutdown().await?;
         assert!(
-            fixture.bots.turn_resources().is_none(),
+            fixture
+                .host
+                .connector_resources_for_test()
+                .ensure_open()
+                .is_err(),
             "new Bot turn resources must not be available after shutdown"
         );
         Ok(())

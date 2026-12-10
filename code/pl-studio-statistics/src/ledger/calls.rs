@@ -71,7 +71,7 @@ pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial};
 use identity::ensure_thread_owner;
 pub use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
 pub(crate) use performance::PERFORMANCE_SAMPLE_LIMIT;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 
 use event::CallLogRecord;
@@ -294,7 +294,7 @@ pub(crate) struct PerformanceStatisticsRead {
     pub(crate) native_summary: Vec<PerformanceSummaryRow>,
 }
 
-#[cfg(any(test, feature = "benchmarks"))]
+#[cfg(any(test, feature = "benchmarks", feature = "test-support"))]
 pub use crate::ledger::SessionCostRollup;
 use crate::ledger::SessionCostRollupRead;
 
@@ -336,13 +336,13 @@ pub struct CallsStore {
     writer: Arc<CallsWriter>,
     reads: DatabaseConnection,
     /// 读取故障注入接缝：仅测试装配安装；生产路径不持有该状态。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     read_controls: Arc<Mutex<BTreeMap<ReadControlScope, CallReadControl>>>,
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 /// 读取故障注入接缝：由测试装配经 `set_*_read_control` 安装。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub enum CallReadControl {
     Fail,
     Pause {
@@ -351,7 +351,7 @@ pub enum CallReadControl {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum ReadControlScope {
     Thread(String),
@@ -412,8 +412,8 @@ impl SessionCostSignal {
         self.progress.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn progress_cut(&self) -> Result<SessionCostProgressCut> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn progress_cut(&self) -> Result<SessionCostProgressCut> {
         self.progress.progress_cut()
     }
 
@@ -688,7 +688,7 @@ impl CallsStore {
         Ok(Self {
             writer,
             reads,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             read_controls: Default::default(),
             task: Arc::new(tokio::sync::Mutex::new(None)),
         })
@@ -918,7 +918,7 @@ impl CallsStore {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn seed_fixture_usage(&self, fixture: SessionUsageProjection) -> Result<()> {
         use any_agent::model::ApiCallEvent;
         use any_agent::thread::ApiCallEventSink;
@@ -929,7 +929,12 @@ impl CallsStore {
         };
         use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
 
-        let sink = self.native_call_sink(&fixture.root_thread_id, &fixture.thread_id, None);
+        let sink = self.native_call_sink_for_agent(
+            &fixture.root_thread_id,
+            &fixture.thread_id,
+            None,
+            None,
+        );
         let mut purposes = fixture.purpose_costs;
         if purposes.is_empty() {
             purposes.push(PurposeUsageProjection {
@@ -1056,9 +1061,20 @@ impl CallsStore {
         *self.writer.processed_ticket.borrow()
     }
 
-    #[cfg(any(test, feature = "benchmarks"))]
+    #[cfg(any(test, feature = "benchmarks", feature = "test-support"))]
     pub fn subscribe_processed_ticket(&self) -> watch::Receiver<u64> {
         self.writer.processed_ticket.subscribe()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn material_versions_for_test(&self) -> (u64, u64, u64) {
+        let versions = self.writer.materials.borrow().versions;
+        (versions.performance, versions.costs, versions.status)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn join_stopped_writer_for_test(&self) -> Result<()> {
+        self.join_stopped_writer().await
     }
 
     pub(crate) fn subscribe_materials(&self) -> watch::Receiver<CallsMaterialProgress> {
@@ -1117,8 +1133,8 @@ impl CallsStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_session_cost_subscribers(&self, session_id: &pl_protocol::SessionId) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_session_cost_subscribers(&self, session_id: &pl_protocol::SessionId) -> bool {
         self.writer
             .session_cost_signals
             .has_subscribers(&SESSION_COSTS.at(session_id.to_string()))
@@ -1277,7 +1293,7 @@ impl CallsStore {
     ) -> Result<AgentMaterial> {
         let tx = self.reads.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(thread) = thread_id
             && let Some(control) =
                 self.take_read_control(ReadControlScope::Thread(thread.to_owned()))
@@ -1309,7 +1325,7 @@ impl CallsStore {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_thread_read_control(&self, thread: &str, control: CallReadControl) {
         self.read_controls
             .lock()
@@ -1325,12 +1341,12 @@ impl CallsStore {
             .insert(ReadControlScope::History(agent), control);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn take_read_control(&self, scope: ReadControlScope) -> Option<CallReadControl> {
         self.read_controls.lock().unwrap().remove(&scope)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn apply_read_control(control: CallReadControl) -> Result<()> {
         match control {
             CallReadControl::Fail => bail!("injected call statistics read failure"),
@@ -1350,7 +1366,7 @@ impl CallsStore {
         limit: u32,
     ) -> Result<Vec<AgentHistoryRow>> {
         let tx = self.reads.begin().await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(control) = self.take_read_control(ReadControlScope::History(agent.clone())) {
             agent_read::exists(&tx, agent).await?;
             Self::apply_read_control(control).await?;
@@ -1422,7 +1438,7 @@ impl CallsStore {
         self.writer.retry_notify.notify_one();
     }
 
-    #[cfg(any(test, feature = "benchmarks"))]
+    #[cfg(any(test, feature = "benchmarks", feature = "test-support"))]
     pub async fn session_cost_rollups(&self) -> Result<Vec<SessionCostRollup>> {
         #[cfg(feature = "benchmarks")]
         self.writer
@@ -1540,7 +1556,9 @@ fn integer(value: u64) -> Result<i64> {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
-pub(crate) use agent_tests::native_event as native_call_fixture;
+pub(crate) use test_support::native_call_fixture;
 #[cfg(test)]
 mod storage_fault_tests;

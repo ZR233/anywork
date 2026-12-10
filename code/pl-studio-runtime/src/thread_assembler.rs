@@ -195,6 +195,17 @@ impl<'a> AssignmentGuard<'a> {
 }
 
 impl AssignmentGuard<'_> {
+    #[cfg(test)]
+    pub(crate) fn ensure_pre_assembly(&self) -> Result<(), ThreadAssemblyError> {
+        if self.state.close.closing
+            || !self.state.members.entries.is_empty()
+            || self.state.activation.has_root_preparations()
+        {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn admission(
         &self,
         assignment: &SessionAssignment,

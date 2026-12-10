@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ledger::calls::{CALLS_READ_CONNECTIONS, CallAgentKey, CallsStore, ThreadAgentMapping};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::ledger::calls::CallReadControl;
 pub use global_projection::GlobalStatisticsProjection;
 pub use sink::StatisticsSink;
@@ -250,7 +250,7 @@ struct ServiceInner {
     wake: Arc<Notify>,
     cancellation: CancellationToken,
     /// 测试确定性接缝；不分配给生产读路径。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     after_cost_sql: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
@@ -427,7 +427,7 @@ impl StatisticsService {
             }),
             wake: Arc::new(Notify::new()),
             cancellation: CancellationToken::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             after_cost_sql: Mutex::new(None),
         });
         let task = tokio::spawn(run_projection(
@@ -461,7 +461,7 @@ impl StatisticsService {
     }
 
     /// 读取故障注入接缝：仅测试装配使用，生产路径不得调用。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_thread_read_control(&self, thread: &str, control: CallReadControl) {
         self.inner.calls.set_thread_read_control(thread, control);
     }
@@ -969,3 +969,6 @@ fn drain_live(inner: &ServiceInner) {
         inner.projection.observe_live(&agent, &sample);
     }
 }
+
+#[cfg(feature = "test-support")]
+pub mod test_support;

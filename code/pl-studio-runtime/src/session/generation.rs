@@ -95,7 +95,7 @@ impl SessionRuntime {
             .await
     }
 
-    async fn settle_retained_failed_preparation(
+    pub(crate) async fn settle_retained_failed_preparation(
         &self,
         id: &str,
         failed: Arc<FailedPreparation>,
@@ -192,10 +192,8 @@ impl SessionRuntime {
 
     #[cfg(test)]
     pub(crate) fn install_explicit_activation(&self, activation: ThreadActivation) {
-        self.0
-            .state()
-            .activation
-            .begin_publication(activation.id(), activation);
+        let id = activation.id().to_owned();
+        self.0.state().activation.begin_publication(&id, activation);
     }
 
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
@@ -220,12 +218,7 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         let assignment = SessionAssignment::child_factory(factory);
         let mut installation = self.lock_assignment();
-        if installation.state.close.closing
-            || !installation.state.members.entries.is_empty()
-            || installation.state.activation.has_root_preparations()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
+        installation.ensure_pre_assembly()?;
         installation.commit(&assignment);
         Ok(())
     }

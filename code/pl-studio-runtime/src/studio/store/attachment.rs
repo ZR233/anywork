@@ -20,7 +20,34 @@ pub(in crate::studio) use pl_studio_storage::attachments::{
 pub(in crate::studio) type AttachmentCatalog =
     pl_studio_storage::attachments::AttachmentCatalog<crate::HostAttachmentAuthorization>;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::studio) use pl_studio_storage::attachments::AttachmentWriteFault;
+
 impl StudioStore {
+    #[cfg(test)]
+    pub(in crate::studio) fn pause_attachment_write(
+        &self,
+        thread_id: &str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.product
+            .attachment_catalogs_for_test()
+            .pause_write_for_test(thread_id)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::studio) fn fail_attachment_write(
+        &self,
+        thread_id: &str,
+        fault: AttachmentWriteFault,
+    ) {
+        self.product
+            .attachment_catalogs_for_test()
+            .fail_write_for_test(thread_id, fault);
+    }
+
     async fn load_attachment_catalog(&self, thread_id: &str) -> Result<AttachmentCatalog> {
         self.product
             .load_attachment_catalog(thread_id, &catalog_schema::prepare_v3)

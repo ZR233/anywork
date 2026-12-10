@@ -103,6 +103,11 @@ impl StudioStorage {
         self.legacy_retirements.contains(id)
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn attachment_catalogs_for_test(&self) -> &AttachmentCatalogStore {
+        &self.attachment_catalogs
+    }
+
     pub async fn load_attachment_catalog<A>(
         &self,
         thread_id: &str,

@@ -686,7 +686,7 @@ mod tests {
         persist_test_thread(&store, &record).await?;
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         let sink = ThreadStorageSink::new(store.clone(), record).await?;
         let projection = spawn_live_projection_for_thread(store.clone(), "root");
         let mut spec = super::super::agents::archive_tests::spec("root".into(), None, dir.path());
@@ -857,7 +857,7 @@ mod tests {
         }
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         // A cold reader consumes an existing independent History owner. Creating this empty
         // History object does not activate a Current owner or synthesize any session facts.
         store.history("cold").await?.close().await?;
@@ -972,7 +972,7 @@ mod tests {
         }
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         for (id, parent) in [("root", None), ("child", Some("root"))] {
             let mut spec = super::super::agents::archive_tests::spec(
                 id.into(),
@@ -1333,7 +1333,7 @@ mod tests {
         }
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
 
         let mut root_spec =
             super::super::agents::archive_tests::spec("root".into(), None, dir.path());

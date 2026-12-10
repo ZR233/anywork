@@ -536,7 +536,7 @@ mod review_archive_tests {
         let physical = close_factory(&store)?;
         let factory = &physical.factory;
         let owner = SessionRuntime::default();
-        physical.install(&owner)?;
+        physical.install(&owner).await?;
         let mut protocol = crate::Thread::placeholder("root");
         protocol.workspace_id = "review-workspace".into();
         protocol.root_thread_id = "root".into();

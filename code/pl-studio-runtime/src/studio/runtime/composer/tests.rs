@@ -103,7 +103,7 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
     let b = runtime.create_thread(&project.id, "B").await?.id;
     let a_owner = runtime.ensure_thread_owner(&a).await?;
     let b_owner = runtime.ensure_thread_owner(&b).await?;
-    let (reached, release) = runtime.store.attachment_write_pause().arm(&a);
+    let (reached, release) = runtime.store.pause_attachment_write(&a);
     let prompt = runtime.submit_prompt(submission(&a, "closing-prompt", true));
     let overlap = async {
         timeout(DEADLINE, reached).await??;

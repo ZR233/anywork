@@ -259,6 +259,18 @@ impl StudioStore {
         .map_err(anyhow::Error::from)
     }
 
+    #[cfg(test)]
+    pub(in crate::studio) fn observed_conversation_store_for_test(
+        &self,
+        id: &str,
+    ) -> Option<Arc<ConversationStore>> {
+        self.conversations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .and_then(Weak::upgrade)
+    }
+
     pub(crate) async fn conversation_store(
         &self,
         thread_id: &str,

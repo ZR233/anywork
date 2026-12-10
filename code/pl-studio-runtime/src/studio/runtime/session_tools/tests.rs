@@ -33,6 +33,7 @@ fn tool(
     Ok(SessionTool {
         definition: ToolDefinition::json(operation.name(), "Fixture", json!({"type": "object"}))?,
         bots: fixture.runtime.bots.clone(),
+        host: Arc::downgrade(fixture.runtime.connector_turn_backend.resources_for_test()),
         source_thread_id: SOURCE.into(),
         connector: source,
         operation,
@@ -238,9 +239,15 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
     result?;
     shutdown?;
     provider_result?;
-    // Shutdown releases the read binding together with the host: a late read fails closed
-    // instead of reaching a retired owner through a retained handle.
-    assert!(runtime.bots.turn_resources().is_none());
+    // The Runtime still holds its backend. A retained host must reject a late read
+    // once the actual shutdown latch is committed.
+    assert!(
+        runtime
+            .connector_turn_backend
+            .resources_for_test()
+            .ensure_open()
+            .is_err()
+    );
     let list = tool(&fixture, connector(&fixture), Operation::List)?;
     let closed = call(&list, "after-shutdown", json!({"limit": 100}))
         .await

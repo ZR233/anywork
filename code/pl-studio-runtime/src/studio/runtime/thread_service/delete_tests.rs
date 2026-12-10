@@ -215,16 +215,9 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     ));
 
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
-    use crate::studio::storage::calls::SessionUsageProjection;
-    let calls = runtime.store.calls();
-    calls.seed_fixture_usage(SessionUsageProjection {
-        root_thread_id: root.id.clone(),
-        thread_id: root.id.clone(),
-        revision: 1,
-        has_unpriced_usage: true,
-        has_incomplete_usage: false,
-        purpose_costs: Vec::new(),
-    })?;
+    use pl_studio_statistics::ledger::calls::test_support::seed_root_usage;
+    let calls = runtime.statistics().calls();
+    seed_root_usage(calls, &root.id, 1, None)?;
     let ticket = calls.admitted_ticket();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -899,7 +892,7 @@ async fn permanent_delete_resumes_removing_with_a_previously_published_project_a
 #[tokio::test]
 async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_repair()
 -> Result<()> {
-    use crate::thread_assembler::{
+    use crate::studio::session_runtime::{
         agent_review::ReviewDeliverySource,
         review_dispatch::{TerminalAuthority, TerminalDelivery},
     };
@@ -1009,7 +1002,10 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         producer_released.is_cancelled(),
         "the failed producer's retained task must actually exit"
     );
-    assert!(channel.deletion_joined(), "writer must actually join");
+    assert!(
+        channel.deletion_joined_for_test(),
+        "writer must actually join"
+    );
     assert_eq!(
         current_writer
             .snapshot()
@@ -2023,18 +2019,16 @@ mod required {
                 .await?;
             let missing = if missing_root { &root.id } else { &leaf.id };
             let catalog = runtime.store.catalog();
-            let mut sessions = catalog.sessions();
-            let mut agents = catalog.agents();
-            if missing_root {
-                sessions.retain(|session| session.session_id != root.id);
-                agents.retain(|agent| agent.session_id != root.id);
-            } else {
-                agents.retain(|agent| agent.thread_id != *missing);
-            }
-            // Retain the original runtime responsibility while removing canonical public facts
-            // between attempts. Removing the whole root also removes its session and descendants,
-            // so the directory remains structurally valid.
-            catalog.test_restore_records(sessions, agents).await?;
+            // Remove the canonical row while keeping the originally frozen operation.
+            catalog
+                .apply_delta(
+                    pl_studio_storage::catalog::CatalogDelta {
+                        thread_deletions: vec![missing.clone()],
+                        ..Default::default()
+                    },
+                    pl_studio_session::unix_seconds(),
+                )
+                .await?;
             assert!(runtime.store.read_thread(missing).await?.is_none());
             let remaining = runtime.store.read_directory_tree(&root.id).await?;
             let retried = runtime
@@ -3525,10 +3519,14 @@ mod recovery {
                 .drain_directory_writes()
                 .await?;
             let catalog = runtime.store.catalog();
-            let mut agents = catalog.agents();
-            agents.retain(|agent| agent.thread_id != child.id);
             catalog
-                .test_restore_records(catalog.sessions(), agents)
+                .apply_delta(
+                    pl_studio_storage::catalog::CatalogDelta {
+                        thread_deletions: vec![child.id.clone()],
+                        ..Default::default()
+                    },
+                    pl_studio_session::unix_seconds(),
+                )
                 .await?;
             lose_archive(&runtime, &scope, corrupt).await?;
             runtime
@@ -3672,7 +3670,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     tokio::fs::create_dir_all(&workspace).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let project = runtime.open_project(&workspace).await?;
-    let calls = runtime.store.calls();
+    let calls = runtime.statistics().calls();
     let usd = Currency::new("USD")?;
     let known = |amount, evidence| -> Result<CostAssessment> {
         Ok(CostAssessment {
@@ -4013,7 +4011,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     drop(pending);
     runtime.restore_thread(other.thread_id.to_string()).await?;
 
-    let versions = calls.subscribe_materials().borrow().versions;
+    let versions = calls.material_versions_for_test();
     let original = calls_db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
@@ -4133,7 +4131,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert!(value.archived);
     assert_eq!(value.cost.as_ref(), Some(&prior));
     archived_detail.close().await?;
-    assert_eq!(calls.subscribe_materials().borrow().versions, versions);
+    assert_eq!(calls.material_versions_for_test(), versions);
     let directory = &runtime.agent_facility.directory_state;
     drop(first);
     assert!(!calls.has_session_cost_subscribers(&first_id));

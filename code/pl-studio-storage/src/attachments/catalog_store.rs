@@ -85,7 +85,15 @@ pub struct AttachmentCatalogStore {
 #[derive(Default)]
 struct CatalogGates {
     by_thread: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    #[cfg(feature = "test-support")]
+    writes: test_support::WriteControls,
 }
+
+#[cfg(feature = "test-support")]
+pub use test_support::AttachmentWriteFault;
+
+#[cfg(feature = "test-support")]
+mod test_support;
 
 /// 保留清单的读写门，直到 actor 受理本次输入或回滚结束。
 #[must_use = "retain the publication until the actor receipt or rollback"]
@@ -170,6 +178,8 @@ impl AttachmentCatalogStore {
         }
         let gate = self.lock(thread_id).await;
         let previous = load_locked(host, thread_id, legacy).await?;
+        #[cfg(feature = "test-support")]
+        self.gates.writes.reach(thread_id).await;
         let mut catalog = previous.clone();
         catalog.records.extend(records);
         catalog.host_authorizations.extend(authorizations);
@@ -214,7 +224,18 @@ impl AttachmentCatalogStore {
         let location = host.catalog_location(&catalog.thread_id)?;
         validate(host, &location, catalog).await?;
         tokio::fs::create_dir_all(&location.root).await?;
-        write(&location.path, catalog).await
+        #[cfg(feature = "test-support")]
+        let fault = self.gates.writes.take_fault(&catalog.thread_id);
+        #[cfg(feature = "test-support")]
+        if matches!(fault, Some(AttachmentWriteFault::BeforeReplace)) {
+            anyhow::bail!("injected attachment catalog failure before replace");
+        }
+        write(&location.path, catalog).await?;
+        #[cfg(feature = "test-support")]
+        if matches!(fault, Some(AttachmentWriteFault::AfterReplace { .. })) {
+            anyhow::bail!("injected attachment catalog directory sync failure");
+        }
+        Ok(())
     }
 }
 

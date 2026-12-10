@@ -105,6 +105,9 @@ pub struct SessionCostRootIdentity {
 #[cfg(test)]
 pub(super) mod tests;
 
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
+
 /// A demand-scoped wakeup registration, not a metadata/version source.
 pub struct ChildMembershipSignal {
     receiver: Option<watch::Receiver<()>>,
@@ -224,7 +227,7 @@ impl StudioDirectoryState {
             .expect("directory owns the signal bus")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_session_cost_directory_subscribers(
         &self,
         session_id: &pl_protocol::SessionId,
@@ -404,7 +407,7 @@ impl StudioDirectoryState {
             .expect("directory owns the signal bus")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_thread_window_subscribers(&self) -> bool {
         self.directory_updates
             .has_subscribers(&THREAD_WINDOW.at(()))

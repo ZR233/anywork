@@ -117,7 +117,7 @@ async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Re
 
         let resources = close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         fixture
             .owner
             .acknowledge_review_exception(&parent.id, exception.clone(), false)
@@ -186,7 +186,7 @@ async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() 
     save_cold_thread(&store, &parent).await?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     let services = fixture.owner.0.state().agent_services.clone().unwrap();
     let source_thread = fixture.add("child", Some("parent")).await?;
     source_thread

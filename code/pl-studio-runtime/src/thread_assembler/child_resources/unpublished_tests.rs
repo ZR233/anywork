@@ -68,7 +68,7 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         .unpublished_workspace(&identity.thread_id, &root)
         .await?;
     let owner = SessionRuntime::default();
-    resources.install(&owner)?;
+    resources.install(&owner).await?;
     let (entered, mut observed) = tokio::sync::watch::channel(false);
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     owner.0.state().unpublished_children.insert(
@@ -104,7 +104,6 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         owner
             .0
             .state()
-            .activation
             .unpublished_children
             .contains_key("unpublished-directory")
     );
@@ -117,7 +116,6 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         !owner
             .0
             .state()
-            .activation
             .unpublished_children
             .contains_key("unpublished-directory")
     );

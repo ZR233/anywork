@@ -6,7 +6,7 @@ use super::*;
 use crate::CostSummary;
 
 /// 旧版本摘要的编码，用于验证或迁移已经保存的摘要。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionUsageProjection {
@@ -20,7 +20,7 @@ pub(crate) struct SessionUsageProjection {
 }
 
 /// 单个 purpose 的绝对累计投影。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PurposeUsageProjection {

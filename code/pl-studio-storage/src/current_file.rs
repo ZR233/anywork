@@ -25,7 +25,7 @@ pub const CURRENT_FILE_NAME: &str = "current.json";
 /// The physical writer owns the path and encoded bytes until the complete write settles.
 type CurrentWrite = Arc<dyn Fn(PathBuf, Vec<u8>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type BlockingCurrentWrite = Arc<dyn Fn(&std::path::Path, &[u8]) -> io::Result<()> + Send + Sync>;
 
 // Owned by one writer incarnation and one session directory, never shared between owners.
@@ -75,7 +75,7 @@ pub struct CurrentFile {
     thread_id: String,
     write: CurrentWrite,
     legacy: LegacyCurrentCodec,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     before_confirmation_sync: Option<Arc<dyn Fn() -> io::Result<()> + Send + Sync>>,
 }
 
@@ -103,13 +103,13 @@ impl CurrentFile {
             thread_id,
             legacy,
             write: Arc::new(|path, bytes| Box::pin(write_current_file(path, bytes))),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_confirmation_sync: None,
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn with_write(mut self, write: BlockingCurrentWrite) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_write_for_test(mut self, write: BlockingCurrentWrite) -> Self {
         self.write = Arc::new(move |path, bytes| {
             let write = write.clone();
             Box::pin(async move {
@@ -123,8 +123,8 @@ impl CurrentFile {
         self
     }
 
-    #[cfg(test)]
-    pub(super) fn with_confirmation_sync_fault(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_confirmation_sync_fault_for_test(
         mut self,
         check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
     ) -> Self {
@@ -310,7 +310,7 @@ impl CurrentFile {
     /// Confirm this exact candidate while its writer still owns the path.
     pub(super) async fn confirm_replacement(&self, current: Arc<ThreadCurrent>) -> Result<bool> {
         let directory = self.directory.clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let before_sync = self.before_confirmation_sync.clone();
         tokio::task::spawn_blocking(move || {
             let mut file = match std::fs::OpenOptions::new()
@@ -331,7 +331,7 @@ impl CurrentFile {
             if installed != expected {
                 return Ok(false);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(check) = before_sync {
                 check()?;
             }
@@ -403,3 +403,6 @@ async fn verify_recovery_resources(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

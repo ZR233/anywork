@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 #[cfg(test)]
-#[path = "../../runtime/thread_observation/registry/tests.rs"]
-mod tests;
+struct SourceSelectionPause {
+    selected: tokio_util::sync::CancellationToken,
+    resume: tokio_util::sync::CancellationToken,
+}
 
 pub(crate) struct Observation {
     owner: std::sync::Weak<crate::session::NativeResources>,
@@ -54,7 +56,7 @@ struct Shared {
     projector: ObservationServices,
     observations: Mutex<BTreeMap<String, Vec<std::sync::Weak<Observation>>>>,
     #[cfg(test)]
-    source_selection_pause: Mutex<Option<tests::SourceSelectionPause>>,
+    source_selection_pause: Mutex<Option<SourceSelectionPause>>,
     /// Stable passive slots survive absent → live → absent transitions.
     live: Mutex<BTreeMap<String, Arc<ObservationSlot>>>,
 }
@@ -256,6 +258,28 @@ impl ConversationSource {
 }
 
 impl ThreadObservations {
+    #[cfg(test)]
+    pub(in crate::studio) fn observations_for_test(
+        &self,
+        id: Option<&str>,
+    ) -> Vec<(String, Arc<Observation>)> {
+        self.observations(id)
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio) fn pause_source_selection_for_test(
+        &self,
+        selected: tokio_util::sync::CancellationToken,
+        resume: tokio_util::sync::CancellationToken,
+    ) {
+        *self
+            .0
+            .source_selection_pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(SourceSelectionPause { selected, resume });
+    }
+
     fn observations(&self, id: Option<&str>) -> Vec<(String, Arc<Observation>)> {
         self.0
             .observations

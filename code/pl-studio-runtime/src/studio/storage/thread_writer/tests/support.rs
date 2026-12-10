@@ -111,7 +111,7 @@ impl CloseFactoryFixture {
         owner: &crate::thread_assembler::SessionRuntime,
     ) -> Result<()> {
         let calls =
-            crate::studio::storage::calls::CallsStore::open(self.store.paths().calls_database())
+            crate::studio::storage::calls::CallsStore::open(&self.store.paths().calls_database())
                 .await?;
         let statistics = crate::studio::runtime::statistics::new_statistics_service(
             calls,

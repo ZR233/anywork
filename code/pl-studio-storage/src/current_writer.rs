@@ -169,6 +169,11 @@ pub struct CurrentSaveState {
 pub type CurrentHealth = (u64, Option<i64>, Option<CurrentFailure>);
 
 impl CurrentSaveState {
+    #[cfg(feature = "test-support")]
+    pub fn is_replacement_unconfirmed_for_test(&self) -> bool {
+        self.replacement_unconfirmed
+    }
+
     pub fn health(&self) -> CurrentHealth {
         (
             self.failure_revision,
@@ -450,6 +455,16 @@ impl CurrentWriter {
     }
     pub fn health(&self) -> CurrentHealth {
         self.shared.changed.borrow().health()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn subscribe_for_test(&self) -> watch::Receiver<CurrentSaveState> {
+        self.shared.changed.subscribe()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn observer_cancel_for_test(&self) -> Option<CancellationToken> {
+        self.shared.read(|state| state.observer.clone())
     }
 
     pub fn snapshot(&self) -> CurrentSaveState {
@@ -1168,3 +1183,6 @@ fn utc_millis() -> i64 {
         Err(error) => -i64::try_from(error.duration().as_millis()).unwrap_or(i64::MAX),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -41,4 +41,5 @@ tokio-util = { workspace = true }
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 libsqlite3-sys = { workspace = true }

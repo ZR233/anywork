@@ -863,9 +863,8 @@ async fn corrupted_current_storage_is_archived_and_preserves_external_data() -> 
 #[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn known_configuration_migration_and_cold_sessions_survive_initialization() -> Result<()> {
-    use crate::studio::storage::calls::{
-        CallsStore, PurposeUsageProjection, SessionUsageProjection,
-    };
+    use crate::studio::storage::calls::CallsStore;
+    use pl_studio_statistics::ledger::calls::test_support::seed_root_usage;
     let temp = tempfile::tempdir()?;
     let home = temp.path();
     let paths = seed(home).await?;
@@ -876,17 +875,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let calls = CallsStore::open(&paths.calls_database()).await?;
     calls.start().await;
     let mut processed = calls.subscribe_processed_ticket();
-    calls.seed_fixture_usage(SessionUsageProjection {
-        root_thread_id: "cold".into(),
-        thread_id: "cold".into(),
-        revision: 7,
-        has_unpriced_usage: false,
-        has_incomplete_usage: false,
-        purpose_costs: vec![PurposeUsageProjection {
-            purpose: Some("turn".into()),
-            estimated_costs: vec![frozen_cost.clone()],
-        }],
-    })?;
+    seed_root_usage(&calls, "cold", 7, Some(frozen_cost.clone()))?;
     let ticket = calls.admitted_ticket();
     drop(
         tokio::time::timeout(
@@ -1062,7 +1051,8 @@ async fn conflicting_model_id_migration_preserves_original_through_startup() -> 
 #[tokio::test]
 async fn parallel_environment_failure_blocks_reset_and_releases_instance_lock() -> Result<()> {
     use crate::StudioStartupError;
-    use crate::studio::startup::{cleanup_error, data_error, input_error};
+    use crate::studio::startup::input_error;
+    use pl_studio_storage::product_database::cleanup_error;
     for kind in [
         std::io::ErrorKind::PermissionDenied,
         std::io::ErrorKind::StorageFull,
@@ -1082,7 +1072,7 @@ async fn parallel_environment_failure_blocks_reset_and_releases_instance_lock() 
     assert_eq!(
         StudioStartupError::input(
             "cleanup",
-            cleanup_error(data_error(anyhow::anyhow!("damaged input")))
+            cleanup_error(input_error(anyhow::anyhow!("damaged input")))
         )
         .kind,
         StudioStartupErrorKind::Environment

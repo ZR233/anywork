@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use super::CurrentSource;
 use crate::agent_host::current_file::CURRENT_FILE_NAME;
 use crate::studio::{
-    StudioStore, storage::coordinator::ThreadPersistenceCoordinator,
+    StudioStore, storage::coordinator::new_storage_coordinator,
     thread_factory::recovery::load_current_for_recovery,
 };
 
@@ -334,7 +334,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     ])).await.context("start local Responses fixture timed out")??;
 
     let executions = Arc::new(AtomicUsize::new(0));
-    let coordinator = ThreadPersistenceCoordinator::default();
+    let coordinator = new_storage_coordinator();
     let mut store = studio.state_for(&record.workspace_id, THREAD)?;
     let mut owners = Vec::new();
     let mut turn: Option<TurnTask> = None;

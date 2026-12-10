@@ -1,12 +1,8 @@
 //! Test support for coordinated session cost reads.
 
-#![cfg(test)]
-
-use pl_protocol::SessionId;
+#![cfg(any(test, feature = "test-support"))]
 
 use super::StatisticsService;
-use crate::ledger::calls::SessionCostRollup;
-use crate::{StudioPurposeCostSnapshot, StudioSessionCostSnapshot};
 
 impl StatisticsService {
     pub fn pause_after_session_cost_sql(&self) -> std::sync::Arc<tokio::sync::Barrier> {
