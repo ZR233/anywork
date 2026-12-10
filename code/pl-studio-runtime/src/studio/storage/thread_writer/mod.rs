@@ -27,8 +27,8 @@ use crate::studio::StudioStore;
 use crate::studio::storage::coordinator::{
     PendingSequenceRange, ThreadPersistenceMetrics, ThreadPersistenceReport,
 };
-use crate::studio::storage::sqlite_util::is_retryable_write;
 use crate::studio::thread_projection::PreparedEffect;
+use pl_studio_storage::sqlite_file::is_retryable_write;
 
 pub(crate) mod batch;
 

@@ -46,12 +46,7 @@ pub(crate) use agent_services::WorkspaceRecoveryPublisher;
 pub(crate) use child_resources::CleanupGate;
 pub(crate) use close_storage::CloseStorage;
 
-/// Deletion releases the same owners without creating a final preservation obligation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClosePurpose {
-    Preserve,
-    Delete,
-}
+pub(crate) use pl_studio_storage::ClosePurpose;
 
 /// The caller owns this observation choice; Session phase cannot change it.
 #[derive(Clone, Copy)]

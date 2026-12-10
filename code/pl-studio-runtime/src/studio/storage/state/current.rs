@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use super::super::coordinator::ThreadPersistenceCoordinator;
 use super::StateStore;
 use crate::agent_host::{
-    current_file::{CurrentFile, CurrentRead},
+    current_file::{CurrentRead, current_file},
     current_writer::{CurrentSaveReceipt, CurrentSaveState, CurrentSource, CurrentWriter},
 };
 
@@ -25,7 +25,7 @@ impl StateStore {
     /// Reads only this session's current-format file, without migration or consulting history.
     /// `None` means the file does not exist, not that it is unreadable or needs maintenance.
     pub(crate) async fn load_current(&self) -> Result<Option<ThreadCurrent>> {
-        let mut current = CurrentFile::new(self.directory.clone(), self.thread_id.clone())
+        let mut current = current_file(self.directory.clone(), self.thread_id.clone())
             .read(CurrentRead::Strict)
             .await?;
         if let Some(current) = current.as_mut() {

@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    current_file::{CurrentFile, CurrentRead},
+    current_file::{CurrentRead, current_file},
     current_writer::{CurrentSource, CurrentWriter},
 };
 use pl_studio_storage::resource_store::FileResourceStore;
@@ -103,7 +103,7 @@ impl ComposedAgentSession {
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<Self> {
-        let current_file = CurrentFile::new(directory.clone(), id.clone());
+        let current_file = current_file(directory.clone(), id.clone());
         let checkpoint = current_file.read(CurrentRead::Strict).await?;
         let history = HistoryStore::open(
             directory.join("history.sqlite"),

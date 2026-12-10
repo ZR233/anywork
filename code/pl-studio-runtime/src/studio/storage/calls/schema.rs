@@ -139,11 +139,8 @@ pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Resu
 
 async fn preflight(db: &DatabaseConnection) -> Result<Option<i64>> {
     let version = admitted_version(db).await?;
-    crate::studio::storage::sqlite_util::preflight_sqlite(
-        db,
-        "calls database integrity check failed",
-    )
-    .await?;
+    pl_studio_storage::sqlite_file::preflight_sqlite(db, "calls database integrity check failed")
+        .await?;
     checked_migrator(db, version).await?;
     Ok(version)
 }

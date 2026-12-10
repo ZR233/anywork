@@ -3,7 +3,7 @@ use sea_orm::DatabaseConnection;
 
 /// 宿主侧初始化：先完整性预检，再把 schema 迁移交给账本 owner；错误文本与原实现一致。
 pub(super) async fn initialize(db: &DatabaseConnection) -> anyhow::Result<()> {
-    crate::studio::storage::sqlite_util::preflight_sqlite(
+    pl_studio_storage::sqlite_file::preflight_sqlite(
         db,
         "connector send receipt integrity check failed",
     )

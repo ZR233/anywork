@@ -1,7 +1,8 @@
 pub(crate) mod calls;
 pub(crate) mod coordinator;
 pub(crate) mod history_migration;
-pub(crate) mod sqlite_util;
+#[cfg(test)]
+mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;
 pub(crate) mod tool_task;

@@ -62,11 +62,8 @@ async fn admit(db: &DatabaseConnection) -> Result<()> {
 
 pub(super) async fn preflight(db: &DatabaseConnection) -> Result<()> {
     admit(db).await?;
-    crate::studio::storage::sqlite_util::preflight_sqlite(
-        db,
-        "Studio database integrity check failed",
-    )
-    .await
+    pl_studio_storage::sqlite_file::preflight_sqlite(db, "Studio database integrity check failed")
+        .await
 }
 
 pub(super) async fn load_legacy_retirements(

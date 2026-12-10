@@ -388,8 +388,7 @@ impl ThreadPersistenceCoordinator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             registered_current(&threads.entries, thread_id, &directory, &directory_key)?.is_some()
         };
-        let file =
-            crate::agent_host::current_file::CurrentFile::new(directory, thread_id.to_owned());
+        let file = crate::agent_host::current_file::current_file(directory, thread_id.to_owned());
         let Some(original) = file.legacy_bytes().await? else {
             return Ok(());
         };
@@ -442,7 +441,7 @@ impl ThreadPersistenceCoordinator {
         let weak = Arc::downgrade(&self.0);
         let recovery = Arc::downgrade(&self.0);
         let writer = crate::agent_host::current_writer::CurrentWriter::with_saved_hook(
-            crate::agent_host::current_file::CurrentFile::new(directory, thread_id.to_owned()),
+            crate::agent_host::current_file::current_file(directory, thread_id.to_owned()),
             move || {
                 if let Some(inner) = weak.upgrade() {
                     ThreadPersistenceCoordinator(inner).refresh();
