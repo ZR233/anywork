@@ -942,40 +942,9 @@ impl StudioRuntime {
         id: AcpPermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), AcpBusinessFailure> {
-        self.answer_acp_permission_inner(
-            target,
-            sdk::PermissionId {
-                instance: id.instance,
-                sequence: id.sequence,
-            },
-            option,
-            None,
-        )
-        .await
-    }
-
-    pub(in crate::studio::runtime) async fn decide_acp_permission(
-        &self,
-        target: AcpSessionTarget,
-        id: sdk::PermissionId,
-        option: Option<PermissionOptionId>,
-        decision: super::PermissionDecision,
-    ) -> Result<(), AcpBusinessFailure> {
-        self.answer_acp_permission_inner(target, id, option, Some(decision))
+        self.session_reads
+            .answer_acp_permission(target, id, option)
             .await
-    }
-
-    async fn answer_acp_permission_inner(
-        &self,
-        target: AcpSessionTarget,
-        id: sdk::PermissionId,
-        option: Option<PermissionOptionId>,
-        tool_decision: Option<super::PermissionDecision>,
-    ) -> Result<(), AcpBusinessFailure> {
-        self.business_resources(&target)?
-            .answer_permission(id, option, tool_decision)
-            .await
-            .map_err(projection::failure)
     }
 
     pub async fn answer_acp_host_interaction(
@@ -984,18 +953,9 @@ impl StudioRuntime {
         interaction_id: String,
         answer: AcpHostInteractionAnswer,
     ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        let owner = resources
-            .workflow_plan
-            .get()
-            .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
-        owner
-            .answer_interaction(&interaction_id, answer)
+        self.session_reads
+            .answer_acp_host_interaction(target, interaction_id, answer)
             .await
-            .map_err(|error| projection::preparation(&error.to_string()))
     }
     pub async fn list_acp_sessions(
         &self,
@@ -1124,6 +1084,70 @@ impl StudioRuntime {
 }
 
 impl SessionReadOwner {
+    /// Answers one pending permission through the member's own resources; no Runtime command
+    /// surface is involved.
+    pub(in crate::studio::runtime) async fn answer_acp_permission(
+        &self,
+        target: AcpSessionTarget,
+        id: AcpPermissionId,
+        option: Option<PermissionOptionId>,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.answer_acp_permission_inner(
+            target,
+            sdk::PermissionId {
+                instance: id.instance,
+                sequence: id.sequence,
+            },
+            option,
+            None,
+        )
+        .await
+    }
+
+    pub(in crate::studio::runtime) async fn decide_acp_permission(
+        &self,
+        target: AcpSessionTarget,
+        id: sdk::PermissionId,
+        option: Option<PermissionOptionId>,
+        decision: super::PermissionDecision,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.answer_acp_permission_inner(target, id, option, Some(decision))
+            .await
+    }
+
+    async fn answer_acp_permission_inner(
+        &self,
+        target: AcpSessionTarget,
+        id: sdk::PermissionId,
+        option: Option<PermissionOptionId>,
+        tool_decision: Option<super::PermissionDecision>,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.business_resources(&target)?
+            .answer_permission(id, option, tool_decision)
+            .await
+            .map_err(projection::failure)
+    }
+
+    pub(in crate::studio::runtime) async fn answer_acp_host_interaction(
+        &self,
+        target: AcpSessionTarget,
+        interaction_id: String,
+        answer: AcpHostInteractionAnswer,
+    ) -> Result<(), AcpBusinessFailure> {
+        let resources = self.business_resources(&target)?;
+        resources
+            .ensure_input_ready()
+            .map_err(projection::failure)?;
+        let owner = resources
+            .workflow_plan
+            .get()
+            .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
+        owner
+            .answer_interaction(&interaction_id, answer)
+            .await
+            .map_err(|error| projection::preparation(&error.to_string()))
+    }
+
     /// Resolves the current incarnation of an accepted member. Every read resolves again by
     /// target, so a replaced, sealed or closing owner is reported instead of read.
     pub(in crate::studio::runtime) fn business_resources(

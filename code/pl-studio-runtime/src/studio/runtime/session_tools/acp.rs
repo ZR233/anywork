@@ -262,11 +262,10 @@ fn permission_summary(resident: &Resident, permission: &PendingPermission) -> Re
 }
 
 pub(super) async fn read_interaction(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
 ) -> Result<Value> {
-    let product = runtime.session_reads();
     let resident = resident(product, row)?.context("session is not open")?;
     if let InteractionKey::Permission { instance, sequence } =
         InteractionKey::decode(&args.interaction_id, &resident)?
@@ -313,13 +312,12 @@ pub(super) async fn read_interaction(
 }
 
 pub(super) async fn resolve(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
     decision: InteractionDecision,
     cancellation: &CancellationToken,
 ) -> Result<InteractionStatus> {
-    let product = runtime.session_reads();
     let resident = resident(product, row)?.context("session is not open")?;
     let key = InteractionKey::decode(&args.interaction_id, &resident)?;
     ensure!(
@@ -371,7 +369,7 @@ pub(super) async fn resolve(
             !cancellation.is_cancelled(),
             "session tool cancelled before resolution"
         );
-        let result = runtime
+        let result = product
             .decide_acp_permission(
                 resident.target,
                 id,
@@ -417,7 +415,7 @@ pub(super) async fn resolve(
         !cancellation.is_cancelled(),
         "session tool cancelled before resolution"
     );
-    runtime
+    product
         .answer_acp_host_interaction(resident.target, id, answer)
         .await
         .map_err(business_error)?;

@@ -172,6 +172,24 @@ impl StudioRuntime {
             observations: thread_observations.clone(),
             config: config_runtime.clone(),
         });
+        // Interaction decisions lease the same owners the runtime composes; the residency and
+        // lifecycle admission handles are created once and shared, never duplicated.
+        let residency = ThreadResidency::new();
+        let lifecycle_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        let session_interactions = std::sync::Arc::new(super::super::SessionInteractionOwner {
+            owner_epoch: owner_epoch.clone(),
+            sessions: sessions.clone(),
+            reads: session_reads.clone(),
+            directory: directory_state.clone(),
+            store: store.clone(),
+            recovery: recovery.clone(),
+            thread_factory: thread_factory.clone(),
+            residency: residency.clone(),
+            workspace_recovery: workspace_recovery.clone(),
+            thread_observations: thread_observations.clone(),
+            worktrees: worktrees.clone(),
+            lifecycle_lock: lifecycle_lock.clone(),
+        });
         let mut runtime = Self {
             owner_epoch,
             startup_recovery: None,
@@ -185,7 +203,7 @@ impl StudioRuntime {
             instance_lock: RuntimeLockOwner::new(None),
             store,
             bots,
-            residency: ThreadResidency::new(),
+            residency,
             shutdown_progress: ShutdownProgressBus::new(),
             config_runtime,
             external_runtimes: StudioExternalRuntimes { lsp, lsp_state },
@@ -215,19 +233,21 @@ impl StudioRuntime {
             ssh_manager,
             service_stops: Default::default(),
             thread_lifecycle_task: Default::default(),
-            lifecycle_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            lifecycle_lock,
             shutdown_latch: Default::default(),
             shutdown_run: Default::default(),
             early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
             connector_turn_resources,
             session_reads,
+            session_interactions,
             bot_host: None,
         };
         let keep = std::sync::Arc::new(runtime.clone());
         runtime.bots.attach_host(
             std::sync::Arc::downgrade(&keep),
             std::sync::Arc::downgrade(&runtime.session_reads),
+            std::sync::Arc::downgrade(&runtime.session_interactions),
             std::sync::Arc::downgrade(&runtime.connector_turn_resources),
         );
         runtime.bot_host = Some(keep);

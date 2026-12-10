@@ -6,6 +6,48 @@ use anyhow::Result;
 
 use super::StudioRuntime;
 
+/// Shared receipt construction for every command owner; the epoch names the owner incarnation.
+pub(super) fn validate_operation_id(operation_id: &str) -> Result<()> {
+    if operation_id.trim().is_empty() {
+        return Err(crate::StudioError::invalid_argument("operationId is required").into());
+    }
+    Ok(())
+}
+
+pub(super) fn resource_stamp(
+    owner_epoch: &str,
+    key: impl Into<String>,
+    revision: u64,
+) -> ResourceStamp {
+    ResourceStamp {
+        resource_key: key.into(),
+        owner_epoch: owner_epoch.to_string(),
+        revision,
+    }
+}
+
+pub(super) fn command_receipt(
+    operation_id: String,
+    changed: bool,
+    targets: Vec<ResourceStamp>,
+    effect: CommandEffectPoint,
+    durable: bool,
+) -> StudioCommandReceipt {
+    StudioCommandReceipt {
+        operation_id,
+        disposition: if changed {
+            CommandDisposition::Applied
+        } else {
+            CommandDisposition::NoChange
+        },
+        targets,
+        effect,
+        effective: effect == CommandEffectPoint::Immediate,
+        durable,
+        requires_identity_observation: false,
+    }
+}
+
 impl StudioRuntime {
     /// An owner incarnation; clones of this runtime share it, restarts do not.
     pub fn owner_epoch(&self) -> &str {
@@ -13,18 +55,11 @@ impl StudioRuntime {
     }
 
     pub(super) fn validate_operation_id(operation_id: &str) -> Result<()> {
-        if operation_id.trim().is_empty() {
-            return Err(crate::StudioError::invalid_argument("operationId is required").into());
-        }
-        Ok(())
+        validate_operation_id(operation_id)
     }
 
     pub(super) fn resource_stamp(&self, key: impl Into<String>, revision: u64) -> ResourceStamp {
-        ResourceStamp {
-            resource_key: key.into(),
-            owner_epoch: self.owner_epoch.clone(),
-            revision,
-        }
+        resource_stamp(&self.owner_epoch, key, revision)
     }
 
     pub(super) fn command_receipt(
@@ -35,19 +70,7 @@ impl StudioRuntime {
         effect: CommandEffectPoint,
         durable: bool,
     ) -> StudioCommandReceipt {
-        StudioCommandReceipt {
-            operation_id,
-            disposition: if changed {
-                CommandDisposition::Applied
-            } else {
-                CommandDisposition::NoChange
-            },
-            targets,
-            effect,
-            effective: effect == CommandEffectPoint::Immediate,
-            durable,
-            requires_identity_observation: false,
-        }
+        command_receipt(operation_id, changed, targets, effect, durable)
     }
 
     pub(super) fn settings_command_reply(

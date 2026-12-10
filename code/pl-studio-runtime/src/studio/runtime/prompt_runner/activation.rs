@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::studio::{ThreadKind, ThreadRecord, ThreadVisibility};
+use crate::studio::ThreadRecord;
 
 use super::super::StudioRuntime;
 use super::{UserThreadAction, ensure_user_root_target};
@@ -68,57 +68,15 @@ impl StudioRuntime {
         Ok(())
     }
 
+    /// The canonical owner record; the narrow interaction owner resolves it from the directory.
     pub(in crate::studio::runtime) async fn read_owned_thread(
         &self,
         thread_id: &str,
     ) -> Result<ThreadRecord> {
-        match self.find_owned_thread(thread_id)? {
-            Some(record) => Ok(record),
-            // An unknown Thread is an API-visible rejection, not an internal failure: the transports
-            // must be able to answer 404 with a typed reason.
-            None => Err(anyhow::Error::new(crate::StudioError::not_found("session"))),
-        }
+        self.session_interactions.read_owned_thread(thread_id).await
     }
 
     pub(crate) fn find_owned_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
-        let Some(thread) = self
-            .agent_facility
-            .directory_state
-            .thread_snapshot(thread_id)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ThreadRecord {
-            id: thread.id,
-            workspace_id: thread.workspace_id,
-            title: thread.title,
-            mode: thread.mode,
-            workspace_mode: thread.workspace_mode,
-            delegation_mode: thread.delegation_mode,
-            delegation_preference: thread.delegation_preference,
-            frozen_model: thread.frozen_model,
-            workspace_path: thread.workspace_path,
-            created_at: thread.created_at,
-            updated_at: thread.updated_at,
-            last_user_message_at: thread.last_user_message_at,
-            visibility: if thread.archived {
-                ThreadVisibility::Archived
-            } else {
-                ThreadVisibility::Active
-            },
-            thread_kind: if thread.parent_thread_id.is_some() {
-                ThreadKind::Agent
-            } else {
-                ThreadKind::Root
-            },
-            parent_thread_id: thread.parent_thread_id,
-            root_thread_id: thread.root_thread_id,
-            agent_path: thread.agent_path,
-            role: thread.role,
-            status: thread.status,
-            summary: None,
-            error: None,
-            runtime_updated_at: None,
-        }))
+        self.session_interactions.find_owned_thread(thread_id)
     }
 }
