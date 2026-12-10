@@ -1,3 +1,4 @@
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;

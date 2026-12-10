@@ -1,4 +1,5 @@
 //! Durable responsibility for disposable files; canonical archive facts remain in the catalog.
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use std::path::PathBuf;
 
 use anyhow::{Result, ensure};

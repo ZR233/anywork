@@ -1,17 +1,22 @@
+//! Storage-owned directory writer 的受理顺序保证；沿用 runtime 持有的产品 store、lease 水合与
+//! lease fixture 观察真实 SQLite 事务。
+
 use anyhow::Result;
 use sea_orm::ConnectionTrait;
 
-use super::test_support::wait_for_durable_ticket;
-use super::{DirectoryDelta, StudioStore, ThreadWriteBehindWriter};
+use crate::studio::StudioStore;
+use crate::studio::store::directory::{DirectoryDelta, ProjectRemoval};
 use crate::studio::worktree::worktree_lease::{load_leases, test_support::prepared_child_lease};
+use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
+use pl_studio_storage::write_behind::test_support::{MAX_BATCH_COMMITS, wait_for_durable_ticket};
 
 #[tokio::test]
 async fn lease_ticket_admission_is_fifo_across_the_batch_boundary() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     store.database().execute_unprepared("CREATE TRIGGER reject_boundary_lease BEFORE INSERT ON studio_objects WHEN NEW.owner_id='boundary' BEGIN SELECT RAISE(ABORT,'controlled lease admission rejection'); END").await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
-    for index in 0..super::super::queue::MAX_BATCH_COMMITS - 1 {
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
+    for index in 0..MAX_BATCH_COMMITS - 1 {
         writer.record_worktree_lease(prepared_child_lease(temp.path(), &format!("entry-{index}")));
     }
     let (entered, waiting) = std::sync::mpsc::sync_channel(1);
@@ -21,14 +26,14 @@ async fn lease_ticket_admission_is_fifo_across_the_batch_boundary() -> Result<()
     let critical = prepared_child_lease(temp.path(), "boundary");
     let task = std::thread::spawn(move || {
         let _runtime = runtime.enter();
-        admitting.admit_worktree_lease(critical, || {
+        admitting.admit_worktree_lease_with_hook(critical, || {
             entered.send(()).expect("admission test still waiting");
             released.recv().expect("admission test releases queue");
         })
     });
     waiting.recv_timeout(std::time::Duration::from_secs(5))?;
     let directory = DirectoryDelta {
-        project_removals: vec![crate::studio::store::directory::ProjectRemoval {
+        project_removals: vec![ProjectRemoval {
             workspace_id: "unused-project".into(),
             session_ids: vec![],
             closed_at: 1,
@@ -37,7 +42,7 @@ async fn lease_ticket_admission_is_fifo_across_the_batch_boundary() -> Result<()
     };
     // The former allocation-before-lock implementation permits precisely the bad 65-before-64
     // interleaving here. The corrected implementation holds this lock through admission.
-    let admission_holds_queue = writer.shared.queue.try_lock().is_err();
+    let admission_holds_queue = writer.queue_lock_is_held_for_test();
     if !admission_holds_queue {
         writer.record_directory(directory.clone());
     }
@@ -56,14 +61,7 @@ async fn lease_ticket_admission_is_fifo_across_the_batch_boundary() -> Result<()
     assert_eq!(writer.admitted_ticket(), 65);
     assert_eq!(writer.pending_commit_count(), 65);
     assert_eq!(
-        writer
-            .shared
-            .queue
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.ticket())
-            .collect::<Vec<_>>(),
+        writer.queued_tickets_for_test(),
         (1..=65).collect::<Vec<_>>()
     );
     let blocked = tokio::time::timeout(

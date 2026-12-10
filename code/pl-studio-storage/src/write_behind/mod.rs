@@ -15,9 +15,9 @@
 //! - `apply`: 批次的 SQLite 事务应用与错误分类;
 //! - `state`: PersistenceState 的计算与发布。
 //!
-//! 模型调用/计费事实不属于本 writer 的事实源：它们只在 `storage::calls::CallsStore` 的唯一
-//! 逻辑 writer 队列中落库，本 writer 只承载目录事实与 worktree lease。性能投影通过调用库查询
-//! 结果刷新，不再经本队列持久化第二份事实。
+//! 本 writer 是目录事实与 worktree lease 的唯一落库 owner，直接持有 `StudioStorage` 的产品库
+//! 事务；runtime 只保留调用接线。模型调用/计费事实不属于本 writer 的事实源：它们只在
+//! `calls.sqlite` 的唯一逻辑 writer 队列中落库，本 writer 不承载第二份事实。
 
 mod apply;
 mod handle;
@@ -25,10 +25,10 @@ mod queue;
 mod state;
 mod worker;
 
-pub(in crate::studio) use handle::ThreadWriteBehindWriter;
-#[cfg(test)]
-pub(in crate::studio) use handle::test_support;
+pub use handle::ThreadWriteBehindWriter;
+#[cfg(feature = "test-support")]
+pub use handle::test_support;
 
-fn store_error(error: impl std::fmt::Display) -> crate::PureError {
-    crate::PureError::MemoryError(error.to_string())
+fn store_error(error: impl std::fmt::Display) -> pl_protocol::PureError {
+    pl_protocol::PureError::MemoryError(error.to_string())
 }

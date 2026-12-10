@@ -12,8 +12,12 @@ use super::super::{
     queue::{PendingBatch, StudioMutation},
     worker::{BatchCommit, BatchError},
 };
-use super::{SqliteBatchCommit, StudioStore, ThreadWriteBehindWriter, supervise_writer};
-use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
+use super::{SqliteBatchCommit, ThreadWriteBehindWriter, supervise_writer};
+use crate::studio_store::StudioStorage;
+use crate::worktree_lease::WorktreeLeaseState;
+
+/// Commits per batch; the admission tests size their fixtures against this boundary.
+pub const MAX_BATCH_COMMITS: usize = super::super::queue::MAX_BATCH_COMMITS;
 
 struct LeaseAckGate {
     owner_thread_id: String,
@@ -23,10 +27,10 @@ struct LeaseAckGate {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::studio) struct LeaseAcks(Arc<Mutex<Option<LeaseAckGate>>>);
+pub struct LeaseAcks(Arc<Mutex<Option<LeaseAckGate>>>);
 
 impl LeaseAcks {
-    pub(in crate::studio) fn arm(
+    pub fn arm(
         &self,
         owner_thread_id: &str,
         state: WorktreeLeaseState,
@@ -50,7 +54,7 @@ impl LeaseAcks {
 }
 
 impl BatchCommit for LeaseAcks {
-    async fn commit(&self, store: &StudioStore, batch: &PendingBatch) -> Result<(), BatchError> {
+    async fn commit(&self, store: &StudioStorage, batch: &PendingBatch) -> Result<(), BatchError> {
         SqliteBatchCommit.commit(store, batch).await?;
         let gate = {
             let mut armed = self.0.lock().unwrap();
@@ -77,9 +81,7 @@ impl BatchCommit for LeaseAcks {
     }
 }
 
-pub(in crate::studio) fn writer_with_lease_ack_gate(
-    store: StudioStore,
-) -> (ThreadWriteBehindWriter, LeaseAcks) {
+pub fn writer_with_lease_ack_gate(store: StudioStorage) -> (ThreadWriteBehindWriter, LeaseAcks) {
     let writer = ThreadWriteBehindWriter::new(store);
     let lease_acks = LeaseAcks::default();
     *writer.task.lock().unwrap() = Some(tokio::spawn(supervise_writer(
@@ -91,10 +93,7 @@ pub(in crate::studio) fn writer_with_lease_ack_gate(
 }
 
 /// Wait for the actual receipt across retry, even while the prior Blocked state is visible.
-pub(in crate::studio) async fn wait_for_durable_ticket(
-    writer: &ThreadWriteBehindWriter,
-    target: u64,
-) -> Result<()> {
+pub async fn wait_for_durable_ticket(writer: &ThreadWriteBehindWriter, target: u64) -> Result<()> {
     let mut durable = writer.shared.durable_ticket.subscribe();
     let _request = writer.request_flush();
     tokio::time::timeout(

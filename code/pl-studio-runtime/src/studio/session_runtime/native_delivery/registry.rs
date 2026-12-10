@@ -93,7 +93,7 @@ pub(in crate::studio) struct ObservationServices {
     pub(in crate::studio) store: StudioStore,
     pub(in crate::studio) events: StudioDirectoryState,
     pub(in crate::studio) sessions: crate::session::WeakSessionTable,
-    pub(in crate::studio) writer: crate::studio::storage::write_behind::ThreadWriteBehindWriter,
+    pub(in crate::studio) writer: pl_studio_storage::write_behind::ThreadWriteBehindWriter,
     pub(in crate::studio) run_export:
         Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }

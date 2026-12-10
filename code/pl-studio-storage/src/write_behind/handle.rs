@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use crate::PureError;
-use crate::studio::store::directory::DirectoryDelta;
-use crate::studio::{PersistenceState, PersistenceStateSnapshot, StudioStore};
+use crate::studio_store::StudioStorage;
+use crate::studio_store::directory::DirectoryDelta;
+use crate::worktree_lease::WorktreeLease;
+use pl_protocol::PureError;
+use pl_studio_protocol::persistence_types::{PersistenceState, PersistenceStateSnapshot};
 
 use super::queue::{QueuedMutation, queue_directory, queue_worktree_lease, try_coalesce_directory};
 use super::state::update_healthy_state;
@@ -18,7 +20,7 @@ use super::store_error;
 use super::worker::{SqliteBatchCommit, supervise_writer};
 
 pub(super) struct WriterShared {
-    pub(super) store: StudioStore,
+    pub(super) store: StudioStorage,
     pub(super) queue: Mutex<VecDeque<QueuedMutation>>,
     /// 已从 queue 取出、但尚未 durable 的 typed mutation 副本。
     ///
@@ -61,14 +63,14 @@ impl Drop for PendingFlushRequest<'_> {
 /// task 惰性启动：第一次 enqueue/flush 时创建；`shutdown` 排空队列并等待
 /// task 退出。clone 共享同一队列与 task。
 #[derive(Clone)]
-pub(in crate::studio) struct ThreadWriteBehindWriter {
+pub struct ThreadWriteBehindWriter {
     shared: Arc<WriterShared>,
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
     pending_commits: Arc<AtomicUsize>,
 }
 
 impl ThreadWriteBehindWriter {
-    pub(in crate::studio) fn new(store: StudioStore) -> Self {
+    pub fn new(store: StudioStorage) -> Self {
         let (durable_ticket, _) = watch::channel(0u64);
         let (state, _) = watch::channel(PersistenceStateSnapshot::default());
         Self {
@@ -90,43 +92,35 @@ impl ThreadWriteBehindWriter {
     }
 
     /// 当前尚未落库的 pending commit 数。
-    pub(in crate::studio) fn pending_commit_count(&self) -> usize {
+    pub fn pending_commit_count(&self) -> usize {
         self.pending_commits.load(Ordering::Acquire)
     }
 
     /// 当前已受理的最高 ticket；`flush_through` 的目标上界。
-    pub(in crate::studio) fn admitted_ticket(&self) -> u64 {
+    pub fn admitted_ticket(&self) -> u64 {
         self.shared.admitted_ticket.load(Ordering::Acquire)
     }
 
     /// 已 durable 的最高连续 ticket；诊断用的真实保存水位。
-    pub(in crate::studio) fn saved_watermark(&self) -> u64 {
+    pub fn saved_watermark(&self) -> u64 {
         *self.shared.durable_ticket.borrow()
     }
 
-    pub(in crate::studio) fn state_snapshot(&self) -> PersistenceStateSnapshot {
+    pub fn state_snapshot(&self) -> PersistenceStateSnapshot {
         self.with_state_snapshot(Clone::clone)
     }
 
     /// Keep the directory writer's publication stable while capturing dependent health facts.
-    pub(in crate::studio) fn with_state_snapshot<T>(
-        &self,
-        read: impl FnOnce(&PersistenceStateSnapshot) -> T,
-    ) -> T {
+    pub fn with_state_snapshot<T>(&self, read: impl FnOnce(&PersistenceStateSnapshot) -> T) -> T {
         read(&self.shared.state.borrow())
     }
 
-    pub(in crate::studio) fn subscribe_state(&self) -> watch::Receiver<PersistenceStateSnapshot> {
+    pub fn subscribe_state(&self) -> watch::Receiver<PersistenceStateSnapshot> {
         self.shared.state.subscribe()
     }
 
-    #[cfg(test)]
-    pub(in crate::studio) fn state_subscriber_count_for_test(&self) -> usize {
-        self.shared.state.receiver_count()
-    }
-
     /// 跳过当前退避等待并立即重试队首批次；不丢弃任何待落库事实。
-    pub(in crate::studio) fn retry_now(&self) {
+    pub fn retry_now(&self) {
         if self.pending_commit_count() > 0 && self.task_is_none() {
             self.shared.stopping.store(false, Ordering::Release);
         }
@@ -136,7 +130,7 @@ impl ThreadWriteBehindWriter {
     }
 
     /// 登记已提交目录事实；不检查保存健康或队列容量。
-    pub(in crate::studio) fn record_directory(&self, delta: DirectoryDelta) {
+    pub fn record_directory(&self, delta: DirectoryDelta) {
         if delta.is_empty() {
             return;
         }
@@ -156,18 +150,11 @@ impl ThreadWriteBehindWriter {
         self.shared.work_notify.notify_one();
     }
 
-    pub(in crate::studio) fn record_worktree_lease(
-        &self,
-        lease: crate::studio::worktree::worktree_lease::WorktreeLease,
-    ) -> u64 {
+    pub fn record_worktree_lease(&self, lease: WorktreeLease) -> u64 {
         self.admit_worktree_lease(lease, || ())
     }
 
-    fn admit_worktree_lease(
-        &self,
-        lease: crate::studio::worktree::worktree_lease::WorktreeLease,
-        before_enqueue: impl FnOnce(),
-    ) -> u64 {
+    fn admit_worktree_lease(&self, lease: WorktreeLease, before_enqueue: impl FnOnce()) -> u64 {
         self.ensure_task();
         let mut queue = self.lock_queue_shared();
         let ticket = self.next_ticket();
@@ -195,12 +182,12 @@ impl ThreadWriteBehindWriter {
     }
 
     /// 等待当前已受理的全部 pending commit 完成落库。
-    pub(in crate::studio) async fn flush(&self) -> Result<(), PureError> {
+    pub async fn flush(&self) -> Result<(), PureError> {
         self.flush_through(self.admitted_ticket()).await
     }
 
     /// 只等待调用时固定的目标 ticket 变为 durable，不等待整个系统空闲。
-    pub(in crate::studio) async fn flush_through(&self, target: u64) -> Result<(), PureError> {
+    pub async fn flush_through(&self, target: u64) -> Result<(), PureError> {
         if target == 0 || *self.shared.durable_ticket.borrow() >= target {
             return Ok(());
         }
@@ -260,7 +247,7 @@ impl ThreadWriteBehindWriter {
     }
 
     /// 尝试排空并停止；保存失败返回错误并保留事实。
-    pub(in crate::studio) async fn shutdown(&self) -> Result<(), PureError> {
+    pub async fn shutdown(&self) -> Result<(), PureError> {
         self.shared.stopping.store(true, Ordering::Release);
         self.shared.work_notify.notify_one();
         self.shared.retry_notify.notify_one();
@@ -349,10 +336,44 @@ impl ThreadWriteBehindWriter {
     }
 }
 
-#[cfg(test)]
-#[path = "handle_tests.rs"]
-mod queue_tests;
+/// Admission-order probes for the FIFO guarantee tests; no production caller uses them.
+#[cfg(feature = "test-support")]
+impl ThreadWriteBehindWriter {
+    #[doc(hidden)]
+    pub fn state_subscriber_count_for_test(&self) -> usize {
+        self.shared.state.receiver_count()
+    }
 
-#[cfg(test)]
+    /// Admits one lease while `before_enqueue` runs under the same queue lock that assigns its
+    /// ticket, so tests can interleave a competing admission exactly at that point.
+    #[doc(hidden)]
+    pub fn admit_worktree_lease_with_hook(
+        &self,
+        lease: WorktreeLease,
+        before_enqueue: impl FnOnce(),
+    ) -> u64 {
+        self.admit_worktree_lease(lease, before_enqueue)
+    }
+
+    /// Whether some admission currently holds the queue lock.
+    #[doc(hidden)]
+    pub fn queue_lock_is_held_for_test(&self) -> bool {
+        self.shared.queue.try_lock().is_err()
+    }
+
+    /// Queued tickets in FIFO order.
+    #[doc(hidden)]
+    pub fn queued_tickets_for_test(&self) -> Vec<u64> {
+        self.shared
+            .queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(QueuedMutation::ticket)
+            .collect()
+    }
+}
+
+#[cfg(feature = "test-support")]
 #[path = "test_support.rs"]
-pub(in crate::studio) mod test_support;
+pub mod test_support;

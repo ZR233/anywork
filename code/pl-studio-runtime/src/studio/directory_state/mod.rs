@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use super::StudioStore;
 use super::ids::unix_seconds;
-use super::storage::write_behind::ThreadWriteBehindWriter;
+use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 
 /// Studio 低频产品状态 owner 与事件通道。

@@ -5,6 +5,7 @@ use super::{
     WorktreeLeaseOwner, lock_state,
 };
 use crate::studio::session_data_error::SessionDataError;
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::{Context, Result, ensure};
 use std::sync::{Arc, Weak};

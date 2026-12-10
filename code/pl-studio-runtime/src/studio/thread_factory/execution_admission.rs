@@ -5,6 +5,7 @@ use super::{
 };
 use crate::AgentWorkspaceAssignmentSnapshot;
 use crate::agent::worktree::WorktreeError;
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::studio::{
     WorkspaceRecord,
     session_data_error::SessionDataError,

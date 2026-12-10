@@ -6,7 +6,8 @@ mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;
 pub(crate) mod tool_task;
-pub(in crate::studio) mod write_behind;
+#[cfg(test)]
+mod write_behind_tests;
 
 #[cfg(test)]
 mod schema_admission_tests {

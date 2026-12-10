@@ -7,6 +7,7 @@
 //! execution workspace is restored while closing a saved child.
 use super::{StudioThreadFactory, errors::resource_error};
 use crate::Thread;
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::studio::{
     agent_close::state_error,
     store::agent_close::{AgentCloseRecord, OwnedWorktreeBinding},

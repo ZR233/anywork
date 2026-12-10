@@ -14,6 +14,7 @@ use crate::agent::worktree::{
     WorktreeManager, WorktreeOwnership,
 };
 use crate::studio::records::WorkspaceRecord;
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::{AgentWorkspaceAssignmentSnapshot, AgentWorkspaceMode, AgentWorktreeSnapshot};
 use anyhow::{Context, Result};
 use std::{

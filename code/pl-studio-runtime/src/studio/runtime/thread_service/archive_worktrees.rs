@@ -1,4 +1,5 @@
 //! Physical cleanup stays in WorktreeManager; this record only retains the original operation.
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use anyhow::{Context, Result, ensure};
 
 use super::super::StudioRuntime;

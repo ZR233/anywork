@@ -62,7 +62,7 @@ pub(crate) async fn register_test_thread(
 
 pub(crate) struct CloseFactoryFixture {
     pub(crate) factory: crate::studio::StudioThreadFactory,
-    pub(in crate::studio) writer: crate::studio::storage::write_behind::ThreadWriteBehindWriter,
+    pub(in crate::studio) writer: pl_studio_storage::write_behind::ThreadWriteBehindWriter,
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) events: crate::studio::StudioDirectoryState,
     store: StudioStore,
@@ -137,7 +137,8 @@ impl CloseFactoryFixture {
 
 pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> {
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
-    let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
+    let writer =
+        pl_studio_storage::write_behind::ThreadWriteBehindWriter::new(store.product().clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let thread_modes = crate::mode::ThreadModeManager::default();
     let mode_registry = crate::config::thread_mode_registry(thread_modes.clone());

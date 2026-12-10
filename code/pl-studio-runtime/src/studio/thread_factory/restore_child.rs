@@ -9,6 +9,7 @@ use super::{
     errors::{resource_error, workspace_error},
     execution_admission::decode_saved_project,
 };
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::{
     agent::definition::VerifiedAgentIdentity,
     thread_assembler::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},

@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::PureError;
-use crate::studio::PersistenceState;
+use crate::studio_store::StudioStorage;
+use pl_protocol::PureError;
+use pl_studio_protocol::persistence_types::PersistenceState;
 
 use super::apply::apply_batch;
 use super::handle::WriterShared;
@@ -36,7 +37,7 @@ pub(super) enum PersistenceDisposition {
 pub(super) trait BatchCommit: Clone + Send + 'static {
     fn commit(
         &self,
-        store: &crate::studio::StudioStore,
+        store: &StudioStorage,
         batch: &PendingBatch,
     ) -> impl Future<Output = Result<(), BatchError>> + Send;
 }
@@ -45,11 +46,7 @@ pub(super) trait BatchCommit: Clone + Send + 'static {
 pub(super) struct SqliteBatchCommit;
 
 impl BatchCommit for SqliteBatchCommit {
-    async fn commit(
-        &self,
-        store: &crate::studio::StudioStore,
-        batch: &PendingBatch,
-    ) -> Result<(), BatchError> {
+    async fn commit(&self, store: &StudioStorage, batch: &PendingBatch) -> Result<(), BatchError> {
         apply_batch(store, batch).await
     }
 }

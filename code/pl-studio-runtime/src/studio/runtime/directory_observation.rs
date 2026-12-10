@@ -233,13 +233,14 @@ impl ThreadMetadataObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::{StudioStore, storage::write_behind::ThreadWriteBehindWriter};
+    use crate::studio::StudioStore;
     use anyhow::Context;
+    use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 
     async fn fixture() -> Result<(tempfile::TempDir, StudioDirectoryState)> {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-        let writer = ThreadWriteBehindWriter::new(store.clone());
+        let writer = ThreadWriteBehindWriter::new(store.product().clone());
         let events = StudioDirectoryState::new(store, writer);
         events.initialize_directories().await?;
         Ok((temp, events))
