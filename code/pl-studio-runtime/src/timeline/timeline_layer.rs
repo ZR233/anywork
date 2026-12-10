@@ -19,7 +19,6 @@ use super::models::{
     WorkMemberRef,
 };
 
-pub const DEFAULT_TIMELINE_PAGE_ROWS: u32 = 64;
 pub const TIMELINE_DEMAND_BYTES: u32 = 1024 * 1024;
 
 fn demand(max_rows: u32) -> HistoryDemand {
