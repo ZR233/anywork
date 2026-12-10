@@ -830,8 +830,15 @@ impl SessionInteractionOwner {
         decision: InteractionDecision,
     ) -> Result<ToolOutput> {
         if let Some(row) = self.interaction_target(source, &args).await? {
-            let status =
-                acp::resolve(&self.reads, &row, &args, decision, &context.cancellation).await?;
+            let status = acp::resolve(
+                &self.reads,
+                self,
+                &row,
+                &args,
+                decision,
+                &context.cancellation,
+            )
+            .await?;
             return output(&ResolutionReceipt {
                 session_id: args.session_id,
                 interaction_id: args.interaction_id,

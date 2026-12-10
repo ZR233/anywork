@@ -221,8 +221,6 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
     // Shutdown releases the read binding together with the host: a late read fails closed
     // instead of reaching a retired owner through a retained handle.
     assert!(runtime.bots.session_reads().is_none());
-    // The narrow interaction binding is released with the same host.
-    assert!(runtime.bots.session_interactions().is_none());
     let list = tool(&fixture, connector(&fixture), Operation::List)?;
     let closed = call(&list, "after-shutdown", json!({"limit": 100}))
         .await

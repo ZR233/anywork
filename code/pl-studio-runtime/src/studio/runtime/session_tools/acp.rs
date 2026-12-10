@@ -11,6 +11,7 @@ use crate::{
     AcpHostInteractionAnswer, AcpPendingInteraction, AcpSessionTarget, AcpSubmitComposerRequest,
     AcpWorkflowStateSnapshot, AgentBackend, ComposerAttachmentSource, InteractionStatus,
     SessionDirectoryRow, ThreadStatus, UserInputAnswer, UserQuestion,
+    studio::runtime::SessionInteractionOwner,
     studio::runtime::SessionReadOwner,
     studio::runtime::acp_business::{AcpResources, PermissionDecision},
 };
@@ -313,6 +314,7 @@ pub(super) async fn read_interaction(
 
 pub(super) async fn resolve(
     product: &SessionReadOwner,
+    owner: &SessionInteractionOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
     decision: InteractionDecision,
@@ -369,7 +371,7 @@ pub(super) async fn resolve(
             !cancellation.is_cancelled(),
             "session tool cancelled before resolution"
         );
-        let result = product
+        let result = owner
             .decide_acp_permission(
                 resident.target,
                 id,
@@ -415,7 +417,7 @@ pub(super) async fn resolve(
         !cancellation.is_cancelled(),
         "session tool cancelled before resolution"
     );
-    product
+    owner
         .answer_acp_host_interaction(resident.target, id, answer)
         .await
         .map_err(business_error)?;
