@@ -113,15 +113,19 @@ pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) batch: CommitBatch<FrozenFacts>,
 }
 
-/// 一笔批次只冻结一次的最小不可变事实与原窗口。
+/// 一笔批次的原 effect 事实与独立的覆盖快照，均只冻结一次。
 pub(in crate::studio) struct FrozenFacts {
     recorded_at: i64,
     export: bool,
+    coverage: FrozenCoverage,
+    window: Option<Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>>,
+}
+
+/// 同一物理 owner 的覆盖快照；它可以比本批 effect 更新，不能充当原 effect。
+struct FrozenCoverage {
     usage: UsageSummary,
-    /// 基线来源：owner snapshot 的 commit 序号，不与本批 effect 序号合并。
     current_revision: u64,
     owner_id: String,
-    window: Option<Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>>,
 }
 
 impl LiveOwner {
@@ -348,9 +352,11 @@ impl LiveOwner {
         let facts = FrozenFacts {
             recorded_at,
             export,
-            usage: snapshot.usage_summary.clone(),
-            current_revision: snapshot.commit_sequence,
-            owner_id,
+            coverage: FrozenCoverage {
+                usage: snapshot.usage_summary.clone(),
+                current_revision: snapshot.commit_sequence,
+                owner_id,
+            },
             window: None,
         };
         if let Some(pending) = self.retained.pending.as_mut() {
@@ -476,9 +482,9 @@ impl LiveOwner {
             let thread_id = self.thread.id.clone();
             let sequence = pending.prepared.sequence;
             let lifecycle = crate::history::capture_lifecycle(&pending.prepared.history_events);
-            let usage = frozen.usage.clone();
-            let owner_id = frozen.owner_id.clone();
-            let current_revision = frozen.current_revision;
+            let usage = frozen.coverage.usage.clone();
+            let owner_id = frozen.coverage.owner_id.clone();
+            let current_revision = frozen.coverage.current_revision;
             exporter
                 .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
                     thread_id: &thread_id,
