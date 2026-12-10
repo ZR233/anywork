@@ -208,15 +208,6 @@ impl AgentProfileCatalog {
         self.profiles.push(profile);
     }
 
-    #[cfg(test)]
-    fn discover(
-        paths: &ConfigPaths,
-        config: &StudioConfig,
-        acp: &super::AcpDefinitionsSnapshot,
-    ) -> Self {
-        Self::discover_with_disabled(paths, config, acp, false, NativeProfileCheck::OnScan, None)
-    }
-
     /// 设置页保留被禁用的系统与用户 Profile；执行目录仍只返回启用项。
     pub fn discover_for_settings(
         paths: &ConfigPaths,
@@ -490,7 +481,7 @@ fn system_profile(
         content_hash: String::new(),
         system: true,
         enabled: !config.disabled_system_agents.contains(&definition.id),
-        workspace_mode: definition.workspace_mode.clone().ok_or_else(|| {
+        workspace_mode: definition.workspace_mode.ok_or_else(|| {
             PureError::ConfigError(format!(
                 "child Agent `{}` has no workspace mode",
                 definition.id

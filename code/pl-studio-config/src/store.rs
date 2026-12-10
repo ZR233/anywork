@@ -484,3 +484,85 @@ pub fn write_config_backup(config_path: &Path, content: &[u8], kind: &str) -> Re
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::{AgentDefinitionCatalog, BuiltinChildAgent};
+    use std::collections::BTreeSet;
+
+    struct EmptyAgents;
+
+    impl AgentDefinitionCatalog for EmptyAgents {
+        fn validate_startup_entries(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn child_ids(&self) -> Result<BTreeSet<String>> {
+            Ok(BTreeSet::new())
+        }
+
+        fn children(&self) -> Result<Vec<BuiltinChildAgent>> {
+            Ok(Vec::new())
+        }
+
+        fn child(&self, _agent_id: &str) -> Result<Option<BuiltinChildAgent>> {
+            Ok(None)
+        }
+
+        fn is_root_definition_id(&self, _agent_id: &str) -> bool {
+            false
+        }
+    }
+
+    fn recovery_allowed(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    fn no_cached_model_migration(value: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        Ok(value)
+    }
+
+    fn isolated_store(home: &Path) -> ConfigStore {
+        let environment = ConfigEnvironment::new(
+            Arc::new(EmptyAgents),
+            recovery_allowed,
+            no_cached_model_migration,
+        );
+        ConfigStore::new(ConfigPaths::from_config_dir(home), environment)
+    }
+
+    #[test]
+    fn optional_missing_main_uses_memory_defaults_without_creating_a_document() {
+        let home = tempfile::tempdir().expect("temporary configuration home");
+        let store = isolated_store(home.path());
+
+        let loaded = store
+            .load_or_default()
+            .expect("missing optional main defaults");
+
+        assert_eq!(
+            loaded,
+            StudioConfig::default_config().expect("default config")
+        );
+        assert!(!store.paths().config_file().exists());
+    }
+
+    #[test]
+    fn required_missing_and_invalid_main_are_errors_without_rewriting_bytes() {
+        let home = tempfile::tempdir().expect("temporary configuration home");
+        let required = isolated_store(home.path()).require_existing();
+        assert!(required.load_or_default().is_err());
+
+        let bytes = b"not a valid current configuration";
+        std::fs::create_dir_all(required.paths().config_dir()).expect("create isolated home");
+        std::fs::write(required.paths().config_file(), bytes).expect("write invalid document");
+        let optional = isolated_store(home.path());
+
+        assert!(optional.load_or_default().is_err());
+        assert_eq!(
+            std::fs::read(optional.paths().config_file()).expect("read original bytes"),
+            bytes
+        );
+    }
+}

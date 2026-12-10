@@ -237,20 +237,6 @@ impl BotCredentialCapability {
     pub fn recycle_lease(&self, bot_id: &str) -> Result<(), BotCredentialIoError> {
         self.store.recycle_bot_lease(bot_id)
     }
-
-    #[cfg(test)]
-    pub(crate) fn persist_system_raw(
-        &self,
-        bot_id: &str,
-        raw: &str,
-    ) -> Result<BotProtectedPersist, BotCredentialIoError> {
-        self.store.persist_bot_protected(bot_id, raw)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lease_raw(&self, bot_id: &str, raw: &str) -> Result<(), BotCredentialIoError> {
-        self.store.lease_bot_protected(bot_id, raw)
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
