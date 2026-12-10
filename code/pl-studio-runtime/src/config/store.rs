@@ -18,9 +18,11 @@ use super::current_document::MainDocumentExt as _;
 #[cfg(all(test, feature = "config-document-migration"))]
 use super::current_document::ProfileDocumentExt as _;
 use super::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, StudioConfig};
+use pl_studio_config::current_document::store::DocumentReadError;
 
-pub(super) const SCHEMA_MIGRATION_DIR: &str = "schema-migration";
-pub(super) const SCHEMA_MIGRATION_JOURNAL: &str = "journal.json";
+pub(super) use pl_studio_config::current_document::store::{
+    SCHEMA_MIGRATION_DIR, SCHEMA_MIGRATION_JOURNAL,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPaths {
@@ -242,49 +244,57 @@ impl ConfigStore {
     }
 
     fn read_current_main(&self, allow_missing: bool) -> ConfigResult<Option<StudioConfig>> {
-        if allow_missing && self.config_absent()? {
-            return Ok(None);
-        }
-        let path = self.paths.config_file();
-        let content = fs::read_to_string(path).map_err(|source| {
-            if self.require_existing {
+        // 当前主文档的读取、日志闸门与当前格式解码属于 pl-studio-config 的同一真实服务；
+        // 本 store 只把 wire 文档转成 StudioConfig，并保持原有错误分类。
+        let document = pl_studio_config::current_document::store::read_current_main(
+            self.paths.config_file(),
+            allow_missing,
+            self.require_existing,
+        )
+        .map_err(|error| match error {
+            DocumentReadError::Required { source } => {
                 super::ConfigRuntimeError::RequiredConfiguration { source }
-            } else {
-                self.config_path_error(source.into()).into()
+            }
+            DocumentReadError::Io(source) => self.config_path_error(source.into()).into(),
+            DocumentReadError::Decode(error) => super::current_document::read_error(error),
+            DocumentReadError::PendingMigrationJournal(journal) => {
+                super::ConfigRuntimeError::MaintenanceRequired(anyhow::anyhow!(
+                    "pending configuration migration journal at {}",
+                    journal.display()
+                ))
             }
         })?;
-        let config = super::current_document::decode_main(path, &content)
-            .map_err(super::current_document::read_error)?
-            .into_config()
-            .map_err(|error| {
-                super::ConfigRuntimeError::Migration(
-                    pl_studio_config::toml_schema::migration_error(
-                        path,
-                        "studio-config",
-                        Some(super::STUDIO_CONFIG_SCHEMA_VERSION),
-                        super::STUDIO_CONFIG_SCHEMA_VERSION,
-                        "validate",
-                        error,
-                    ),
-                )
-            })?;
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        let config = document.into_config().map_err(|error| {
+            super::ConfigRuntimeError::Migration(pl_studio_config::toml_schema::migration_error(
+                self.paths.config_file(),
+                "studio-config",
+                Some(super::STUDIO_CONFIG_SCHEMA_VERSION),
+                super::STUDIO_CONFIG_SCHEMA_VERSION,
+                "validate",
+                error,
+            ))
+        })?;
         Ok(Some(config))
     }
 
     pub(super) fn check_schema_journal(paths: &ConfigPaths) -> ConfigResult<()> {
-        let journal = paths
-            .config_dir()
-            .join(SCHEMA_MIGRATION_DIR)
-            .join(SCHEMA_MIGRATION_JOURNAL);
-        match fs::symlink_metadata(&journal) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(PureError::from(error).into()),
-            Ok(_) => Err(super::ConfigRuntimeError::MaintenanceRequired(
-                anyhow::anyhow!(
+        match pl_studio_config::current_document::store::ensure_no_pending_migration_journal(
+            paths.config_dir(),
+        ) {
+            Ok(()) => Ok(()),
+            Err(DocumentReadError::PendingMigrationJournal(journal)) => Err(
+                super::ConfigRuntimeError::MaintenanceRequired(anyhow::anyhow!(
                     "pending configuration migration journal at {}",
                     journal.display()
-                ),
-            )),
+                )),
+            ),
+            Err(DocumentReadError::Io(error)) => Err(PureError::from(error).into()),
+            Err(other) => Err(super::ConfigRuntimeError::Migration(anyhow::anyhow!(
+                other.to_string()
+            ))),
         }
     }
 

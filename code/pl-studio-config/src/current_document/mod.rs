@@ -1,6 +1,7 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
 pub mod main;
 pub mod profile;
+pub mod store;
 
 pub use main::{MainDocument, decode_main, main_schema_version};
 pub use profile::{
