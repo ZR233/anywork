@@ -549,11 +549,18 @@ impl LiveOwner {
             return;
         };
         if frozen.export {
-            let (Some(window), Some(exporter)) =
-                (frozen.window.clone(), services.run_export.as_ref())
-            else {
+            let Some(window) = frozen.window.as_ref() else {
                 // 窗口仍不可用：义务保留，不推进阶段。
                 return;
+            };
+            let Some(exporter) = services.run_export.as_ref() else {
+                return;
+            };
+            // 原窗口始终留在槽位直到 sink 返回：成功只克隆 Arc；失败保留原错误与完整错误链，
+            // 按现行 exporter 只格式化的合同重放错误链文本，不吞错误。
+            let history = match window {
+                Ok(window) => Ok(Arc::clone(window)),
+                Err(error) => Err(anyhow::anyhow!("{error:#}")),
             };
             let thread_id = self.thread.id.clone();
             let sequence = pending.prepared.sequence;
@@ -569,7 +576,7 @@ impl LiveOwner {
                     usage: &usage,
                     current_owner_id: &owner_id,
                     current_revision,
-                    history: window,
+                    history,
                 })
                 .await;
         }
