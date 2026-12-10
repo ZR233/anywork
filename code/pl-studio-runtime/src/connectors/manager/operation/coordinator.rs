@@ -16,7 +16,6 @@ use crate::connectors::manager::owner::ManagedBot;
 use crate::connectors::manager::registry::{
     AppClaim, CandidateSettlement, PendingProjection, duplicate_app_error,
 };
-use crate::connectors::manager::storage::BotStateStore;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::platforms::feishu::protocol::token::TokenLease;
 use crate::{
@@ -1111,7 +1110,7 @@ impl BotOperationOwner {
         let dir = self.runtime.inner.paths.bot_dir(&self.bot_id);
         let managed = Arc::new(ManagedBot {
             config: Mutex::new(config.clone()),
-            store: BotStateStore::new(dir.join("send.sqlite")),
+            store: crate::connectors::manager::storage::bot_store(dir.join("send.sqlite")),
             connection: BotConnectionOwner::new(),
             credential: Mutex::new(BotCredentialAvailability::Missing),
             credential_operation: Mutex::new(BotCredentialOperation::Idle),

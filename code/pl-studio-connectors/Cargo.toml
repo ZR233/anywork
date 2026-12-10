@@ -17,6 +17,7 @@ futures = { workspace = true }
 hex = { workspace = true }
 pl-model = { workspace = true }
 pl-studio-protocol = { workspace = true }
+pl-studio-storage = { workspace = true }
 pl-tool = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true, features = ["multipart"] }

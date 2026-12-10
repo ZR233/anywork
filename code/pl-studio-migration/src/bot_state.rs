@@ -1,9 +1,19 @@
 //! Read-only decoder for the retained bot SQLite ledger.
 use anyhow::{Result, ensure};
 use pl_studio_connectors::state_file::{LegacyStateRows, ObservedDirect, PairingRow};
+use pl_studio_connectors::{
+    bot_store::LegacyState,
+    platforms::feishu::protocol::error::FeishuError,
+    send_ledger::{storage_error as storage, stored_text},
+};
 use pl_studio_storage::sqlite_file::{SqliteFileMode, sqlite_file_options};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement, TransactionTrait};
-use std::{collections::BTreeMap, future::Future, path::Path, pin::Pin};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    path::Path,
+    pin::Pin,
+};
 
 pub fn load_state(
     path: &Path,
@@ -67,4 +77,43 @@ fn sql(statement: &str) -> Statement {
 
 fn nonempty(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
+}
+
+pub fn load_ledger(
+    path: &Path,
+) -> Pin<Box<dyn Future<Output = Result<Option<LegacyState>, FeishuError>> + Send + '_>> {
+    Box::pin(async move {
+        if !tokio::fs::try_exists(path).await.map_err(storage)? {
+            return Ok(None);
+        }
+        let options = sqlite_file_options(path, SqliteFileMode::ReadOnly, |options| options)
+            .await
+            .map_err(storage)?;
+        let db = Database::connect(options).await.map_err(storage)?;
+        let schema = sea_orm_migration::SchemaManager::new(&db);
+        let mut thread_ids = BTreeSet::new();
+        if schema.has_table("thread_bindings").await.map_err(storage)? {
+            for row in db
+                .query_all_raw(sql(
+                    "SELECT thread_id FROM thread_bindings WHERE thread_id<>''",
+                ))
+                .await
+                .map_err(storage)?
+            {
+                thread_ids.insert(stored_text(&row, "thread_id")?);
+            }
+        }
+        let sends = schema.has_table("send_operations").await.map_err(storage)?;
+        let send_has_segments = sends
+            && schema
+                .has_column("send_operations", "segment_facts")
+                .await
+                .map_err(storage)?;
+        Ok(Some(LegacyState::new(
+            db,
+            thread_ids,
+            sends,
+            send_has_segments,
+        )))
+    })
 }

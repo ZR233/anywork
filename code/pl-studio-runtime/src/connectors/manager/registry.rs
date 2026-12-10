@@ -387,7 +387,9 @@ impl ConnectorManager {
         // An unreadable path remains a candidate so the ownership query can surface its error.
         match std::fs::symlink_metadata(dir.join("state.sqlite")) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            _ => Some(Arc::new(BotStateStore::new(dir.join("send.sqlite")))),
+            _ => Some(Arc::new(crate::connectors::manager::storage::bot_store(
+                dir.join("send.sqlite"),
+            ))),
         }
     }
 
