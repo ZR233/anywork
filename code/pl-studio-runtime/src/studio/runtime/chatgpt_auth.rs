@@ -659,6 +659,7 @@ mod tests {
         authentication: AccountAuthenticationIntent,
     ) -> PatchAccountRequest {
         PatchAccountRequest {
+            enabled: None,
             operation_id: format!("patch-{revision}"),
             expected_revision: revision,
             account_id: account_id.into(),

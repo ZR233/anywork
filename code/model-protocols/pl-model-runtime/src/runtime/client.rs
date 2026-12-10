@@ -14,6 +14,10 @@ use pl_protocol::PureError;
 use pl_protocol::Result;
 use std::sync::Arc;
 
+/// A product-owned local check, called immediately before outbound model work.
+/// It must be synchronous and must not perform I/O or revoke admitted sends.
+pub type ModelRequestAdmission = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+
 /// One frozen account/model route and its shared HTTP client.
 #[derive(Clone)]
 pub struct ModelRuntime {
@@ -27,6 +31,7 @@ pub struct ModelRuntime {
     pub(super) billing_context: BillingContext,
     pub(super) files: Arc<BoundMethods<NativeFileIo, WirePart>>,
     pub(super) location_resolver: Option<Arc<dyn LocationResolver>>,
+    pub(super) request_admission: Option<ModelRequestAdmission>,
     context: crate::model::ModelContextResolution,
     pub(super) service_tier: Option<String>,
 }
@@ -59,6 +64,18 @@ impl ModelRuntime {
     pub fn with_location_resolver(mut self, resolver: Arc<dyn LocationResolver>) -> Self {
         self.location_resolver = Some(resolver);
         self
+    }
+
+    /// Re-checks the host's current policy for this frozen route on each transport attempt.
+    pub fn with_request_admission(mut self, admission: ModelRequestAdmission) -> Self {
+        self.request_admission = Some(admission);
+        self
+    }
+
+    pub(super) fn admit_request(&self) -> Result<()> {
+        self.request_admission
+            .as_ref()
+            .map_or(Ok(()), |admit| admit())
     }
 
     /// Binds an adapter's first-class file methods along with its codec and error policy.
@@ -116,6 +133,7 @@ impl ModelRuntime {
             http_client,
             files: Arc::new(files),
             location_resolver: None,
+            request_admission: None,
             billing_context: BillingContext {
                 account_id: crate::config::AccountId::new(account_id.clone())
                     .map_err(|error| PureError::ConfigError(error.to_string()))?,

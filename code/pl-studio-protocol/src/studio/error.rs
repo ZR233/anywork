@@ -65,6 +65,8 @@ impl StudioErrorCode {
 #[serde(rename_all = "camelCase")]
 pub enum StudioErrorReason {
     AccountModelDiscoveryUnsupported,
+    NativeAccountDisabled,
+    NativeModelDisabled,
     /// 用户不能对子会话发送、继续或提交；子会话的执行由主智能体调度。
     ChildThreadRequiresParentScheduling,
     /// 目标会话当前没有可认领的继续点。
@@ -102,6 +104,8 @@ impl StudioErrorReason {
     pub const fn label(self) -> &'static str {
         match self {
             Self::AccountModelDiscoveryUnsupported => "accountModelDiscoveryUnsupported",
+            Self::NativeAccountDisabled => "nativeAccountDisabled",
+            Self::NativeModelDisabled => "nativeModelDisabled",
             Self::ChildThreadRequiresParentScheduling => "childThreadRequiresParentScheduling",
             Self::ContinuationUnavailable => "continuationUnavailable",
             Self::StaleContinuation => "staleContinuation",

@@ -66,6 +66,7 @@ pub struct StudioSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioAccountSettings {
+    pub enabled: bool,
     pub authentication: crate::AccountAuthenticationMethod,
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
     /// 生效计费类别；订阅不证明订阅有效或额度充足。

@@ -163,6 +163,9 @@ impl DelegationModels {
             .into_iter()
             .find(|entry| entry.model.base.slug == request.model_id)
             .ok_or_else(|| crate::StudioError::not_found("Current account model"))?;
+        if selection_tool && let Some(disabled) = account.selection_disabled(&entry) {
+            return Err(crate::studio::delegation::disabled_selection_error(disabled).into());
+        }
         let availability = admission(config, &account_id, &entry);
         let key = AccountModelKey {
             account_id: request.account_id,

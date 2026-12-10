@@ -250,6 +250,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 with_mode.then_some(modes),
                 &config.models,
                 instructions.clone(),
+                None,
             )))
             .await?;
         release_failure.notify_one();
@@ -521,6 +522,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
         Some(modes),
         None,
         instructions,
+        None,
     )?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread

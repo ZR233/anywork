@@ -21,6 +21,11 @@ impl StudioRuntime {
     ) -> Result<SettingsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         let mut changed = false;
+        let effect = if request.enabled.is_some() {
+            CommandEffectPoint::Immediate
+        } else {
+            CommandEffectPoint::FutureSession
+        };
         let authentication = request.authentication.clone();
         let account_id = request.account_id.clone();
         let state = self
@@ -36,6 +41,28 @@ impl StudioRuntime {
                         let account = effective.models.accounts.get(&id).ok_or_else(|| {
                             PureError::ConfigError("account does not exist".into())
                         })?;
+                        if matches!(
+                            request.authentication,
+                            crate::AccountAuthenticationIntent::Keep
+                        ) && matches!(request.name, AccountTextPatch::Keep)
+                            && matches!(request.base_url, AccountTextPatch::Keep)
+                            && matches!(request.template_id, AccountTextPatch::Keep)
+                            && matches!(request.protocol, AccountTextPatch::Keep)
+                            && matches!(request.secret, crate::AccountSecretUpdate::Preserve)
+                            && matches!(request.custom_models, AccountModelsPatch::Keep)
+                        {
+                            // A switch must not rebuild the account or touch sibling intents.
+                            let mut next = desired.clone();
+                            if let Some(enabled) = request.enabled {
+                                changed = enabled != account.enabled;
+                                next.models
+                                    .accounts
+                                    .get_mut(&id)
+                                    .expect("effective account has desired intent")
+                                    .enabled = enabled;
+                            }
+                            return Ok(next);
+                        }
                         let template_id = match request.template_id {
                             AccountTextPatch::Keep => {
                                 account.template_id().map(ToString::to_string)
@@ -140,13 +167,20 @@ impl StudioRuntime {
                                 account.remove_manual_model(model)?;
                             }
                         }
-                        let next = account_configuration(
+                        let mut next = account_configuration(
                             input,
                             &baseline,
                             credential,
                             &self.config_runtime,
                         )
                         .map_err(|error| PureError::ConfigError(error.to_string()))?;
+                        if let Some(enabled) = request.enabled {
+                            next.models
+                                .accounts
+                                .get_mut(&id)
+                                .expect("account edit inserted target")
+                                .enabled = enabled;
+                        }
                         let mut canonical_account = next.models.accounts.get(&id).cloned();
                         if let Some(account) = canonical_account.as_mut() {
                             account.clear_model_catalog_overlay();
@@ -157,12 +191,7 @@ impl StudioRuntime {
                 )?)
             })
             .await?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            changed,
-            CommandEffectPoint::FutureSession,
-        )
+        self.settings_command_reply(request.operation_id, &state, changed, effect)
     }
 
     pub fn set_account_model_auto_compact(

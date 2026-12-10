@@ -15,6 +15,7 @@ enum WebSocketCommand {
     Send {
         message: Message,
         cancellation: tokio_util::sync::CancellationToken,
+        admission: Option<super::super::ModelRequestAdmission>,
         result: oneshot::Sender<std::result::Result<(), PureError>>,
     },
 }
@@ -53,9 +54,13 @@ impl ResponsesWebSocketConnection {
                             break connection_error("connection owner closed");
                         };
                         match command {
-                            WebSocketCommand::Send { message, cancellation, result } => {
+                            WebSocketCommand::Send { message, cancellation, admission, result } => {
                                 if cancellation.is_cancelled() || result.is_closed() {
                                     let _ = result.send(Err(connection_error("WebSocket request cancelled before send")));
+                                    continue;
+                                }
+                                if let Some(admit) = admission && let Err(error) = admit() {
+                                    let _ = result.send(Err(error));
                                     continue;
                                 }
                                 let send_result = socket
@@ -155,12 +160,14 @@ impl ResponsesWebSocketConnection {
         &self,
         message: Message,
         cancellation: tokio_util::sync::CancellationToken,
+        admission: Option<super::super::ModelRequestAdmission>,
     ) -> std::result::Result<(), PureError> {
         let (result_tx, result_rx) = oneshot::channel();
         self.command_tx
             .send(WebSocketCommand::Send {
                 message,
                 cancellation,
+                admission,
                 result: result_tx,
             })
             .await

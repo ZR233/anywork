@@ -500,7 +500,7 @@ impl StudioRuntime {
             request.operation_id,
             &state,
             changed,
-            CommandEffectPoint::FutureSession,
+            CommandEffectPoint::Immediate,
         )
     }
 

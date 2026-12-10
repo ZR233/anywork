@@ -159,8 +159,19 @@ impl ConfigRuntime {
                 );
             }
         }
-        let route =
-            crate::studio::delegation::resolve_current_child_route(&snapshot.config, &profile)?;
+        let selector = config::agent_profile::native_profile_selector(&profile)?;
+        if let Some(account) = snapshot.config.models.accounts.get(&selector.account_id)
+            && let Some(disabled) = account.current_selection_disabled(&selector.model_id)?
+        {
+            return Err(super::ConfigRuntimeError::NativeModelDisabled(
+                crate::studio::delegation::disabled_selection_error(disabled),
+            ));
+        }
+        let route = crate::studio::delegation::resolve_child_selection(
+            &snapshot.config,
+            pl_model::config::AgentRoleId::new(profile.definition.definition_id.clone())?,
+            &selector,
+        )?;
         Ok(ResolvedAgentProfile {
             config: snapshot.config,
             revision: snapshot.revision,
