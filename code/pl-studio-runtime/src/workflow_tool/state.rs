@@ -1,7 +1,5 @@
 //! Thread Mode 状态图的轻量持久状态生命周期。
 
-pub const MAX_WORKFLOW_STATE_BYTES: usize = 256 * 1024;
-
 pub const MAX_WORKFLOW_HISTORY: usize = 64;
 
 pub const MAX_ARCHIVED_WORKFLOW_RUNS: usize = 16;
@@ -151,12 +149,4 @@ pub fn lifecycle_for_state(kind: WorkflowStateKind) -> WorkflowRunLifecycle {
     }
 }
 
-pub fn validate_session_state_size(state: &WorkflowSessionState) -> Result<(), PureError> {
-    let bytes = serde_json::to_vec(state)?;
-    if bytes.len() > MAX_WORKFLOW_STATE_BYTES {
-        return Err(PureError::ConfigError(format!(
-            "workflow state exceeds {MAX_WORKFLOW_STATE_BYTES} bytes"
-        )));
-    }
-    Ok(())
-}
+pub use pl_studio_session::workflow_projection::validate_session_state_size;

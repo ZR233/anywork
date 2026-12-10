@@ -220,13 +220,7 @@ impl ReviewFeedbackSettlement {
     }
 }
 
-pub(crate) fn review_message_id(agent: &str, turn: &str, sequence: u64) -> String {
-    format!(
-        "studio.review.{}:{agent}:{}:{turn}:{sequence}",
-        agent.len(),
-        turn.len()
-    )
-}
+pub(crate) use pl_studio_session::review_delivery::review_message_id;
 
 pub(crate) fn review_feedback_receipt_extension_id(message_id: &str) -> String {
     format!("{REVIEW_FEEDBACK_RECEIPT_PREFIX}{message_id}")

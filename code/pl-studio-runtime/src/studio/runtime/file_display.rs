@@ -180,7 +180,7 @@ impl StudioRuntime {
         item_id: &str,
         index: usize,
     ) -> Result<DeferredWorkspaceFile> {
-        use crate::studio::thread_projection::order;
+        use pl_studio_session::thread_projection::order;
         if let Some(display_id) = item_id.strip_prefix("acp-display:") {
             self.ensure_acp_display_read_access(thread_id)?;
             let receipt = self

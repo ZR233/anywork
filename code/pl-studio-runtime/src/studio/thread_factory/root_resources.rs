@@ -4,6 +4,7 @@ use super::{
     errors::{resource_error, workspace_error},
     thread_seed::{self, ThreadInstructionSeed},
 };
+use crate::mode::SavedThreadModeExt;
 use crate::{
     agent::definition::{AgentRootEntry, ResolvedAgentDefinition, VerifiedAgentIdentity},
     instruction::ModeInstructionProfile,
@@ -103,7 +104,7 @@ impl StudioThreadFactory {
             .mode
             .clone()
             .ok_or_else(|| ThreadAssemblyError::Identity("Native root has no Mode".into()))?;
-        let selected_mode = crate::studio::thread_projection::saved_mode(&saved)
+        let selected_mode = pl_studio_session::thread_projection::saved_mode(&saved)
             .map_err(|error| resource_error("read saved Mode", error))?
             .unwrap_or(directory_mode);
         let catalog = self.services.thread_modes.snapshot();

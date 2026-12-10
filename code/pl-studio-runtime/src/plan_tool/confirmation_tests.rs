@@ -159,7 +159,7 @@ async fn planning_progress_continues_to_real_plan_confirmation() -> anyhow::Resu
     assert_eq!(pending.request.turn_id, TURN);
     let document = plan.plan.document.context("pending Plan document")?;
     assert_eq!(document.content, DOCUMENT);
-    let identity = crate::thread_assembler::plan_confirmation_document_identity(pending)?;
+    let identity = pl_studio_session::plan_confirmation::document_identity(pending)?;
     assert_eq!(
         identity.content_hash,
         any_agent::context::content_hash(DOCUMENT.as_bytes())

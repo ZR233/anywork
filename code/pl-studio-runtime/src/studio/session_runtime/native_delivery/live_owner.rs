@@ -8,14 +8,16 @@ use crate::studio::storage::thread_writer::{
     HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
     ProjectionTransfer,
 };
-use crate::studio::thread_projection::{
-    LiveProjection, project_activity, project_interactions, storage_state,
-};
 use crate::thread_assembler::agent_review::ReviewDeliverySource;
-use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
 use pl_studio_session::execution_commit::{BatchStage, CommitBatch};
+use pl_studio_session::thread_projection::{
+    LiveProjection, PreparedEffect, conversation_usage, prepared_terminal_turn,
+    project_active_turn, project_activity, project_interactions, project_runtime, saved_mode,
+    status, storage_state,
+};
+use pl_studio_session::timeline::{MetaEventBus, SessionMetaSnapshot};
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -107,7 +109,7 @@ pub(super) struct DisplayInputs<'a> {
 /// One committed batch this projection owner prepared but has not handed to the writer yet.
 pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) write: Arc<HistoryExport>,
-    pub(in crate::studio) prepared: Arc<crate::studio::thread_projection::PreparedEffect>,
+    pub(in crate::studio) prepared: Arc<PreparedEffect>,
     terminal: Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>,
     display_attempted: bool,
     pub(super) mode: HandoffMode,
@@ -443,9 +445,7 @@ impl LiveOwner {
                 .batch
                 .facts()
                 .context("display batch has no frozen facts")?;
-            if let Some(turn) =
-                crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
-            {
+            if let Some(turn) = prepared_terminal_turn(&pending.prepared) {
                 self.terminal_display_dirty |= self.slot.set_last_turn(turn);
             }
             let recorded_at = crate::history::milliseconds_from_seconds(frozen.committed_at)?;
@@ -637,7 +637,7 @@ impl LiveOwner {
         );
         let accepted = services.events.patch_thread_runtime(
             self.native_directory.as_ref(),
-            crate::studio::thread_projection::status(snapshot),
+            status(snapshot),
             committed_at,
             snapshot,
             None,
@@ -663,7 +663,7 @@ impl LiveOwner {
         let Some(pending) = &self.retained.pending else {
             return Ok(());
         };
-        if crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared).is_some() {
+        if prepared_terminal_turn(&pending.prepared).is_some() {
             // Behind also publishes a retained terminal, including a restart commit not saved yet.
             // Qualify the current live cut before any handoff, never the historical transfer's state.
             // This preserves newer Turns, version/token guards and explicit close; Behind still
@@ -856,12 +856,7 @@ impl LiveOwner {
             .as_ref()
             .map_or(self.thread.updated_at, |runtime| runtime.updated_at);
         let usage = usage_for_display(self.committed_usage.as_deref(), snapshot);
-        let mut runtime = crate::studio::thread_projection::project_runtime(
-            &self.thread.id,
-            snapshot,
-            at,
-            &usage,
-        )?;
+        let mut runtime = project_runtime(&self.thread.id, snapshot, at, &usage)?;
         let mut model_route = crate::studio::model_route::projected(snapshot)?;
         runtime.live_usage = display.live_usage.cloned();
         runtime.usage.has_incomplete_usage |= self.incomplete_usage;
@@ -956,11 +951,8 @@ impl LiveOwner {
             anyhow::bail!("injected post-handoff metadata failure");
         }
         self.meta_revision = self.meta_revision.saturating_add(1);
-        let active_turn = crate::studio::thread_projection::project_active_turn(
-            &self.thread.id,
-            snapshot,
-            crate::studio::unix_seconds(),
-        )?;
+        let active_turn =
+            project_active_turn(&self.thread.id, snapshot, crate::studio::unix_seconds())?;
         let last_turn = self.slot.last_turn().as_deref().cloned();
         let interactions = project_interactions(&self.thread.id, snapshot)?;
         let pending_interaction_count = u32::try_from(interactions.len()).unwrap_or(u32::MAX);
@@ -972,10 +964,8 @@ impl LiveOwner {
             .runtime_published
             .as_ref()
             .map(|runtime| runtime.usage.clone());
-        let status = crate::studio::thread_projection::status(snapshot);
-        let mode = crate::studio::thread_projection::saved_mode(snapshot)
-            .ok()
-            .flatten();
+        let status = status(snapshot);
+        let mode = saved_mode(snapshot).ok().flatten();
         let meta = SessionMetaSnapshot {
             thread_id: self.thread.id.clone(),
             status,
@@ -1010,9 +1000,7 @@ impl LiveOwner {
 
 fn usage_for_display(committed: Option<&UsageSummary>, snapshot: &ThreadSnapshot) -> UsageSummary {
     match committed {
-        Some(committed) => {
-            crate::studio::thread_projection::conversation_usage(committed, &snapshot.usage_summary)
-        }
+        Some(committed) => conversation_usage(committed, &snapshot.usage_summary),
         None => {
             let missing = UsageSummary {
                 pricing: any_agent::thread::UsagePricingSummary {
@@ -1028,7 +1016,7 @@ fn usage_for_display(committed: Option<&UsageSummary>, snapshot: &ThreadSnapshot
                 },
                 ..Default::default()
             };
-            crate::studio::thread_projection::conversation_usage(&missing, &snapshot.usage_summary)
+            conversation_usage(&missing, &snapshot.usage_summary)
         }
     }
 }

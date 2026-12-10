@@ -179,7 +179,7 @@ impl StudioDirectoryState {
         thread_id: &str,
         snapshot: &any_agent::thread::ThreadSnapshot,
     ) -> Result<()> {
-        let scheduling = crate::studio::thread_projection::awaiting_scheduling(snapshot)?;
+        let scheduling = pl_studio_session::thread_projection::awaiting_scheduling(snapshot)?;
         let mut index = self
             .thread_index
             .lock()
@@ -263,7 +263,7 @@ impl StudioDirectoryState {
         let Some(observation) = observation else {
             return Ok(None);
         };
-        let activity = crate::studio::thread_projection::native_activity(snapshot)?;
+        let activity = pl_studio_session::thread_projection::native_activity(snapshot)?;
         let mut index = self
             .thread_index
             .lock()

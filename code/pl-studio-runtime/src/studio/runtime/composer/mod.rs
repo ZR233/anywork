@@ -64,7 +64,7 @@ impl StudioRuntime {
             }
             Err(error) => return Err(error),
         };
-        let result = crate::timeline::TimelineDataLayer::resolve_resource(
+        let result = crate::timeline::resolve_resource(
             &self.store,
             &self.sessions.downgrade(),
             reader.as_ref(),

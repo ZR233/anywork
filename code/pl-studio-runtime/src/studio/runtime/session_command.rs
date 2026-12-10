@@ -546,7 +546,7 @@ fn interaction_error(error: crate::thread_assembler::StudioInteractionError) -> 
             )
             .with_reason(StudioErrorReason::StaleInteraction, serde_json::json!({})),
         ),
-        Source::Plan(crate::thread_assembler::PlanInteractionError::NotRoot) => {
+        Source::Plan(pl_studio_session::plan_confirmation::PlanInteractionError::NotRoot) => {
             pl_studio_session::interaction_command::child_plan_not_decidable()
         }
         other => anyhow::Error::new(other),
@@ -571,7 +571,7 @@ fn interaction_outcome(
                 crate::InteractionContent::UserInput(value) => value.questions(),
                 crate::InteractionContent::ToolApproval(_) => &[],
             };
-            let answers = crate::studio::thread_projection::project_question_answers(
+            let answers = pl_studio_session::thread_projection::project_question_answers(
                 questions,
                 &resolution.answers,
             )?;

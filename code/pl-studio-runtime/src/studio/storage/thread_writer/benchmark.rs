@@ -4,9 +4,9 @@
 use super::*;
 use crate::studio::storage::calls::CallsStore;
 use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
-use crate::studio::thread_projection::LiveProjection;
 use any_agent::thread::HistoryExport;
 use any_agent::thread::{ThreadSnapshot, history_sink::HistorySink};
+use pl_studio_session::thread_projection::LiveProjection;
 use std::{path::Path, time::Duration};
 
 struct ActiveThread {

@@ -146,11 +146,11 @@ mod tests {
 
     #[tokio::test]
     async fn cold_current_read_normalizes_legacy_approval_response() -> Result<()> {
-        use crate::thread_assembler::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
         use any_agent::{
             context::OpaquePayload,
             thread::permissions::{PermissionRecord, PermissionState},
         };
+        use pl_studio_protocol::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
 
         let directory = tempfile::tempdir()?;
         let thread_id = "approval-response";

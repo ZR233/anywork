@@ -2,8 +2,8 @@ use super::*;
 use crate::studio::runtime::StudioRuntime;
 use crate::studio::runtime::thread_observation::RetainedProjection;
 use crate::studio::runtime::thread_service::test_support::{configure, options};
-use crate::studio::thread_projection::LiveProjection;
 use futures::poll;
+use pl_studio_session::thread_projection::LiveProjection;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 

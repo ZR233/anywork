@@ -28,8 +28,6 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error)]
 enum PlanPayloadError {
-    #[error("unsupported plan payload {format} version {version}")]
-    Unsupported { format: String, version: u32 },
     #[error("invalid plan host context")]
     Context,
 }
@@ -48,41 +46,16 @@ pub fn encode_plan_state(state: &AgentSessionPlanState) -> Result<OpaquePayload,
     .map_err(ToolError::new)
 }
 
-/// Decodes the current `pl.studio.plan` payload.
-///
-/// Version 1, including the pre-unification shape, is accepted only at the explicit Current maintenance boundary.
-///
-/// # Errors
-/// Rejects unknown payload formats, obsolete versions, corrupt plan state, and excessive content.
-pub fn decode_plan_state(payload: &OpaquePayload) -> Result<AgentSessionPlanState, ToolError> {
-    if payload.format() != FORMAT || payload.version() != PLAN_PAYLOAD_VERSION {
-        return Err(ToolError::new(PlanPayloadError::Unsupported {
-            format: payload.format().into(),
-            version: payload.version(),
-        }));
-    }
-    let state = serde_json::from_str(payload.content()).map_err(ToolError::new)?;
-    crate::plan_tool::state::validate_session_state_size(&state).map_err(ToolError::new)?;
-    Ok(state)
-}
-
 #[cfg(feature = "current-migration")]
-pub fn migrate_plan_payload(payload: &OpaquePayload) -> anyhow::Result<Option<OpaquePayload>> {
+pub(crate) fn migrate_plan_payload(
+    payload: &OpaquePayload,
+) -> anyhow::Result<Option<OpaquePayload>> {
     pl_studio_migration::current::plan::upgrade(payload, encode_plan_state)
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PlanConfirmationPrompt {
-    pub question: crate::UserQuestion,
-    pub expected_plan_revision: u64,
-    pub plan_hash: String,
-    /// Preserved inside the confirmation prompt itself so history reads remain self-contained.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_version: Option<u64>,
-    pub created_at: i64,
-    pub presentation: crate::MessagePresentation,
-}
+pub use pl_studio_session::plan_projection::decode_plan_state;
+
+pub(crate) use pl_studio_session::plan_confirmation::PlanConfirmationPrompt;
 
 pub(crate) fn confirmation_question(plan: String) -> UserQuestion {
     UserQuestion {

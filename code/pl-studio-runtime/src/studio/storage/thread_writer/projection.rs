@@ -1,8 +1,8 @@
 //! The projection owner for an isolated native session with no desktop observation.
 
 use crate::history::HistoryStore;
-use crate::studio::thread_projection::{LiveProjection, ProjectionSubject};
 use any_agent::thread::current::RuntimeEpoch;
+use pl_studio_session::thread_projection::{LiveProjection, ProjectionSubject};
 use std::sync::Arc;
 
 use super::{HistoryChannel, PendingProjectionRetention, ProjectionRetention};

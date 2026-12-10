@@ -1,6 +1,7 @@
 //! A source-side handoff below the target's automatic compaction threshold.
 
 use super::*;
+use crate::mode::SavedThreadModeExt;
 use any_agent::{
     context::{ContextContent, ContextSnapshot},
     model::{ModelFactory, ModelRequest, ToolCallMode},

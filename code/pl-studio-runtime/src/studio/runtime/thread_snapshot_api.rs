@@ -84,7 +84,9 @@ impl StudioRuntime {
         if let Some(saved) = live_mode {
             let deleted = modes.mode(&saved.definition.id).is_none();
             return Ok(
-                crate::studio::thread_projection::workflow_graph_from_saved_mode(&saved, deleted),
+                pl_studio_session::thread_projection::workflow_graph_from_saved_mode(
+                    &saved, deleted,
+                ),
             );
         }
         let thread = self.read_protocol_thread(thread_id).await?;
@@ -94,14 +96,16 @@ impl StudioRuntime {
         {
             let deleted = modes.mode(&saved.definition.id).is_none();
             return Ok(
-                crate::studio::thread_projection::workflow_graph_from_saved_mode(&saved, deleted),
+                pl_studio_session::thread_projection::workflow_graph_from_saved_mode(
+                    &saved, deleted,
+                ),
             );
         }
         if let Some(mode_id) = thread.mode
             && let Some(registered) = modes.mode(&mode_id)
         {
             return Ok(
-                crate::studio::thread_projection::workflow_graph_from_definition(
+                pl_studio_session::thread_projection::workflow_graph_from_definition(
                     &registered.definition(),
                     false,
                 ),

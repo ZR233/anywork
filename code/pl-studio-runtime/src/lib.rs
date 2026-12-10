@@ -1,14 +1,15 @@
 //! anywork 产品运行时。
 //!
 //! 本 crate 负责 Studio 配置、SQLite projection、project/thread 编排与 bridge DTO；
-//! 对话时间线由本 crate 持有，通用模型循环由 `any-agent` 提供。
+//! 对话时间线由 `pl-studio-session` 持有，通用模型循环由 `any-agent` 提供。
 
 // Unit tests reuse the same isolated Runtime fixtures as the integration binaries.
 #[cfg(test)]
 extern crate self as pl_studio_runtime;
 
 pub(crate) use any_agent::context::content_hash as canonical_content_hash;
-pub(crate) use studio::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
+#[cfg(test)]
+pub(crate) use pl_studio_session::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
 pub use studio::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
 };
@@ -58,7 +59,6 @@ pub use pl_tool::skill::{
     SkillActivation, SkillCatalog, SkillMetadata, SkillResourceBase, SkillSearchOptions,
     SkillSourceKind,
 };
-pub(crate) use pl_tool::skill::{SkillActivationCause, SkillActivationResourceBase};
 
 #[cfg(test)]
 pub(crate) use config::STUDIO_CONFIG_SCHEMA_VERSION;

@@ -66,6 +66,11 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
             error.retryable(),
         );
     }
+    if let Some(error) = error.chain().find_map(|cause| {
+        cause.downcast_ref::<pl_studio_session::thread_projection::SavedPlanProjectionError>()
+    }) {
+        return StudioError::new(StudioErrorCode::Storage, error.to_string(), false);
+    }
     if let Some(error) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<crate::agent::worktree::WorktreeError>())

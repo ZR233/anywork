@@ -48,13 +48,7 @@ struct StudioExecutionPolicy {
 #[error("tool permission denied: {0}")]
 struct PermissionDenied(String);
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ApprovalPrompt {
-    pub name: String,
-    pub arguments: OpaquePayload,
-    pub working_directory: Option<String>,
-}
+use pl_studio_session::permission_projection::ApprovalPrompt;
 
 /// Commands and patches validate and authorize the selected domain in their frozen tool.
 pub(crate) fn execution_routes_authorize(

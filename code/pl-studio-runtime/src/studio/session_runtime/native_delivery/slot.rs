@@ -1,12 +1,13 @@
 //! Passive source registration. Slots outlive every execution incarnation, including absence.
 
+use pl_studio_session::timeline::{FeedCloseHandle, MetaEventBus};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 struct SlotState {
-    bus: Option<crate::timeline::MetaEventBus>,
+    bus: Option<MetaEventBus>,
     last_turn: Option<Arc<crate::Turn>>,
-    feeds: Option<Vec<crate::timeline::FeedCloseHandle>>,
+    feeds: Option<Vec<FeedCloseHandle>>,
 }
 
 /// Passive per-thread handle slot linking resident `MetaEventBus` instances and active
@@ -15,7 +16,7 @@ pub(in crate::studio) struct ObservationSlot {
     #[cfg(test)]
     pub(super) fail_initial_display: std::sync::atomic::AtomicBool,
     state: Mutex<SlotState>,
-    bus_tx: watch::Sender<Option<crate::timeline::MetaEventBus>>,
+    bus_tx: watch::Sender<Option<MetaEventBus>>,
 }
 
 impl Default for ObservationSlot {
@@ -35,7 +36,7 @@ impl Default for ObservationSlot {
 }
 
 impl ObservationSlot {
-    pub(in crate::studio) fn register_feed(&self, handle: crate::timeline::FeedCloseHandle) {
+    pub(in crate::studio) fn register_feed(&self, handle: FeedCloseHandle) {
         let mut state = self
             .state
             .lock()
@@ -63,7 +64,7 @@ impl ObservationSlot {
         Ok(())
     }
 
-    pub(in crate::studio) fn install_bus(&self, bus: crate::timeline::MetaEventBus) {
+    pub(in crate::studio) fn install_bus(&self, bus: MetaEventBus) {
         let mut state = self
             .state
             .lock()
@@ -72,7 +73,7 @@ impl ObservationSlot {
         self.bus_tx.send_replace(Some(bus));
     }
 
-    pub(in crate::studio) fn retire_bus(&self, bus: &crate::timeline::MetaEventBus) {
+    pub(in crate::studio) fn retire_bus(&self, bus: &MetaEventBus) {
         let mut state = self
             .state
             .lock()
@@ -87,7 +88,7 @@ impl ObservationSlot {
         }
     }
 
-    pub(in crate::studio) fn meta_bus(&self) -> Option<crate::timeline::MetaEventBus> {
+    pub(in crate::studio) fn meta_bus(&self) -> Option<MetaEventBus> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -95,9 +96,7 @@ impl ObservationSlot {
             .clone()
     }
 
-    pub(in crate::studio) fn subscribe_bus(
-        &self,
-    ) -> watch::Receiver<Option<crate::timeline::MetaEventBus>> {
+    pub(in crate::studio) fn subscribe_bus(&self) -> watch::Receiver<Option<MetaEventBus>> {
         self.bus_tx.subscribe()
     }
 

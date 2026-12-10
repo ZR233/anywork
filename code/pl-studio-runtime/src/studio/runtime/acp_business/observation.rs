@@ -94,7 +94,7 @@ impl AcpSessionObservation {
                             self.host_tool_calls = calls.clone();
                             self.pending_host_event = Some(AcpSessionEvent::HostToolsUpdated { calls });
                         }
-                        if let Ok(active_skills) = crate::studio::thread_projection::active_skills(&snapshot)
+                        if let Ok(active_skills) = pl_studio_session::thread_projection::active_skills(&snapshot)
                             && self.active_skills != active_skills
                         {
                             self.active_skills = active_skills.clone();
@@ -191,7 +191,8 @@ impl AcpSessionObservation {
 impl AcpResources {
     pub(super) fn observe_active_skills(&self) -> Vec<String> {
         self.program_owner.get().map_or_else(Vec::new, |owner| {
-            crate::studio::thread_projection::active_skills(&owner.snapshot()).unwrap_or_default()
+            pl_studio_session::thread_projection::active_skills(&owner.snapshot())
+                .unwrap_or_default()
         })
     }
 }
