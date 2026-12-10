@@ -184,13 +184,15 @@ impl SessionTool {
         if self.operation.reads() {
             let product = self
                 .bots
-                .session_reads()
+                .turn_resources()
+                .and_then(|host| host.session_reads.upgrade())
                 .context("Studio session reads are closed")?;
             return self.read(&product, input, &context).await;
         }
         let owner = self
             .bots
-            .session_commands()
+            .turn_resources()
+            .and_then(|host| host.session_commands.upgrade())
             .context("Studio session interactions are closed")?;
         if matches!(self.operation, Operation::Send) {
             return self.command(&owner, bot_id, input, &context).await;

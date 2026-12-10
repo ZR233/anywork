@@ -18,6 +18,8 @@ pub(crate) struct ConnectorTurnResources {
     pub(super) store: crate::studio::StudioStore,
     pub(super) skills: SkillCatalogRuntime,
     pub(super) statistics: StatisticsService,
+    pub(super) session_reads: std::sync::Weak<super::SessionReadOwner>,
+    pub(super) session_commands: std::sync::Weak<super::SessionCommandOwner>,
 }
 
 impl ConnectorTurnResources {
