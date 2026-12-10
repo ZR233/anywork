@@ -837,7 +837,11 @@ impl StudioRuntime {
                 stage_order::STORE,
                 "store",
                 None,
-                |runtime| async move { runtime.store.close().await },
+                |runtime| async move {
+                    // The write chain has finished export reconciliation against this ledger.
+                    runtime.statistics.calls().close().await?;
+                    runtime.store.close().await
+                },
             )
             .await;
             collector.store_closed = result.is_done();

@@ -73,11 +73,10 @@ impl StudioRuntime {
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?;
             self.agent_facility.persistence.lock().await.take();
         }
-        // Call statistics are a lossy projection; they never hold up authoritative history.
-        // The one statistics service closes agent admission, settles the final agent snapshots
-        // and then closes the global projection it owns; no second owner closes it again.
+        // Seal and join the optional statistics writer after draining authoritative History.
+        // Keep the committed ledger readable until the shutdown exporter has reconciled it.
         self.statistics.calls().stop_best_effort();
-        self.statistics.close().await?;
+        self.statistics.close_projections().await?;
         Ok(())
     }
 

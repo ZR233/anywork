@@ -845,8 +845,8 @@ impl StatisticsService {
     }
 
     /// 等待投影任务退出，用最终水位结算并发最后快照，再关闭全局投影。
-    /// 写入器已封闭时先 join 它，最后快照因此覆盖已提交事实；超时由关机编排的阶段预算观察。
-    pub async fn close(&self) -> Result<()> {
+    /// 写入器已封闭时先 join 它，最后快照因此覆盖已提交事实；账本仍可供关闭期导出读取。
+    pub async fn close_projections(&self) -> Result<()> {
         self.request_close();
         let task = self
             .inner
@@ -868,7 +868,13 @@ impl StatisticsService {
             }
         }
         self.inner.projection.close();
-        self.inner.global.close().await?;
+        self.inner.global.close().await
+    }
+
+    /// 关闭统计投影以及本服务拥有的账本。需要在关闭期导出的宿主先关闭投影，
+    /// 等账本消费者结束后再通过同一个 CallsStore 释放数据库连接。
+    pub async fn close(&self) -> Result<()> {
+        self.close_projections().await?;
         self.inner.calls.close().await
     }
 }
