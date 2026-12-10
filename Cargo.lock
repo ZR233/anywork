@@ -4503,7 +4503,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "pl-model",
+ "pl-protocol",
  "pl-studio-protocol",
+ "pl-tool",
  "semver",
  "serde",
  "thiserror 2.0.21",

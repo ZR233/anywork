@@ -119,7 +119,7 @@ impl DirectArgs {
         {
             *selected = route.clone();
         }
-        config.validate_declarations()?;
+        config.validate_declarations(pl_studio_runtime::config::system_profile_ids)?;
         Ok(config)
     }
 }

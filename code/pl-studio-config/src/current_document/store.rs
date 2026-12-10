@@ -118,7 +118,7 @@ fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u3
     let file_name = config_path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("config.toml");
+        .unwrap_or(crate::STUDIO_CONFIG_FILE_NAME);
     let suffix = if collision == 0 {
         format!("{kind}.{stamp}.bak")
     } else {

@@ -123,7 +123,7 @@ pub(super) fn configure(
     }
     // Discovery instances keep withdrawn-model_id routes and overrides before the
     // first successful observation; strict `validate` would reject them.
-    config.validate_declarations()?;
+    config.validate_declarations(pl_studio_runtime::config::system_profile_ids)?;
     fs::write(file, toml::to_string_pretty(&config)?)?;
     Ok(())
 }

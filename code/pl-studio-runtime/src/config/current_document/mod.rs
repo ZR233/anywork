@@ -1,6 +1,6 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 pub(super) use pl_studio_config::current_document::{
     MainDocument, ProfileDocument, VERSION_KEY, decode_main, decode_profile, into_current,
 };
@@ -19,38 +19,11 @@ pub(in crate::config) trait MainDocumentExt {
 
 impl MainDocumentExt for MainDocument {
     fn into_config(self) -> Result<crate::config::StudioConfig> {
-        let mut value = toml::Value::try_from(self)?;
-        value
-            .as_table_mut()
-            .ok_or_else(|| anyhow::anyhow!("config DTO is not a table"))?
-            .insert(
-                VERSION_KEY.into(),
-                i64::from(crate::config::STUDIO_CONFIG_SCHEMA_VERSION).into(),
-            );
-        let config: crate::config::StudioConfig = value.try_into()?;
-        ensure!(
-            config
-                .models
-                .accounts
-                .values()
-                .all(|account| account.bearer_token.is_none()),
-            "current config forbids inline credentials"
-        );
-        config.validate_declarations()?;
-        Ok(config)
+        self.into_desired_config(super::system_profile_ids)
     }
 }
 
-pub(in crate::config) fn main_from_config(
-    config: &crate::config::StudioConfig,
-) -> Result<MainDocument> {
-    let mut value = toml::Value::try_from(config)?;
-    value
-        .as_table_mut()
-        .ok_or_else(|| anyhow::anyhow!("config is not a table"))?
-        .remove(VERSION_KEY);
-    value.try_into().map_err(Into::into)
-}
+pub(in crate::config) use pl_studio_config::current_document::main::main_from_config;
 
 pub(in crate::config) trait ProfileDocumentExt {
     fn into_profile(self) -> Result<crate::config::UserAgentProfile>;

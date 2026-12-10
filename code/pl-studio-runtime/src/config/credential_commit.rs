@@ -248,7 +248,7 @@ impl ConfigStore {
         self.paths().ensure_user_configuration()?;
         self.recover_credentials_with(replace)
             .map_err(|_| recovery_required())?;
-        candidate.validate_declarations()?;
+        candidate.validate_declarations(crate::config::system_profile_ids)?;
         let content = super::store::serialize_persisted_config(candidate)?.into_bytes();
         fs::create_dir_all(self.paths().config_dir())?;
         let ids = baseline

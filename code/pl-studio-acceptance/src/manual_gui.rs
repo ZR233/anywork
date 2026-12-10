@@ -2705,7 +2705,7 @@ fn write_config_with_mcp_server(
     args: &[String],
 ) -> Result<()> {
     let config = fixture_config(ready, ModelTransportProfile::responses_http())?;
-    config.validate()?;
+    config.validate(pl_studio_runtime::config::system_profile_ids)?;
     persist_config(home, &config)?;
 
     let host_mcp_dir = home.join("mcp/host");
@@ -2995,7 +2995,7 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
 
 /// Validates and persists an isolated config document.
 fn persist_config(home: &Path, config: &StudioConfig) -> Result<()> {
-    config.validate()?;
+    config.validate(pl_studio_runtime::config::system_profile_ids)?;
     let file = home.join("config.toml");
     fs::write(&file, toml::to_string_pretty(config)?)
         .with_context(|| format!("failed to create isolated config: {}", file.display()))

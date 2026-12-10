@@ -407,7 +407,7 @@ impl ConfigRuntime {
         let user_profiles = super::AgentProfileCatalog::load_validated(store.paths())?;
         let observations = model_catalog::reconcile(store.paths(), &desired, &BTreeMap::new(), 1)?;
         let config = effective_runtime_config(&desired, &observations)?;
-        config.validate_declarations()?;
+        config.validate_declarations(crate::config::system_profile_ids)?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
         let acp = super::AcpDefinitionsResource::new(store.paths());
         let acp_snapshot = acp.read();
@@ -796,7 +796,7 @@ impl ConfigRuntime {
             before.snapshot.revision.saturating_add(1),
         )?;
         let effective = effective_runtime_config(&next_config, &next_observations)?;
-        effective.validate_declarations()?;
+        effective.validate_declarations(crate::config::system_profile_ids)?;
         validate_changed_selections(&before.desired, &effective)?;
 
         self.commit_and_publish_snapshot(
@@ -829,7 +829,7 @@ impl ConfigRuntime {
             before.snapshot.revision.saturating_add(1),
         )?;
         let config = effective_runtime_config(&desired, &next_observations)?;
-        config.validate_declarations()?;
+        config.validate_declarations(crate::config::system_profile_ids)?;
         let profiles = super::AgentProfileCatalog::load_validated(self.store.paths())?;
         self.commit_and_publish_snapshot(
             before,

@@ -2,8 +2,10 @@
 
 pub mod bot_credentials;
 pub mod current_document;
+pub mod desired;
 pub mod document_wire;
 pub mod toml_schema;
 
+pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";
 pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 36;
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 65_536;

@@ -1,10 +1,11 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, Versioned};
 
 use super::VERSION_KEY;
+use crate::desired::StudioConfig;
 use crate::document_wire::MainWire;
 use crate::toml_schema;
 use pl_model::config::AccountConfig;
@@ -56,4 +57,69 @@ pub fn decode_main(path: &Path, content: &str) -> Result<MainDocument> {
         .into());
     }
     toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)
+}
+
+impl MainDocument {
+    pub fn into_desired_config(
+        self,
+        system_profile_ids: impl FnOnce() -> pl_protocol::Result<std::collections::BTreeSet<String>>,
+    ) -> Result<StudioConfig> {
+        let mut value = toml::Value::try_from(self)?;
+        value
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("config DTO is not a table"))?
+            .insert(
+                VERSION_KEY.into(),
+                i64::from(crate::STUDIO_CONFIG_SCHEMA_VERSION).into(),
+            );
+        let config: StudioConfig = value.try_into()?;
+        ensure!(
+            config
+                .models
+                .accounts
+                .values()
+                .all(|account| account.bearer_token.is_none()),
+            "current config forbids inline credentials"
+        );
+        config.validate_declarations(system_profile_ids)?;
+        Ok(config)
+    }
+}
+
+pub fn main_from_config(config: &StudioConfig) -> Result<MainDocument> {
+    let mut value = toml::Value::try_from(config)?;
+    value
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("config is not a table"))?
+        .remove(VERSION_KEY);
+    value.try_into().map_err(Into::into)
+}
+
+pub fn parse_current_config(
+    content: &str,
+    system_profile_ids: impl FnOnce() -> pl_protocol::Result<std::collections::BTreeSet<String>>,
+) -> pl_protocol::Result<StudioConfig> {
+    let document = decode_main(Path::new(crate::STUDIO_CONFIG_FILE_NAME), content)
+        .map_err(|error| pl_protocol::PureError::ConfigError(error.to_string()))?;
+    document
+        .into_desired_config(system_profile_ids)
+        .map_err(|error| pl_protocol::PureError::ConfigError(error.to_string()))
+}
+
+pub fn serialize_persisted_config(config: &StudioConfig) -> pl_protocol::Result<String> {
+    let mut persisted = config.clone();
+    clear_inline_credentials(&mut persisted);
+    main_from_config(&persisted)
+        .and_then(|document| document.encode())
+        .map_err(|error| {
+            pl_protocol::PureError::ConfigError(format!(
+                "failed to serialize Studio config: {error}"
+            ))
+        })
+}
+
+fn clear_inline_credentials(config: &mut StudioConfig) {
+    for account in config.models.accounts.values_mut() {
+        account.bearer_token = None;
+    }
 }

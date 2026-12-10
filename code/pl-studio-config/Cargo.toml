@@ -11,7 +11,9 @@ doctest = false
 [dependencies]
 anyhow = { workspace = true }
 pl-model = { workspace = true }
+pl-protocol = { workspace = true }
 pl-studio-protocol = { workspace = true }
+pl-tool = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

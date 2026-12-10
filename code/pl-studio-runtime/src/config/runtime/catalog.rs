@@ -267,7 +267,7 @@ impl ConfigRuntime {
                     let effective = effective_runtime_config(&desired, &next_observations)
                         .map_err(|_| StudioModelCatalogError::Protocol)?;
                     effective
-                        .validate_declarations()
+                        .validate_declarations(crate::config::system_profile_ids)
                         .map_err(|_| StudioModelCatalogError::Protocol)?;
                     cache
                         .persist(self.store.paths(), &probe.account, probe.query.identity())

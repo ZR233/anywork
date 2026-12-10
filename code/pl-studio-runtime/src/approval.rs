@@ -1,43 +1,9 @@
 //! Product permission modes, approval requests and automatic review contracts.
 use futures::future::BoxFuture;
+pub use pl_studio_config::desired::PermissionMode;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-/// 会话级权限模式。
-///
-/// Pure v1 只实现本地策略层，不提供 OS 沙箱。该模式决定 workspace 外访问
-/// 是请求用户审批、请求 reviewer 审批，还是直接放行。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum PermissionMode {
-    #[default]
-    RequestApproval,
-    AutoReview,
-    FullAccess,
-}
-
-impl PermissionMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::RequestApproval => "request-approval",
-            Self::AutoReview => "auto-review",
-            Self::FullAccess => "full-access",
-        }
-    }
-
-    pub fn from_label(label: &str) -> Option<Self> {
-        match label {
-            "request-approval" => Some(Self::RequestApproval),
-            "auto-review" => Some(Self::AutoReview),
-            "full-access" => Some(Self::FullAccess),
-            _ => None,
-        }
-    }
-
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::RequestApproval)
-    }
-}
 
 /// 单次工具调用审批请求。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

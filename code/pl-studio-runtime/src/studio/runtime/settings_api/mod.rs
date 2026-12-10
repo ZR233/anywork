@@ -373,7 +373,7 @@ impl StudioRuntime {
                         config.models.routes.insert(role_id, route);
                     }
                 }
-                config.validate_declarations()?;
+                config.validate_declarations(crate::config::system_profile_ids)?;
                 changed = desired != &config;
                 Ok(config)
             })?;
@@ -608,7 +608,7 @@ impl StudioRuntime {
                     crate::PureError::ConfigError(format!("account does not exist: {account_id}"))
                 })?;
                 account.remove_manual_model(model_id)?;
-                next.validate_declarations()?;
+                next.validate_declarations(crate::config::system_profile_ids)?;
                 changed = desired != &next;
                 Ok(next)
             },

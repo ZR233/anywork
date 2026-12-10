@@ -508,12 +508,10 @@ impl ConfigStore {
 }
 
 pub(super) fn parse_current_config(content: &str) -> Result<StudioConfig> {
-    let document =
-        super::current_document::decode_main(Path::new(STUDIO_CONFIG_FILE_NAME), content)
-            .map_err(|error| PureError::ConfigError(error.to_string()))?;
-    document
-        .into_config()
-        .map_err(|error| PureError::ConfigError(error.to_string()))
+    pl_studio_config::current_document::main::parse_current_config(
+        content,
+        super::system_profile_ids,
+    )
 }
 
 #[cfg(feature = "config-document-migration")]
@@ -534,21 +532,7 @@ pub(super) fn write_config_backup(
     }
 }
 
-pub(super) fn serialize_persisted_config(config: &StudioConfig) -> Result<String> {
-    let mut persisted = config.clone();
-    clear_inline_credentials(&mut persisted);
-    super::current_document::main_from_config(&persisted)
-        .and_then(|document| document.encode())
-        .map_err(|error| {
-            PureError::ConfigError(format!("failed to serialize Studio config: {error}"))
-        })
-}
-
-fn clear_inline_credentials(config: &mut StudioConfig) {
-    for account in config.models.accounts.values_mut() {
-        account.bearer_token = None;
-    }
-}
+pub(super) use pl_studio_config::current_document::main::serialize_persisted_config;
 
 #[cfg(test)]
 mod tests {

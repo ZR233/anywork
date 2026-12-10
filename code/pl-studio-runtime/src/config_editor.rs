@@ -268,7 +268,7 @@ impl AccountEdit {
         let edited = self.to_account_config(current.models.accounts.get(&account_id))?;
         let mut next = current.clone();
         next.models.accounts.insert(edited.id, edited.config);
-        next.validate_declarations()?;
+        next.validate_declarations(crate::config::system_profile_ids)?;
         Ok(next)
     }
 }
@@ -357,7 +357,7 @@ pub fn remove_account(
     for route in next.mode_model_routes.values_mut() {
         migrate_route(route)?;
     }
-    next.validate_declarations()?;
+    next.validate_declarations(crate::config::system_profile_ids)?;
     Ok(next)
 }
 

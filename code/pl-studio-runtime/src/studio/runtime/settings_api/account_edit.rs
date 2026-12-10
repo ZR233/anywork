@@ -94,7 +94,7 @@ pub(super) fn account_configuration(
         account.bearer_token = None;
         account.bearer_token_env = None;
     }
-    next.validate_declarations()?;
+    next.validate_declarations(crate::config::system_profile_ids)?;
     Ok(next)
 }
 
