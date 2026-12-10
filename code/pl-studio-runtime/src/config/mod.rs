@@ -3,7 +3,7 @@
 //! `pl-model` 定义可 serde 的模型路由值对象；本模块组合 Studio 的运行时、
 //! instructions、skills、MCP 与 UI 配置，并独占文件格式、schema 版本和默认角色。
 
-pub mod acp;
+pub use pl_studio_config::acp;
 pub mod acp_resource;
 mod agent_profile;
 mod bot_credentials;
@@ -13,7 +13,7 @@ mod credential;
 pub(crate) mod credential_commit;
 mod current_document;
 mod document_migration;
-mod fs_util;
+pub(crate) use pl_studio_config::fs_util;
 pub mod mcp;
 pub mod mcp_document;
 pub mod mcp_resource;

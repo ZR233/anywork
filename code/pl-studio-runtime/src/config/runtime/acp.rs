@@ -32,9 +32,7 @@ impl ConfigRuntime {
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
         let current = self.read()?;
-        let published =
-            self.acp
-                .save(self.store.paths(), definition, expected_document_revision)?;
+        let published = self.acp.save(definition, expected_document_revision)?;
         self.publish_acp_snapshot(current, published)
     }
 
@@ -48,9 +46,7 @@ impl ConfigRuntime {
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
         let current = self.read()?;
-        let published = self
-            .acp
-            .delete(self.store.paths(), id, expected_document_revision)?;
+        let published = self.acp.delete(id, expected_document_revision)?;
         self.publish_acp_snapshot(current, published)
     }
 
@@ -59,7 +55,7 @@ impl ConfigRuntime {
             .command_lock
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
-        self.publish_acp_snapshot(self.read()?, self.acp.reload(self.store.paths()))
+        self.publish_acp_snapshot(self.read()?, self.acp.reload())
     }
 
     fn publish_acp_snapshot(

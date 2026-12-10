@@ -1,5 +1,7 @@
 //! Current persisted Studio configuration contracts. Independent of Studio Runtime and startup maintenance.
 
+pub mod acp;
+pub mod acp_resource;
 pub mod bot_credentials;
 mod chatgpt;
 pub mod credential;
@@ -7,6 +9,7 @@ pub mod credential_commit;
 pub mod current_document;
 pub mod desired;
 pub mod document_wire;
+pub mod fs_util;
 pub mod toml_schema;
 
 pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";

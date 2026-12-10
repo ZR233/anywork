@@ -15,14 +15,14 @@ use tokio::sync::watch;
 
 /// Whether a resource directory exists once [`ensure_regular_dir`] accepted its shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DirectoryPresence {
+pub enum DirectoryPresence {
     Present,
     Absent,
 }
 
 /// Why [`ensure_regular_dir`] refused a resource directory.
 #[derive(Debug)]
-pub(crate) enum DirectoryError {
+pub enum DirectoryError {
     /// The entry is a symlink; owners never follow user-controlled links.
     Symlink,
     /// The entry exists but is not a directory.
@@ -36,7 +36,7 @@ pub(crate) enum DirectoryError {
 /// A missing directory is [`DirectoryPresence::Absent`] so callers treat the
 /// resource as empty instead of failing the whole scan; symlinks and other
 /// kinds are refused so a user cannot redirect the owner elsewhere.
-pub(crate) fn ensure_regular_dir(path: &Path) -> Result<DirectoryPresence, DirectoryError> {
+pub fn ensure_regular_dir(path: &Path) -> Result<DirectoryPresence, DirectoryError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
             Ok(DirectoryPresence::Present)
@@ -50,7 +50,7 @@ pub(crate) fn ensure_regular_dir(path: &Path) -> Result<DirectoryPresence, Direc
 
 /// Why a document read was refused before its bytes could be returned.
 #[derive(Debug)]
-pub(crate) enum DocumentReadError {
+pub enum DocumentReadError {
     /// The entry is missing; the raw error is preserved for callers that
     /// propagate it as their own IO failure.
     NotFound(io::Error),
@@ -76,16 +76,13 @@ impl DocumentReadError {
 }
 
 /// Reads a real (non-symlink) regular file without a size bound.
-pub(crate) fn read_regular_file(path: &Path) -> Result<Vec<u8>, DocumentReadError> {
+pub fn read_regular_file(path: &Path) -> Result<Vec<u8>, DocumentReadError> {
     read_regular_file_bounded(path, u64::MAX)
 }
 
 /// Reads a real (non-symlink) regular file, refusing anything larger than
 /// `limit` bytes.
-pub(crate) fn read_regular_file_bounded(
-    path: &Path,
-    limit: u64,
-) -> Result<Vec<u8>, DocumentReadError> {
+pub fn read_regular_file_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, DocumentReadError> {
     let metadata = fs::symlink_metadata(path).map_err(DocumentReadError::from_io)?;
     if metadata.file_type().is_symlink() {
         return Err(DocumentReadError::Symlink);
@@ -109,7 +106,7 @@ pub(crate) fn read_regular_file_bounded(
 
 /// Reads an optional document: a missing file is `None`; every other failure
 /// propagates unchanged.
-pub(crate) fn read_optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub fn read_optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -131,7 +128,7 @@ pub fn document_revision(relative_path: &str, bytes: &[u8]) -> u64 {
 }
 
 /// Reads a document once and computes its revision from the same bytes.
-pub(crate) fn read_document_revision(
+pub fn read_document_revision(
     path: &Path,
     relative_path: &str,
     limit: u64,
@@ -142,18 +139,14 @@ pub(crate) fn read_document_revision(
 }
 
 /// Returns the revision only after the existing atomic writer confirms the replacement.
-pub(crate) fn write_document_revision(
-    path: &Path,
-    relative_path: &str,
-    bytes: &[u8],
-) -> io::Result<u64> {
+pub fn write_document_revision(path: &Path, relative_path: &str, bytes: &[u8]) -> io::Result<u64> {
     pl_tool::workspace::write_file_atomically(path, bytes)?;
     Ok(document_revision(relative_path, bytes))
 }
 
 /// Publishes the revision of an already committed state. Concurrent publishers
 /// can reach the channel in a different order from their state commits.
-pub(crate) fn publish_revision(updates: &watch::Sender<u64>, revision: u64) {
+pub fn publish_revision(updates: &watch::Sender<u64>, revision: u64) {
     updates.send_if_modified(|published| {
         if *published >= revision {
             return false;
@@ -164,7 +157,7 @@ pub(crate) fn publish_revision(updates: &watch::Sender<u64>, revision: u64) {
 }
 
 /// State whose `revision` advances once per published change.
-pub(crate) trait RevisionedState {
+pub trait RevisionedState {
     fn revision(&self) -> u64;
     fn revision_mut(&mut self) -> &mut u64;
 }
@@ -176,13 +169,13 @@ pub(crate) trait RevisionedState {
 /// The channel always carries the published revision, so a subscriber created
 /// before any change still observes the same revision as `read`.
 #[derive(Clone)]
-pub(crate) struct WatchedResource<T> {
+pub struct WatchedResource<T> {
     state: Arc<Mutex<T>>,
     updates: Arc<watch::Sender<u64>>,
 }
 
 impl<T: RevisionedState> WatchedResource<T> {
-    pub(crate) fn new(state: T) -> Self {
+    pub fn new(state: T) -> Self {
         let (updates, _) = watch::channel(state.revision());
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -195,7 +188,7 @@ impl<T: RevisionedState + Clone> WatchedResource<T> {
     /// Applies `change` under the state lock. When it reports a real change the
     /// revision advances exactly once and subscribers receive the new value.
     /// Returns the published state and whether a new revision was published.
-    pub(crate) fn publish(&self, change: impl FnOnce(&mut T) -> bool) -> (T, bool) {
+    pub fn publish(&self, change: impl FnOnce(&mut T) -> bool) -> (T, bool) {
         let mut state = self.lock();
         if !change(&mut state) {
             return (state.clone(), false);
@@ -213,7 +206,7 @@ impl<T: RevisionedState + Clone> WatchedResource<T> {
 }
 
 impl<T> WatchedResource<T> {
-    pub(crate) fn read(&self) -> T
+    pub fn read(&self) -> T
     where
         T: Clone,
     {
@@ -221,7 +214,7 @@ impl<T> WatchedResource<T> {
     }
 
     /// Subscribes to resource changes; the channel value is the latest revision.
-    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.updates.subscribe()
     }
 

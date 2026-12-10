@@ -409,7 +409,10 @@ impl ConfigRuntime {
         let config = effective_runtime_config(&desired, &observations)?;
         config.validate_declarations(crate::config::system_profile_ids)?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
-        let acp = super::AcpDefinitionsResource::new(store.paths());
+        let acp = super::AcpDefinitionsResource::new(
+            store.paths().acp_dir(),
+            store.paths().reads_user_configuration(),
+        );
         let acp_snapshot = acp.read();
         let profiles = AgentProfilesResource::with_catalog(
             super::AgentProfileCatalog::from_validated(
@@ -888,7 +891,7 @@ impl ConfigRuntime {
                 }
                 (current.acp.clone(), None)
             }
-            ConfigCommit::Reload(profiles) => (self.acp.reload(self.store.paths()), Some(profiles)),
+            ConfigCommit::Reload(profiles) => (self.acp.reload(), Some(profiles)),
         };
         let now = unix_seconds();
         let next = ConfigRuntimeSnapshot {

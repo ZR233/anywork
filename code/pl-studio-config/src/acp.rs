@@ -4,7 +4,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PureError, Result};
+use pl_protocol::{PureError, Result};
+use pl_studio_protocol::{AcpProvider as ProtocolAcpProvider, BillingPolicy};
 
 pub const ACP_DOCUMENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_ACP_NAME_BYTES: usize = 200;
@@ -24,7 +25,7 @@ impl AcpProvider {
     }
 }
 
-impl From<AcpProvider> for crate::AcpProvider {
+impl From<AcpProvider> for ProtocolAcpProvider {
     fn from(provider: AcpProvider) -> Self {
         match provider {
             AcpProvider::Antigravity => Self::Antigravity,
@@ -32,10 +33,10 @@ impl From<AcpProvider> for crate::AcpProvider {
     }
 }
 
-impl From<crate::AcpProvider> for AcpProvider {
-    fn from(provider: crate::AcpProvider) -> Self {
+impl From<ProtocolAcpProvider> for AcpProvider {
+    fn from(provider: ProtocolAcpProvider) -> Self {
         match provider {
-            crate::AcpProvider::Antigravity => Self::Antigravity,
+            ProtocolAcpProvider::Antigravity => Self::Antigravity,
         }
     }
 }
@@ -55,7 +56,7 @@ pub struct AcpServiceDefinition {
     pub launch: AcpLaunch,
     pub env: BTreeMap<String, String>,
     /// Explicit actual-charge policy. Absence makes no claim about coverage.
-    pub billing_policy: Option<crate::BillingPolicy>,
+    pub billing_policy: Option<BillingPolicy>,
 }
 
 impl std::fmt::Debug for AcpServiceDefinition {
@@ -86,7 +87,7 @@ struct Document {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    billing_policy: Option<crate::BillingPolicy>,
+    billing_policy: Option<BillingPolicy>,
 }
 
 const fn enabled() -> bool {
