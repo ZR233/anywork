@@ -339,20 +339,9 @@ impl StudioThreadFactory {
                     .map_err(|error| resource_error("freeze initial child plan state", error))?,
             ),
         ]);
-        let account = profile
-            .config
-            .models
-            .accounts
-            .get(&profile.route.account_id)
-            .ok_or_else(|| {
-                resource_error(
-                    "freeze child evaluation identity",
-                    anyhow::anyhow!("resolved account missing"),
-                )
-            })?;
-        if let Some(group) = crate::studio::evaluation_identity::EvaluationGroup::for_binding(
-            account,
-            &profile.route.model,
+        if let Some(group) = crate::studio::evaluation_identity::EvaluationGroup::for_route(
+            &profile.config,
+            &profile.route,
         )
         .map_err(|error| resource_error("freeze child evaluation identity", error))?
         {

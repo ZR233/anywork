@@ -1,6 +1,6 @@
 //! Evaluation identity is frozen independently of the configurable account selector.
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use pl_model::{
     config::{AccountAuthenticationMethod, AccountConfig},
     model::ModelDefinition,
@@ -19,6 +19,18 @@ pub(crate) struct EvaluationGroup {
 }
 
 impl EvaluationGroup {
+    pub(super) fn for_route(
+        config: &crate::StudioConfig,
+        route: &pl_model::config::ResolvedModelRoute,
+    ) -> Result<Option<Self>> {
+        let account = config
+            .models
+            .accounts
+            .get(&route.account_id)
+            .context("resolved evaluation account is missing")?;
+        Self::for_binding(account, &route.model)
+    }
+
     /// Use a known deployment only when the declared template and normalized endpoint agree.
     /// A copied model catalog or tariff cannot establish a service's identity.
     pub(super) fn for_binding(

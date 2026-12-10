@@ -194,7 +194,10 @@ async fn retention_keeps_each_latest_thousand_and_resumes_the_last_pending_batch
     let first_at = 1_000_000;
     store
         .evaluation_retention
-        .start_with_clock(&store.db, move || first_at)
+        .start_with_clock(&store.db, move || ClockSample {
+            wall_ms: first_at,
+            monotonic: Instant::now(),
+        })
         .await;
     assert_eq!(wait_for_scan(&store.db).await?, first_at);
     assert_eq!(
@@ -268,9 +271,12 @@ async fn retention_keeps_each_latest_thousand_and_resumes_the_last_pending_batch
     // The durable cut is not reset at restart. Even one millisecond before its
     // actual deadline the real SQLite rows are untouched.
     assert_eq!(last_run(&reopened.db).await?, (true, Some(first_at)));
+    let cut = Instant::now();
     assert!(matches!(
-        step(&reopened.db, &|| first_at + COOLDOWN_MS - 1).await?,
-        Next::Wait(delay) if delay == Duration::from_millis(1)
+        step(&reopened.db, &|| ClockSample {
+            wall_ms: first_at + COOLDOWN_MS - 1, monotonic: cut,
+        }, &mut Cooldown::default()).await?,
+        Next::Wait(deadline) if deadline == cut + Duration::from_millis(1)
     ));
     assert_eq!(counts(&reopened.db).await?[1].2, 1001);
     // Advance an injected wall clock to the end of the window without making another
@@ -278,8 +284,9 @@ async fn retention_keeps_each_latest_thousand_and_resumes_the_last_pending_batch
     let started = tokio::time::Instant::now();
     reopened
         .evaluation_retention
-        .start_with_clock(&reopened.db, move || {
-            first_at + COOLDOWN_MS - 50 + started.elapsed().as_millis() as i64
+        .start_with_clock(&reopened.db, move || ClockSample {
+            wall_ms: first_at + COOLDOWN_MS - 50 + started.elapsed().as_millis() as i64,
+            monotonic: Instant::now(),
         })
         .await;
     assert!(wait_for_scan(&reopened.db).await? >= first_at + COOLDOWN_MS);
@@ -316,6 +323,83 @@ async fn retention_keeps_each_latest_thousand_and_resumes_the_last_pending_batch
     assert!(
         !last_run(&reopened.db).await?.0,
         "replay is not a new cleanup request"
+    );
+    reopened.close().await
+}
+
+#[tokio::test]
+async fn evaluation_retention_ignores_live_wall_jumps_and_caps_restart_rollback() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = StudioPaths::from_home(temp.path().to_owned()).database();
+    let store = StudioStore::prepare_database(&path).await?;
+    let group = EvaluationGroup::legacy("source", "same-model");
+    let first_wall = 10 * COOLDOWN_MS;
+    let start = Instant::now();
+    let mut cooldown = Cooldown::default();
+    let enqueue = |child: &str| evaluation(child, "source", "turn", 0, 10);
+    let (request, candidate) = enqueue("first");
+    store
+        .write_agent_evaluation(&request, candidate, &group)
+        .await?;
+    step(
+        &store.db,
+        &|| ClockSample {
+            wall_ms: first_wall,
+            monotonic: start,
+        },
+        &mut cooldown,
+    )
+    .await?;
+    assert_eq!(last_run(&store.db).await?, (false, Some(first_wall)));
+
+    let (request, candidate) = enqueue("second");
+    store
+        .write_agent_evaluation(&request, candidate, &group)
+        .await?;
+    for wall_ms in [first_wall + 4 * COOLDOWN_MS, first_wall - 4 * COOLDOWN_MS] {
+        assert!(matches!(
+            step(&store.db, &|| ClockSample { wall_ms, monotonic: start + COOLDOWN - Duration::from_millis(1) }, &mut cooldown).await?,
+            Next::Wait(deadline) if deadline == start + COOLDOWN
+        ));
+        assert_eq!(last_run(&store.db).await?, (true, Some(first_wall)));
+    }
+    let backward_wall = first_wall - 4 * COOLDOWN_MS;
+    step(
+        &store.db,
+        &|| ClockSample {
+            wall_ms: backward_wall,
+            monotonic: start + COOLDOWN,
+        },
+        &mut cooldown,
+    )
+    .await?;
+    assert_eq!(last_run(&store.db).await?, (false, Some(backward_wall)));
+
+    let (request, candidate) = enqueue("third");
+    store
+        .write_agent_evaluation(&request, candidate, &group)
+        .await?;
+    store.close().await?;
+    let reopened = StudioStore::prepare_database(&path).await?;
+    let mut cooldown = Cooldown::default();
+    let restart = start + 2 * COOLDOWN;
+    let clock_after_rollback = backward_wall - 4 * COOLDOWN_MS;
+    assert!(matches!(
+        step(&reopened.db, &|| ClockSample { wall_ms: clock_after_rollback, monotonic: restart }, &mut cooldown).await?,
+        Next::Wait(deadline) if deadline == restart + COOLDOWN
+    ));
+    step(
+        &reopened.db,
+        &|| ClockSample {
+            wall_ms: clock_after_rollback,
+            monotonic: restart + COOLDOWN,
+        },
+        &mut cooldown,
+    )
+    .await?;
+    assert_eq!(
+        last_run(&reopened.db).await?,
+        (false, Some(clock_after_rollback))
     );
     reopened.close().await
 }

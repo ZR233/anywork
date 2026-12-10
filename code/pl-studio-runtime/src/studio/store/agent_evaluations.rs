@@ -105,6 +105,26 @@ impl StudioStore {
         }
     }
 
+    /// Exact read for a previously authorized child, independent of software residency or
+    /// account grouping. Scope the lookup to the original parent as well as the stable child.
+    pub(crate) async fn saved_child_evaluation(
+        &self,
+        caller: &str,
+        child: &str,
+    ) -> Result<Option<AgentEvaluation>> {
+        self.db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                format!(
+                    "SELECT {COLUMNS} FROM agent_evaluations WHERE agent_id=? AND parent_agent_id=?"
+                ),
+                [child.into(), caller.into()],
+            ))
+            .await?
+            .map(decode)
+            .transpose()
+    }
+
     /// Replays an exact committed evaluation after child closure. Never writes a new rating.
     pub(crate) async fn replay_agent_evaluation(
         &self,
