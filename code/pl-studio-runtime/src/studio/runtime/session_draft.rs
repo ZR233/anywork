@@ -254,10 +254,10 @@ impl StudioRuntime {
                 .draft_session_dir(&draft.identity.thread_id)?
                 .join("resources");
             draft.attachments.extend(
-                retain_draft_attachments(&paths, root, &sources, &operation.cancellation).await?,
+                retain_draft_attachments(&paths, root, &sources, operation.cancellation()).await?,
             );
             ensure!(
-                !operation.cancellation.is_cancelled(),
+                !operation.cancellation().is_cancelled(),
                 "draft attachment upload cancelled"
             );
             tokio::task::spawn_blocking(move || {

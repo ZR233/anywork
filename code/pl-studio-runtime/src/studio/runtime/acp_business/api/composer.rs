@@ -221,7 +221,13 @@ impl SessionCommandOwner {
         {
             return Ok(ComposerAdmission::Replay(receipt.clone()));
         }
-        let (operation, admission) = self.composer_staging.begin_acp(operation_id, attachments)?;
+        let (operation, admission) =
+            self.composer_staging
+                .begin_backend(operation_id, attachments, |cancellation| {
+                    let admission = pl_acp::session::UserPromptAdmission::new(cancellation);
+                    let cancel = admission.clone();
+                    (admission, Box::new(move || cancel.cancel()))
+                })?;
         Ok(ComposerAdmission::Reserved(Arc::new(operation), admission))
     }
 
@@ -277,7 +283,7 @@ impl SessionCommandOwner {
             let cancelled = async {
                 match &prepared {
                     Ok(ComposerAdmission::Reserved(operation, _)) => {
-                        operation.cancellation.cancelled().await
+                        operation.cancellation().cancelled().await
                     }
                     _ => std::future::pending().await,
                 }
@@ -314,7 +320,7 @@ impl SessionCommandOwner {
             let preparation = async {
                 let capabilities = tokio::select! {
                     biased;
-                    () = operation.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
+                    () = operation.cancellation().cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     capabilities = composer_capabilities(&resources, initial, expected_active_run) => capabilities?,
                 };
                 let prepared_sources = sources(&operation, &attachments).await?;
@@ -491,7 +497,7 @@ impl ComposerChannel for AcpChannel<'_> {
         self.studio
             .composer_staging
             .spawn_publication(async move {
-                let cancellation = &operation.cancellation;
+                let cancellation = operation.cancellation();
                 let session_id = crate::SessionId::new(target.session_id.clone())?;
                 let owner = studio
                     .sessions
@@ -695,7 +701,7 @@ impl FileMethod<AcpIo, AcpPart> for AcpInline {
         }))
     }
     async fn prepare(&self, io: &AcpIo, file: &FileFacts) -> Result<AcpPart, MethodFailure> {
-        if io.operation.cancellation.is_cancelled() {
+        if io.operation.cancellation().is_cancelled() {
             return Err(MethodFailure::Cancelled);
         }
         prepare_inline(io, file)
@@ -724,7 +730,7 @@ impl FileMethod<AcpIo, AcpPart> for AcpLocation {
         )
     }
     async fn prepare(&self, io: &AcpIo, file: &FileFacts) -> Result<AcpPart, MethodFailure> {
-        if io.operation.cancellation.is_cancelled() {
+        if io.operation.cancellation().is_cancelled() {
             return Err(MethodFailure::Cancelled);
         }
         prepare_location(io, file)
@@ -794,7 +800,7 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         .location(
             &io.destination,
             &io.target.thread_id,
-            &io.operation.cancellation,
+            io.operation.cancellation(),
         )
         .await?;
     let annotations = sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]);

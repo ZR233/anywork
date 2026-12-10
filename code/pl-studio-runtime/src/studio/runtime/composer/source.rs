@@ -448,7 +448,7 @@ pub(in crate::studio::runtime) async fn sources(
     for (slot, input) in inputs.iter().enumerate() {
         let source = tokio::select! {
             biased;
-            _ = operation.cancellation.cancelled() => anyhow::bail!("attachment preparation cancelled"),
+            _ = operation.cancellation().cancelled() => anyhow::bail!("attachment preparation cancelled"),
             result = prepare_source(operation, slot, input) => result?,
         };
         result.push(source);
@@ -499,7 +499,7 @@ async fn prepare_source(
             filename,
         } => {
             let lease = FileResourceStore::new(store_root.as_ref().clone())
-                .open_file(reference.clone(), operation.cancellation.clone())
+                .open_file(reference.clone(), operation.cancellation().clone())
                 .await?;
             let lease = tokio::fs::File::from_std(lease);
             let version = FileVersion::read(&lease).await?;

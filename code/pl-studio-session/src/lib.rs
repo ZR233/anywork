@@ -8,6 +8,7 @@
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
 pub mod command_receipts;
+pub mod composer_staging;
 pub mod execution_commit;
 pub mod history_query;
 pub mod interaction_command;

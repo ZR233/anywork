@@ -117,7 +117,7 @@ impl SessionCommandOwner {
             let (operation, fence, destination) = {
                 let operation_cancelled = async {
                     if let Ok(operation) = &operation {
-                        operation.cancellation.cancelled().await
+                        operation.cancellation().cancelled().await
                     } else {
                         std::future::pending().await
                     }
@@ -160,7 +160,7 @@ impl SessionCommandOwner {
                     identity,
                     options,
                     caller_cancel: cancel.cloned(),
-                    operation_cancel: operation.cancellation.clone(),
+                    operation_cancel: operation.cancellation().clone(),
                     first_input: first.cloned(),
                 };
                 (operation, fence, destination)
@@ -171,12 +171,12 @@ impl SessionCommandOwner {
                     // The retry copy belongs to the session, while admission keeps the
                     // original host locations and upload sources supplied by the caller.
                     start
-                        .retain_direct_native_input(&sources, &operation.cancellation)
+                        .retain_direct_native_input(&sources, operation.cancellation())
                         .await?;
                 }
                 let route = tokio::select! {
                     biased;
-                    () = operation.cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
+                    () = operation.cancellation().cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
                     route = fence.session.prepare_native_input(&fence.thread_id, &fence.thread) => route?,
                 };
                 self.validate_native_fence(&fence).await?;
@@ -194,8 +194,8 @@ impl SessionCommandOwner {
             tokio::pin!(prepared);
             tokio::select! {
                 biased;
-                _ = &mut caller_cancelled => { operation.cancellation.cancel(); prepared.await }
-                _ = self.shutdown_latch.committed() => { operation.cancellation.cancel(); prepared.await }
+                _ = &mut caller_cancelled => { operation.cancellation().cancel(); prepared.await }
+                _ = self.shutdown_latch.committed() => { operation.cancellation().cancel(); prepared.await }
                 result = &mut prepared => result,
             }
         })

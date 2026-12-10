@@ -233,7 +233,7 @@ impl StudioRuntime {
                     &start.paths,
                     start.source.join("resources"),
                     &sources,
-                    &operation.cancellation,
+                    operation.cancellation(),
                 )
                 .await?;
             }
