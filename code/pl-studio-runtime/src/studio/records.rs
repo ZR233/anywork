@@ -7,67 +7,7 @@ pub use pl_studio_storage::records::{
     AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot,
 };
 
-/// A frozen directory read, without any Native execution or history projection.
-#[derive(Debug, Clone)]
-pub(in crate::studio) struct DirectoryMember {
-    pub session: SessionDirectoryRecord,
-    pub agent: AgentDirectoryRecord,
-    pub root_thread_id: String,
-    pub parent_thread_id: Option<String>,
-}
-
-impl DirectoryMember {
-    pub(in crate::studio) fn resolve(
-        session: SessionDirectoryRecord,
-        agent: AgentDirectoryRecord,
-        resolve: impl Fn(&str) -> Option<AgentDirectoryRecord>,
-    ) -> anyhow::Result<Self> {
-        let root = resolve(&session.root_agent_id)
-            .ok_or_else(|| anyhow::anyhow!("directory root Agent is missing"))?;
-        anyhow::ensure!(
-            root.agent_id == session.root_agent_id
-                && root.session_id == session.session_id
-                && root.is_root_agent(),
-            "directory root identity mismatch"
-        );
-        anyhow::ensure!(
-            !agent.is_root_agent() || agent.agent_id == root.agent_id,
-            "directory root membership mismatch"
-        );
-        let root_thread_id = root.thread_id;
-        let parent_thread_id = agent
-            .parent_agent_id
-            .as_deref()
-            .map(|id| {
-                let parent = resolve(id)
-                    .ok_or_else(|| anyhow::anyhow!("directory parent Agent is missing"))?;
-                anyhow::ensure!(
-                    parent.session_id == session.session_id && parent.agent_id == id,
-                    "directory parent identity mismatch"
-                );
-                Ok(parent.thread_id)
-            })
-            .transpose()?;
-        anyhow::ensure!(
-            session.session_id == agent.session_id,
-            "directory session mismatch"
-        );
-        Ok(Self {
-            session,
-            agent,
-            root_thread_id,
-            parent_thread_id,
-        })
-    }
-
-    pub(in crate::studio) fn row(&self) -> crate::SessionDirectoryRow {
-        row_projection(&self.session, &self.agent)
-    }
-
-    pub(in crate::studio) fn is_native(&self) -> bool {
-        matches!(self.agent.backend, crate::AgentBackend::Native { .. })
-    }
-}
+pub(in crate::studio) use pl_studio_storage::records::{DirectoryMember, DirectoryState};
 
 pub(in crate::studio) fn projected_backend(agent: &AgentDirectoryRecord) -> crate::AgentBackend {
     match &agent.backend {
@@ -357,12 +297,4 @@ impl ThreadVisibility {
             Self::Archived => "archived",
         }
     }
-}
-
-/// Product directory status; runtime state is projected from the Thread checkpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::studio) struct DirectoryState {
-    pub kind: crate::ThreadStatus,
-    pub error: Option<String>,
 }

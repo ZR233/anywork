@@ -1,7 +1,14 @@
 #[cfg(test)]
 mod migration_tests {
-    use super::*;
+    use super::super::AgentCloseRecord;
+    use any_agent::context::content_hash;
     use anyhow::Context;
+    use anyhow::Result;
+    use pl_studio_storage::studio_objects::{decode_object, studio_object};
+    use sea_orm::{
+        ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait,
+        IntoActiveModel, QueryFilter, QueryOrder,
+    };
     use sea_orm::{Database, DatabaseBackend, DatabaseConnection, Statement};
     use serde_json::{Value, json};
     use std::path::Path;
@@ -10,10 +17,16 @@ mod migration_tests {
 
     async fn product_25() -> Result<DatabaseConnection> {
         let db = Database::connect("sqlite::memory:").await?;
-        db.execute_unprepared(include_str!("../product_schema.sql"))
-            .await?;
-        db.execute_unprepared(include_str!("../agent_evaluations.sql"))
-            .await?;
+        db.execute_unprepared(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pl-studio-storage/src/studio_store/product_schema.sql"
+        )))
+        .await?;
+        db.execute_unprepared(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pl-studio-storage/src/studio_store/agent_evaluations.sql"
+        )))
+        .await?;
         db.execute_unprepared("PRAGMA user_version=25").await?;
         Ok(db)
     }

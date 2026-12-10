@@ -2,9 +2,10 @@
 use super::{SessionManifest, WorkspaceManifest};
 use anyhow::Result;
 use pl_studio_protocol::{ThreadWorkspaceMode, WorkspaceKind};
+use pl_studio_storage::session_layout::{SessionV2, WorkspaceV2};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
-use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
+use version_migrate::{MigratesTo, Migrator, Versioned};
 
 pub const KEY: &str = "schemaVersion";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -41,27 +42,6 @@ struct SessionManifestV1 {
     workspace_path: String,
     created_at: i64,
 }
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "2.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WorkspaceV2 {
-    workspace_id: String,
-    kind: WorkspaceKind,
-    path: String,
-    ssh_alias: Option<String>,
-}
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "2.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SessionV2 {
-    thread_id: String,
-    workspace_id: String,
-    parent_thread_id: Option<String>,
-    root_thread_id: String,
-    workspace_mode: ThreadWorkspaceMode,
-    workspace_path: String,
-    created_at: i64,
-}
 impl MigratesTo<WorkspaceV2> for ProjectManifestV1 {
     fn migrate(self) -> WorkspaceV2 {
         WorkspaceV2 {
@@ -83,16 +63,6 @@ impl MigratesTo<SessionV2> for SessionManifestV1 {
             workspace_path: self.workspace_path,
             created_at: self.created_at,
         }
-    }
-}
-impl IntoDomain<WorkspaceV2> for WorkspaceV2 {
-    fn into_domain(self) -> Self {
-        self
-    }
-}
-impl IntoDomain<SessionV2> for SessionV2 {
-    fn into_domain(self) -> Self {
-        self
     }
 }
 fn workspace_migrator() -> Result<&'static Migrator> {
@@ -186,28 +156,4 @@ fn decode_session(path: &std::path::Path, content: &str) -> Result<SessionV2> {
         .document,
     )
 }
-pub fn encode_workspace(document: &WorkspaceManifest) -> Result<String> {
-    crate::toml_schema::encode(
-        &WorkspaceV2 {
-            workspace_id: document.workspace_id.clone(),
-            kind: document.kind,
-            path: document.path.clone(),
-            ssh_alias: document.ssh_alias.clone(),
-        },
-        KEY,
-    )
-}
-pub fn encode_session(document: &SessionManifest) -> Result<String> {
-    crate::toml_schema::encode(
-        &SessionV2 {
-            workspace_id: document.workspace_id.clone(),
-            thread_id: document.thread_id.clone(),
-            parent_thread_id: document.parent_thread_id.clone(),
-            root_thread_id: document.root_thread_id.clone(),
-            workspace_mode: document.workspace_mode,
-            workspace_path: document.workspace_path.clone(),
-            created_at: document.created_at,
-        },
-        KEY,
-    )
-}
+pub use pl_studio_storage::session_layout::{encode_session, encode_workspace};

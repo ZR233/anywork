@@ -9,7 +9,7 @@ use super::thread_preparation::{
 };
 use super::{
     StudioStore,
-    object::{PersistedStudioObject, checked_bump_revision, list_objects, load_object, put_object},
+    object::{PersistedStudioObject, checked_bump_revision},
 };
 use crate::studio::worktree::worktree_lease::WorkspaceIdentity;
 use crate::studio::worktree::worktree_lease::WorktreeLease;
@@ -249,7 +249,9 @@ impl StudioStore {
         &self,
         scope: &ArchiveScope,
     ) -> Result<Option<ThreadArchiveOperation>> {
-        load_object(self.database(), &scope.key()).await
+        self.load_product_object(&scope.key())
+            .await
+            .map_err(crate::studio::startup::input_error)
     }
 
     pub(in crate::studio) async fn save_thread_archive(
@@ -257,17 +259,12 @@ impl StudioStore {
         operation: &ThreadArchiveOperation,
     ) -> Result<()> {
         operation.validate_owner(&operation.scope.key())?;
-        put_object(
-            self.database(),
-            &operation.scope.key(),
-            operation,
-            crate::studio::unix_seconds(),
-        )
-        .await
+        self.save_product_object(&operation.scope.key(), operation)
+            .await
     }
 
     pub(in crate::studio) async fn thread_archives(&self) -> Result<Vec<ThreadArchiveOperation>> {
-        list_objects(self.database()).await
+        self.list_product_objects().await
     }
 }
 

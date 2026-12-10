@@ -223,3 +223,59 @@ pub fn summarize_window(records: &[AgentEvaluation]) -> Result<AgentEvaluationSu
     }
     Ok(summary)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_conflict_reports_saved_revision_and_same_content_is_unchanged() {
+        let saved = AgentEvaluation {
+            agent_id: "child".into(),
+            parent_agent_id: "parent".into(),
+            model: pl_studio_protocol::NewThreadModelRoute {
+                account_id: "account".into(),
+                model_id: "model".into(),
+                effort: None,
+            },
+            profile_id: "profile".into(),
+            mode: pl_studio_protocol::DelegationMode::Profile,
+            preference: pl_studio_protocol::DelegationPreference::Balanced,
+            turn_id: "turn".into(),
+            revision: 7,
+            task_category: pl_studio_protocol::AgentTaskCategory::Coding,
+            outcome: pl_studio_protocol::AgentEvaluationOutcome::Passed,
+            quality: Some(4),
+            instruction_following: Some(5),
+            comment: "saved evaluation comment".into(),
+            created_at: 1,
+            updated_at: 2,
+        };
+        let request = |comment: &str, expected_revision| EvaluateAgentRequest {
+            target: "child".into(),
+            evaluation: pl_studio_protocol::AgentEvaluationInput {
+                expected_turn_id: "turn".into(),
+                expected_revision,
+                task_category: pl_studio_protocol::AgentTaskCategory::Coding,
+                outcome: pl_studio_protocol::AgentEvaluationOutcome::Passed,
+                quality: Some(4),
+                instruction_following: Some(5),
+                comment: comment.into(),
+            },
+        };
+
+        let error = replay_receipt(saved.clone(), &request("changed retry comment", 0))
+            .expect_err("different content for the same final Turn must conflict");
+        let message = error.to_string();
+        assert!(message.contains(&format!("already exists at revision {}", saved.revision)));
+        assert!(!message.contains("saved evaluation comment"));
+
+        let replay = replay_receipt(saved.clone(), &request(&saved.comment, saved.revision))
+            .expect("same content may replay unchanged");
+        assert_eq!(
+            replay.write,
+            pl_studio_protocol::AgentEvaluationWrite::Unchanged
+        );
+        assert_eq!(replay.evaluation.revision, saved.revision);
+    }
+}

@@ -4,13 +4,12 @@ use pl_tool::collaboration::control::{AgentCloseResult, AgentWorktreeCleanup};
 mod migration;
 use super::{
     StudioStore,
-    object::{PersistedStudioObject, checked_bump_revision, list_objects, load_object, put_object},
+    object::{PersistedStudioObject, checked_bump_revision},
 };
 use crate::studio::worktree::worktree_lease::{
     WorkspaceEndpoint, WorkspaceIdentity, WorktreeLease, WorktreeLeaseOwnerKind,
 };
 use anyhow::{Result, ensure};
-use sea_orm::TransactionTrait;
 use serde::{Deserialize, Serialize};
 
 pub(super) async fn upgrade_bindings(db: &impl sea_orm::ConnectionTrait) -> Result<()> {
@@ -231,24 +230,17 @@ impl PersistedStudioObject for AgentCloseRecord {
 
 impl StudioStore {
     pub(crate) async fn agent_close(&self, id: &str) -> Result<Option<AgentCloseRecord>> {
-        load_object(self.database(), id).await
+        self.load_product_object(id)
+            .await
+            .map_err(crate::studio::startup::input_error)
     }
 
     pub(crate) async fn agent_closes(&self) -> Result<Vec<AgentCloseRecord>> {
-        list_objects(self.database()).await
-    }
-
-    /// An unpublished old candidate never grants deletion; its source is left untouched.
-    pub(crate) fn has_legacy_retirement(&self, id: &str) -> bool {
-        self.legacy_retirements.contains(id)
+        self.list_product_objects().await
     }
 
     /// The domain job owns this transaction even when its original caller stops waiting.
     pub(crate) async fn save_agent_close(&self, record: &AgentCloseRecord) -> Result<()> {
-        record.validate_owner(&record.agent_id)?;
-        let tx = self.database().begin().await?;
-        put_object(&tx, &record.agent_id, record, crate::studio::unix_seconds()).await?;
-        tx.commit().await?;
-        Ok(())
+        self.commit_agent_close(&record.agent_id, record).await
     }
 }

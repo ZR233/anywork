@@ -18,7 +18,7 @@ pub(in crate::studio) use pl_studio_storage::host_execution::{
 
 impl StudioStore {
     fn host_execution(&self) -> HostExecutionStore<'_> {
-        HostExecutionStore::new(&self.db, self.paths().home())
+        self.product.host_execution()
     }
 
     pub(in crate::studio) async fn host_execution_allocation(

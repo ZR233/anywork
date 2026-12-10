@@ -99,7 +99,7 @@ impl FrozenRoot {
         session: &SessionDirectoryRecord,
     ) -> Result<()> {
         store
-            .prepare_root_session_manifest(&self.identity.thread_id, session)
+            .prepare_root_session_manifest(self.identity.thread_id.as_str(), session)
             .await
     }
 }
@@ -153,7 +153,7 @@ impl Drop for RunningStart {
 
 impl DraftStart {
     pub(super) fn bind(paths: StudioPaths, request: DraftStartRequest) -> Result<Self> {
-        let source = paths.draft_session_dir(&request.thread_id)?;
+        let source = paths.draft_session_dir(request.thread_id.as_str())?;
         let target = paths
             .session_paths(&request.workspace_id, request.thread_id.as_str())?
             .root()

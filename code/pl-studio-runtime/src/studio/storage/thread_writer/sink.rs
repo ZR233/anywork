@@ -30,7 +30,7 @@ impl std::ops::Deref for ThreadStorageSink {
 }
 
 struct NativeProjection {
-    store: StudioStore,
+    catalog: pl_studio_storage::catalog::CatalogStore,
     parent_thread_id: Option<String>,
 }
 
@@ -45,8 +45,7 @@ impl NativeHistoryProjection for NativeProjection {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Option<HistoryEvent>>> + Send + 'a>> {
         Box::pin(async move {
             let native_recipient = self.parent_thread_id.as_deref().is_some_and(|parent| {
-                self.store
-                    .catalog()
+                self.catalog
                     .agent_by_thread(parent)
                     .is_some_and(|agent| !matches!(agent.backend, crate::AgentBackend::Acp { .. }))
             });
@@ -96,7 +95,7 @@ impl ThreadStorageSink {
             registration,
             resources,
             Arc::new(NativeProjection {
-                store,
+                catalog: catalog.clone(),
                 parent_thread_id: thread.parent_thread_id.clone(),
             }),
             conversation.clone(),

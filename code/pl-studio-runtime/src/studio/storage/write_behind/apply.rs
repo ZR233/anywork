@@ -7,41 +7,27 @@ use super::store_error;
 use super::worker::{BatchError, PersistenceDisposition};
 use crate::PureError;
 use crate::studio::StudioStore;
-use crate::studio::store::directory::apply_directory_delta;
-use crate::studio::store::object::put_object;
-use sea_orm::TransactionTrait;
+use pl_studio_storage::studio_store::DirectoryWrite;
 
 pub(super) async fn apply_batch(
     store: &StudioStore,
     batch: &PendingBatch,
 ) -> Result<(), BatchError> {
-    let tx = store.database().begin().await.map_err(classify_db_error)?;
-    for entry in &batch.entries {
-        match entry.mutation.as_ref() {
-            StudioMutation::Delta(delta) => {
-                apply_directory_delta(store, &tx, delta)
-                    .await
-                    .map_err(classify_store_error)?;
-            }
-            StudioMutation::WorktreeLease(lease) => {
-                put_object(
-                    &tx,
-                    &lease.owner_thread_id,
-                    lease,
-                    crate::studio::unix_seconds(),
-                )
-                .await
-                .map_err(classify_store_error)?;
-            }
-        }
-    }
-    tx.commit().await.map_err(classify_db_error)?;
-    Ok(())
-}
-
-fn classify_db_error(error: sea_orm::DbErr) -> BatchError {
-    let disposition = db_error_disposition(&error);
-    classified_store_error(disposition, store_error(error))
+    let writes = batch
+        .entries
+        .iter()
+        .map(|entry| match entry.mutation.as_ref() {
+            StudioMutation::Delta(delta) => DirectoryWrite::Directory(delta),
+            StudioMutation::WorktreeLease(lease) => DirectoryWrite::WorktreeLease {
+                owner_thread_id: &lease.owner_thread_id,
+                lease,
+            },
+        })
+        .collect::<Vec<_>>();
+    store
+        .write_directory_batch(&writes)
+        .await
+        .map_err(classify_store_error)
 }
 
 fn classify_store_error(error: anyhow::Error) -> BatchError {

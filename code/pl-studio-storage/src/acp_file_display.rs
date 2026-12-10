@@ -47,7 +47,7 @@ fn decode_row(row: studio_object::Model) -> Result<FileDisplayReceipt> {
     Ok(receipt)
 }
 
-type RewriteLegacyResources = fn(&mut serde_json::Value, &Path) -> Result<bool>;
+pub type RewriteLegacyResources = fn(&mut serde_json::Value, &Path) -> Result<bool>;
 
 pub struct AcpFileDisplays<'a, R> {
     db: &'a DatabaseConnection,

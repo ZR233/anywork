@@ -1,7 +1,9 @@
 //! Product setting API over the storage-owned document.
 use super::StudioStore;
 use anyhow::Result;
-pub(in crate::studio) use pl_studio_storage::settings::{SettingsStore, payload};
+#[cfg(test)]
+use pl_studio_storage::settings::SettingsStore;
+pub(in crate::studio) use pl_studio_storage::settings::payload;
 
 impl StudioStore {
     pub async fn save_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -16,6 +18,10 @@ impl StudioStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::toml_schema;
+    use anyhow::Context;
+    use pl_studio_migration::settings::migration::load_document;
+    use std::path::Path;
 
     const LEGACY_V2: &str = r#"{"state":{"kind":"ready","data":{"revision":19,"updatedAt":22,"lastCheckedAt":22,"value":{"configFingerprint":"legacy-inputs","usages":[{"accountId":"legacy-balance","revision":9,"updatedAt":22,"lastOperationId":"legacy-check","state":{"kind":"ready","data":{"data":{"kind":"deepSeekBalance","data":{"is_available":true,"balances":[{"currency":"USD","total_balance":"1.000001","granted_balance":"0.000001","topped_up_balance":"1.000000"},{"currency":"CNY","total_balance":"7.25","granted_balance":"2.00","topped_up_balance":"5.25"}]}}}}}]}}}}"#;
 
@@ -48,7 +54,7 @@ value = '''
 "#;
         std::fs::write(&path, content)?;
 
-        let store = SettingsStore::load(path.clone()).await?;
+        let store = SettingsStore::load(path.clone(), load_document).await?;
         let saved = store.get(payload::KEY).context("account usage survives")?;
         let parsed = payload::parse_current(&saved)?;
         let last_good = parsed.accounts[0].observation.last_good.as_ref().unwrap();
@@ -64,7 +70,7 @@ value = '''
 
     #[tokio::test]
     async fn historical_payload_failure_keeps_its_typed_source() {
-        let error = load_current(Path::new("settings.toml"), &v1_content("invalid json"))
+        let error = load_document(Path::new("settings.toml"), &v1_content("invalid json"))
             .await
             .expect_err("invalid nested JSON must fail before committing");
         assert!(error.is::<toml_schema::DocumentMigrationFailed>());
@@ -75,7 +81,7 @@ value = '''
     async fn fresh_install_persists_current_document() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("settings.toml");
-        let store = SettingsStore::load(path.clone()).await?;
+        let store = SettingsStore::load(path.clone(), load_document).await?;
         store.persist_if_absent().await?;
         let table = read_table(&path);
         assert_eq!(table["schemaVersion"].as_integer(), Some(2));
@@ -93,7 +99,7 @@ value = '''
         let path = temp.path().join("settings.toml");
         std::fs::write(&path, v1_content(LEGACY_V2))?;
 
-        let store = SettingsStore::load(path.clone()).await?;
+        let store = SettingsStore::load(path.clone(), load_document).await?;
         let table = read_table(&path);
         assert_eq!(table["schemaVersion"].as_integer(), Some(2));
         assert_eq!(table["revision"].as_integer(), Some(7));
@@ -126,13 +132,13 @@ value = '''
             let mut readonly = original.clone();
             readonly.set_mode(0o555);
             std::fs::set_permissions(temp.path(), readonly)?;
-            let reopened = SettingsStore::load(path.clone()).await;
+            let reopened = SettingsStore::load(path.clone(), load_document).await;
             std::fs::set_permissions(temp.path(), original)?;
             reopened?;
         }
         #[cfg(not(unix))]
         {
-            SettingsStore::load(path.clone()).await?;
+            SettingsStore::load(path.clone(), load_document).await?;
         }
         assert_eq!(std::fs::read(&path)?, before);
         Ok(())
@@ -143,7 +149,7 @@ value = '''
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("settings.toml");
         std::fs::write(&path, v1_content(LEGACY_V3))?;
-        let store = SettingsStore::load(path.clone()).await?;
+        let store = SettingsStore::load(path.clone(), load_document).await?;
         let table = read_table(&path);
         assert_eq!(table["schemaVersion"].as_integer(), Some(2));
         let value = table["entries"][0]["value"]
@@ -176,7 +182,7 @@ value = '''
             let temp = tempfile::tempdir()?;
             let path = temp.path().join("settings.toml");
             std::fs::write(&path, &content)?;
-            let error = match SettingsStore::load(path.clone()).await {
+            let error = match SettingsStore::load(path.clone(), load_document).await {
                 Ok(_) => panic!("invalid candidate must fail the whole document"),
                 Err(error) => error,
             };
@@ -195,7 +201,7 @@ value = '''
     async fn put_validates_the_known_key_payload_boundary() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("settings.toml");
-        let store = SettingsStore::load(path.clone()).await?;
+        let store = SettingsStore::load(path.clone(), load_document).await?;
         assert!(store.put(payload::KEY, LEGACY_V3).await.is_err());
         assert!(store.put(payload::KEY, "invalid json").await.is_err());
         assert!(!path.exists(), "rejected puts must not touch the document");

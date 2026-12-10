@@ -616,7 +616,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::PersistenceStateSnapshot> {
-        self.store.thread_persistence().observe_persistence(
+        super::storage::coordinator::projection::observe_persistence(
+            self.store.thread_persistence(),
             self.agent_facility
                 .directory_state
                 .persistence_writer()
@@ -631,7 +632,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioPersistenceQueueStateSnapshot> {
-        self.store.thread_persistence().observe_persistence_queue(
+        super::storage::coordinator::projection::observe_persistence_queue(
+            self.store.thread_persistence(),
             self.statistics.calls().clone(),
             &self.owner_epoch,
             cancellation,
@@ -707,9 +709,12 @@ impl StudioRuntime {
 
     /// Read the current queue, including its owners' revision and change time.
     pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
-        self.store
-            .thread_persistence()
-            .queue_state(self.statistics.calls())
+        super::storage::coordinator::projection::queue_state_if_changed(
+            self.store.thread_persistence(),
+            self.statistics.calls(),
+            None,
+        )
+        .expect("no prior queue revision")
     }
 
     /// Process-wide persistence pressure and per-Thread watermarks.

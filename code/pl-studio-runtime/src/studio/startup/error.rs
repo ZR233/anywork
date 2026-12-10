@@ -99,13 +99,7 @@ pub(crate) use pl_studio_storage::migration_policy::{
     StorageMigrationFailed, data_error, migration_error,
 };
 
-#[derive(Debug, thiserror::Error)]
-#[error("startup resource cleanup failed")]
-struct CleanupFailure;
-
-pub(crate) fn cleanup_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
-    error.into().context(CleanupFailure)
-}
+use pl_studio_storage::product_database::CleanupFailure;
 
 /// Mark errors originating in a decoder/validator, while preserving access failures.
 pub(crate) fn input_error(error: impl Into<anyhow::Error>) -> anyhow::Error {

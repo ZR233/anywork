@@ -1,6 +1,12 @@
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::load_leases;
+    use any_agent::context::content_hash;
+    use anyhow::{Context, Result};
+    use pl_studio_storage::studio_objects::studio_object;
+    use sea_orm::{
+        ActiveModelTrait, ActiveValue::Set, DatabaseConnection, EntityTrait, IntoActiveModel,
+    };
 
     async fn insert(
         db: &DatabaseConnection,
@@ -62,7 +68,7 @@ mod tests {
         schema_three.schema_version = Set(3);
         schema_three.update(&db).await?;
         let before = studio_object::Entity::find().all(&db).await?;
-        let leases = load(&db).await?;
+        let leases = load_leases(&store).await?;
         assert_eq!(leases.len(), 3);
         let after = studio_object::Entity::find().all(&db).await?;
         for old in before {
@@ -94,7 +100,7 @@ mod tests {
             assert_eq!(new.schema_version, 5);
             assert_eq!(new.payload_hash, content_hash(new.payload_json.as_bytes()));
         }
-        assert_eq!(load(&db).await?, leases, "upgrade is idempotent");
+        assert_eq!(load_leases(&store).await?, leases, "upgrade is idempotent");
         store.close().await?;
         Ok(())
     }
@@ -134,7 +140,7 @@ mod tests {
             active.update(db).await?;
         }
         let before = studio_object::Entity::find().all(db).await?;
-        let leases = load(db).await?;
+        let leases = load_leases(&store).await?;
         assert_eq!(leases.len(), 5);
         for original in before {
             let migrated = studio_object::Entity::find_by_id((
@@ -164,7 +170,7 @@ mod tests {
                 content_hash(migrated.payload_json.as_bytes())
             );
         }
-        assert_eq!(load(db).await?, leases);
+        assert_eq!(load_leases(&store).await?, leases);
         store.close().await?;
         Ok(())
     }
@@ -210,7 +216,7 @@ mod tests {
             active.update(db).await?;
         }
         let before = studio_object::Entity::find().all(db).await?;
-        let leases = load(db).await?;
+        let leases = load_leases(&store).await?;
         assert_eq!(leases.len(), 4);
         for lease in &leases {
             assert_eq!(lease.ssh_alias.as_deref(), Some("saved-endpoint"));
@@ -239,7 +245,11 @@ mod tests {
             assert_eq!(row.revision, old.revision);
             assert_eq!(row.updated_at, old.updated_at);
         }
-        assert_eq!(load(db).await?, leases, "mixed-version load is idempotent");
+        assert_eq!(
+            load_leases(&store).await?,
+            leases,
+            "mixed-version load is idempotent"
+        );
         store.close().await?;
         Ok(())
     }
@@ -314,7 +324,10 @@ mod tests {
                 row.update(&db).await?;
             }
             let before = studio_object::Entity::find().all(&db).await?;
-            assert!(load(&db).await.is_err(), "{fault} must not be migrated");
+            assert!(
+                load_leases(&store).await.is_err(),
+                "{fault} must not be migrated"
+            );
             assert_eq!(
                 studio_object::Entity::find().all(&db).await?,
                 before,

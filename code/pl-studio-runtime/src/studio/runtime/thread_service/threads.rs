@@ -696,7 +696,10 @@ impl StudioRuntime {
             "open the original Project before restoring its Threads"
         );
         if !root.session.archived {
-            return Ok(root.row());
+            return Ok(crate::studio::records::row_projection(
+                &root.session,
+                &root.agent,
+            ));
         }
         // 取消归档只改变目录可见性，不检查、重建或授权重建原工作区。
         // 归档是会话级事实：恢复只更新会话记录，成员可见性随会话派生。
@@ -713,7 +716,10 @@ impl StudioRuntime {
             .directory_state
             .directory_member(&thread_id)?
             .context("committed restored root is missing")?;
-        Ok(restored.row())
+        Ok(crate::studio::records::row_projection(
+            &restored.session,
+            &restored.agent,
+        ))
     }
 
     /// 会话自身 worktree 从不随 Thread 生命周期删除：失败路径只把它收束为 `preserved`，
@@ -849,7 +855,7 @@ impl StudioRuntime {
             .directory_members_for_project(workspace_id)?
             .into_iter()
             .filter(|member| member.agent.is_root_agent() && !member.session.archived)
-            .map(|member| member.row())
+            .map(|member| crate::studio::records::row_projection(&member.session, &member.agent))
             .collect::<Vec<_>>();
         // A newly created root may not yet be in SQLite. Archive selection must
         // use the same canonical hot facts as the tree itself.
