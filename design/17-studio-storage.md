@@ -59,7 +59,9 @@ Native 历史当前为 schema 29，Current JSON schema 为 4；`calls.sqlite` �
 
 旧格式识别、解码与转换只在 `pl-studio-migration` 的显式维护准入中执行；当前格式读取不执行升级。正式构建保留现行升级下限、原件备份、确认、版本拒绝与中断恢复。current-only 构建遇到待迁移数据时明确要求使用含迁移能力的正式构建维护，不能将旧数据当空数据启动。
 
-History 的现行 schema 29 与读写归 `pl-studio-storage`，旧 27/28 的转换、备份和报告续接归 `pl-studio-migration`；显式维护与现行 writer 使用同一物理租约，Runtime 在获得维护资格后组织交接。正式构建默认启用 `history-migration`；关闭时仍会只读识别需要维护的版本和报告，在退役 writer 或写入之前拒绝，并要求换含迁移功能的正式构建。缺库但留有未完成报告属于异常，不按空历史初始化。`history-migration` 与 `config-document-migration` 是独立开关，禁用这两个开关也不代表其他数据域不含旧格式。
+History 的现行 schema 29 与读写归 `pl-studio-storage`，旧 27/28 的转换、备份和报告续接归 `pl-studio-migration`；显式维护与现行 writer 使用同一物理租约，Runtime 在获得维护资格后组织交接。正式构建默认启用 `history-migration`；关闭时仍会只读识别需要维护的版本和报告，在退役 writer 或写入之前拒绝，并要求换含迁移功能的正式构建。缺库但留有未完成报告属于异常，不按空历史初始化。`history-migration`、`current-migration` 与 `config-document-migration` 是独立开关，禁用这些开关不代表其他数据域不含旧格式。
+
+`current.json` 的旧 schema 1–3 由 `pl-studio-migration::current` 解释，正式构建默认启用 `current-migration`。转换入口核对原始文档的实际 schema；当前、未知或非法版本不能进入转换。关闭该 feature 后仍能只读识别旧版本，并在解码旧状态、物化资源、写备份或替换文件之前拒绝。原 Current writer 所有者仍负责物理准入、校验、备份与原子发布，普通读取不触发维护。
 
 ## 17.1 数据布局
 

@@ -96,7 +96,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-acp-install` | 受管 Antigravity/ACP 服务端发现、准入锁、安装校验与离线准备实现，通过 `AcpInstallHost` 特征与宿主解耦，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-connectors` | 渠道输出契约（`ChannelOutputBinding`）、平台适配器端口（`PlatformConnector`/`InboundHost`/`PlatformConversation`）、发送限流原语及飞书协议与长连接驱动，不持有 `ConnectorManager` 或数据库，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-storage` | 现行 History 的追加、确认、固定切点读取与写入租约，及会话资源的原件存储；不依赖 Runtime 或 Session |
-| `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；`current.json` 旧 schema 1–3 的显式转换；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-runtime` | Studio 运行时编排核心：配置存储与凭据、History 维护准入与恢复编排、调用统计与产品库持久化（`calls.sqlite` / `studio.sqlite`）、产品事件总线与目录投影、统计服务、项目/预设/模式运行时状态机、连接器管理器与原生统一会话装配（见 [14](./14-runtime-host.md)）。公共签名引用的下层类型（含 `pl-studio-protocol` 与 `pl-acp-install`/`pl-studio-connectors`/`pl-studio-migration` 契约）按需由本 crate 重导出，供上层适配器直接使用。 |
 | `pl-studio-bridge` | Studio 运行时的 FRB 桌面桥接适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |
