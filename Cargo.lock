@@ -4732,6 +4732,7 @@ dependencies = [
  "pl-protocol",
  "pl-studio-protocol",
  "pl-studio-storage",
+ "pl-tool",
  "schemars 1.2.3",
  "serde",
  "serde_json",

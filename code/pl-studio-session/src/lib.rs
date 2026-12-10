@@ -13,6 +13,7 @@ pub mod execution_commit;
 pub mod generation;
 pub mod history_query;
 pub mod interaction_command;
+pub mod native_report;
 pub mod shutdown;
 pub mod wake_leases;
 

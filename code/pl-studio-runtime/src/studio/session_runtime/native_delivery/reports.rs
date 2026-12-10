@@ -1,501 +1,60 @@
-//! Immutable terminal reports contain submitted conclusions, never later delivery outcomes.
-use std::borrow::Cow;
+//! Adapter from a prepared Native projection to the Session report owner.
 
 use crate::Thread;
 use crate::studio::thread_projection::TurnResult;
+use any_agent::thread::{ThreadSnapshot, TurnRecord, inbox::ThreadMessage};
+use anyhow::Result;
+pub(super) use pl_studio_session::native_report::native_terminal_settlement;
+use pl_studio_session::native_report::{FrozenReviewBinding, NativeTurnReport, freeze_terminal};
+
+#[cfg(test)]
 use any_agent::{
     context::{ContextContent, OpaquePayload},
-    thread::{ThreadSnapshot, TurnRecord, TurnState},
+    thread::TurnState,
 };
-use anyhow::Result;
+#[cfg(test)]
+use pl_studio_session::native_report::{summarize_turn, trigger_message_sequence};
+#[cfg(test)]
 use pl_tool::finish_turn::ReviewDisposition;
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TurnReport<'a> {
-    child_id: &'a str,
-    commit_sequence: u64,
-    turn: Cow<'a, TurnRecord>,
-    turn_id: &'a str,
-    input_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    run_refs: Vec<String>,
-    message: String,
-    messages: Vec<MessageIdentity<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_tool: Option<crate::ThreadToolItem>,
-    running_tasks: Vec<&'a str>,
-    pending_interactions: Vec<&'a str>,
-    permissions: Vec<&'a any_agent::thread::permissions::PermissionRecord>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    review: Option<ReviewReport<'a>>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ReviewReport<'a> {
-    target: Option<&'a crate::AgentReviewTargetSnapshot>,
-    /// Conclusion submitted for this frozen baseline, not approval of a later checkout.
-    disposition: ReviewDisposition,
-    summary: String,
-    reviewed_version: Option<&'a str>,
-    reason: Option<ReviewConclusionReason>,
-    full_report: FullReportLocation<'a>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-enum ReviewConclusionReason {
-    MissingConclusion,
-    AbnormalTerminal,
-    UnsettledWork,
-    InvalidFrozenBinding,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FullReportLocation<'a> {
-    agent_id: &'a str,
-    turn_id: &'a str,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MessageIdentity<'a> {
-    id: &'a str,
-    source_id: &'a str,
-    sequence: u64,
-    consumed: bool,
-}
-
-/// Frozen by the terminal projection before handing the effect to its one history writer.
-/// No current target lookup, filesystem probe, forwarding or future idle assertion belongs here.
 pub(super) fn terminal_message(
     thread: &Thread,
     snapshot: &ThreadSnapshot,
     turn: &TurnRecord,
     sequence: u64,
     result: &TurnResult,
-) -> Result<any_agent::thread::inbox::ThreadMessage> {
-    let final_text = result.final_text();
-    let body = result
-        .finish
-        .as_ref()
-        .map(|finish| finish.message.as_str())
-        .filter(|body| !body.trim().is_empty())
-        .or_else(|| final_text.as_deref().filter(|body| !body.trim().is_empty()));
-    let mut report = report(thread, turn, snapshot, result, final_text.as_deref())?;
-    report.commit_sequence = sequence;
+) -> Result<ThreadMessage> {
     let assignment = crate::studio::workspace_receipt::from_snapshot(snapshot)?;
     let profile = crate::studio::model_route::saved_profile(snapshot)?.map(|(profile, _)| profile);
-    let is_review = assignment
-        .as_ref()
-        .is_some_and(|assignment| assignment.mode == crate::AgentWorkspaceMode::Review)
-        || profile
-            .as_ref()
-            .is_some_and(|profile| profile.workspace_mode == crate::AgentWorkspaceMode::Review);
-    if is_review {
-        let typed = result
-            .finish
-            .as_ref()
-            .and_then(|finish| finish.review.as_ref());
-        let valid_binding = assignment.as_ref().is_some_and(|assignment| {
-            assignment.mode == crate::AgentWorkspaceMode::Review
-                && assignment
-                    .review_target
-                    .as_ref()
-                    .is_some_and(|target| target.baseline.is_some() && target.agent_id != thread.id)
-        }) && profile
-            .as_ref()
-            .is_some_and(|profile| profile.workspace_mode == crate::AgentWorkspaceMode::Review);
-        let unsettled = !report.running_tasks.is_empty()
-            || !report.pending_interactions.is_empty()
-            || snapshot
-                .permissions
-                .values()
-                .any(|item| item.state == any_agent::thread::permissions::PermissionState::Pending)
-            || snapshot.continuation.is_some();
-        let reason = if !valid_binding {
-            Some(ReviewConclusionReason::InvalidFrozenBinding)
-        } else if !matches!(
-            turn.state,
-            any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
-        ) {
-            Some(ReviewConclusionReason::AbnormalTerminal)
-        } else if unsettled {
-            Some(ReviewConclusionReason::UnsettledWork)
-        } else if typed.is_none() {
-            Some(ReviewConclusionReason::MissingConclusion)
-        } else {
-            None
-        };
-        let disposition = if reason.is_none() {
-            typed
-                .expect("a valid submitted conclusion exists")
-                .disposition
-        } else {
-            ReviewDisposition::Inconclusive
-        };
-        let summary = typed.map_or_else(
-            || "未提交有效结构化审查结论".to_owned(),
-            |review| review.summary.clone(),
-        );
-        report.message = summary.clone();
-        report.last_tool = None;
-        report.review = Some(ReviewReport {
-            target: assignment
-                .as_ref()
-                .and_then(|assignment| assignment.review_target.as_ref()),
-            disposition,
-            summary,
-            reviewed_version: typed.map(|review| review.reviewed_version.as_str()),
-            reason,
-            full_report: FullReportLocation {
-                agent_id: &thread.id,
-                turn_id: &turn.turn_id,
-            },
-        });
-    }
-    encode_message(thread, sequence, &report, body)
-}
-
-/// Child facts of one terminal Native Turn that decide which wake leases it settles.
-///
-/// Two canonical facts name the messages this Turn owned, and neither is a guess:
-///
-/// * the Turn's own context records carry `inbox:{sequence}` for every message it delivered, so
-///   that watermark is exactly what the model saw;
-/// * a Turn started for woken messages composes its identity as `message:{wake_messages_through}`,
-///   the highest inbox sequence it was started for. A Turn that failed or was cancelled before
-///   delivering anything therefore still names the delivery it owes, with no ordering assumption.
-pub(super) fn native_terminal_settlement(
-    snapshot: &ThreadSnapshot,
-    turn: &TurnRecord,
-) -> crate::studio::session_runtime::wake_leases::NativeTerminalSettlement {
-    let delivered = snapshot
-        .context
-        .records
-        .iter()
-        .filter(|record| record.turn_id.as_deref() == Some(turn.turn_id.as_str()))
-        .filter(|record| {
-            matches!(
-                record.source,
-                any_agent::context::ContextSource::AgentMessage { .. }
-            )
-        })
-        .filter_map(|record| record.id.strip_prefix("inbox:"))
-        .filter_map(|sequence| sequence.parse::<u64>().ok())
-        .max();
-    crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::new(
-        delivered
-            .max(trigger_message_sequence(turn))
-            .unwrap_or(0)
-            .max(snapshot.consumed_messages),
-    )
-}
-
-/// Highest child inbox sequence the Turn was started for, read from its own stable identity.
-///
-/// `any-agent` names a Turn `<source>:<uuid>`, where a message-woken Turn uses
-/// `message:{wake_messages_through}` and an admitted-input Turn uses `input:{input_id}`. Only the
-/// former identifies an inbox delivery, so an input Turn settles no delivery it never owned.
-fn trigger_message_sequence(turn: &TurnRecord) -> Option<u64> {
-    turn.turn_id
-        .rsplit_once(':')?
-        .0
-        .strip_prefix("message:")?
-        .parse()
-        .ok()
-}
-
-fn encode_message(
-    thread: &Thread,
-    sequence: u64,
-    report: &TurnReport<'_>,
-    body: Option<&str>,
-) -> Result<any_agent::thread::inbox::ThreadMessage> {
-    let content = serde_json::to_string(report)?;
-    let id = crate::studio::agent_close::terminal_report_id(&thread.id, sequence);
-    let context_text = format_report_context(report, &id, body);
-    Ok(any_agent::thread::inbox::ThreadMessage {
-        kind: any_agent::context::AgentMessageKind::Report,
-        id,
-        source_id: format!("studio.child:{}", thread.id),
-        payload: OpaquePayload::new("pl.studio.turn-report", 3, content)?,
-        context: vec![ContextContent::Text {
-            text: context_text.into(),
-        }],
-    })
-}
-
-fn sanitize_header_value(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn format_turn_status(state: &TurnState) -> String {
-    use any_agent::thread::TurnOutcome;
-    match state {
-        TurnState::Running => "running".to_owned(),
-        TurnState::Finished(TurnOutcome::Completed) => "completed".to_owned(),
-        TurnState::Finished(TurnOutcome::WaitingInteraction) => "waitingInteraction".to_owned(),
-        TurnState::Finished(TurnOutcome::StepLimit) => "stepLimit".to_owned(),
-        TurnState::Cancelled => "cancelled".to_owned(),
-        TurnState::Interrupted => "interrupted".to_owned(),
-        TurnState::Failed { description, .. } => {
-            let clean = sanitize_header_value(description);
-            if clean.is_empty() {
-                "failed".to_owned()
-            } else {
-                format!("failed({clean})")
-            }
-        }
-    }
-}
-
-fn disposition_label(disposition: ReviewDisposition) -> &'static str {
-    match disposition {
-        ReviewDisposition::Approved => "approved",
-        ReviewDisposition::NeedsChanges => "needsChanges",
-        ReviewDisposition::Inconclusive => "inconclusive",
-    }
-}
-
-fn review_reason_label(reason: &ReviewConclusionReason) -> &'static str {
-    match reason {
-        ReviewConclusionReason::MissingConclusion => "missingConclusion",
-        ReviewConclusionReason::AbnormalTerminal => "abnormalTerminal",
-        ReviewConclusionReason::UnsettledWork => "unsettledWork",
-        ReviewConclusionReason::InvalidFrozenBinding => "invalidFrozenBinding",
-    }
-}
-
-/// The report body is authored text, not a fallback rendering of execution history.
-fn format_report_context(report: &TurnReport<'_>, report_ref: &str, body: Option<&str>) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = String::new();
-    let label = if report.review.is_some() {
-        "[review_report]"
-    } else {
-        "[child_report]"
-    };
-    let _ = write!(
-        text,
-        "{label} childId={} turnId={}",
-        report.child_id, report.turn_id
-    );
-    if let Some(id) = report.input_id {
-        let _ = write!(text, " inputId={id}");
-    }
-    if let Some(review) = &report.review {
-        if let Some(target) = review.target {
-            let _ = write!(text, " target={}", target.agent_id);
-            if let Some(baseline) = &target.baseline {
-                let _ = write!(text, " targetTurnId={}", baseline.turn_id);
-            }
-        }
-        let _ = write!(
-            text,
-            " disposition={}",
-            disposition_label(review.disposition)
-        );
-        if let Some(reason) = &review.reason {
-            let _ = write!(text, " reason={}", review_reason_label(reason));
-        }
-    }
-    let _ = writeln!(text, " status={}", format_turn_status(&report.turn.state));
-    let _ = writeln!(text, "reportRef={report_ref}");
-    for run_ref in &report.run_refs {
-        let _ = writeln!(text, "runRef={run_ref}");
-    }
-    if let Some(version) = report
-        .review
-        .as_ref()
-        .and_then(|review| review.reviewed_version)
-    {
-        let _ = writeln!(text, "reviewedVersion={}", sanitize_header_value(version));
-    }
-    let pending_permissions = report
-        .permissions
-        .iter()
-        .filter(|item| item.state == any_agent::thread::permissions::PermissionState::Pending)
-        .count();
-    let unconsumed_messages = report
-        .messages
-        .iter()
-        .filter(|message| !message.consumed)
-        .count();
-    for (label, count) in [
-        ("runningTasks", report.running_tasks.len()),
-        ("pendingInteractions", report.pending_interactions.len()),
-        ("pendingPermissions", pending_permissions),
-        ("unconsumedMessages", unconsumed_messages),
-    ] {
-        if count != 0 {
-            let _ = writeln!(text, "{label}={count}");
-        }
-    }
-    let _ = writeln!(
-        text,
-        "history: read_agent_session target={} turnId={}",
-        report.child_id, report.turn_id
-    );
-    text.push('\n');
-    text.push_str(body.unwrap_or("本轮未提交最终报告。"));
-    text
-}
-
-fn report<'a>(
-    thread: &'a Thread,
-    turn: &'a TurnRecord,
-    snapshot: &'a ThreadSnapshot,
-    result: &'a TurnResult,
-    final_text: Option<&str>,
-) -> Result<TurnReport<'a>> {
-    let turn_summary = summarize_turn(turn);
-    let mut message = final_text.unwrap_or_default().to_owned();
-    let last_tool = if message.is_empty() {
-        result.last_tool().cloned()
-    } else {
-        None
-    };
-    if message.is_empty() {
-        let status = format_turn_status(&turn_summary.state);
-        let commentary = result.commentary();
-        if commentary.trim().is_empty() {
-            message = format!("本轮已停止，未提交最终总结。实际状态：{status}。");
-        } else {
-            message = format!(
-                "本轮已停止，未提交最终总结。实际状态：{status}。\n\n本轮已有可见输出：\n{commentary}"
-            );
-        }
-    }
-    let message_item_ids = result
+    let final_text = result.final_text();
+    let message_ids = result
         .identities()
         .collect::<std::collections::BTreeSet<_>>();
-    let through = snapshot
-        .wake_messages_through
-        .max(snapshot.consumed_messages);
-    let messages = snapshot
-        .inbox
-        .iter()
-        .filter(|record| {
-            let item_id = crate::studio::thread_projection::order::message_id(&record.message.id);
-            record.sequence <= through && message_item_ids.contains(item_id.as_str())
-        })
-        .map(|record| MessageIdentity {
-            id: &record.message.id,
-            source_id: &record.message.source_id,
-            sequence: record.sequence,
-            consumed: record.sequence <= snapshot.consumed_messages,
-        })
-        .collect();
-    Ok(TurnReport {
-        child_id: &thread.id,
-        commit_sequence: snapshot.commit_sequence,
-        turn: turn_summary,
-        turn_id: &turn.turn_id,
-        input_id: turn.input_id.as_deref(),
-        run_refs: native_run_refs(thread, snapshot, turn),
-        message,
-        messages,
-        last_tool,
-        running_tasks: snapshot
-            .tasks
-            .values()
-            .filter(|task| task.status == any_agent::thread::task::TaskStatus::Running)
-            .map(|task| task.id.as_str())
-            .collect(),
-        pending_interactions: snapshot
-            .interactions
-            .values()
-            .filter(|item| item.state == any_agent::thread::interactions::InteractionState::Pending)
-            .map(|item| item.request.id.as_str())
-            .collect(),
-        permissions: snapshot
-            .permissions
-            .values()
-            .filter(|item| {
-                item.turn_id == turn.turn_id
-                    || item.state == any_agent::thread::permissions::PermissionState::Pending
-            })
-            .collect(),
-        review: None,
-    })
-}
-
-/// Use records owned by this Turn, not the cumulative inbox consumption watermark.
-/// An early failure can still own the trigger before the first request receives it.
-fn native_run_refs(thread: &Thread, snapshot: &ThreadSnapshot, turn: &TurnRecord) -> Vec<String> {
-    use any_agent::context::{AgentMessageKind, ContextSource};
-
-    let Some(parent) = &thread.parent_thread_id else {
-        return Vec::new();
-    };
-    let parent_source = format!("agent:{parent}");
-    let mut sequences = snapshot
-        .context
-        .records
-        .iter()
-        .filter(|record| record.turn_id.as_deref() == Some(turn.turn_id.as_str()))
-        .filter(|record| {
-            matches!(
-                &record.source,
-                ContextSource::AgentMessage {
-                    source_id,
-                    purpose: AgentMessageKind::Task | AgentMessageKind::Report,
-                } if source_id == &parent_source
-            )
-        })
-        .filter_map(|record| record.id.strip_prefix("inbox:")?.parse::<u64>().ok())
-        .collect::<std::collections::BTreeSet<_>>();
-    if let Some(sequence) = trigger_message_sequence(turn)
-        && snapshot.inbox.iter().any(|record| {
-            record.sequence == sequence
-                && record.message.source_id == parent_source
-                && matches!(
-                    record.message.kind,
-                    AgentMessageKind::Task | AgentMessageKind::Report
-                )
-        })
-    {
-        sequences.insert(sequence);
-    }
-    sequences
-        .into_iter()
-        .map(|sequence| crate::studio::session_runtime::run_ref::native(&thread.id, sequence))
-        .collect()
-}
-
-fn summarize_turn(turn: &TurnRecord) -> Cow<'_, TurnRecord> {
-    let TurnState::Failed {
-        model_failure: Some(failure),
-        description,
-    } = &turn.state
-    else {
-        return Cow::Borrowed(turn);
-    };
-    if failure.details.is_none() {
-        return Cow::Borrowed(turn);
-    }
-    // The durable child history owns the provider payload. The parent report
-    // carries the failure classification without duplicating that payload in
-    // both its JSON facts and context text.
-    Cow::Owned(TurnRecord {
-        elapsed_ms: turn.elapsed_ms,
-        input_id: turn.input_id.clone(),
-        turn_id: turn.turn_id.clone(),
-        state: TurnState::Failed {
-            description: description.clone(),
-            model_failure: Some(Box::new(any_agent::model::ModelFailureFacts {
-                kind: failure.kind,
-                details: None,
-                usage: failure.usage.clone(),
-                repair: failure.repair.clone(),
-            })),
+    freeze_terminal(
+        NativeTurnReport {
+            child_id: &thread.id,
+            parent_id: thread.parent_thread_id.as_deref(),
+            snapshot,
+            turn,
+            sequence,
+            final_text: final_text.as_deref(),
+            last_tool: result.last_tool(),
+            finish: result.finish.as_ref(),
+            review: FrozenReviewBinding {
+                assignment_is_review: assignment
+                    .as_ref()
+                    .is_some_and(|item| item.mode == crate::AgentWorkspaceMode::Review),
+                profile_is_review: profile
+                    .as_ref()
+                    .is_some_and(|item| item.workspace_mode == crate::AgentWorkspaceMode::Review),
+                target: assignment
+                    .as_ref()
+                    .and_then(|item| item.review_target.as_ref()),
+            },
         },
-        model_steps: turn.model_steps,
-    })
+        |id| message_ids.contains(crate::studio::thread_projection::order::message_id(id).as_str()),
+        || result.commentary(),
+    )
 }
 
 #[cfg(test)]

@@ -25,13 +25,7 @@ pub(crate) fn state_error(error: &anyhow::Error) -> crate::StateError {
     }
 }
 
-/// Identity of the original terminal effect, never the later close/checkpoint watermark.
-pub(crate) fn terminal_report_id(child_id: &str, terminal_sequence: u64) -> String {
-    format!(
-        "studio.child.{}:{child_id}:{terminal_sequence}",
-        child_id.len()
-    )
-}
+pub(crate) use pl_studio_session::native_report::terminal_report_id;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
