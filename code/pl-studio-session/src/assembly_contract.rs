@@ -5,6 +5,15 @@ use pl_protocol::AgentBackendKind;
 use pl_studio_protocol::prelude::StudioError;
 use std::sync::Arc;
 
+fn native_model_rejection(error: &pl_studio_config::ConfigRuntimeError) -> String {
+    match error {
+        pl_studio_config::ConfigRuntimeError::NativeModelDisabled(error) => {
+            format!(": {}", error.message)
+        }
+        _ => String::new(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ThreadAssemblyError {
     #[error("Agent backend {backend:?} is not supported by the Native runtime")]
@@ -44,7 +53,7 @@ pub enum ThreadAssemblyError {
     ReviewTargetMissing(String),
     #[error("review target {0} is not a reviewable child workspace")]
     ReviewTargetInvalid(String),
-    #[error("child configuration resolution failed")]
+    #[error("child configuration resolution failed{}", native_model_rejection(.0))]
     Configuration(#[from] pl_studio_config::ConfigRuntimeError),
     #[error("child preparation worker failed")]
     PreparationWorker(#[from] tokio::task::JoinError),

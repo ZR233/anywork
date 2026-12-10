@@ -12,21 +12,12 @@ pub(crate) fn resolve_saved(
     config: &crate::StudioConfig,
 ) -> Result<ResolvedModelRoute> {
     if let Some((profile, _)) = super::model_route::saved_profile(snapshot)? {
-        let selector = super::model_route::profile_route(&profile)?;
-        require_enabled(config, &selector)?;
-        let route = super::delegation::resolve_child_route(config, &profile)?;
-        if let Some(frozen) = super::evaluation_identity::EvaluationGroup::saved(snapshot)? {
-            anyhow::ensure!(
-                super::evaluation_identity::EvaluationGroup::for_route(config, &route)?.as_ref()
-                    == Some(&frozen),
-                "current child model binding does not match its frozen evaluation identity"
-            );
-        }
-        return Ok(route);
+        return resolve_saved_child(snapshot, config, &profile);
     }
     let selector = super::model_route::saved(snapshot)?
         .context("Thread has no frozen model route")?
         .route;
+    require_enabled(config, &selector.model)?;
     let route = selector.resolve(config)?;
     super::delegation::validate_credential(&route)?;
     Ok(route)

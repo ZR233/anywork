@@ -172,8 +172,9 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
             }
             let error = support::submit_turn(&env, id, prompt).await.unwrap_err();
             assert_eq!(
-                studio_error_from_anyhow(error).reason(),
-                Some("nativeAccountDisabled")
+                pl_studio_runtime::studio_error_from_anyhow_ref(&error).reason(),
+                Some("nativeAccountDisabled"),
+                "{prompt}: {error:#}"
             );
             assert_eq!(
                 env.root_provider.recorded().len(),

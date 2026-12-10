@@ -215,11 +215,7 @@ mod projection {
             .await
             .unwrap();
         assert_eq!(batch.results.len(), 5);
-        for (index, account, available) in [
-            (0, "second", true),
-            (2, "inventory", true),
-            (3, "inventory", false),
-        ] {
+        for (index, account) in [(0, "second"), (2, "inventory")] {
             let DelegationModelResult::Found {
                 account_id,
                 model_id,
@@ -231,12 +227,34 @@ mod projection {
             assert_eq!(account_id, account);
             assert_eq!(detail.account_id, *account_id);
             assert_eq!(detail.descriptor.model_id, *model_id);
-            assert_eq!(detail.available, available);
-            assert_eq!(detail.unavailable_reason.is_none(), available);
+            assert!(detail.available);
+            assert!(detail.unavailable_reason.is_none());
             assert!(detail.recent_evaluations.is_empty());
             assert_eq!(detail.evaluations.rated_samples, 0);
             assert_eq!(detail.performance.sample_count, 0);
         }
+        let DelegationModelResult::Error {
+            account_id,
+            model_id,
+            error,
+        } = &batch.results[3]
+        else {
+            panic!("disabled model must be rejected by the delegation selector");
+        };
+        assert_eq!(
+            (account_id.as_str(), model_id.as_str()),
+            ("inventory", "disabled")
+        );
+        assert_eq!(error.code, StudioErrorCode::Unavailable);
+        assert_eq!(error.reason(), Some("nativeModelDisabled"));
+        let managed = models
+            .get_delegation_model(identity("inventory", "disabled"))
+            .await
+            .unwrap();
+        assert!(!managed.available);
+        assert!(!managed.descriptor.enabled);
+        assert!(managed.unavailable_reason.is_some());
+
         for index in [1, 4] {
             let DelegationModelResult::Error { error, .. } = &batch.results[index] else {
                 panic!("expected missing identity at {index}")

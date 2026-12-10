@@ -878,6 +878,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db_path = dir.path().join("data/studio.sqlite");
         let seed = StudioStore::prepare_database(&db_path).await?;
+        crate::studio::storage::calls::CallsStore::prepare(&seed.paths().calls_database())
+            .await?
+            .close()
+            .await?;
         // Build the actual schema-27 evaluation table in an isolated product database;
         // reopening below runs the current, named migration before the host tool reads it.
         {
