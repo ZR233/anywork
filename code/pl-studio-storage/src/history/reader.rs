@@ -141,6 +141,29 @@ impl HistoryReader {
             .map_err(|error| HistoryError::Storage(error.into()))?
     }
 
+    /// Freeze only this live writer's published committed watermark. The reader and
+    /// source locks use the same order as query admission; no caller supplies a position.
+    pub(super) fn capture_published_position(&self) -> Result<(HistoryCut, u64)> {
+        let reader = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reader.closed {
+            return Err(HistoryError::Closed);
+        }
+        let source = reader.source.as_ref().ok_or(HistoryError::Closed)?;
+        let state = source
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closing || source.read_only {
+            return Err(HistoryError::Closed);
+        }
+        let through = *source.committed.borrow();
+        Ok((self.inner.codec.cut(through)?, through))
+    }
+
     pub async fn capture(&self) -> Result<HistoryCut> {
         self.capture_position().await.map(|(cut, _)| cut)
     }

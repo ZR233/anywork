@@ -689,7 +689,7 @@ impl ProjectionWorker {
             if let Some(mode) = retained_mode {
                 // Same batch, same mode: no re-seed, no re-fold, no re-projection and no
                 // re-decided delivery — only the report preparation and the handoff are retried.
-                live.finish_pending(services, snapshot).await?;
+                live.finish_pending(services, snapshot, display).await?;
                 if mode == HandoffMode::Live {
                     newest_commit_at = newest_commit_at.max(write.effect.committed_at);
                 }
@@ -698,11 +698,11 @@ impl ProjectionWorker {
             if sequence <= recovered_through {
                 // A fact the owner committed before this projection existed: it is already part of
                 // the snapshot the projection was seeded from, so it is folded for durability only.
-                live.advance(services, &write, snapshot, HandoffMode::Behind)
+                live.advance(services, &write, snapshot, HandoffMode::Behind, display)
                     .await?;
                 continue;
             }
-            live.advance(services, &write, snapshot, HandoffMode::Live)
+            live.advance(services, &write, snapshot, HandoffMode::Live, display)
                 .await?;
             newest_commit_at = newest_commit_at.max(write.effect.committed_at);
         }
