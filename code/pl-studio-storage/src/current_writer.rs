@@ -418,6 +418,19 @@ impl CurrentWriter {
         self.shared.read(|s| s.joined)
     }
 
+    /// The worker really joined after closing an empty registration, not after a task
+    /// failure or a failed save from an admitted source.
+    pub fn joined_without_source(&self) -> bool {
+        self.shared.read(|state| {
+            state.joined
+                && state.view.runtime_epoch.is_none()
+                && matches!(
+                    &state.close_result,
+                    Some(Err(failure)) if failure.0.is::<NoCurrentSource>()
+                )
+        })
+    }
+
     /// The receipt this writer retained from its own final handoff save for `epoch`. It exists
     /// only after that save succeeded, its worker joined and the close was not a deletion. `close`
     /// returning only says the worker stopped: an owner that never admitted a source, or whose
@@ -804,7 +817,7 @@ async fn run(
                         }
                     }
                 }
-                None => Err(anyhow!("current writer has no source for final handoff")),
+                None => Err(NoCurrentSource.into()),
             };
             record_close(&shared, result);
             break;
@@ -855,6 +868,10 @@ async fn run(
     commands.close();
     // Rejected queued controls get channel closure, never a false save/admission receipt.
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("current writer has no source for final handoff")]
+struct NoCurrentSource;
 
 fn record_close(shared: &Shared, result: Result<()>) {
     shared.update(|state| {

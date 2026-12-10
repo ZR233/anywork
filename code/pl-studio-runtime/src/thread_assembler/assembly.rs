@@ -67,7 +67,18 @@ impl SessionRuntime {
             .resources
             .require_native()?
             .clone();
-        self.0.state().members.insert_entry(
+        let mut state = self.0.state();
+        // The factory's History writer already exists, even if Core setup fails before attach.
+        // Retain the exact binding now, without polling its History/Current attachment.
+        let close_storage = spec.history_sink.as_ref().map(|storage| {
+            CloseStorage::execution(
+                state.close.attachment.clone(),
+                thread.clone(),
+                storage.clone(),
+                state.agent_services.is_some(),
+            )
+        });
+        state.members.insert_entry(
             spec.id.clone(),
             crate::session::AgentInstance {
                 identity: activation.agent,
@@ -77,7 +88,7 @@ impl SessionRuntime {
                         resources: resources.clone(),
                         purpose: EntryPurpose::Execution,
                         workspace_usage: spec.workspace_usage.take(),
-                        close_storage: None,
+                        close_storage,
                         published_resources_closed: false,
                         workspace_disposition: None,
                         cleanup: Arc::new(child_resources::CleanupGate::default()),
@@ -115,8 +126,8 @@ impl SessionRuntime {
             }
             thread.set_resources(spec.resources).await?;
             thread.set_capacity(spec.capacity).await?;
-            if let Some(store) = spec.history_sink {
-                self.attach_execution_storage(&spec.id, store).await?;
+            if spec.history_sink.is_some() {
+                self.attach_execution_storage(&spec.id).await?;
             }
             Ok::<_, ThreadAssemblyError>(())
         }
@@ -277,40 +288,40 @@ impl SessionRuntime {
             .install_initial_bundle(spec, &thread, &resources, preparation_guard)
             .await;
         if let Err(setup) = setup {
-            if let Err(cleanup) = self.prepare_close(&id, &thread).await {
+            let settled = async {
+                let purpose = self.operation_close_purpose(&id, ClosePurpose::Preserve);
+                self.prepare_close_for_purpose(&id, &thread, purpose)
+                    .await?;
+                let purpose = self.operation_close_purpose(&id, purpose);
+                if purpose == ClosePurpose::Delete {
+                    self.close_native_core(&id, &thread, purpose).await?;
+                } else {
+                    // This is cleanup of the original attempt, not a new storage attachment.
+                    let binding = self.retained_close_storage_binding(&id);
+                    close_storage::wait_with_confirmed_current(
+                        binding.as_deref(),
+                        &thread,
+                        thread.close(),
+                    )
+                    .await??;
+                }
+                let purpose = self.operation_close_purpose(&id, purpose);
+                self.drain_observation_for_purpose(&id, purpose).await?;
+                let purpose = self.operation_close_purpose(&id, purpose);
+                self.join_close_storage_for_purpose(&id, purpose).await?;
+                self.confirm_preparation_close_for_purpose(&id, is_root, purpose)
+                    .await
+            }
+            .await;
+            if let Err(cleanup) = settled {
                 return Err(ThreadAssemblyError::Cleanup {
                     id,
                     setup: Box::new(setup),
                     cleanup: Box::new(cleanup),
                 });
             }
-            match thread.close().await {
-                Ok(()) => {
-                    let settled = async {
-                        self.drain_observation(&id).await?;
-                        self.join_close_storage(&id).await?;
-                        self.confirm_preparation_close(&id, is_root).await?;
-                        Ok::<(), ThreadAssemblyError>(())
-                    }
-                    .await;
-                    if let Err(cleanup) = settled {
-                        return Err(ThreadAssemblyError::Cleanup {
-                            id,
-                            setup: Box::new(setup),
-                            cleanup: Box::new(cleanup),
-                        });
-                    }
-                    let removed = { self.0.state().members.remove_entry(&id) };
-                    drop(removed);
-                }
-                Err(cleanup) => {
-                    return Err(ThreadAssemblyError::Cleanup {
-                        id,
-                        setup: Box::new(setup),
-                        cleanup: Box::new(cleanup.into()),
-                    });
-                }
-            }
+            let removed = { self.0.state().members.remove_entry(&id) };
+            drop(removed);
             return Err(setup);
         }
         if is_root {
