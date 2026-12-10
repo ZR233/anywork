@@ -194,6 +194,7 @@ fn rename_owner(object: &mut serde_json::Map<String, serde_json::Value>) -> Resu
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+    use crate::studio::store::schema::STUDIO_DATABASE_SCHEMA_VERSION;
     use anyhow::Context;
     use sea_orm::{Database, DatabaseBackend, DatabaseConnection, Statement};
     use serde_json::{Value, json};
@@ -337,7 +338,8 @@ mod migration_tests {
             );
         }
         assert_eq!(rows[2], current);
-        assert_eq!(product_format(&db).await?, 27);
+        // The named step is applied on the way to the current product format, not a fixed stop.
+        assert_eq!(product_format(&db).await?, STUDIO_DATABASE_SCHEMA_VERSION);
         assert!(
             db.query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
