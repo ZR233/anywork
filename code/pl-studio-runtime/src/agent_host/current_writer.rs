@@ -228,6 +228,9 @@ struct State {
     close_result: Option<std::result::Result<(), CurrentFailure>>,
     close_purpose: Option<crate::thread_assembler::ClosePurpose>,
     final_current: Option<Arc<ThreadCurrent>>,
+    /// The receipt of the final handoff save itself, retained only when that save succeeded.
+    /// The periodic receipts in `view` never stand in for it.
+    final_receipt: Option<CurrentSaveReceipt>,
     joined: bool,
 }
 
@@ -385,6 +388,7 @@ impl CurrentWriter {
                 close_result: None,
                 close_purpose: None,
                 final_current: None,
+                final_receipt: None,
                 joined: false,
             }),
             changed,
@@ -413,6 +417,26 @@ impl CurrentWriter {
     }
     pub(crate) fn is_joined(&self) -> bool {
         self.shared.read(|s| s.joined)
+    }
+
+    /// The receipt this writer retained from its own final handoff save for `epoch`. It exists
+    /// only after that save succeeded, its worker joined and the close was not a deletion. `close`
+    /// returning only says the worker stopped: an owner that never admitted a source, or whose
+    /// final save failed, has no such receipt, a periodic save never produces one, and another
+    /// epoch's receipt never acknowledges this one.
+    pub(crate) fn closed_receipt(&self, epoch: RuntimeEpoch) -> Option<CurrentSaveReceipt> {
+        self.shared.read(|state| {
+            if !state.joined
+                || state.close_purpose == Some(crate::thread_assembler::ClosePurpose::Delete)
+            {
+                return None;
+            }
+            state
+                .final_receipt
+                .as_ref()
+                .filter(|receipt| receipt.runtime_epoch == epoch)
+                .cloned()
+        })
     }
     pub(crate) fn health(&self) -> CurrentHealth {
         self.shared.changed.borrow().health()
@@ -550,6 +574,7 @@ impl CurrentWriter {
                 *task = Some(tokio::spawn(async move {
                     let result =
                         save_final(&file, &shared, current, &mut VerifiedResources::new()).await;
+                    shared.update(|state| state.final_receipt = result.as_ref().ok().cloned());
                     record_close(&shared, result.map(|_| ()));
                 }));
             }
@@ -1006,6 +1031,7 @@ async fn finish(
     let captured = std::time::Instant::now();
     shared.update(|state| state.final_current = Some(current.clone()));
     let result = save_final(file, shared, current, &mut owner.verified_resources).await;
+    shared.update(|state| state.final_receipt = result.as_ref().ok().cloned());
     tracing::debug!(target: "current_work",
         thread_id = file.thread_id(),
         current_save_ms = captured.elapsed().as_secs_f64() * 1000.0,

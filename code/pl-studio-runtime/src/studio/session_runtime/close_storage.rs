@@ -7,9 +7,38 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use pl_studio_statistics::{AgentExecutionKey, AgentKey};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-type AttachmentCompletion = Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>;
+/// One retained AttachCold request. Its inner future is lazy: until its first poll nothing was
+/// handed to the Core and no side effect exists. The first poll is the submission boundary, so
+/// an owner that must not start the request can prove that it never did.
+#[derive(Clone)]
+pub(crate) struct AttachmentCompletion {
+    completion: Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>,
+    submitted: Arc<AtomicBool>,
+}
+
+impl AttachmentCompletion {
+    /// Whether the actual attach was started. Only a submitted request can have installed the
+    /// Core's History sink or registered a Current writer that its owner must settle.
+    fn is_submitted(&self) -> bool {
+        self.submitted.load(Ordering::SeqCst)
+    }
+
+    /// Waits the request's real result. The Preserve owner may start it here; a Delete owner
+    /// checks `is_submitted` first, because starting a Preserve attachment is not its role.
+    async fn join(&self) -> Result<(), Arc<ThreadError>> {
+        self.completion.clone().await
+    }
+
+    #[cfg(test)]
+    fn peek(&self) -> Option<Result<(), Arc<ThreadError>>> {
+        self.completion.peek().cloned()
+    }
+}
 
 /// The Entry owns the binding until its real core/observation/writer joins and compare-remove.
 /// In particular, attachment success does not discard the writer incarnation.
@@ -98,9 +127,18 @@ fn retain_attachment(
 ) -> AttachmentCompletion {
     // Invocation is deferred until poll, outside the registration transaction. This future owns
     // the exact writer/core pair and its result survives cancellation of every external waiter.
-    async move { attachment.attach(thread, storage, current).await }
-        .boxed()
-        .shared()
+    let submitted = Arc::new(AtomicBool::new(false));
+    let submission = submitted.clone();
+    let completion = async move {
+        submission.store(true, Ordering::SeqCst);
+        attachment.attach(thread, storage, current).await
+    }
+    .boxed()
+    .shared();
+    AttachmentCompletion {
+        completion,
+        submitted,
+    }
 }
 
 impl SessionRuntime {
@@ -268,23 +306,6 @@ impl SessionRuntime {
                 .map_err(preparation_storage_error)?,
             None => None,
         };
-        let mut preparation_storage = None;
-        if let Some(services) = &services
-            && preparation.as_ref().is_some_and(|record| !record.published)
-        {
-            let incarnation = crate::studio::new_id("preparation-storage");
-            let through = self
-                .observed_thread(id)
-                .ok_or(ThreadAssemblyError::Closed)?
-                .snapshot()
-                .commit_sequence;
-            services
-                .store
-                .require_preparation_save(id, &incarnation, through)
-                .await
-                .map_err(preparation_storage_error)?;
-            preparation_storage = Some(incarnation);
-        }
         let (thread, channel, identity) = {
             let state = self.0.state();
             let entry = state
@@ -326,8 +347,32 @@ impl SessionRuntime {
         let current = binding.as_ref().map(|binding| binding.conversation.clone());
         let attachment = self.0.state().close.attachment.clone();
         // 统计绑定先于模型安装：绑定 sink 交付原生回执入口，Live 订阅在执行开始前建立。
+        // 它也先于持久的保存义务：这里的失败不留下任何无人拥有的 Required 检查点。
         let statistics =
             Self::bind_execution_statistics(services.as_ref(), &identity, &thread, &storage)?;
+        let preparation_storage = if let Some(services) = &services
+            && preparation.as_ref().is_some_and(|record| !record.published)
+        {
+            let incarnation = crate::studio::new_id("preparation-storage");
+            let through = thread.snapshot().commit_sequence;
+            if let Err(error) = services
+                .store
+                .require_preparation_save(id, &incarnation, through)
+                .await
+            {
+                if let Some(statistics) = &statistics {
+                    services.statistics.end_native_execution(statistics).await;
+                }
+                return Err(preparation_storage_error(error));
+            }
+            Some(incarnation)
+        } else {
+            None
+        };
+        // The durable obligation and the registration of its one original operation are not
+        // separated by any fallible or cancellable step. A Required record therefore always
+        // has either this registered request, whose real result its owner must join, or it is
+        // the residue of a crash that no later owner may discharge.
         let completion = retain_attachment(attachment, thread, storage, current);
         self.0
             .state()
@@ -345,6 +390,7 @@ impl SessionRuntime {
             statistics,
         });
         completion
+            .join()
             .await
             .map_err(|source| ThreadAssemblyError::Resource {
                 operation: "attach ordinary execution storage",
@@ -521,19 +567,44 @@ impl SessionRuntime {
                 return Ok(());
             }
             match storage {
-                Some(CloseStorage::Execution { completion, .. }) => {
-                    completion
-                        .await
-                        .or_else(|source| match (purpose, source.as_ref()) {
-                            // The original queued AttachCold was consumed and rejected by
-                            // deletion admission. Keep its binding for the actual close/join.
-                            (ClosePurpose::Delete, ThreadError::Closed) => Ok(()),
-                            _ => Err(source),
-                        })
-                        .map_err(|source| ThreadAssemblyError::Resource {
+                Some(CloseStorage::Execution {
+                    completion,
+                    preparation_storage,
+                    ..
+                }) => {
+                    if !completion.is_submitted() {
+                        // Nobody may start a request its registrant never handed to the Core:
+                        // deletion must not begin a Preserve attachment, and retirement must not
+                        // make up one. The join retracts its obligation from the actual facts.
+                        return Ok(());
+                    }
+                    let source = match completion.join().await {
+                        Ok(()) => return Ok(()),
+                        Err(source) => source,
+                    };
+                    if purpose == ClosePurpose::Delete {
+                        // Only the Core's own deletion seal may reject an already submitted
+                        // request. Keep its binding for the actual close/join.
+                        return match source.as_ref() {
+                            ThreadError::Closed => Ok(()),
+                            _ => Err(ThreadAssemblyError::Resource {
+                                operation: "confirm ordinary storage attachment",
+                                source: Box::new(source),
+                            }),
+                        };
+                    }
+                    // Preserve keeps its baseline: every attachment failure fails the close, except
+                    // for this slot's own private, unpublished obligation, which the join below
+                    // settles from the registered writer's facts (retract, confirm or keep it).
+                    if !self
+                        .owns_private_storage_obligation(id, preparation_storage.as_deref())
+                        .await?
+                    {
+                        return Err(ThreadAssemblyError::Resource {
                             operation: "confirm ordinary storage attachment",
                             source: Box::new(source),
-                        })?;
+                        });
+                    }
                     return Ok(());
                 }
                 None => {
@@ -626,7 +697,11 @@ impl SessionRuntime {
                     binding,
                     completion,
                 }) => {
-                    if let Err(source) = completion.await {
+                    if purpose == ClosePurpose::Delete && !completion.is_submitted() {
+                        // Deletion never starts the Preserve owner's close-only request.
+                        return Ok(());
+                    }
+                    if let Err(source) = completion.join().await {
                         if purpose == ClosePurpose::Delete
                             && matches!(source.as_ref(), ThreadError::Closed)
                         {
@@ -656,6 +731,34 @@ impl SessionRuntime {
                 Some(CloseStorage::Attached(_)) => return Ok(()),
             }
         }
+    }
+
+    /// Whether `id` still holds a private, unpublished storage obligation that this slot's
+    /// `token` owns, so that `join_close_storage` settles it from the actual writer facts. An
+    /// obligation this token already retracted counts: the join re-reads that settlement.
+    async fn owns_private_storage_obligation(
+        &self,
+        id: &str,
+        token: Option<&str>,
+    ) -> Result<bool, ThreadAssemblyError> {
+        let Some(token) = token else {
+            return Ok(false);
+        };
+        let Some(services) = self.0.state().agent_services.clone() else {
+            return Ok(false);
+        };
+        Ok(services
+            .store
+            .thread_preparation(id)
+            .await
+            .map_err(preparation_storage_error)?
+            .is_some_and(|record| {
+                !record.published
+                    && record
+                        .storage
+                        .as_ref()
+                        .is_none_or(|storage| storage.incarnation == token)
+            }))
     }
 
     /// Current writer 准入后观察者可借用原绑定恢复投影；History 的附加由原操作确认。
@@ -799,54 +902,130 @@ impl SessionRuntime {
             {
                 Some(CloseStorage::Execution {
                     preparation_storage: Some(token),
+                    completion,
                     ..
                 }) => state
                     .agent_services
                     .clone()
-                    .map(|services| (services, token.clone())),
+                    .map(|services| (services, token.clone(), completion.clone())),
                 _ => None,
             }
         };
+        // The slot keeps its token across a cancelled join, so the durable record alone says
+        // what this request already settled. It is read once, before anything below is written.
         let original = match original {
-            Some((services, token))
-                if services
+            Some((services, token, completion)) => {
+                let record = services
                     .store
                     .thread_preparation(id)
                     .await
-                    .map_err(preparation_storage_error)?
-                    .is_some_and(|record| !record.published) =>
-            {
-                Some((services, token))
+                    .map_err(preparation_storage_error)?;
+                match record {
+                    Some(record) if !record.published => {
+                        Some((services, token, completion, record))
+                    }
+                    _ => None,
+                }
             }
-            _ => None,
+            None => None,
         };
-        let through = if original.is_some() {
+        let binding = self.close_storage_binding(id)?;
+        let mut checkpoint = None;
+        if let Some((services, token, completion, record)) = &original {
+            // Only a request that was handed to the Core has a real result. An unsubmitted one
+            // is left alone: retirement must not make up the attachment its owner never started.
+            if completion.is_submitted() {
+                // The actual attach installs the Core's History sink before the Current
+                // registration and may register a writer before that writer refuses the epoch,
+                // so the result alone proves neither admission nor the absence of a settlement.
+                let _ = completion.join().await;
+            }
             let thread = self
                 .observed_thread(id)
                 .ok_or(ThreadAssemblyError::Closed)?;
             if thread.snapshot().lifecycle != ThreadLifecycle::Closed {
                 return Err(ThreadAssemblyError::Preparing(id.into()));
             }
-            thread.snapshot().commit_sequence
-        } else {
-            0
-        };
-        if let Some((services, token)) = &original {
-            services
-                .store
-                .target_preparation_save(id, token, through)
-                .await
-                .map_err(preparation_storage_error)?;
+            let through = thread.snapshot().commit_sequence;
+            let epoch = thread.runtime_epoch();
+            let settled = match record.storage.as_ref() {
+                // Only the holder of this token can retract the obligation, and this slot is
+                // its only holder: a cancelled waiter may have missed that commit. Re-read it;
+                // neither target nor acknowledge nor retract it a second time.
+                None => Settlement::Retracted,
+                Some(storage) if storage.incarnation != *token => {
+                    return Err(ThreadAssemblyError::Identity(format!(
+                        "original storage obligation of {id} belongs to another request"
+                    )));
+                }
+                // This request's own real receipt already confirmed the closed Core. Re-reading
+                // it is safe; no second acknowledgement may be written.
+                Some(storage) if storage.closed_receipt.is_some_and(|saved| saved >= through) => {
+                    Settlement::Confirmed
+                }
+                Some(_) => Settlement::Pending,
+            };
+            // The obligation belongs to the Current writer this Core registered. Registration
+            // precedes the writer's own admission and stays with this owner until the close
+            // below: no registration proves that nothing ever owed the checkpoint, and a
+            // registration that never admitted a source can owe no save either. Neither is
+            // evidence of a save; only the writer's own final receipt is, checked below.
+            let writer = match &binding {
+                Some(binding) => {
+                    binding
+                        .conversation
+                        .registered_current_writer_for(epoch)
+                        .await
+                }
+                None => None,
+            };
+            let never_admitted = writer
+                .as_ref()
+                .is_some_and(|writer| writer.snapshot().runtime_epoch.is_none());
+            if settled == Settlement::Pending && writer.is_some() {
+                services
+                    .store
+                    .target_preparation_save(id, token, through)
+                    .await
+                    .map_err(preparation_storage_error)?;
+            }
+            checkpoint = Some(PrivateCheckpoint {
+                services: services.clone(),
+                token: token.clone(),
+                through,
+                epoch,
+                writer,
+                never_admitted,
+                released_without_receipt: false,
+                settled,
+            });
         }
-        if let Some(binding) = self.close_storage_binding(id)? {
+        if let Some(binding) = binding {
             let thread = self
                 .observed_thread(id)
                 .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-            binding
+            let closed = binding
                 .conversation
                 .close_current(&thread, ClosePurpose::Preserve)
-                .await
-                .map_err(preparation_storage_error)?;
+                .await;
+            let released = match checkpoint.as_mut() {
+                Some(checkpoint) if checkpoint.never_admitted => {
+                    let released = checkpoint.never_admitted_writer_released(id);
+                    checkpoint.released_without_receipt = released;
+                    released
+                }
+                _ => false,
+            };
+            match closed {
+                // A registered writer that never admitted a source refuses the final handoff.
+                // That refusal is absorbed only after its worker really joined and the
+                // coordinator released the registration; nothing then remains to settle or save.
+                Err(_) if released => {}
+                // An admitted writer that could not finish its final save keeps the obligation,
+                // as does any never-admitted writer that has not actually been released.
+                Err(error) => return Err(preparation_storage_error(error)),
+                Ok(()) => {}
+            }
             // Closing the producer can admit its final History facts after Current has saved.
             // Drain this History owner's actual handoff; a Current receipt or Core revision is
             // neither evidence that these facts are durable nor a reason to stop its worker.
@@ -862,12 +1041,48 @@ impl SessionRuntime {
                 }
             })?;
         }
-        if let Some((services, token)) = original {
-            services
-                .store
-                .confirm_preparation_save(id, &token, through)
-                .await
-                .map_err(preparation_storage_error)?;
+        if let Some(checkpoint) = &checkpoint {
+            let services = &checkpoint.services;
+            let token = &checkpoint.token;
+            match checkpoint.settled {
+                // This request settled the record before a cancelled join. The settlement
+                // above only re-read it; nothing is written a second time.
+                Settlement::Retracted | Settlement::Confirmed => {}
+                Settlement::Pending => {
+                    if checkpoint.writer.is_none() || checkpoint.released_without_receipt {
+                        // Nothing owed the checkpoint: no producer was registered for this Core,
+                        // or the registered writer never admitted a source, was joined and
+                        // released, and closed without a receipt. The same request retracts its
+                        // obligation; no closed receipt is written.
+                        services
+                            .store
+                            .revoke_preparation_save(id, token)
+                            .await
+                            .map_err(preparation_storage_error)?;
+                    } else if checkpoint
+                        .writer
+                        .as_ref()
+                        .is_some_and(|writer| writer.closed_receipt(checkpoint.epoch).is_some())
+                    {
+                        services
+                            .store
+                            .confirm_preparation_save(id, token, checkpoint.through)
+                            .await
+                            .map_err(preparation_storage_error)?;
+                    } else {
+                        // A stopped writer is not a save ACK. Only its own final receipt for
+                        // this epoch confirms the closed Core's save; without it the obligation
+                        // stays Required.
+                        return Err(ThreadAssemblyError::Resource {
+                            operation: "confirm original Current save receipt",
+                            source: anyhow::Error::msg(
+                                "closed Current writer published no final receipt for its epoch",
+                            )
+                            .into_boxed_dyn_error(),
+                        });
+                    }
+                }
+            }
         }
         if let Some(CloseStorage::Execution { joined, .. }) = self
             .0
@@ -898,6 +1113,52 @@ pub(crate) async fn wait_with_confirmed_current<T>(
                 source: Box::new(source),
             }),
         None => Ok(operation.await),
+    }
+}
+
+/// What the durable record already holds for this request when its join begins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settlement {
+    /// The obligation is still unconfirmed.
+    Pending,
+    /// This request retracted it; a cancelled waiter may have missed that commit.
+    Retracted,
+    /// This request's own receipt confirmed it; no second acknowledgement may be written.
+    Confirmed,
+}
+
+/// The private checkpoint one closed Core still owes, with the writer it registered.
+struct PrivateCheckpoint {
+    services: Arc<super::owner::StudioSessionOwner>,
+    token: String,
+    /// The closed Core's last commit sequence. It labels the obligation and its receipt; it is
+    /// never itself evidence that anything was saved.
+    through: u64,
+    epoch: any_agent::thread::current::RuntimeEpoch,
+    /// The Current writer this Core registered, whether or not it admitted its source.
+    writer: Option<Arc<crate::agent_host::current_writer::CurrentWriter>>,
+    /// The registered writer never admitted a source, so it can owe no save.
+    never_admitted: bool,
+    /// That writer really joined and lost its coordinator registration in the close.
+    released_without_receipt: bool,
+    settled: Settlement,
+}
+
+impl PrivateCheckpoint {
+    /// Whether the registered writer that never admitted a source has really stopped and lost
+    /// its coordinator registration, so that nothing remains to settle or save.
+    fn never_admitted_writer_released(&self, id: &str) -> bool {
+        self.never_admitted
+            && self
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.is_joined())
+            && self
+                .services
+                .store
+                .thread_persistence()
+                .require_current_writer_retired(id)
+                .is_ok()
     }
 }
 
