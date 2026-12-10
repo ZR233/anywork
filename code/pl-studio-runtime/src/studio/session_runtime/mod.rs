@@ -3,10 +3,11 @@
 //! Configuration, physical workspace eligibility, storage and product publication stay here.
 //! The Core assembly layer owns registration and commit; these implementations use that same
 //! transaction rather than copying membership into a second product registry.
+pub(crate) use crate::session::Reservation;
 pub(crate) use crate::thread_assembler::{
-    AssignmentKind, ChildThreadRequest, ClosePurpose, EntryPurpose, Registry, Reservation,
-    SessionRuntime, State, ThreadAssemblyError, WorkspaceBindingAdmission,
-    WorkspacePreparationOwner, children, observation, tools,
+    AssignmentKind, ChildThreadRequest, ClosePurpose, EntryPurpose, Registry, SessionRuntime,
+    State, ThreadAssemblyError, WorkspaceBindingAdmission, WorkspacePreparationOwner, children,
+    observation, tools,
 };
 pub(crate) use agents::StudioAgentHost;
 use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle};

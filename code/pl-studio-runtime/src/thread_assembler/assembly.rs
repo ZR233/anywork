@@ -1,5 +1,6 @@
 //! Paused Native installation: validate, transfer resources, configure, publish or retain cleanup.
 use super::*;
+use crate::session::Reservation;
 use any_agent::Agent;
 
 impl SessionRuntime {

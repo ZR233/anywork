@@ -5,6 +5,7 @@
 //! 代次只沿 Open → Closing → Closed 前进；失败留在 Closing，旧对象不能 reopen。
 mod agent;
 mod agent_runtime;
+mod generation;
 
 mod table;
 
@@ -12,6 +13,7 @@ pub(crate) use agent::{AgentInstance, AgentRuntime};
 pub(crate) use agent_runtime::NativeResources;
 pub(crate) use agent_runtime::NativeThreadRuntime;
 pub(crate) use agent_runtime::PreparedResources;
+pub(crate) use generation::Reservation;
 pub(crate) use table::SessionTable;
 pub(crate) use table::WeakSessionTable;
 
