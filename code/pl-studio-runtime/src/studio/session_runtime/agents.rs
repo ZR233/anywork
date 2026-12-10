@@ -1774,7 +1774,7 @@ impl SessionRuntime {
             },
         )?;
         let mut tools = sink.0;
-        tools.extend(self.agent_query_tools(host, has_native_child)?);
+        tools.extend(self.evaluation_registration(host, has_native_child, false)?);
         Ok(tools)
     }
 }

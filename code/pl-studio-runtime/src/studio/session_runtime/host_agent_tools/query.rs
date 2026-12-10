@@ -1,4 +1,4 @@
-//! Native adapter for post-completion child evaluation.
+//! Shared author for post-completion child evaluation.
 use super::*;
 use crate::studio::session_runtime::owner::ServiceError;
 use crate::thread_assembler::{SessionRuntime, ThreadAssemblyError};
@@ -70,18 +70,10 @@ impl QueryTool {
 }
 
 impl SessionRuntime {
-    pub(crate) fn evaluate_agent_tool(
+    fn evaluate_agent_tool(
         &self,
         host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
     ) -> Result<Registration, ThreadAssemblyError> {
-        if self.0.state().agent_services.is_none() {
-            return Err(ThreadAssemblyError::Resource {
-                operation: "prepare Agent query catalog",
-                source: Box::new(std::io::Error::other(
-                    "Agent Profile service is not configured",
-                )),
-            });
-        }
         let description = const {
             pl_agent_tool::checked_tool_description(
                 "Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.",
@@ -104,11 +96,12 @@ impl SessionRuntime {
             )))
     }
 
-    pub(crate) fn agent_query_tools(
+    pub(crate) fn evaluation_registration(
         &self,
         host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
         has_native_child: bool,
-    ) -> Result<Vec<Registration>, ThreadAssemblyError> {
+        catalog_frozen: bool,
+    ) -> Result<Option<Registration>, ThreadAssemblyError> {
         if self.0.state().agent_services.is_none() {
             return Err(ThreadAssemblyError::Resource {
                 operation: "prepare Agent query catalog",
@@ -117,11 +110,17 @@ impl SessionRuntime {
                 )),
             });
         }
-        if has_native_child {
-            Ok(vec![self.evaluate_agent_tool(host)?])
-        } else {
-            Ok(Vec::new())
-        }
+        // An instance-frozen catalog cannot add evaluate after a later spawn. The
+        // live Native catalog is rebuilt as member admission changes.
+        let can_later_spawn_native = catalog_frozen
+            && host.spawn_enabled()?
+            && host
+                .spawn_profiles()
+                .iter()
+                .any(|profile| profile.backend == crate::AgentBackendKind::Native);
+        (has_native_child || can_later_spawn_native)
+            .then(|| self.evaluate_agent_tool(host))
+            .transpose()
     }
 }
 

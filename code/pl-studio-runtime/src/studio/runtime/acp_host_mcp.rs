@@ -336,16 +336,12 @@ pub(super) async fn program_catalog(
         registration
             .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
     }));
-    let allow_spawn = host.spawn_enabled()?;
-    let has_native_profile = host
-        .spawn_profiles()
-        .iter()
-        .any(|profile| profile.backend == crate::AgentBackendKind::Native);
-    if has_native_child || (allow_spawn && has_native_profile) {
+    if let Some(evaluation) = host
+        .owner()?
+        .evaluation_registration(host, has_native_child, true)?
+    {
         registrations.push(
-            host.owner()?
-                .evaluate_agent_tool(host.clone())
-                .map_err(anyhow::Error::from)?
+            evaluation
                 .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false }),
         );
     }
