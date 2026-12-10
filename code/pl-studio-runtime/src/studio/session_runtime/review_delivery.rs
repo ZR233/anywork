@@ -1,22 +1,23 @@
 //! Turns Runtime review-dispatch outcomes into immutable Session diagnostics.
 use super::agent_review::{ReviewDeliverySource, ReviewForward, ReviewForwardReason};
-use pl_studio_session::review_delivery::{
+pub(crate) use pl_studio_session::review_delivery::{
     DeliveryExceptionOutcome, DeliveryExceptionReason, WorkspaceFailure, WorkspaceFailureCertainty,
 };
 pub(crate) use pl_studio_session::review_delivery::{
-    DeliveryObservation, MESSAGE_FORMAT, ReviewDeliveryException, ReviewDeliveryFact,
-    ReviewDeliveryFactExt,
+    DeliveryObservation, LEGACY_MESSAGE_VERSION, MESSAGE_FORMAT, MESSAGE_VERSION,
+    ReviewDeliveryException, ReviewDeliveryFact, ReviewDeliveryFactExt,
 };
 
 pub(crate) fn from_forward(
     reviewer: &str,
     turn: &str,
     input: Option<&str>,
-    terminal_sequence: u64,
+    source_terminal: (u64, Option<&str>),
     target: &str,
     observation: ReviewDeliverySource,
     forward: &ReviewForward,
 ) -> Option<ReviewDeliveryException> {
+    let (terminal_sequence, original_report_id) = source_terminal;
     let (message_id, outcome) = match forward {
         ReviewForward::Rejected { message_id, reason } => (
             message_id,
@@ -41,6 +42,7 @@ pub(crate) fn from_forward(
         terminal_sequence,
         target_agent_id: target.into(),
         feedback_message_id: message_id.clone(),
+        original_report_id: original_report_id.map(str::to_owned),
         observation: match observation {
             ReviewDeliverySource::LiveTerminal => DeliveryObservation::LiveTerminal,
             ReviewDeliverySource::Reconciliation => DeliveryObservation::Reconciliation,

@@ -304,6 +304,16 @@ pub use pl_studio_config::ConfigRuntimeError;
 type ConfigRuntimeResult<T> = std::result::Result<T, ConfigRuntimeError>;
 
 impl ConfigRuntime {
+    /// 本 owner 使用的内置 Agent 目录端口；保留 ID 与系统 Profile 判定共用同一份事实。
+    pub fn agents(&self) -> &dyn crate::ports::AgentDefinitionCatalog {
+        self.store.agents()
+    }
+
+    /// 本 owner 持有的内置 Agent 目录句柄。
+    pub fn agent_catalog(&self) -> Arc<dyn crate::ports::AgentDefinitionCatalog> {
+        self.store.agent_catalog()
+    }
+
     /// Test fixture entry: read current configuration documents without startup schema maintenance.
     ///
     /// 只供隔离夹具使用：它不做启动期 schema 维护，也不写回历史资源。

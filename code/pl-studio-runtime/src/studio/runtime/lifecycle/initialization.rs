@@ -130,6 +130,26 @@ impl StudioRuntime {
                 (Arc::new(resolved), Arc::new(lock), purpose)
             }
         };
+        // Builtin resources are product-owned, never user data. A failure here is an environment
+        // failure: it must never be classified as persistent data or migration, so it can never
+        // trigger a configuration backup or an interactive recovery.
+        let builtin = {
+            let paths = resolved.paths.clone();
+            let builtin_policy = resolved.builtin_resources;
+            tokio::task::spawn_blocking(move || {
+                crate::builtin_resources::BuiltinResources::prepare(&paths, builtin_policy)
+            })
+            .await
+            .map_err(|error| internal("prepare_builtin_resources", error))?
+            .map_err(|error| environment("prepare_builtin_resources", error))?
+        };
+        let builtin = Arc::new(builtin);
+        let builtin_agents = Arc::new(
+            crate::agent::catalog::BuiltinAgentCatalog::from_instructions(
+                builtin.instructions().clone(),
+            )
+            .map_err(|error| environment("prepare_builtin_agents", error))?,
+        );
         let home = resolved.paths.home().to_owned();
         // StartupBackup operates on the whole home, including configuration. A build
         // without configuration maintenance must neither resume nor begin that reset.
@@ -183,6 +203,8 @@ impl StudioRuntime {
                             &observer,
                             &cancellation,
                             backup.is_some(),
+                            &builtin,
+                            &builtin_agents,
                         )
                         .await
                     }
@@ -253,25 +275,33 @@ impl StudioRuntime {
         observer: &Observer,
         cancellation: &CancellationToken,
         recovering: bool,
+        builtin: &Arc<crate::builtin_resources::BuiltinResources>,
+        builtin_agents: &Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     ) -> Result<Self, StudioStartupError> {
         observer(StudioStartupStage::Preparing);
         // 实例级 Thread Mode 注册表：注册表由工作模式领域持有，配置域只经端口发布。
         let thread_modes = crate::mode::ThreadModeManager::default();
-        let mode_registry = crate::config::thread_mode_registry(thread_modes.clone());
+        let mode_registry = crate::config::thread_mode_registry(
+            thread_modes.clone(),
+            builtin.instructions().clone(),
+        );
+        // 内置 Agent 目录端口：目录由本进程已安装的指令资源构建。
+        let agents: std::sync::Arc<dyn pl_studio_config::ports::AgentDefinitionCatalog> =
+            builtin_agents.clone();
         let config_store = match &resolved.configuration {
             crate::StudioConfigurationSource::Transient(config) => ConfigStore::transient(
                 resolved.paths.config_paths(),
                 (**config).clone(),
-                crate::config::config_environment(),
+                crate::config::config_environment(agents.clone()),
             ),
             crate::StudioConfigurationSource::User => match resolved.host {
                 crate::StudioHostKind::Test => ConfigStore::new(
                     resolved.paths.config_paths(),
-                    crate::config::config_environment(),
+                    crate::config::config_environment(agents.clone()),
                 ),
                 _ => ConfigStore::for_studio_home(
                     resolved.paths.home().to_owned(),
-                    crate::config::config_environment(),
+                    crate::config::config_environment(agents),
                 ),
             },
         };
@@ -326,7 +356,8 @@ impl StudioRuntime {
             store: store.clone(),
             config_runtime: config,
             thread_modes,
-            system_skills_dir: resolved.paths.system_skills_dir(),
+            builtin: builtin.clone(),
+            builtin_agents: builtin_agents.clone(),
             helper_source: resolved.helper_source.clone(),
             host_mcp_source: resolved.host_mcp_source.clone(),
             ssh_config: resolved.ssh_config.clone(),
@@ -370,7 +401,7 @@ impl StudioRuntime {
             })
             .map_err(|error| internal("begin_initialize", error))?;
         observer(StudioStartupStage::ReadingProjects);
-        let (usage, directory, leases, ssh, skills) = tokio::join!(
+        let (usage, directory, leases, ssh) = tokio::join!(
             timed_step("prepare_account_usage", self.account_usage.load_cache()),
             timed_step(
                 "prepare_directories",
@@ -381,14 +412,9 @@ impl StudioRuntime {
                 crate::studio::worktree::worktree_lease::load_leases(&self.store)
             ),
             timed_step("prepare_remote_configuration", self.hydrate_ssh_servers()),
-            timed_step("prepare_system_skills", self.skills.refresh_system_skills())
         );
         let mut failures = Vec::new();
-        for (step, result) in [
-            ("account_usage", usage),
-            ("directories", directory),
-            ("system_skills", skills),
-        ] {
+        for (step, result) in [("account_usage", usage), ("directories", directory)] {
             if let Err(error) = result {
                 failures.push(StudioStartupError::input(step, error));
             }

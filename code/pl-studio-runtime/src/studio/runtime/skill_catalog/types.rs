@@ -9,11 +9,8 @@ use std::sync::Arc;
 
 use crate::ObservedResource;
 use crate::studio::ids::unix_seconds;
-use anyhow::{Context, Result};
 use pl_tool::skill::{FileSystemSkillProvider, SkillProviderRegistration, SkillRegistry};
 use tokio::sync::{Mutex, RwLock, watch};
-
-use super::system;
 
 pl_bus::channel_family!(pub(super) SKILLS: String => (), Signal);
 
@@ -118,18 +115,6 @@ impl SkillCatalogRuntime {
             _provider_registrations: provider_registrations,
         }
     }
-
-    pub(in crate::studio::runtime) async fn refresh_system_skills(&self) -> Result<()> {
-        let system_skills_dir = self
-            .system_skills_dir
-            .as_ref()
-            .context("system Skills directory is not configured")?
-            .as_ref()
-            .clone();
-        tokio::task::spawn_blocking(move || system::refresh_system_skills(&system_skills_dir))
-            .await
-            .map_err(|error| anyhow::anyhow!("system Skills refresh task failed: {error}"))?
-    }
 }
 
 impl Default for SkillCatalogRuntime {
@@ -177,6 +162,7 @@ fn local_registry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::{Context, Result};
 
     #[tokio::test]
     async fn uninitialized_reads_and_tool_registration_keep_the_owner_baseline() {

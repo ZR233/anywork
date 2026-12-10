@@ -1,13 +1,14 @@
 //! Project-source discovery and frozen locators over one concrete executor.
 use super::*;
+use crate::skill::raw::decode_document;
+use crate::skill::scanning::metadata_from_frontmatter;
 use crate::skill::{
     MAX_SKILL_SCAN_DEPTH, SKILL_FILE_NAME, SkillResourceBase, SkillsConfig, support_file_path,
-    validate_skill_document,
 };
 use crate::workspace_file::{
     ExecutorWorkspaceFileBackend, WorkspaceFileBackend, WorkspaceFileReadRequest,
 };
-use sha2::{Digest, Sha256};
+use pl_skill_core::{DocumentPolicy, SkillFrontmatter};
 
 #[derive(Debug)]
 pub struct ExecutorSkillProvider {
@@ -80,8 +81,13 @@ impl ExecutorSkillProvider {
             .read_text(WorkspaceFileReadRequest { path, cwd: None })
             .await
     }
-    fn metadata(&self, content: &str, root: &str, directory: &str) -> Result<SkillMetadata> {
-        let mut metadata = validate_skill_document(content, None)?;
+    fn metadata(
+        &self,
+        frontmatter: SkillFrontmatter,
+        root: &str,
+        directory: &str,
+    ) -> Result<SkillMetadata> {
+        let mut metadata = metadata_from_frontmatter(frontmatter)?;
         let executor = self.files.executor();
         let root = executor
             .path(root)
@@ -237,14 +243,20 @@ impl SkillProvider for ExecutorSkillProvider {
                     .map_err(crate::workspace_file::file_error)?
                     .ok_or_else(|| PureError::ConfigError("Skill document has no parent".into()))?;
                 let content = self.read(document.as_str().into()).await?;
-                match self.metadata(&content, source.as_str(), directory.as_str()) {
-                    Ok(metadata)
+                let candidate =
+                    decode_document(content, None, DocumentPolicy::Skill).and_then(|document| {
+                        let metadata =
+                            self.metadata(document.metadata, source.as_str(), directory.as_str())?;
+                        Ok((metadata, document.revision))
+                    });
+                match candidate {
+                    Ok((metadata, revision))
                         if !disabled.contains(&metadata.name.to_ascii_lowercase())
                             && self.matches_platform(&metadata.platforms) =>
                     {
                         observation.candidates.push(SkillCandidate {
                             summary: SkillSummary::from(metadata),
-                            revision: revision(&content),
+                            revision,
                             rank: 0,
                             local_order,
                             locator: serde_json::to_string(&Locator {
@@ -272,7 +284,9 @@ impl SkillProvider for ExecutorSkillProvider {
             let content = self
                 .read(self.child(&locator.directory, SKILL_FILE_NAME)?)
                 .await?;
-            let metadata = self.metadata(&content, &locator.source_root, &locator.directory)?;
+            let document = decode_document(content, None, DocumentPolicy::Skill)?;
+            let metadata =
+                self.metadata(document.metadata, &locator.source_root, &locator.directory)?;
             if !self.matches_platform(&metadata.platforms) {
                 return Err(PureError::ConfigError(
                     "Skill is no longer applicable on target platform".into(),
@@ -280,8 +294,8 @@ impl SkillProvider for ExecutorSkillProvider {
             }
             Ok(SkillDefinition {
                 summary: SkillSummary::from(metadata),
-                revision: revision(&content),
-                content,
+                revision: document.revision,
+                content: document.raw_content,
             })
         }))
     }
@@ -360,10 +374,6 @@ fn ensure_active(cancellation: &CancellationToken) -> Result<()> {
         Ok(())
     }
 }
-fn revision(content: &str) -> String {
-    hex::encode(Sha256::digest(content.as_bytes()))
-}
-
 async fn observe<T>(
     cancellation: CancellationToken,
     operation: impl Future<Output = Result<T>>,

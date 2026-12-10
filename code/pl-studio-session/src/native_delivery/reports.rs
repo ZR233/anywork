@@ -4,7 +4,7 @@ use crate::Thread;
 pub(super) use crate::native_report::native_terminal_settlement;
 use crate::native_report::{FrozenReviewBinding, NativeTurnReport, freeze_terminal};
 use crate::thread_projection::{TurnResult, order::message_id};
-use any_agent::thread::{ThreadSnapshot, TurnRecord, inbox::ThreadMessage};
+use any_agent::thread::{ThreadSnapshot, TurnRecord, current::RuntimeEpoch, inbox::ThreadMessage};
 use anyhow::Result;
 
 #[cfg(test)]
@@ -21,6 +21,7 @@ pub(super) fn terminal_message(
     thread: &Thread,
     snapshot: &ThreadSnapshot,
     turn: &TurnRecord,
+    run_id: RuntimeEpoch,
     sequence: u64,
     result: &TurnResult,
 ) -> Result<ThreadMessage> {
@@ -36,6 +37,7 @@ pub(super) fn terminal_message(
             parent_id: thread.parent_thread_id.as_deref(),
             snapshot,
             turn,
+            run_id,
             sequence,
             final_text: final_text.as_deref(),
             last_tool: result.last_tool(),

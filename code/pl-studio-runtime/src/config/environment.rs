@@ -20,23 +20,26 @@ use pl_studio_protocol::mode_types::{
 };
 use pl_studio_protocol::thread_mode_id::ThreadModeId;
 
-use crate::agent::catalog::BuiltinAgentDefinition;
+use crate::agent::catalog::{BuiltinAgentCatalog, BuiltinAgentDefinition};
 
 /// 内置 Agent 目录适配：Agent 领域解析内置定义，配置域只消费已解析视图。
-pub(crate) struct BuiltinAgentCatalog;
-
+///
+/// 目录由本进程已安装的指令资源构建，配置域不持有任何编译期正文后备。
 impl AgentDefinitionCatalog for BuiltinAgentCatalog {
     fn validate_startup_entries(&self) -> anyhow::Result<()> {
-        crate::agent::catalog::validate_startup_entries()
+        BuiltinAgentCatalog::validate_startup_entries(self)
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
     fn child_ids(&self) -> Result<BTreeSet<String>> {
-        crate::agent::catalog::child_ids()
+        Ok(BuiltinAgentCatalog::child_ids(self)
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     fn children(&self) -> Result<Vec<BuiltinChildAgent>> {
-        Ok(crate::agent::catalog::definitions()?
+        Ok(BuiltinAgentCatalog::definitions(self)
             .iter()
             .filter(|definition| {
                 definition.identity.scope == crate::agent::definition::AgentDefinitionScope::Child
@@ -46,7 +49,7 @@ impl AgentDefinitionCatalog for BuiltinAgentCatalog {
     }
 
     fn child(&self, agent_id: &str) -> Result<Option<BuiltinChildAgent>> {
-        Ok(crate::agent::catalog::definition(agent_id)?
+        Ok(BuiltinAgentCatalog::definition(self, agent_id)
             .filter(|definition| {
                 definition.identity.scope == crate::agent::definition::AgentDefinitionScope::Child
             })
@@ -68,6 +71,41 @@ fn child_agent(definition: &BuiltinAgentDefinition) -> BuiltinChildAgent {
         when_to_use: definition.when_to_use.clone(),
         system_instructions: definition.instructions.clone(),
         workspace_mode: definition.workspace_mode.clone(),
+    }
+}
+
+/// 仅保留 ID 判定的内置 Agent 目录端口。
+///
+/// 子 Agent 标识是 Rust 声明，保留 ID 与声明校验不需要已安装的指令资源实例；
+/// 需要角色正文的路径必须改用由指令资源构建的 [`BuiltinAgentCatalog`]。
+pub struct BuiltinAgentIds;
+
+impl AgentDefinitionCatalog for BuiltinAgentIds {
+    fn validate_startup_entries(&self) -> anyhow::Result<()> {
+        anyhow::bail!("built-in Agent declarations require installed instruction resources")
+    }
+
+    fn child_ids(&self) -> Result<BTreeSet<String>> {
+        Ok(crate::agent::catalog::BUILTIN_CHILD_IDS
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect())
+    }
+
+    fn children(&self) -> Result<Vec<BuiltinChildAgent>> {
+        Err(pl_protocol::PureError::ConfigError(
+            "built-in Agent definitions require installed instruction resources".into(),
+        ))
+    }
+
+    fn child(&self, _agent_id: &str) -> Result<Option<BuiltinChildAgent>> {
+        Err(pl_protocol::PureError::ConfigError(
+            "built-in Agent definitions require installed instruction resources".into(),
+        ))
+    }
+
+    fn is_root_definition_id(&self, agent_id: &str) -> bool {
+        crate::agent::definition::is_root_definition_id(agent_id)
     }
 }
 
@@ -96,7 +134,9 @@ pub(crate) fn credential_recovery_gate(home: &Path) -> Result<()> {
 
 /// 启动期配置维护：历史 schema 迁移的实现仍留在 Runtime，由组装层注入配置域。
 #[cfg(feature = "config-document-migration")]
-pub(crate) struct ConfigStartupMaintenance;
+pub(crate) struct ConfigStartupMaintenance {
+    agents: Arc<dyn AgentDefinitionCatalog>,
+}
 
 #[cfg(feature = "config-document-migration")]
 impl StartupMaintenance for ConfigStartupMaintenance {
@@ -105,7 +145,7 @@ impl StartupMaintenance for ConfigStartupMaintenance {
         paths: &ConfigPaths,
         credentials: &dyn pl_studio_config::credential::CredentialStore,
     ) -> anyhow::Result<()> {
-        super::schema_migration::resume_for_startup(paths, credentials)
+        super::schema_migration::resume_for_startup(paths, credentials, self.agents.as_ref())
     }
 
     fn prepare(
@@ -115,7 +155,13 @@ impl StartupMaintenance for ConfigStartupMaintenance {
         original: Option<&[u8]>,
         write: &dyn Fn(&Path, &[u8]) -> pl_protocol::Result<()>,
     ) -> anyhow::Result<pl_studio_config::StudioConfig> {
-        super::schema_migration::prepare_for_startup(paths, credentials, original, write)
+        super::schema_migration::prepare_for_startup(
+            paths,
+            credentials,
+            original,
+            write,
+            self.agents.as_ref(),
+        )
     }
 }
 
@@ -125,17 +171,24 @@ impl StartupMaintenance for ConfigStartupMaintenance {
 /// 已发布目录，不搬运工作流编译，也不复制注册表状态。
 pub(crate) struct RuntimeThreadModeRegistry {
     manager: crate::mode::ThreadModeManager,
+    instructions: Arc<crate::instruction::InstructionCatalog>,
 }
 
 impl RuntimeThreadModeRegistry {
-    pub(crate) fn new(manager: crate::mode::ThreadModeManager) -> Self {
-        Self { manager }
+    pub(crate) fn new(
+        manager: crate::mode::ThreadModeManager,
+        instructions: Arc<crate::instruction::InstructionCatalog>,
+    ) -> Self {
+        Self {
+            manager,
+            instructions,
+        }
     }
 }
 
 impl ThreadModeRegistry for RuntimeThreadModeRegistry {
     fn register_builtins(&self) -> anyhow::Result<()> {
-        crate::studio::thread::register_builtins(&self.manager)
+        crate::studio::thread::register_builtins(&self.manager, &self.instructions)
             .map(|_| ())
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
@@ -197,18 +250,19 @@ impl ThreadModeRegistry for RuntimeThreadModeRegistry {
 /// 实例级 Thread Mode 注册表端口。
 pub(crate) fn thread_mode_registry(
     manager: crate::mode::ThreadModeManager,
+    instructions: Arc<crate::instruction::InstructionCatalog>,
 ) -> Arc<dyn ThreadModeRegistry> {
-    Arc::new(RuntimeThreadModeRegistry::new(manager))
+    Arc::new(RuntimeThreadModeRegistry::new(manager, instructions))
 }
 
 /// 标准配置域环境：内置 Agent 目录、凭据恢复闸门、历史缓存迁移与（可用时）启动期历史迁移。
-pub fn config_environment() -> ConfigEnvironment {
+pub fn config_environment(agents: Arc<dyn AgentDefinitionCatalog>) -> ConfigEnvironment {
     let environment = ConfigEnvironment::new(
-        Arc::new(BuiltinAgentCatalog),
+        agents.clone(),
         credential_recovery_gate,
         crate::config::document_migration::migrate_cached_model,
     );
     #[cfg(feature = "config-document-migration")]
-    let environment = environment.with_maintenance(Arc::new(ConfigStartupMaintenance));
+    let environment = environment.with_maintenance(Arc::new(ConfigStartupMaintenance { agents }));
     environment
 }

@@ -11,10 +11,12 @@ use super::{
     SkillCandidate, SkillDefinition, SkillProvider, SkillProviderId, SkillProviderObservation,
     SkillProviderRequest, cancelled_error,
 };
-use crate::skill::scanning::{metadata_from_content, scan_skill_files};
+use crate::skill::raw::{decode_document, read_utf8, require_real_directory};
+use crate::skill::scanning::{metadata_from_document, metadata_from_frontmatter, scan_skill_files};
 use crate::skill::util::platform_matches;
 use crate::skill::{SkillMetadata, SkillResourceBase, SkillSourceKind, SkillSummary};
-use crate::workspace::path_safety::{metadata_if_real, validate_existing_path};
+use crate::workspace::path_safety::validate_existing_path;
+use pl_skill_core::DocumentPolicy;
 
 const FILESYSTEM_PROVIDER_ID: &str = "local-filesystem";
 
@@ -55,15 +57,7 @@ impl FileSystemSkillLocator {
     }
 
     fn validate(&self, path: &std::path::Path) -> Result<()> {
-        if !metadata_if_real(&self.trusted_root)
-            .map_err(|error| PureError::ConfigError(error.to_string()))?
-            .is_some_and(|metadata| metadata.is_dir())
-        {
-            return Err(PureError::ConfigError(format!(
-                "Skill trust root is missing, linked or not a directory: {}",
-                self.trusted_root.display()
-            )));
-        }
+        require_real_directory(&self.trusted_root, "Skill trust root")?;
         validate_existing_path(&self.trusted_root, path)
             .and_then(|()| validate_existing_path(&self.source_root, path))
             .map_err(|error| PureError::ConfigError(error.to_string()))
@@ -216,8 +210,12 @@ fn load_local_skill(
     locator.validate(&locator.skill_dir.join(crate::skill::SKILL_FILE_NAME))?;
     let skill = SkillMetadata::from(candidate.summary.clone());
     let content = crate::skill::read_skill_file(&skill, None)?.content;
-    let mut metadata =
-        crate::skill::validate_skill_document(&content, Some(&candidate.summary.name))?;
+    let document = decode_document(
+        content,
+        Some(&candidate.summary.name),
+        DocumentPolicy::Skill,
+    )?;
+    let mut metadata = metadata_from_frontmatter(document.metadata)?;
     if !platform_matches(&metadata.platforms) {
         return Err(PureError::ConfigError(format!(
             "skill is no longer applicable on this platform: {}",
@@ -233,8 +231,8 @@ fn load_local_skill(
     let summary = SkillSummary::from(metadata);
     Ok(SkillDefinition {
         summary,
-        revision: content_revision(&content),
-        content,
+        revision: document.revision,
+        content: document.raw_content,
     })
 }
 
@@ -322,14 +320,15 @@ fn list_local_skills(
                 trusted_root: trusted_root.clone(),
             };
             locator.validate(&skill_file)?;
-            let content = std::fs::read_to_string(&skill_file).map_err(|error| {
-                PureError::ConfigError(format!(
-                    "failed to read skill {}: {error}",
-                    skill_file.display()
-                ))
-            })?;
-            match metadata_from_content(&content, &skill_file, &root, source_kind) {
-                Ok(mut metadata) => {
+            let content = read_utf8(&skill_file)?;
+            let candidate =
+                decode_document(content, None, DocumentPolicy::Skill).and_then(|document| {
+                    let metadata =
+                        metadata_from_document(document.metadata, &skill_file, &root, source_kind)?;
+                    Ok((metadata, document.revision))
+                });
+            match candidate {
+                Ok((mut metadata, revision)) => {
                     if disabled.contains(&metadata.name.to_ascii_lowercase())
                         || !platform_matches(&metadata.platforms)
                     {
@@ -342,7 +341,7 @@ fn list_local_skills(
                     observation.candidates.push(SkillCandidate {
                         summary: SkillSummary::from(metadata.clone()),
                         locator: serde_json::to_string(&locator)?,
-                        revision: content_revision(&content),
+                        revision,
                         rank,
                         local_order,
                     });
@@ -355,10 +354,6 @@ fn list_local_skills(
         }
     }
     Ok(observation)
-}
-
-fn content_revision(content: &str) -> String {
-    hex::encode(Sha256::digest(content.as_bytes()))
 }
 
 #[cfg(test)]
@@ -589,6 +584,64 @@ mod tests {
         assert!(loaded.content.contains("selected body only"));
         assert!(!loaded.content.contains("unrelated body"));
         assert_eq!(loaded.summary.name, "selected");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn document_parity_across_trusted_filesystem_and_executor_readers() -> Result<()> {
+        use crate::skill::ExecutorSkillProvider;
+
+        let workspace = tempfile::tempdir()?;
+        let config = crate::skill::SkillsConfig::default();
+        let root = workspace.path().join(&config.project_dir);
+        let name = "shared-document";
+        let directory = root.join(name);
+        std::fs::create_dir_all(&directory)?;
+        let content = concat!(
+            "---\nname: shared-document\ndescription: Fixture description\n",
+            "disable-model-invocation: true\n---\n\n   Fixture body.\n"
+        );
+        std::fs::write(directory.join("SKILL.md"), content)?;
+        let trusted = crate::skill::read_raw_document_at(&root, name)?;
+        crate::skill::validate_builtin_skill_tree(&root)?;
+
+        let local = FileSystemSkillProvider::from_directories(
+            "parity-local",
+            vec![SkillDirectorySource::new(&root, SkillSourceKind::External)],
+        )?;
+        let files = Arc::new(crate::workspace_file::ExecutorWorkspaceFileBackend::new(
+            pl_remote_helper::Executor::local()?,
+            workspace.path().to_str().unwrap(),
+        )?);
+        let executor = ExecutorSkillProvider::new(files)?;
+        for (provider, source) in [
+            (&local as &dyn SkillProvider, SkillSourceKind::External),
+            (&executor, SkillSourceKind::Project),
+        ] {
+            let cancellation = CancellationToken::new();
+            let observation = provider
+                .list(SkillProviderRequest {
+                    workspace_root: workspace.path().to_path_buf(),
+                    config: config.clone(),
+                    system_dir: None,
+                    cancellation: cancellation.clone(),
+                })
+                .await?;
+            assert!(observation.complete && observation.warnings.is_empty());
+            let [candidate] = observation.candidates.as_slice() else {
+                panic!("expected one document, found {:?}", observation.candidates);
+            };
+            let loaded = provider.load(candidate, cancellation).await?;
+            assert_eq!(candidate.revision, trusted.revision);
+            assert_eq!(loaded.revision, trusted.revision);
+            assert_eq!(loaded.summary.name, trusted.metadata.name);
+            assert_eq!(loaded.summary.description, trusted.metadata.description);
+            assert_eq!(loaded.summary.source, source);
+            assert!(!loaded.summary.invocation.model_invocable);
+            assert_eq!(loaded.content, trusted.raw_content);
+            let decoded = decode_document(loaded.content, Some(name), DocumentPolicy::Skill)?;
+            assert_eq!(decoded.body, trusted.body);
+        }
         Ok(())
     }
 }

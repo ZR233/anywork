@@ -34,7 +34,7 @@ pub(crate) fn observe_settings_config(
                         if last == Some(settings.revision) {
                             return Ok(None);
                         }
-                        read_settings_config_state(&acp, settings).map(Some)
+                        read_settings_config_state(&acp, settings, owner.agents()).map(Some)
                     })
                     .map_err(anyhow::Error::from)
                     .and_then(|value| value)

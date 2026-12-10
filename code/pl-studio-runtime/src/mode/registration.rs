@@ -6,13 +6,15 @@ use crate::workflow_tool::{
 };
 
 /// 可在 Rust 数据段中保存的内置 Mode 描述。
+///
+/// 状态机、状态 ID、转换与完成条件仍是 Rust 结构化声明；只有常驻提示词来自已安装的指令资源，
+/// 因此由调用方在转换为注册输入时提供。
 #[derive(Debug, Clone, Copy)]
 pub struct StaticThreadModeRegistration {
     pub id: &'static str,
     pub display_name: &'static str,
     pub description: &'static str,
     pub order: u32,
-    pub prompt: &'static str,
     pub workflow: Option<StaticWorkflowDefinition>,
 }
 
@@ -22,13 +24,16 @@ impl StaticThreadModeRegistration {
     /// # Errors
     ///
     /// 内置 ID 不符合 `ThreadModeId` wire 约束时返回错误。
-    pub fn to_registration(self) -> Result<ThreadModeDefinition, crate::UnknownLabelError> {
+    pub fn to_registration(
+        self,
+        prompt: impl Into<String>,
+    ) -> Result<ThreadModeDefinition, crate::UnknownLabelError> {
         Ok(ThreadModeDefinition {
             id: ThreadModeId::new(self.id)?,
             display_name: self.display_name.to_string(),
             description: self.description.to_string(),
             order: self.order,
-            prompt: self.prompt.to_string(),
+            prompt: prompt.into(),
             workflow: self.workflow.map(Into::into),
         })
     }

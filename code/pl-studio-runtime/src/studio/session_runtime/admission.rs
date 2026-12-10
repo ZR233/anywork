@@ -62,6 +62,7 @@ impl SessionRuntime {
             &snapshot,
             services.store.location_resolver(id),
             services.factory.thread_modes(),
+            services.factory.instructions().clone(),
         )?;
         let model_ready = |state: &any_agent::thread::ThreadSnapshot,
                            config: &NativeModelConfiguration| {
@@ -90,6 +91,7 @@ impl SessionRuntime {
             &snapshot,
             services.store.location_resolver(id),
             services.factory.thread_modes(),
+            services.factory.instructions().clone(),
         )?;
         let route = config.route.clone();
         let model_already_ready = model_ready(&snapshot, &config);

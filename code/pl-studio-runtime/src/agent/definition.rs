@@ -8,7 +8,7 @@
 use crate::{AgentProfileSnapshot, AgentWorkspaceMode, PureError};
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{self, BuiltinAgentDefinition};
+use super::catalog::{BuiltinAgentCatalog, BuiltinAgentDefinition};
 
 /// 旧快照迁移边界上的普通根身份；正常恢复不依赖这些 ID。
 pub(crate) const STUDIO_ROOT_ID: &str = "root:main";
@@ -29,7 +29,7 @@ const ROOT_ID_PREFIX: &str = "root:";
 /// Trusted product entry that may bind a root Agent definition.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum AgentRootEntry {
+pub enum AgentRootEntry {
     Studio,
     Bot,
 }
@@ -42,7 +42,7 @@ pub(crate) enum AgentRootEntry {
     rename_all = "camelCase",
     deny_unknown_fields
 )]
-pub(crate) enum AgentUsageBinding {
+pub enum AgentUsageBinding {
     RootEntry(AgentRootEntry),
     Child,
     /// Set only after validating a historical snapshot whose root channel was not provable.
@@ -54,7 +54,7 @@ pub(crate) enum AgentUsageBinding {
 /// 定义适用的会话范围；root 定义不可派发为 child。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum AgentDefinitionScope {
+pub enum AgentDefinitionScope {
     Root,
     Child,
 }
@@ -62,7 +62,7 @@ pub(crate) enum AgentDefinitionScope {
 /// 定义来源，用于区分当前内置/Profile 定义与迁移保留下来的旧版指令。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum AgentDefinitionOrigin {
+pub enum AgentDefinitionOrigin {
     Builtin,
     Profile,
     Migrated,
@@ -71,7 +71,7 @@ pub(crate) enum AgentDefinitionOrigin {
 /// 随 instruction snapshot 冻结的 Agent 身份与修订。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AgentDefinitionIdentity {
+pub struct AgentDefinitionIdentity {
     pub id: String,
     pub scope: AgentDefinitionScope,
     pub usage_binding: AgentUsageBinding,
@@ -92,8 +92,11 @@ pub(crate) struct ResolvedAgentDefinition {
 
 impl ResolvedAgentDefinition {
     /// Resolves a trusted product-entry binding to its common embedded Agent declaration.
-    pub(crate) fn root(entry: AgentRootEntry) -> Result<Self, PureError> {
-        let declaration = catalog::root_definition(entry)?;
+    pub(crate) fn root(
+        entry: AgentRootEntry,
+        catalog: &BuiltinAgentCatalog,
+    ) -> Result<Self, PureError> {
+        let declaration = catalog.root_definition(entry)?;
         if declaration.identity.scope != AgentDefinitionScope::Root {
             return Err(PureError::ConfigError(format!(
                 "trusted product entry `{entry:?}` does not resolve to a root Agent"

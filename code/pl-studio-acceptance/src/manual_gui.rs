@@ -2595,7 +2595,9 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
     // Re-read the desired document with the current codec, not the effective snapshot.
     let mut config = ConfigStore::new(
         ConfigPaths::from_config_dir(home),
-        pl_studio_runtime::config::config_environment(),
+        pl_studio_runtime::config::config_environment(std::sync::Arc::new(
+            pl_studio_runtime::config::BuiltinAgentIds,
+        )),
     )
     .load()?;
     for account in config.models.accounts.values_mut() {
@@ -2709,7 +2711,9 @@ fn write_config_with_mcp_server(
     args: &[String],
 ) -> Result<()> {
     let config = fixture_config(ready, ModelTransportProfile::responses_http())?;
-    config.validate(pl_studio_runtime::config::system_profile_ids)?;
+    config.validate(|| {
+        pl_studio_runtime::config::system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)
+    })?;
     persist_config(home, &config)?;
 
     let host_mcp_dir = home.join("mcp/host");
@@ -2999,7 +3003,9 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
 
 /// Validates and persists an isolated config document.
 fn persist_config(home: &Path, config: &StudioConfig) -> Result<()> {
-    config.validate(pl_studio_runtime::config::system_profile_ids)?;
+    config.validate(|| {
+        pl_studio_runtime::config::system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)
+    })?;
     let file = home.join("config.toml");
     fs::write(&file, toml::to_string_pretty(config)?)
         .with_context(|| format!("failed to create isolated config: {}", file.display()))

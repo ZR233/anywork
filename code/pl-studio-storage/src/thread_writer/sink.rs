@@ -19,6 +19,7 @@ pub trait NativeHistoryProjection: Send + Sync {
         finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
         resources: &'a FileResourceStore,
         recorded_at: i64,
+        run_id: any_agent::thread::current::RuntimeEpoch,
     ) -> std::pin::Pin<
         Box<dyn Future<Output = Result<Option<crate::history::HistoryEvent>>> + Send + 'a>,
     >;

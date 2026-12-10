@@ -57,8 +57,12 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
     assert_eq!(update.stamp.revision, before.revision + 3);
     assert_eq!(
         update.value.state,
-        super::settings_api::read_settings_config_state(&runtime.acp_accounts, &owner.read()?)?
-            .state
+        super::settings_api::read_settings_config_state(
+            &runtime.acp_accounts,
+            &owner.read()?,
+            &**runtime.builtin_agents(),
+        )?
+        .state
     );
     assert!(futures::poll!(Box::pin(settings.next())).is_pending());
     assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());

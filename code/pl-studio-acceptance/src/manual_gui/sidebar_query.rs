@@ -80,7 +80,9 @@ fn write_home_config(home: &Path) -> Result<()> {
     let config = StudioConfig::default_config()?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(home),
-        pl_studio_runtime::config::config_environment(),
+        pl_studio_runtime::config::config_environment(std::sync::Arc::new(
+            pl_studio_runtime::config::BuiltinAgentIds,
+        )),
     )
     .save(&config)?;
     Ok(())

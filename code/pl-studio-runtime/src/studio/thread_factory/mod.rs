@@ -55,6 +55,10 @@ pub(in crate::studio) struct StudioThreadServices {
     pub recovery: crate::studio::StudioRecoveryRegistry,
     pub directory_state: StudioDirectoryState,
     pub config_runtime: crate::config::ConfigRuntime,
+    /// 本进程已安装的指令资源；Thread 指令装配与工具审查只从它读取正文。
+    pub instructions: Arc<crate::instruction::InstructionCatalog>,
+    /// 由同一份指令资源构建的内置 Agent 声明目录。
+    pub builtin_agents: Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     pub mcp_connector: pl_tool::mcp::McpConnector,
     pub lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry,
     pub local_executor: pl_remote_helper::Executor,
@@ -252,6 +256,11 @@ impl StudioThreadFactory {
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
     pub(in crate::studio) fn thread_modes(&self) -> &crate::mode::ThreadModeManager {
         &self.services.thread_modes
+    }
+
+    /// 本进程已安装的指令资源；Native 模型与指令装配共用同一份事实。
+    pub(in crate::studio) fn instructions(&self) -> &Arc<crate::instruction::InstructionCatalog> {
+        &self.services.instructions
     }
 
     pub(in crate::studio) fn new(services: StudioThreadServices) -> Self {

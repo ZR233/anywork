@@ -58,27 +58,18 @@ pub fn resolve_child_route(
 // 子 Agent 模型路由解析由配置域持有；产品层只保留派发不可变性与提示词。
 pub use pl_studio_config::delegation::{resolve_child_selection, validate_credential};
 
-pub fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> {
+/// 自动委派偏好的正文；固定 Profile 委派不追加任何偏好提示词。
+///
+/// 偏好正文由内置指令资源的所有者解析后传入，Session 不持有静态副本；
+/// `resolve` 只在确实需要追加偏好时才被调用。
+pub fn preference_prompt(
+    selection: DelegationSettings,
+    resolve: impl FnOnce(DelegationPreference) -> String,
+) -> Option<String> {
     if selection.mode == DelegationMode::Profile {
         return None;
     }
-    Some(match selection.preference {
-        DelegationPreference::Economy => concat!(
-            include_str!("../agent/prompts/delegation_common.md"),
-            "\n",
-            include_str!("../agent/prompts/delegation_economy.md"),
-        ),
-        DelegationPreference::Balanced => concat!(
-            include_str!("../agent/prompts/delegation_common.md"),
-            "\n",
-            include_str!("../agent/prompts/delegation_balanced.md"),
-        ),
-        DelegationPreference::Fast => concat!(
-            include_str!("../agent/prompts/delegation_common.md"),
-            "\n",
-            include_str!("../agent/prompts/delegation_fast.md"),
-        ),
-    })
+    Some(resolve(selection.preference))
 }
 
 #[cfg(test)]

@@ -1,16 +1,18 @@
 use std::path::Path;
 
 use pl_model::model::ModelDefinition;
+use pl_model::protocol::WireApi;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::definition::{AgentDefinitionIdentity, ResolvedAgentDefinition};
 use crate::config::InstructionsConfig;
-use pl_tool::skill::SkillsConfig;
 use pl_tool::workspace::WorkspaceInstructions;
+
+use super::{BackendKind, InstructionCatalog};
 
 /// 当前 instruction snapshot 的载荷格式与版本。
 pub(crate) const SNAPSHOT_FORMAT: &str = "pl.studio.instructions";
-pub(crate) const SNAPSHOT_VERSION: u32 = 4;
+pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 
 /// 统一指令装配的输入。
 ///
@@ -18,9 +20,8 @@ pub(crate) const SNAPSHOT_VERSION: u32 = 4;
 /// 读取已解析定义与已冻结 Mode，不重新选择角色、不扫描 Profile 目录。
 #[derive(Debug, Clone)]
 pub struct InstructionAssemblyRequest<'a> {
+    pub catalog: &'a InstructionCatalog,
     pub instructions: Option<&'a InstructionsConfig>,
-    pub skills: Option<&'a SkillsConfig>,
-    pub skill_catalog: Option<&'a pl_tool::skill::SkillCatalog>,
     /// 已解析的 Agent 定义；普通 root、飞书 root 与 child 都必须提供。
     pub agent: &'a ResolvedAgentDefinition,
     /// 当前根会话 Mode 的执行方式指令；child 没有。
@@ -34,8 +35,7 @@ pub struct InstructionAssemblyRequest<'a> {
     /// 宿主若已完成读取，应通过此字段传入 canonical 文档集合。
     pub workspace_documents: Option<&'a WorkspaceInstructions>,
     pub delegation_preference: Option<&'a str>,
-    pub non_interactive: bool,
-    pub delegation_available: bool,
+    pub capabilities: super::InstructionCapabilities,
 }
 
 /// 产品层为一次 Turn 提供的 Mode 执行方式指令。
@@ -56,10 +56,44 @@ pub struct InstructionSnapshot {
     /// Frozen presence and content identity of the unique Agent-owned instruction block.
     pub agent_shape: AgentInstructionShape,
     pub base: InstructionBlock,
+    pub base_meta: InstructionBaseMetadata,
     #[serde(default)]
     pub developer: Vec<InstructionBlock>,
     #[serde(default)]
     pub user: Vec<InstructionBlock>,
+}
+
+/// Frozen overrides and facts from the most recent rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionBaseMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_override: Option<ExplicitBaseOverride>,
+    pub delegation_available: bool,
+    #[serde(default)]
+    /// Older schemas baked the role guidance into the immutable Agent block.
+    pub legacy_role_guidance: bool,
+    pub backend: BackendKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<WireApi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_revision: Option<String>,
+}
+
+/// The origin and original body of a user-supplied base override.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "body", rename_all = "camelCase")]
+pub enum ExplicitBaseOverride {
+    Config(String),
+    LegacyProfile(String),
+}
+
+impl ExplicitBaseOverride {
+    pub fn body(&self) -> &str {
+        match self {
+            Self::Config(body) | Self::LegacyProfile(body) => body,
+        }
+    }
 }
 
 /// Agent block shape is frozen independently of its body, which remains owned only by `developer`.
@@ -199,10 +233,12 @@ pub enum InstructionSourceKind {
     BuiltInBase,
     ModelBase,
     ConfigBaseOverride,
-    /// 历史快照中的 base override 来源；当前没有生产者。
+    /// 只由历史快照迁移恢复的显式 base override 来源。
     ProfileBaseOverride,
     /// 由 Agent 定义提供的角色指令。
     AgentDefinition,
+    /// 可选能力指引，不属于冻结的 Agent 正文。
+    RoleGuidance,
     /// 由当前 Mode 提供的执行方式指令。
     ModeDefinition,
     DelegationPreference,
@@ -241,32 +277,6 @@ impl InstructionSnapshot {
     /// Content hash of the canonical trusted body rendered by [`Self::trusted_text`].
     pub(crate) fn trusted_content_hash(&self) -> String {
         any_agent::context::content_hash(self.trusted_text().as_bytes())
-    }
-
-    /// Rebinds model-owned defaults while preserving explicit host/config overrides.
-    pub(crate) fn rebind_model_base(
-        &mut self,
-        instructions: &str,
-        wire_api: pl_model::protocol::WireApi,
-    ) -> bool {
-        if !matches!(
-            self.base.source.kind,
-            InstructionSourceKind::BuiltInBase | InstructionSourceKind::ModelBase
-        ) {
-            return false;
-        }
-        let delegation_available = self.base.source.kind != InstructionSourceKind::BuiltInBase
-            || self
-                .base
-                .content
-                .lines()
-                .any(|line| line == super::assembler::DELEGATION_HEADING);
-        let base = super::assembler::model_base_block(instructions, wire_api, delegation_available);
-        if self.base == base {
-            return false;
-        }
-        self.base = base;
-        true
     }
 
     /// Rewrites the single Mode-owned instruction source of an already validated snapshot.

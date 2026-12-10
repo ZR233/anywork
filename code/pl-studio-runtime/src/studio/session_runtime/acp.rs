@@ -10,8 +10,17 @@ fn report_ref_prefix(agent_id: &str) -> String {
     format!("studio.acp.{}:{agent_id}:", agent_id.len())
 }
 
-fn completion_report_ref(agent_id: &str, generation: &str, sequence: u64) -> String {
-    format!("{}{generation}:{sequence}", report_ref_prefix(agent_id))
+fn completion_report_ref(
+    agent_id: &str,
+    generation: &str,
+    sequence: u64,
+) -> anyhow::Result<String> {
+    use anyhow::Context as _;
+    let sequence =
+        std::num::NonZeroU64::new(sequence).context("ACP completion sequence must be nonzero")?;
+    let pair = crate::studio::ids::GenerationSequence::new(generation, sequence)
+        .context("ACP generation is not a canonical token")?;
+    Ok(format!("{}{}", report_ref_prefix(agent_id), pair.encode()))
 }
 
 /// An ACP session may only know its latest completion. Do not activate it, replay a
@@ -24,22 +33,19 @@ pub(super) async fn read_resident_report(
     use anyhow::Context as _;
 
     let prefix = report_ref_prefix(target.agent_id.as_str());
-    let (generation, sequence) = report_ref
+    let suffix = report_ref
         .strip_prefix(&prefix)
-        .and_then(|tail| tail.rsplit_once(':'))
         .context("reportRef does not identify an ACP completion for the authorized target")?;
+    let pair = crate::studio::ids::GenerationSequence::parse(suffix)
+        .context("reportRef has a non-canonical generation/sequence suffix")?;
+    let generation = pair.generation().to_owned();
     let generation_id =
-        uuid::Uuid::parse_str(generation).context("invalid ACP report generation")?;
-    let sequence = sequence
-        .parse::<u64>()
-        .context("invalid ACP completion sequence")?;
+        uuid::Uuid::parse_str(pair.generation()).context("invalid ACP report generation")?;
+    let sequence = pair.sequence().get();
     anyhow::ensure!(
-        sequence > 0
-            && completion_report_ref(
-                target.agent_id.as_str(),
-                &generation_id.to_string(),
-                sequence
-            ) == report_ref,
+        generation_id.to_string() == pair.generation()
+            && completion_report_ref(target.agent_id.as_str(), pair.generation(), sequence)?
+                == report_ref,
         "reportRef is not canonical for the authorized target"
     );
 
@@ -419,8 +425,10 @@ impl SessionRuntime {
                     Err(error) => serde_json::json!({"error": error}),
                 };
                 let report_ref = completion_report_ref(
-                    child.agent_id.as_str(), &generation, completed.completion_sequence,
-                );
+                    child.agent_id.as_str(),
+                    &generation,
+                    completed.completion_sequence,
+                )?;
                 let payload_text = serde_json::to_string(&serde_json::json!({
                     "agentId": child.agent_id, "backend": "acp", "generation": generation,
                     "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
@@ -605,6 +613,13 @@ fn acp_child_report_context(
 #[cfg(test)]
 mod acp_child_report_tests {
     use super::{AcpChildReportContent, AcpChildReportHeader, acp_child_report_context};
+
+    #[test]
+    fn shared_generation_sequence_codec_preserves_acp_report_ref_bytes() {
+        let generation = uuid::Uuid::new_v4().to_string();
+        let report_ref = super::completion_report_ref("agent-x", &generation, 29).unwrap();
+        assert_eq!(report_ref, format!("studio.acp.7:agent-x:{generation}:29"));
+    }
 
     fn render(failed: bool, summary: &str, truncated: bool) -> String {
         acp_child_report_context(

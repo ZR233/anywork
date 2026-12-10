@@ -228,6 +228,10 @@ pub struct StudioRuntime {
     #[cfg(feature = "bot")]
     bots: pl_studio_connectors::manager::ConnectorManager,
     config_runtime: ConfigRuntime,
+    /// 本进程已发布并校验的内置资源；指令与技能目录的唯一事实源。
+    builtin_resources: std::sync::Arc<crate::builtin_resources::BuiltinResources>,
+    /// 由同一份指令资源构建的内置 Agent 声明目录。
+    builtin_agents: std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
     residency: pl_studio_session::residency::ThreadResidency,
@@ -314,6 +318,21 @@ impl StudioRuntime {
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::studio::runtime) fn session_reads(&self) -> &SessionReadOwner {
         &self.session_reads
+    }
+
+    /// 本进程已发布并校验的内置资源。
+    pub fn builtin_resources(&self) -> &std::sync::Arc<crate::builtin_resources::BuiltinResources> {
+        &self.builtin_resources
+    }
+
+    /// 本进程已安装的指令资源。
+    pub fn instructions(&self) -> &std::sync::Arc<crate::instruction::InstructionCatalog> {
+        self.builtin_resources.instructions()
+    }
+
+    /// 本进程的内置 Agent 声明目录。
+    pub fn builtin_agents(&self) -> &std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog> {
+        &self.builtin_agents
     }
 
     /// Refreshes committed performance materials and opens the native statistics feed.

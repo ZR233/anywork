@@ -468,6 +468,7 @@ impl StudioRuntime {
                     &snapshot,
                     self.store.location_resolver(id),
                     &self.thread_modes,
+                    self.thread_factory.instructions().clone(),
                 )?;
                 let attempt_id = uuid::Uuid::new_v4();
                 let identity = format!("{}:{attempt_id}", configuration.desired()).into();

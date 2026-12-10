@@ -1,6 +1,7 @@
 //! A source-side handoff below the target's automatic compaction threshold.
 
 use super::*;
+use crate::instruction::load_builtin_catalog;
 use crate::mode::SavedThreadModeExt;
 use any_agent::{
     context::{ContextContent, ContextSnapshot},
@@ -170,9 +171,10 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             "CURRENT_SESSION_FILES",
         ),
     ];
+    let instructions = Arc::new(load_builtin_catalog());
     let modes = crate::mode::ThreadModeManager::default();
     if with_mode {
-        let mode = crate::studio::thread::register_builtins(&modes)?
+        let mode = crate::studio::thread::register_builtins(&modes, &instructions)?
             .mode(&crate::mode::ThreadModeId::auto())
             .context("Auto mode")?;
         thread
@@ -248,6 +250,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 OpenAiCompactionMode::Local,
                 with_mode.then_some(modes),
                 &config.models,
+                instructions.clone(),
             )))
             .await?;
         release_failure.notify_one();
@@ -290,7 +293,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         "unexpected request after the compaction result"
     );
     assert!(sent[0].contains("ORIGINAL_LEDGER") && sent[0].contains("KEEP_ORIGINAL_USER_INPUT"));
-    assert!(sent[1].contains(&policy(OpenAiCompactionMode::Local).requirement));
+    assert!(sent[1].contains(&policy(OpenAiCompactionMode::Local, &instructions).requirement));
     for (_, text) in dynamic_facts {
         assert!(sent[0].contains(text));
         assert!(!sent[1].contains(text));
@@ -329,7 +332,8 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     let ledger = "prior ledger marker";
     let mut reported = responses_text("source answer", "source-turn", "source");
     reported.last_mut().unwrap()["response"]["usage"]["input_tokens"] = json!(37);
-    let options = policy(OpenAiCompactionMode::Local);
+    let instructions = Arc::new(load_builtin_catalog());
+    let options = policy(OpenAiCompactionMode::Local, &instructions);
     let source = FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, ledger, 0, Reply::Sse(reported)),
         Step::prompt(
@@ -407,7 +411,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     let target_route = resolve("target")?;
     let source_model = ThreadModel::new(pl_model::runtime::from_route(&source_route)?, None);
     let modes = crate::mode::ThreadModeManager::default();
-    let registry = crate::studio::thread::register_builtins(&modes)?;
+    let registry = crate::studio::thread::register_builtins(&modes, &instructions)?;
     let mode = registry
         .mode(&crate::mode::ThreadModeId::auto())
         .context("Auto mode")?;
@@ -416,6 +420,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             "revision":"1", "origin":"builtin"},
         "agentShape":{"state":"present","contentHash":any_agent::context::content_hash(b"fixture root instruction")},
         "base":{"source":{"kind":"modelBase","label":"model base"},"content":"SOURCE_BASE"},
+        "baseMeta":{"delegationAvailable":false,"backend":"native"},
         "developer":[
             {"source":{"kind":"agentDefinition","label":"fixture root"},"content":"fixture root instruction"},
             {"source":{"kind":"modeDefinition","label":mode.descriptor().display_name},"content":mode.prompt()}
@@ -511,7 +516,13 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             .await?,
         pl_model::runtime::ThreadCompactionDecision::Keep
     );
-    let model = crate::studio::model_binding::deferred_update(&target_route, &config, modes, None)?;
+    let model = crate::agent_host::configured_model(
+        &target_route,
+        &config,
+        Some(modes),
+        None,
+        instructions,
+    )?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread
         .apply_runtime_update(update)

@@ -45,7 +45,7 @@ pub(super) fn account_configuration(
         account.chatgpt_session = None;
     }
     let edit = account_edit(input, &baseline)?;
-    let mut next = edit.to_single_config(&baseline)?;
+    let mut next = edit.to_single_config(&baseline, runtime.agents())?;
     if matches!(intent, AccountAuthenticationIntent::ChatGpt { .. }) {
         let claim =
             credential.ok_or_else(|| invalid_settings_argument("ChatGPT login is not eligible"))?;
@@ -94,7 +94,7 @@ pub(super) fn account_configuration(
         account.bearer_token = None;
         account.bearer_token_env = None;
     }
-    next.validate_declarations(crate::config::system_profile_ids)?;
+    next.validate_declarations(|| crate::config::system_profile_ids(runtime.agents()))?;
     Ok(next)
 }
 

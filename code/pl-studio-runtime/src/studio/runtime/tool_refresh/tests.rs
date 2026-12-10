@@ -331,6 +331,8 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
             &runtime.config_runtime,
             &snapshot,
             runtime.store.location_resolver(&record.id),
+            runtime.thread_factory.thread_modes(),
+            runtime.thread_factory.instructions().clone(),
         )?;
         let identity = configuration.model.identity().to_owned();
         anyhow::ensure!(snapshot.model_available);

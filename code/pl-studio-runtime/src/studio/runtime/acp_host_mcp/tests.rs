@@ -20,14 +20,18 @@ fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result
         user: "user fixture".into(),
         ..Default::default()
     };
-    let root_text = instruction_base(&config, &root, ".", None, false);
-    let child_text = instruction_base(&config, &child, ".", None, false);
+    let catalog = crate::config::test_instructions();
+    let root_text = instruction_base(&catalog, &config, &root, ".", None, false);
+    let child_text = instruction_base(&catalog, &config, &child, ".", None, false);
     let root_role = "你是主智能体，担任架构师和项目负责人";
     assert!(root_text.contains(root_role));
     assert!(!child_text.contains(root_role));
     for text in [root_text, child_text] {
-        assert!(text.contains("## 工作过程与沟通"));
-        assert!(text.ends_with("\n\nbase override fixture\n\ndeveloper fixture\n\nuser fixture"));
+        assert!(text.contains("## 方案讨论、确认与执行"));
+        assert!(text.contains("## ACP 协议差异"));
+        assert!(!text.contains("## 工作过程与沟通"));
+        assert!(text.contains("base override fixture"));
+        assert!(text.ends_with("\n\ndeveloper fixture\n\nuser fixture"));
     }
     Ok(())
 }

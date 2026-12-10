@@ -103,8 +103,9 @@ pub(crate) fn deferred_update(
     config: &crate::StudioConfig,
     modes: crate::mode::ThreadModeManager,
     locations: Option<Arc<dyn pl_model::files::LocationResolver>>,
+    instructions: Arc<crate::InstructionCatalog>,
 ) -> Result<RuntimeModel> {
-    crate::agent_host::configured_model(route, config, Some(modes), locations)
+    crate::agent_host::configured_model(route, config, Some(modes), locations, instructions)
 }
 
 pub(crate) type ModelKey = pl_model::config::AccountModelKey;
@@ -168,6 +169,7 @@ impl NativeModelConfiguration {
         snapshot: &ThreadSnapshot,
         locations: Arc<dyn pl_model::files::LocationResolver>,
         thread_modes: &crate::mode::ThreadModeManager,
+        instructions: Arc<crate::InstructionCatalog>,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
         for (index, key) in model_dependency_keys(snapshot)?.into_iter().enumerate() {
@@ -184,7 +186,13 @@ impl NativeModelConfiguration {
             .collect();
         let (config, revision) = config_owner.native_configuration()?;
         let route = resolve_saved(snapshot, &config)?;
-        let model = deferred_update(&route, &config, thread_modes.clone(), Some(locations))?;
+        let model = deferred_update(
+            &route,
+            &config,
+            thread_modes.clone(),
+            Some(locations),
+            instructions,
+        )?;
         Ok(Self {
             route,
             model,
