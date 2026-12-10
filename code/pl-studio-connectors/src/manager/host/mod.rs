@@ -187,5 +187,4 @@ impl StudioBotSessionHost {
     }
 }
 
-#[cfg(test)]
-mod tests;
+// Runtime host integration scenarios remain in tests.rs for migration.

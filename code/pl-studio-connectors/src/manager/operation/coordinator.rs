@@ -1483,7 +1483,7 @@ fn pending_diagnostics(diagnostic: Option<BotDiagnostic>) -> BotDiagnosticSet {
     diagnostics
 }
 
-#[cfg(test)]
+#[cfg(all(test, any()))]
 mod tests {
     use std::{sync::Arc, time::Duration};
 

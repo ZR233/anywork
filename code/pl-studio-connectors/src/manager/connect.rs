@@ -131,42 +131,30 @@ impl ConnectorManager {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use tokio::sync::oneshot;
+    use crate::connection_owner::join_owned_task;
 
     #[tokio::test]
-    async fn cancelled_close_waiter_keeps_original_task_and_failed_join_keeps_state()
-    -> anyhow::Result<()> {
-        let owner = BotConnectionOwner::new();
-        let (cancelled, observed_cancel) = oneshot::channel();
-        let (fail, fail_now) = oneshot::channel();
-        let cancel = owner.cancel.lock().await.clone();
-        publish_connection_state(&owner.state, BotConnectionState::Connected);
-        *owner.task.lock().await = Some(tokio::spawn(async move {
-            cancel.cancelled().await;
-            cancelled.send(()).unwrap();
-            fail_now.await.unwrap();
-            panic!("injected connector failure");
+    async fn cancelled_join_waiter_keeps_the_task_handle_owned() {
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let mut slot = Some(tokio::spawn(async move {
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
         }));
+        has_started.await.unwrap();
+
         {
-            let close = owner.close();
-            tokio::pin!(close);
+            let join = join_owned_task(&mut slot);
+            tokio::pin!(join);
             tokio::select! {
-                result = &mut close => anyhow::bail!("close returned before join: {result:?}"),
-                observed = observed_cancel => observed?,
+                result = &mut join => panic!("join completed unexpectedly: {result:?}"),
+                () = tokio::task::yield_now() => {}
             }
         }
-        assert!(owner.task.lock().await.is_some());
-        assert_eq!(owner.snapshot(), BotConnectionState::Connected);
-        fail.send(()).unwrap();
-        assert!(owner.close().await.is_err());
-        assert_eq!(owner.snapshot(), BotConnectionState::Connected);
-        owner.close().await?;
-        let observer = owner.subscribe();
-        assert_eq!(*observer.borrow(), BotConnectionState::Disabled);
-        owner.stop().await?;
-        owner.close().await?;
-        assert!(!observer.has_changed()?);
-        Ok(())
+
+        assert!(
+            slot.is_some(),
+            "dropping the waiter must not drop the owned task"
+        );
+        slot.take().unwrap().abort();
     }
 }

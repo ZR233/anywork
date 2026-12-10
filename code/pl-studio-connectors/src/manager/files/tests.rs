@@ -171,6 +171,7 @@ impl BindingFixture {
             .await;
         managed
             .store
+            .runtime_state
             .observe_direct(DIRECT_CHAT_ID, Some(TRUSTED_USER_OPEN_ID), None)
             .await?;
         let binding = feishu_reply_binding(runtime.clone(), "file-binding", DIRECT_CHAT_ID);
@@ -313,7 +314,7 @@ async fn multipart_originals_keys_and_reopen_do_not_resend_but_new_call_does() {
     let registry = registry(&peer);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("ledger.sqlite3");
-    let store = BotStateStore::new(path.clone());
+    let store = crate::bot_store::test_store(path.clone());
     let bytes = b"# original markdown\n";
     let sent = run(&registry, &store, "display:call-1:0", bytes, false).await;
     assert_eq!(sent.status, SendRecordStatus::Succeeded, "{sent:?}");
@@ -352,7 +353,7 @@ async fn multipart_originals_keys_and_reopen_do_not_resend_but_new_call_does() {
         "{sent_video:?}"
     );
     drop(store);
-    let reopened = BotStateStore::new(path);
+    let reopened = crate::bot_store::test_store(path);
     let replay = run(&registry, &reopened, "display:call-1:0", bytes, false).await;
     assert_eq!(replay.platform_message_ids, sent.platform_message_ids);
     let replay_video = run_file(&registry, &reopened, "display:call-1:2", video_bytes, video).await;
@@ -413,7 +414,7 @@ async fn upload_rejection_message_rejection_and_timeout_are_distinct_durable_res
     let registry = registry(&peer);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("ledger.sqlite3");
-    let store = BotStateStore::new(path.clone());
+    let store = crate::bot_store::test_store(path.clone());
     peer.control()
         .set_upload_script(vec![SendDisposition::Reject {
             code: 234006,
@@ -445,7 +446,7 @@ async fn upload_rejection_message_rejection_and_timeout_are_distinct_durable_res
     assert_eq!(fact.upload, DeliveryStage::Confirmed);
     assert_eq!(fact.message, DeliveryStage::Unknown);
     drop(store);
-    let reopened = BotStateStore::new(path);
+    let reopened = crate::bot_store::test_store(path);
     let before = peer.control().snapshot_report().await.calls.len();
     assert_eq!(
         run(&registry, &reopened, "message-timeout", b"file", false)
@@ -484,7 +485,7 @@ async fn confirmed_upload_reopens_and_sends_without_uploading_again() {
     let registry = registry(&peer);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("ledger.sqlite3");
-    let store = BotStateStore::new(path.clone());
+    let store = crate::bot_store::test_store(path.clone());
     let mut initial = initial_record(
         "resume-uploaded".into(),
         target("feishu"),
@@ -510,7 +511,7 @@ async fn confirmed_upload_reopens_and_sends_without_uploading_again() {
     initial.segments[0].file_delivery = Some(fact);
     store.save_send(&initial).await.unwrap();
     drop(store);
-    let reopened = BotStateStore::new(path);
+    let reopened = crate::bot_store::test_store(path);
     assert_eq!(
         run(&registry, &reopened, "resume-uploaded", b"file", false)
             .await
@@ -577,7 +578,7 @@ async fn second_registered_adapter_uses_the_same_delivery_driver() {
         .register("second".into(), SecondAdapter(counter.clone()))
         .unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let store = BotStateStore::new(temp.path().join("ledger.sqlite3"));
+    let store = crate::bot_store::test_store(temp.path().join("ledger.sqlite3"));
     let initial = initial_record(
         "second-call".into(),
         target("second"),
@@ -603,7 +604,7 @@ async fn second_registered_adapter_uses_the_same_delivery_driver() {
 async fn existing_text_ledger_facts_keep_identity_and_result_without_file_fields() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("ledger.sqlite3");
-    let store = BotStateStore::new(path.clone());
+    let store = crate::bot_store::test_store(path.clone());
     let segment: SendSegmentFact = serde_json::from_str(
         r#"{
     "index":0,"uuid":"original-uuid","status":"succeeded",
@@ -624,7 +625,7 @@ async fn existing_text_ledger_facts_keep_identity_and_result_without_file_fields
     };
     store.save_send(&record).await.unwrap();
     drop(store);
-    let reopened = BotStateStore::new(path);
+    let reopened = crate::bot_store::test_store(path);
     let restored = reopened
         .load_send("original-operation")
         .await

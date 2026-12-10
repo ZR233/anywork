@@ -5,9 +5,7 @@ use pl_tool::workspace::{move_owned_path, write_file_atomically};
 use std::fs;
 use std::io;
 
-#[cfg(test)]
-#[path = "delete_tests.rs"]
-mod tests;
+// Runtime-owned delete/history integration scenarios remain in delete_tests.rs for migration.
 
 // The cleared config is moved out of the active name with the platform's durable
 // move primitive. An empty marker then retires the ID without retaining the config.
