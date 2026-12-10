@@ -429,23 +429,13 @@ impl AssignmentGuard<'_> {
     }
 }
 
-type CloseCompletion =
-    futures::future::Shared<futures::future::BoxFuture<'static, SessionCloseReport>>;
-
-#[derive(Debug)]
-struct CloseLife {
-    phase: crate::session::SessionPhase,
-    last: Option<SessionCloseReport>,
-    // Shared retains the JoinHandle and its result even when every external waiter is cancelled.
-    current: Option<CloseCompletion>,
-}
-
 #[derive(Debug)]
 pub(crate) struct Registry {
     pub(crate) session_id: crate::SessionId,
     state: Mutex<State>,
     pub(crate) changed: tokio::sync::Notify,
-    life: Mutex<CloseLife>,
+    /// 该代次的关闭生命周期属于 `pl-studio-session`；这里只持有它的锁。
+    life: Mutex<pl_studio_session::CloseLife<SessionCloseReport>>,
 }
 
 impl Registry {
@@ -454,11 +444,7 @@ impl Registry {
             session_id,
             state: Mutex::new(State::default()),
             changed: tokio::sync::Notify::new(),
-            life: Mutex::new(CloseLife {
-                phase: crate::session::SessionPhase::Open,
-                last: None,
-                current: None,
-            }),
+            life: Mutex::new(pl_studio_session::CloseLife::open()),
         }
     }
 
@@ -468,7 +454,7 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn life(&self) -> std::sync::MutexGuard<'_, CloseLife> {
+    fn life(&self) -> std::sync::MutexGuard<'_, pl_studio_session::CloseLife<SessionCloseReport>> {
         self.life
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -832,8 +818,7 @@ impl SessionRuntime {
 
     #[cfg(test)]
     pub(crate) fn test_enter_closing(&self) {
-        let mut life = self.0.life();
-        life.phase = crate::session::SessionPhase::Closing;
+        self.0.life().enter_closing();
     }
 
     pub(crate) fn lock_assignment(&self) -> AssignmentGuard<'_> {
