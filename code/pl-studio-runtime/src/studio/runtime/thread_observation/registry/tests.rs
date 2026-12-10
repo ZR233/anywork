@@ -37,7 +37,11 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
     )])
     .await?;
     let config = discovery_fixture::configuration(&endpoint)?;
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let entered = CancellationToken::new();
     let resume = CancellationToken::new();
@@ -173,7 +177,11 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
     )])
     .await?;
     let config = discovery_fixture::configuration(&endpoint)?;
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let id = "initial-metadata-fault";
@@ -314,7 +322,11 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
     ])
     .await?;
     let config = discovery_fixture::configuration(&endpoint)?;
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::config_environment(),
+    )
+    .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         runtime.save_user_agent_profile(

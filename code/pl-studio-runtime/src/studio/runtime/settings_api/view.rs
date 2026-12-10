@@ -399,7 +399,7 @@ mod billing_catalog_tests {
     -> Result<()> {
         let temp = tempfile::tempdir()?;
         let paths = ConfigPaths::from_config_dir(temp.path());
-        let store = ConfigStore::new(paths.clone());
+        let store = ConfigStore::new(paths.clone(), crate::config::config_environment());
         const EXACT_RATE: &str = "0.1234567890123456789012345678";
         store.save(&StudioConfig::default_config()?)?;
         let config_path = paths.config_file();
@@ -435,7 +435,8 @@ outputPerMtok = 3
         let migrated = store.load_for_startup()?;
         assert_eq!(migrated.schema_version, 36);
         let current = std::fs::read(config_path)?;
-        let reopened = ConfigStore::new(paths.clone()).load_for_startup()?;
+        let reopened = ConfigStore::new(paths.clone(), crate::config::config_environment())
+            .load_for_startup()?;
         assert_eq!(std::fs::read(config_path)?, current);
         let account = &reopened.models.accounts[&AccountId::new("deepseek")?];
         let catalog = account_model_catalog(

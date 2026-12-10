@@ -4,6 +4,7 @@
     clippy::module_name_repetitions
 )]
 
+pub mod bot_config;
 pub mod bot_store;
 pub mod channel_output;
 pub mod connection_owner;
@@ -11,6 +12,7 @@ pub mod conversation_lanes;
 pub mod conversation_reply;
 pub mod display_delivery;
 pub mod native_turn;
+pub mod occupancy;
 pub mod platforms;
 pub mod port;
 pub mod rate;

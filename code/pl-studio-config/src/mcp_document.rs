@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::{McpScope, PureError, Result};
+use pl_protocol::{PureError, Result};
+use pl_studio_protocol::prelude::McpScope;
 use pl_tool::mcp::config::{
     McpServerConfig, McpServerStartupMode, McpServerTransport, validate_mcp_identifier,
 };
@@ -493,104 +494,4 @@ fn default_true() -> bool {
 
 fn is_false(value: &bool) -> bool {
     !value
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::mcp::ZHIPU_SEARCH_MCP_ID;
-
-    #[test]
-    fn startup_mode_round_trips_for_both_transports_and_defaults_to_auto() {
-        for fields in [
-            "transport = \"stdio\"\ncommand = \"mcp-server\"\n",
-            "transport = \"streamableHttp\"\nurl = \"https://example.com/mcp\"\n",
-        ] {
-            let base = format!("schema_version = 1\nid = \"probe\"\nkind = \"server\"\n{fields}");
-            for (mode, expected) in [
-                ("", McpServerStartupMode::Auto),
-                ("auto", McpServerStartupMode::Auto),
-                ("initialize", McpServerStartupMode::Initialize),
-                ("discover", McpServerStartupMode::Discover),
-            ] {
-                let raw = if mode.is_empty() {
-                    base.clone()
-                } else {
-                    format!("{base}startup_mode = \"{mode}\"\n")
-                };
-                let parsed = McpFileV1::parse_and_validate(&raw, &McpScope::Host).unwrap();
-                let McpFileSpecV1::Server(config) = &parsed.spec else {
-                    panic!("expected custom server");
-                };
-                assert_eq!(config.startup_mode, expected);
-                let encoded = parsed.encode().unwrap();
-                assert_eq!(
-                    encoded.contains("startup_mode"),
-                    expected != McpServerStartupMode::Auto
-                );
-                assert_eq!(
-                    parsed,
-                    McpFileV1::parse_and_validate(&encoded, &McpScope::Host).unwrap()
-                );
-            }
-            for enabled in [true, false] {
-                let invalid = format!("{base}enabled = {enabled}\nstartup_mode = \"automatic\"\n");
-                assert!(McpFileV1::parse_and_validate(&invalid, &McpScope::Host).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn required_round_trips_for_server_transports_and_builtin() {
-        let host = McpScope::Host;
-        for (id, transport_fields) in [
-            (
-                "required_stdio",
-                "transport = \"stdio\"\ncommand = \"mcp-server\"\n",
-            ),
-            (
-                "required_http",
-                "transport = \"streamableHttp\"\nurl = \"https://example.com/mcp\"\n",
-            ),
-        ] {
-            let raw = format!(
-                "schema_version = 1\nid = \"{id}\"\nkind = \"server\"\nrequired = true\n{transport_fields}"
-            );
-            let parsed = McpFileV1::parse_and_validate(&raw, &host).unwrap();
-            let encoded = parsed.encode().unwrap();
-            let reparsed = McpFileV1::parse_and_validate(&encoded, &host).unwrap();
-            assert_eq!(parsed, reparsed);
-            assert!(encoded.contains("required = true"));
-        }
-
-        let builtin_raw = format!(
-            "schema_version = 1\nid = \"{}\"\nkind = \"builtin\"\nrequired = true\nbuiltin_id = \"{}\"\n",
-            ZHIPU_SEARCH_MCP_ID, ZHIPU_SEARCH_MCP_ID
-        );
-        let builtin = McpFileV1::parse_and_validate(&builtin_raw, &host).unwrap();
-        let encoded = builtin.encode().unwrap();
-        let reparsed = McpFileV1::parse_and_validate(&encoded, &host).unwrap();
-        assert_eq!(builtin, reparsed);
-        assert!(encoded.contains("required = true"));
-
-        for (id, raw) in [
-            (
-                "legacy_stdio",
-                "schema_version = 1\nid = \"legacy_stdio\"\nkind = \"server\"\ntransport = \"stdio\"\ncommand = \"mcp-server\"\n",
-            ),
-            (
-                ZHIPU_SEARCH_MCP_ID,
-                "schema_version = 1\nid = \"zhipu_search\"\nkind = \"builtin\"\nbuiltin_id = \"zhipu_search\"\n",
-            ),
-        ] {
-            let legacy = McpFileV1::parse_and_validate(raw, &host).unwrap();
-            let encoded = legacy.encode().unwrap();
-            assert!(!encoded.contains("required"));
-            match legacy.spec {
-                McpFileSpecV1::Server(config) => assert!(!config.required),
-                McpFileSpecV1::Builtin { required, .. } => assert!(!required),
-                _ => panic!("unexpected MCP spec for {id}"),
-            }
-        }
-    }
 }

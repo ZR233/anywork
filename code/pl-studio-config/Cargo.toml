@@ -12,6 +12,7 @@ doctest = false
 config-document-migration = []
 
 [dependencies]
+any-agent = { workspace = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
 fs4 = { workspace = true }
@@ -22,6 +23,7 @@ pl-model-auth = { workspace = true }
 pl-protocol = { workspace = true }
 pl-studio-protocol = { workspace = true }
 pl-tool = { workspace = true }
+schemars = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -31,6 +33,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 toml = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true }
 version-migrate = { workspace = true }
 

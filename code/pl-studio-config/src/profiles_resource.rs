@@ -6,13 +6,16 @@
 
 use tokio::sync::watch;
 
-use crate::studio::unix_seconds;
-use crate::{
+use crate::paths::unix_seconds;
+use pl_studio_protocol::prelude::{
     StudioAgentProfileDiagnostic, StudioAgentProfilesData, StudioAgentProfilesStateSnapshot,
 };
 
+use std::sync::Arc;
+
 use super::agent_profile::NativeProfileCheck;
 use super::fs_util::{RevisionedState, WatchedResource};
+use super::ports::AgentDefinitionCatalog;
 use super::{AgentProfileCatalog, ConfigPaths, StudioConfig};
 
 /// 已发布的 Agent Profiles 资源事实。
@@ -44,6 +47,8 @@ impl RevisionedState for AgentProfilesSnapshot {
 pub struct AgentProfilesResource {
     resource: WatchedResource<AgentProfilesSnapshot>,
     native_check: NativeProfileCheck,
+    /// 内置 Agent 目录端口；系统 Profile 与保留 ID 判定共用同一份事实。
+    agents: Arc<dyn AgentDefinitionCatalog>,
 }
 
 impl AgentProfilesResource {
@@ -52,16 +57,19 @@ impl AgentProfilesResource {
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
+        agents: Arc<dyn AgentDefinitionCatalog>,
     ) -> Self {
         Self::with_catalog(
-            AgentProfileCatalog::discover_for_settings(paths, config, acp),
+            AgentProfileCatalog::discover_for_settings(paths, config, acp, agents.as_ref()),
             NativeProfileCheck::OnScan,
+            agents,
         )
     }
 
-    pub(super) fn with_catalog(
+    pub fn with_catalog(
         catalog: AgentProfileCatalog,
         native_check: NativeProfileCheck,
+        agents: Arc<dyn AgentDefinitionCatalog>,
     ) -> Self {
         Self {
             resource: WatchedResource::new(AgentProfilesSnapshot {
@@ -70,6 +78,7 @@ impl AgentProfilesResource {
                 catalog,
             }),
             native_check,
+            agents,
         }
     }
 
@@ -93,12 +102,12 @@ impl AgentProfilesResource {
         self.adopt_scan_with_commit(paths, config, acp, None);
     }
 
-    pub(super) fn adopt_scan_with_commit(
+    pub fn adopt_scan_with_commit(
         &self,
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
-        committed: Option<crate::AgentProfile>,
+        committed: Option<pl_studio_protocol::prelude::AgentProfile>,
     ) {
         let catalog = AgentProfileCatalog::discover_for_settings_with_check(
             paths,
@@ -106,13 +115,14 @@ impl AgentProfilesResource {
             acp,
             self.native_check,
             committed,
+            self.agents.as_ref(),
         );
         self.publish(catalog);
     }
 
-    pub(super) fn adopt_validated(
+    pub fn adopt_validated(
         &self,
-        profiles: Vec<crate::AgentProfile>,
+        profiles: Vec<pl_studio_protocol::prelude::AgentProfile>,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
     ) {
@@ -121,6 +131,7 @@ impl AgentProfilesResource {
             config,
             acp,
             self.native_check,
+            self.agents.as_ref(),
         ));
     }
 
@@ -139,7 +150,7 @@ impl AgentProfilesResource {
 impl From<AgentProfilesSnapshot> for StudioAgentProfilesStateSnapshot {
     fn from(snapshot: AgentProfilesSnapshot) -> Self {
         Self {
-            state: crate::ObservedResource::ready(
+            state: pl_studio_protocol::prelude::ObservedResource::ready(
                 snapshot.revision,
                 snapshot.updated_at,
                 StudioAgentProfilesData {

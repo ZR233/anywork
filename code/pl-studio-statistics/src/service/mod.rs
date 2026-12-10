@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ledger::calls::{CALLS_READ_CONNECTIONS, CallAgentKey, CallsStore, ThreadAgentMapping};
 
+#[cfg(test)]
 pub use crate::ledger::calls::CallReadControl;
 pub use global_projection::GlobalStatisticsProjection;
 pub use sink::StatisticsSink;
@@ -458,6 +459,7 @@ impl StatisticsService {
     }
 
     /// 读取故障注入接缝：仅测试装配使用，生产路径不得调用。
+    #[cfg(test)]
     pub fn set_thread_read_control(&self, thread: &str, control: CallReadControl) {
         self.inner.calls.set_thread_read_control(thread, control);
     }

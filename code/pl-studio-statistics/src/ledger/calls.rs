@@ -335,12 +335,14 @@ struct CallsWriter {
 pub struct CallsStore {
     writer: Arc<CallsWriter>,
     reads: DatabaseConnection,
-    /// 读取故障注入接缝：仅测试装配安装；生产路径为空表直通。
+    /// 读取故障注入接缝：仅测试装配安装；生产路径不持有该状态。
+    #[cfg(test)]
     read_controls: Arc<Mutex<BTreeMap<ReadControlScope, CallReadControl>>>,
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 /// 读取故障注入接缝：由测试装配经 `set_*_read_control` 安装。
+#[cfg(test)]
 pub enum CallReadControl {
     Fail,
     Pause {
@@ -349,6 +351,7 @@ pub enum CallReadControl {
     },
 }
 
+#[cfg(test)]
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum ReadControlScope {
     Thread(String),
@@ -685,6 +688,7 @@ impl CallsStore {
         Ok(Self {
             writer,
             reads,
+            #[cfg(test)]
             read_controls: Default::default(),
             task: Arc::new(tokio::sync::Mutex::new(None)),
         })
@@ -697,7 +701,6 @@ impl CallsStore {
         }
     }
 
-    #[cfg(feature = "benchmarks")]
     #[cfg(feature = "benchmarks")]
     pub fn observation(&self) -> &Arc<observation::Observation> {
         &self.writer.observation
@@ -1306,6 +1309,7 @@ impl CallsStore {
         })
     }
 
+    #[cfg(test)]
     pub fn set_thread_read_control(&self, thread: &str, control: CallReadControl) {
         self.read_controls
             .lock()
@@ -1313,6 +1317,7 @@ impl CallsStore {
             .insert(ReadControlScope::Thread(thread.to_owned()), control);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_history_read_control(&self, agent: CallAgentKey, control: CallReadControl) {
         self.read_controls
             .lock()
@@ -1320,10 +1325,12 @@ impl CallsStore {
             .insert(ReadControlScope::History(agent), control);
     }
 
+    #[cfg(test)]
     fn take_read_control(&self, scope: ReadControlScope) -> Option<CallReadControl> {
         self.read_controls.lock().unwrap().remove(&scope)
     }
 
+    #[cfg(test)]
     async fn apply_read_control(control: CallReadControl) -> Result<()> {
         match control {
             CallReadControl::Fail => bail!("injected call statistics read failure"),

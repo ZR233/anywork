@@ -18,6 +18,8 @@ use super::super::{
 pub(super) struct RuntimeAssemblyParts {
     pub(super) store: StudioStore,
     pub(super) config_runtime: ConfigRuntime,
+    /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
+    pub(super) thread_modes: crate::mode::ThreadModeManager,
     pub(super) system_skills_dir: std::path::PathBuf,
     pub(super) helper_source: crate::worker_assets::RemoteHelperSource,
     pub(super) host_mcp_source: crate::host_mcp_assets::HostMcpSource,
@@ -35,6 +37,7 @@ impl StudioRuntime {
         let RuntimeAssemblyParts {
             store,
             config_runtime,
+            thread_modes,
             system_skills_dir,
             helper_source,
             host_mcp_source,
@@ -88,8 +91,8 @@ impl StudioRuntime {
         );
         let updater = StudioUpdateRuntime::new()?;
         let lsp_state = LspStateRuntime::new();
-        // The configuration owner established and loaded the one canonical Mode manager.
-        let thread_modes = config_runtime.thread_mode_manager();
+        // The instance owns the one canonical Mode manager; the configuration owner
+        // publishes user Mode documents through the registry port.
         let mcp_connector = McpConnector::default().with_executor(local_executor.clone());
         let lsp = pl_lsp::runtime::LspRuntimeRegistry::new();
         let skills =
@@ -170,12 +173,6 @@ impl StudioRuntime {
                 workspace_recovery.scheduled_publisher(),
             ),
         )?;
-        #[cfg(feature = "bot")]
-        let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
-            store: store.clone(),
-            skills: skills.clone(),
-            statistics: statistics.clone(),
-        });
         // Cross-session readers lease the same owners as the runtime; the weak table keeps
         // the reader from prolonging any session's life.
         let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
@@ -213,6 +210,14 @@ impl StudioRuntime {
             composer_staging: composer_staging.clone(),
             draft_start: draft_start.clone(),
             lifecycle_lock: lifecycle_lock.clone(),
+        });
+        #[cfg(feature = "bot")]
+        let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
+            store: store.clone(),
+            skills: skills.clone(),
+            statistics: statistics.clone(),
+            session_reads: std::sync::Arc::downgrade(&session_reads),
+            session_commands: std::sync::Arc::downgrade(&session_commands),
         });
         let runtime = Self {
             owner_epoch,
@@ -269,11 +274,9 @@ impl StudioRuntime {
             session_commands,
         };
         #[cfg(feature = "bot")]
-        runtime.bots.attach_host(
-            std::sync::Arc::downgrade(&runtime.session_reads),
-            std::sync::Arc::downgrade(&runtime.session_commands),
-            std::sync::Arc::downgrade(&runtime.connector_turn_resources),
-        );
+        runtime
+            .bots
+            .attach_host(std::sync::Arc::downgrade(&runtime.connector_turn_resources));
         // Fallible assembly precedes account activation, so a failed startup cannot leave
         // eagerly started ACP processes behind. Installation and the first canonical
         // observation still share the Settings command boundary.

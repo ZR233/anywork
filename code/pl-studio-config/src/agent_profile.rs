@@ -2,23 +2,24 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{
-    AgentBinding, AgentDefinitionSnapshot, AgentProfile, AgentProfileSnapshot, AgentWorkspaceMode,
+use pl_protocol::{AgentWorkspaceMode, PureError, Result};
+use pl_studio_protocol::prelude::{
+    AgentBinding, AgentDefinitionSnapshot, AgentProfile, AgentProfileSnapshot,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{PureError, Result};
-pub use pl_studio_config::current_document::UserAgentProfile;
-use pl_studio_config::current_document::{
+pub use crate::current_document::UserAgentProfile;
+use crate::current_document::{
     ProfileStoreError, ProfileTarget, SaveProfileError, UserProfileDocument, validate_profile_id,
 };
+use crate::ports::{AgentDefinitionCatalog, BuiltinChildAgent};
 
 use super::{
     AccountId, AgentRoleId, ConfigPaths, ConfigRuntimeError, ModelRouteConfig, ReasoningEffort,
     StudioConfig,
 };
 
-pub(super) use pl_studio_config::current_document::ProfileSave;
+pub use crate::current_document::ProfileSave;
 
 impl From<ProfileStoreError> for ConfigRuntimeError {
     fn from(error: ProfileStoreError) -> Self {
@@ -64,15 +65,16 @@ pub struct AgentProfileCatalog {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum NativeProfileCheck {
+pub enum NativeProfileCheck {
     OnScan,
     OnDispatch,
 }
 
 impl AgentProfileCatalog {
     /// Startup and explicit settings reload prepare checked profiles from one scan.
-    pub(crate) fn load_validated(
+    pub fn load_validated(
         paths: &ConfigPaths,
+        agents: &dyn AgentDefinitionCatalog,
     ) -> std::result::Result<Vec<AgentProfile>, super::ConfigRuntimeError> {
         let mut profiles = Vec::new();
         if !paths.reads_user_configuration() {
@@ -87,7 +89,7 @@ impl AgentProfileCatalog {
         for entry in entries {
             let path = entry.map_err(PureError::from)?.path();
             if path.extension().and_then(|value| value.to_str()) == Some("toml") {
-                let document = read_user_profile(&path)?.ok_or_else(|| {
+                let document = read_user_profile(&path, agents)?.ok_or_else(|| {
                     PureError::from(std::io::Error::new(
                         std::io::ErrorKind::NotFound,
                         format!("Agent Profile disappeared: {}", path.display()),
@@ -100,13 +102,14 @@ impl AgentProfileCatalog {
         Ok(profiles)
     }
 
-    pub(super) fn from_validated(
+    pub fn from_validated(
         profiles: Vec<AgentProfile>,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
         native_check: NativeProfileCheck,
+        agents: &dyn AgentDefinitionCatalog,
     ) -> Self {
-        let mut catalog = system_profiles(config, true, native_check);
+        let mut catalog = system_profiles(config, true, native_check, agents);
         for profile in profiles {
             catalog.push_profile(profile, config, acp, native_check);
         }
@@ -120,7 +123,7 @@ impl AgentProfileCatalog {
     }
 
     /// Enabled role declarations for host admission; model qualification is checked separately.
-    pub(crate) fn enabled_for_dispatch(&self) -> Result<Self> {
+    pub fn enabled_for_dispatch(&self) -> Result<Self> {
         if let Some(error) = &self.directory_error {
             return Err(PureError::ConfigError(error.clone()));
         }
@@ -130,7 +133,7 @@ impl AgentProfileCatalog {
     /// Derives the model-visible view from this scan, never a newer configuration read.
     /// Automatic mode needs enabled roles, not the availability of their fixed model routes.
     /// Deferred Native routes still require execution qualification at dispatch.
-    pub(crate) fn executable(&self, mode: crate::DelegationMode) -> Result<Self> {
+    pub fn executable(&self, mode: crate::DelegationMode) -> Result<Self> {
         let mut catalog = self.enabled_for_dispatch()?;
         catalog.profiles.retain(|profile| {
             if matches!(profile.binding, AgentBinding::Acp(_))
@@ -181,8 +184,7 @@ impl AgentProfileCatalog {
                 }),
             AgentBinding::Native(_) => match native_check {
                 NativeProfileCheck::OnScan => {
-                    crate::studio::delegation::resolve_current_child_route(config, &profile)
-                        .map(|_| ())
+                    crate::delegation::resolve_current_child_route(config, &profile).map(|_| ())
                 }
                 NativeProfileCheck::OnDispatch => {
                     validate_native_profile_declaration(config, &profile)
@@ -220,18 +222,27 @@ impl AgentProfileCatalog {
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
+        agents: &dyn AgentDefinitionCatalog,
     ) -> Self {
-        Self::discover_for_settings_with_check(paths, config, acp, NativeProfileCheck::OnScan, None)
+        Self::discover_for_settings_with_check(
+            paths,
+            config,
+            acp,
+            NativeProfileCheck::OnScan,
+            None,
+            agents,
+        )
     }
 
-    pub(super) fn discover_for_settings_with_check(
+    pub fn discover_for_settings_with_check(
         paths: &ConfigPaths,
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
         native_check: NativeProfileCheck,
         committed: Option<AgentProfile>,
+        agents: &dyn AgentDefinitionCatalog,
     ) -> Self {
-        Self::discover_with_disabled(paths, config, acp, true, native_check, committed)
+        Self::discover_with_disabled(paths, config, acp, true, native_check, committed, agents)
     }
 
     fn discover_with_disabled(
@@ -241,8 +252,9 @@ impl AgentProfileCatalog {
         include_disabled: bool,
         native_check: NativeProfileCheck,
         committed: Option<AgentProfile>,
+        agents: &dyn AgentDefinitionCatalog,
     ) -> Self {
-        let mut catalog = system_profiles(config, include_disabled, native_check);
+        let mut catalog = system_profiles(config, include_disabled, native_check, agents);
         if !paths.reads_user_configuration() {
             return catalog;
         }
@@ -297,7 +309,7 @@ impl AgentProfileCatalog {
             {
                 Ok(committed.take())
             } else {
-                read_user_profile(&path).and_then(|document| {
+                read_user_profile(&path, agents).and_then(|document| {
                     document
                         .filter(|document| include_disabled || document.profile.enabled)
                         .map(|document| materialize_user_profile(&path, document))
@@ -323,7 +335,7 @@ impl AgentProfileCatalog {
 /// # Errors
 /// Returns missing account/model bindings or invalid route parameters.
 pub fn resolve_profile_route(
-    config: &crate::config::StudioConfig,
+    config: &StudioConfig,
     profile: &AgentProfile,
 ) -> Result<pl_model::config::ResolvedModelRoute> {
     let role = AgentRoleId::new(profile.definition.definition_id.clone())?;
@@ -332,7 +344,7 @@ pub fn resolve_profile_route(
         .resolve_route(role, &native_profile_selector(profile)?)
 }
 
-pub(super) fn validate_native_profile_declaration(
+pub fn validate_native_profile_declaration(
     config: &StudioConfig,
     profile: &AgentProfile,
 ) -> Result<()> {
@@ -366,6 +378,7 @@ pub fn save_user_agent_profile(
     profile: &UserAgentProfile,
     config: &StudioConfig,
     acp: &super::AcpDefinitionsSnapshot,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<bool> {
     Ok(save_profile(
         paths,
@@ -374,6 +387,7 @@ pub fn save_user_agent_profile(
         config,
         acp,
         ProfileSave::OfflineRepair,
+        agents,
     )
     .map_err(PureError::from)?
     .is_some())
@@ -381,17 +395,18 @@ pub fn save_user_agent_profile(
 
 /// 文档读写、修订核对与落盘前物化由配置所有者在一次提交内完成；宿主只补用户
 /// 配置准入与保留 ID 判定（先按原样校验调用方 ID）。物化失败时文件保持原样。
-pub(super) fn save_profile(
+pub fn save_profile(
     paths: &ConfigPaths,
     profile_id: &str,
     profile: &UserAgentProfile,
     config: &StudioConfig,
     acp: &super::AcpDefinitionsSnapshot,
     save: ProfileSave<'_>,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> ResultWithConfig<Option<AgentProfile>> {
     paths.ensure_user_configuration()?;
     let agents_dir = paths.agents_dir();
-    Ok(pl_studio_config::current_document::save_profile(
+    Ok(crate::current_document::save_profile(
         ProfileTarget {
             agents_dir: &agents_dir,
             profile_id,
@@ -400,24 +415,25 @@ pub(super) fn save_profile(
         config,
         acp,
         save,
-        &validate_user_agent_profile_id,
+        &|profile_id| validate_user_agent_profile_id(profile_id, agents),
         |path, document| -> ResultWithConfig<AgentProfile> {
             materialize_user_profile(path, document).map_err(Into::into)
         },
     )?)
 }
 
-pub fn is_system_profile_id(profile_id: &str) -> Result<bool> {
-    Ok(system_profile_ids()?.contains(profile_id))
+pub fn is_system_profile_id(profile_id: &str, agents: &dyn AgentDefinitionCatalog) -> Result<bool> {
+    Ok(system_profile_ids(agents)?.contains(profile_id))
 }
 
 fn system_profiles(
     config: &StudioConfig,
     include_disabled: bool,
     native_check: NativeProfileCheck,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> AgentProfileCatalog {
     let mut catalog = AgentProfileCatalog::default();
-    let definitions = match crate::agent::catalog::definitions() {
+    let definitions = match agents.children() {
         Ok(definitions) => definitions,
         Err(error) => {
             let message = format!("bundled Agent catalog is unavailable: {error}");
@@ -429,19 +445,10 @@ fn system_profiles(
             return catalog;
         }
     };
-    for definition in definitions
-        .iter()
-        .filter(|definition| {
-            definition.identity.scope == crate::agent::definition::AgentDefinitionScope::Child
-        })
-        .filter(|definition| {
-            include_disabled
-                || !config
-                    .disabled_system_agents
-                    .contains(&definition.identity.id)
-        })
-    {
-        match system_profile(definition, config) {
+    for definition in definitions.iter().filter(|definition| {
+        include_disabled || !config.disabled_system_agents.contains(&definition.id)
+    }) {
+        match system_profile(definition, config, agents) {
             Ok(profile) => catalog.push_profile(
                 profile,
                 config,
@@ -449,13 +456,10 @@ fn system_profiles(
                 native_check,
             ),
             Err(error) => {
-                tracing::warn!(profile_id = %definition.identity.id, %error, "system Agent Profile is unavailable");
+                tracing::warn!(profile_id = %definition.id, %error, "system Agent Profile is unavailable");
                 catalog.diagnostics.push(AgentProfileDiagnostic {
-                    path: PathBuf::from(format!("studio-builtin:{}", definition.identity.id)),
-                    message: format!(
-                        "Agent Profile `{}` is unavailable: {error}",
-                        definition.identity.id
-                    ),
+                    path: PathBuf::from(format!("studio-builtin:{}", definition.id)),
+                    message: format!("Agent Profile `{}` is unavailable: {error}", definition.id),
                 });
             }
         }
@@ -464,17 +468,17 @@ fn system_profiles(
 }
 
 fn system_profile(
-    definition: &crate::agent::catalog::BuiltinAgentDefinition,
+    definition: &BuiltinChildAgent,
     config: &StudioConfig,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<AgentProfile> {
-    let route = effective_system_profile_route(config, &definition.identity.id)?;
-    let agent = crate::agent::definition::ResolvedAgentDefinition::from_builtin(definition);
+    let route = effective_system_profile_route(config, &definition.id, agents)?;
     let snapshot = AgentProfileSnapshot {
-        profile_id: agent.identity().id.clone(),
-        display_name: agent.display_name().to_owned(),
-        description: agent.description().to_owned(),
-        when_to_use: agent.when_to_use().to_owned(),
-        system_instructions: agent.instructions().to_owned(),
+        profile_id: definition.id.clone(),
+        display_name: definition.display_name.clone(),
+        description: definition.description.clone(),
+        when_to_use: definition.when_to_use.clone(),
+        system_instructions: definition.system_instructions.clone(),
         account_id: route.account_id.as_str().to_string(),
         model_id: route.model_id.clone(),
         effort: route
@@ -482,53 +486,50 @@ fn system_profile(
             .as_ref()
             .map(|effort| effort.as_str().to_string()),
         source: "studio-builtin".to_string(),
-        revision: agent.identity().revision.clone(),
+        revision: definition.revision.clone(),
         content_hash: String::new(),
         system: true,
-        enabled: !config.disabled_system_agents.contains(&agent.identity().id),
-        workspace_mode: agent.workspace_mode().ok_or_else(|| {
+        enabled: !config.disabled_system_agents.contains(&definition.id),
+        workspace_mode: definition.workspace_mode.clone().ok_or_else(|| {
             PureError::ConfigError(format!(
                 "child Agent `{}` has no workspace mode",
-                definition.identity.id
+                definition.id
             ))
         })?,
     };
     Ok(with_content_hash(snapshot).into())
 }
 
-pub(crate) fn system_agent_profile(
+pub fn system_agent_profile(
     config: &StudioConfig,
     profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<AgentProfile> {
-    let definition = crate::agent::catalog::definition(profile_id)?
+    let definition = agents
+        .child(profile_id)?
         .ok_or_else(|| PureError::ConfigError(format!("unknown bundled Agent `{profile_id}`")))?;
-    if definition.identity.scope != crate::agent::definition::AgentDefinitionScope::Child {
-        return Err(PureError::ConfigError(format!(
-            "root Agent `{profile_id}` is not a configurable child Profile"
-        )));
-    }
-    system_profile(definition, config)
+    system_profile(&definition, config, agents)
 }
 
-pub(crate) fn system_agent_profiles(config: &StudioConfig) -> Result<Vec<AgentProfile>> {
-    crate::agent::catalog::definitions()?
+pub fn system_agent_profiles(
+    config: &StudioConfig,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<Vec<AgentProfile>> {
+    agents
+        .children()?
         .iter()
-        .filter(|definition| {
-            definition.identity.scope == crate::agent::definition::AgentDefinitionScope::Child
-        })
-        .map(|definition| system_profile(definition, config))
+        .map(|definition| system_profile(definition, config, agents))
         .collect()
 }
 
 /// Resolves a builtin child selector without persisting an inherited value. An explicit invalid
 /// selector remains authoritative; only an absent key inherits the current simple Mode route.
-pub(crate) fn effective_system_profile_route(
+pub fn effective_system_profile_route(
     config: &StudioConfig,
     profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<ModelRouteConfig> {
-    let definition = crate::agent::catalog::definition(profile_id)?
-        .ok_or_else(|| PureError::ConfigError(format!("unknown bundled Agent `{profile_id}`")))?;
-    if definition.identity.scope != crate::agent::definition::AgentDefinitionScope::Child {
+    if agents.child(profile_id)?.is_none() {
         return Err(PureError::ConfigError(format!(
             "root Agent `{profile_id}` has no child model route"
         )));
@@ -536,7 +537,7 @@ pub(crate) fn effective_system_profile_route(
     let role = AgentRoleId::new(profile_id.to_owned())?;
     Ok(config.models.routes.get(&role).cloned().unwrap_or(
         config
-            .mode_model_route(&crate::mode::ThreadModeId::auto())?
+            .mode_model_route(&pl_studio_protocol::thread_mode_id::ThreadModeId::auto())?
             .clone(),
     ))
 }
@@ -545,10 +546,13 @@ type ResultWithConfig<T> = std::result::Result<T, ConfigRuntimeError>;
 
 /// 读取一份已校验的用户 Profile 文档；解码、修订与字段规则由配置所有者持有，
 /// 保留 ID 仍由内置目录判定。
-fn read_user_profile(path: &Path) -> ResultWithConfig<Option<UserProfileDocument>> {
-    Ok(pl_studio_config::current_document::read_user_profile(
+fn read_user_profile(
+    path: &Path,
+    agents: &dyn AgentDefinitionCatalog,
+) -> ResultWithConfig<Option<UserProfileDocument>> {
+    Ok(crate::current_document::read_user_profile(
         path,
-        &validate_user_agent_profile_id,
+        &|profile_id| validate_user_agent_profile_id(profile_id, agents),
     )?)
 }
 
@@ -592,74 +596,23 @@ fn with_content_hash(mut snapshot: AgentProfileSnapshot) -> AgentProfileSnapshot
 }
 
 /// Returns the child-only view of the validated builtin declaration catalog.
-pub fn system_profile_ids() -> Result<BTreeSet<String>> {
-    crate::agent::catalog::child_ids()
+pub fn system_profile_ids(agents: &dyn AgentDefinitionCatalog) -> Result<BTreeSet<String>> {
+    agents.child_ids()
 }
 
 /// 可写的用户 Profile ID：格式规则由配置所有者持有，内置与根 ID 由本目录排除。
-pub(crate) fn validate_user_agent_profile_id(profile_id: &str) -> Result<()> {
+pub fn validate_user_agent_profile_id(
+    profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<()> {
     validate_profile_id(profile_id)?;
-    if profile_id == super::ROOT_AGENT_ROUTE_KEY
-        || crate::agent::definition::is_root_definition_id(profile_id)
-        || is_system_profile_id(profile_id)?
+    if profile_id == crate::desired::ROOT_AGENT_ROUTE_KEY
+        || agents.is_root_definition_id(profile_id)
+        || is_system_profile_id(profile_id, agents)?
     {
         return Err(PureError::ConfigError(format!(
             "Agent Profile id `{profile_id}` is reserved"
         )));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::DelegationMode;
-    use pl_model::{config::AccountConfig, model::ModelDefinition};
-
-    #[test]
-    fn automatic_profile_diagnostics_exclude_unused_native_routes() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let paths = ConfigPaths::from_config_dir(dir.path());
-        fs::create_dir(paths.agents_dir())?;
-        let broken = paths.agents_dir().join("broken.toml");
-        fs::write(&broken, "invalid TOML [")?;
-        let mut config = StudioConfig::default_config()?;
-        config.models.accounts.clear();
-        let mut account = AccountConfig::from_explicit_models(
-            pl_model::protocol::providers::openai::compatible_endpoint(
-                "Disabled preset",
-                "http://127.0.0.1:1",
-            ),
-            vec![ModelDefinition::compatible("disabled")],
-        );
-        account.set_model_enabled("disabled", false)?;
-        let account_id = AccountId::new("preset")?;
-        config.models.accounts.insert(account_id.clone(), account);
-        for route in config
-            .models
-            .routes
-            .values_mut()
-            .chain(config.mode_model_routes.values_mut())
-        {
-            *route = ModelRouteConfig {
-                account_id: account_id.clone(),
-                model_id: "disabled".into(),
-                effort: None,
-            };
-        }
-        assert!(matches!(
-            AgentProfileCatalog::load_validated(&paths),
-            Err(ConfigRuntimeError::Migration(_))
-        ));
-        let catalog = AgentProfileCatalog::discover(&paths, &config, &Default::default());
-        let automatic = catalog.executable(DelegationMode::Automatic)?;
-        assert!(!automatic.profiles.is_empty());
-        assert_eq!(automatic.diagnostics.len(), 1);
-        assert_eq!(automatic.diagnostics[0].path, broken);
-        let fixed = catalog.executable(DelegationMode::Profile)?;
-        assert!(fixed.profiles.is_empty());
-        assert!(fixed.diagnostics.len() > automatic.diagnostics.len());
-        assert_eq!(catalog.diagnostics, fixed.diagnostics);
-        Ok(())
-    }
 }

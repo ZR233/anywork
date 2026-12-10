@@ -20,8 +20,6 @@ use crate::protocol::{
     BotsCommandReply, CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
 };
 use crate::studio::StudioPaths;
-use crate::studio::runtime::SessionCommandOwner;
-use crate::studio::runtime::SessionReadOwner;
 use crate::studio::runtime::{ConnectorTurnResources, latest_observation::LatestObservation};
 use crate::studio::unix_seconds;
 use crate::{
@@ -64,10 +62,6 @@ pub(crate) struct ConnectorManagerInner {
 }
 
 struct ConnectorHostBindings {
-    // Cross-session reads resolve the narrow owner and never the Runtime.
-    session_reads: Weak<SessionReadOwner>,
-    // Cross-session interaction decisions resolve the narrow interaction owner.
-    session_commands: Weak<SessionCommandOwner>,
     turn_resources: Weak<ConnectorTurnResources>,
 }
 
@@ -188,21 +182,13 @@ impl ConnectorManager {
         })
     }
 
-    pub(crate) fn attach_host(
-        &self,
-        session_reads: Weak<SessionReadOwner>,
-        session_commands: Weak<SessionCommandOwner>,
-        turn_resources: Weak<ConnectorTurnResources>,
-    ) {
+    pub(crate) fn attach_host(&self, turn_resources: Weak<ConnectorTurnResources>) {
         *self
             .inner
             .host
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ConnectorHostBindings {
-            session_reads,
-            session_commands,
-            turn_resources,
-        });
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(ConnectorHostBindings { turn_resources });
     }
 
     pub(crate) fn clear_host(&self) {
@@ -691,25 +677,7 @@ impl ConnectorManager {
 }
 
 impl ConnectorManager {
-    pub(crate) fn session_reads(&self) -> Option<Arc<SessionReadOwner>> {
-        self.inner
-            .host
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .and_then(|bindings| bindings.session_reads.upgrade())
-    }
-
-    pub(crate) fn session_commands(&self) -> Option<Arc<SessionCommandOwner>> {
-        self.inner
-            .host
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .and_then(|bindings| bindings.session_commands.upgrade())
-    }
-
-    pub(super) fn turn_resources(&self) -> Option<Arc<ConnectorTurnResources>> {
+    pub(crate) fn turn_resources(&self) -> Option<Arc<ConnectorTurnResources>> {
         self.inner
             .host
             .lock()

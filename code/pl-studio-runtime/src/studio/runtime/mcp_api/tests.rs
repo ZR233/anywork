@@ -224,7 +224,10 @@ impl Environment {
             .optional(),
         ])
         .await?;
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(&home));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(&home),
+            crate::config::config_environment(),
+        );
         let mut config = discovery_fixture::configuration(&provider)
             .context("prepare MCP fixture configuration")?;
         config.skills.enabled = false;

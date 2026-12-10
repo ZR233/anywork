@@ -247,6 +247,11 @@ impl StudioThreadFactory {
             std::num::NonZeroU32::new(256).expect("positive child step limit"),
         );
 
+    /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
+    pub(in crate::studio) fn thread_modes(&self) -> &crate::mode::ThreadModeManager {
+        &self.services.thread_modes
+    }
+
     pub(in crate::studio) fn new(services: StudioThreadServices) -> Self {
         Self {
             services: Arc::new(services),

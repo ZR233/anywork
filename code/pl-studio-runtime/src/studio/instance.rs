@@ -73,9 +73,14 @@ impl StudioInstanceLease {
             )
             .into());
         }
-        let store =
-            crate::config::ConfigStore::new(self.resolved.paths.config_paths()).require_existing();
-        crate::config::ConfigRuntime::initialize_for_startup(store, false)
+        let store = crate::config::ConfigStore::new(
+            self.resolved.paths.config_paths(),
+            crate::config::config_environment(),
+        )
+        .require_existing();
+        let thread_modes = crate::mode::ThreadModeManager::default();
+        let mode_registry = crate::config::thread_mode_registry(thread_modes);
+        crate::config::ConfigRuntime::initialize_for_startup(store, false, mode_registry)
     }
 }
 

@@ -61,10 +61,16 @@ mod tests {
     #[test]
     fn chatgpt_host_identity_is_stable_protected_and_invalid_data_is_not_replaced() {
         let home = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(super::super::ConfigPaths::from_config_dir(home.path()));
+        let store = ConfigStore::new(
+            super::super::ConfigPaths::from_config_dir(home.path()),
+            crate::config::config_environment(),
+        );
         let first = store.chatgpt_host_id().unwrap();
         assert!(uuid::Uuid::parse_str(first.strip_prefix("urn:uuid:").unwrap()).is_ok());
-        let restarted = ConfigStore::new(super::super::ConfigPaths::from_config_dir(home.path()));
+        let restarted = ConfigStore::new(
+            super::super::ConfigPaths::from_config_dir(home.path()),
+            crate::config::config_environment(),
+        );
         assert_eq!(restarted.chatgpt_host_id().unwrap(), first);
         let file = home.path().join("data/chatgpt-host.toml");
         #[cfg(unix)]

@@ -1,59 +1,19 @@
-use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use pl_studio_connectors::platforms::feishu::{
-    FeishuBotConfig,
-    protocol::error::{FeishuError, FeishuErrorKind},
-};
-use pl_studio_protocol::BotModelRoute;
-use serde::{Deserialize, Serialize};
-
+#[cfg(test)]
 use pl_studio_config::bot_credentials::BotCredentialRef;
+use pl_studio_connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use serde::Serialize;
 
 pub mod schema;
 
-use schema::{BotConfigV1, BotConfigV2, BotConfigV3, BotConfigV4, BotConfigV5};
+use pl_studio_connectors::bot_config::wire::BotConfigV5;
+use schema::{BotConfigV1, BotConfigV2, BotConfigV3, BotConfigV4};
 
-pub const BOT_CONFIG_SCHEMA_VERSION: u32 = 5;
-pub const BOT_CONFIG_ENTITY: &str = "bot_config";
-pub const BOT_CONFIG_VERSION_KEY: &str = "schema_version";
-
-fn unix_seconds() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs()),
-    )
-    .unwrap_or(i64::MAX)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotConfigFile {
-    /// Disk / snapshot source schema, not the in-memory platform shape.
-    pub schema_version: u32,
-    pub id: String,
-    pub name: String,
-    pub workspace_id: String,
-    pub platform: BotPlatformConfig,
-    pub enabled: bool,
-    pub tools_enabled: bool,
-    pub model_route: Option<BotModelRoute>,
-    pub config_revision: u64,
-    pub selected_ref: Option<BotCredentialRef>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(
-    tag = "platform",
-    content = "platform_config",
-    rename_all = "camelCase"
-)]
-pub enum BotPlatformConfig {
-    FeishuChina(FeishuBotConfig),
-}
+pub use pl_studio_connectors::bot_config::{
+    BOT_CONFIG_ENTITY, BOT_CONFIG_SCHEMA_VERSION, BOT_CONFIG_VERSION_KEY, BotConfigFile,
+    BotPlatformConfig, validate_app_id, validate_bot_id,
+};
 
 fn map_schema_error(error: impl Into<anyhow::Error>) -> FeishuError {
     let error = error.into();
@@ -177,94 +137,22 @@ fn validate_loaded(config: &BotConfigFile) -> anyhow::Result<()> {
     Ok(())
 }
 
-impl BotConfigFile {
-    pub fn feishu(&self) -> &FeishuBotConfig {
-        match &self.platform {
-            BotPlatformConfig::FeishuChina(config) => config,
-        }
-    }
-
-    pub fn feishu_mut(&mut self) -> &mut FeishuBotConfig {
-        match &mut self.platform {
-            BotPlatformConfig::FeishuChina(config) => config,
-        }
-    }
-
-    pub fn new(
-        id: String,
-        name: String,
-        workspace_id: String,
-        app_id: String,
-    ) -> Result<Self, FeishuError> {
-        validate_bot_id(&id)?;
-        validate_app_id(&app_id)?;
-        if name.trim().is_empty() {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Rejected,
-                "bot name is required",
-                false,
-                None,
-            ));
-        }
-        let now = unix_seconds();
-        Ok(Self {
-            schema_version: BOT_CONFIG_SCHEMA_VERSION,
-            id,
-            name,
-            workspace_id,
-            platform: BotPlatformConfig::FeishuChina(FeishuBotConfig {
-                app_id,
-                trusted_open_ids: BTreeSet::new(),
-                trusted_chat_ids: BTreeSet::new(),
-            }),
-            enabled: true,
-            tools_enabled: false,
-            model_route: None,
-            config_revision: 1,
-            selected_ref: None,
-            created_at: now,
-            updated_at: now,
-        })
-    }
-
-    pub fn bump(&mut self) {
-        self.config_revision = self.config_revision.saturating_add(1);
-        self.updated_at = unix_seconds();
-    }
-}
-
-pub fn validate_bot_id(bot_id: &str) -> Result<(), FeishuError> {
-    if !pl_studio_protocol::is_bot_id(bot_id) {
-        return Err(FeishuError::new(
-            FeishuErrorKind::Rejected,
-            "invalid bot id",
-            false,
-            None,
-        ));
-    }
-    Ok(())
-}
-
-pub fn validate_app_id(app_id: &str) -> Result<(), FeishuError> {
-    if app_id.trim().is_empty() || app_id.len() > 128 {
-        return Err(FeishuError::new(
-            FeishuErrorKind::Rejected,
-            "invalid app id",
-            false,
-            None,
-        ));
-    }
-    Ok(())
-}
-
 pub fn parse_config_at(path: &Path, text: &str) -> Result<BotConfigFile, FeishuError> {
+    let table = crate::toml_schema::parse(path, text, BOT_CONFIG_ENTITY, BOT_CONFIG_SCHEMA_VERSION)
+        .map_err(map_schema_error)?;
+    if table
+        .get(BOT_CONFIG_VERSION_KEY)
+        .and_then(toml::Value::as_integer)
+        == Some(i64::from(BOT_CONFIG_SCHEMA_VERSION))
+    {
+        return pl_studio_connectors::bot_config::parse_current_config(path, text);
+    }
     let loaded = schema::load_document(path, text).map_err(map_schema_error)?;
     finish_loaded(path, loaded.source_version, loaded.document)
 }
 
 fn encode_current_config(config: &BotConfigFile) -> Result<String, FeishuError> {
-    crate::toml_schema::encode(&BotConfigV5::from(config), BOT_CONFIG_VERSION_KEY)
-        .map_err(map_schema_error)
+    pl_studio_connectors::bot_config::encode_current_config(config)
 }
 
 fn encode_historical_config(config: &BotConfigFile) -> Result<String, FeishuError> {
@@ -294,7 +182,7 @@ pub fn encode_config_snapshot(config: &BotConfigFile) -> Result<serde_json::Valu
         3 => serde_json::to_value(BotConfigV3::from(config)).map_err(map_schema_error)?,
         4 => serde_json::to_value(BotConfigV4::from(config)).map_err(map_schema_error)?,
         BOT_CONFIG_SCHEMA_VERSION => {
-            serde_json::to_value(BotConfigV5::from(config)).map_err(map_schema_error)?
+            return pl_studio_connectors::bot_config::encode_current_snapshot(config);
         }
         version => {
             return Err(FeishuError::new(
@@ -312,6 +200,13 @@ pub fn decode_config_snapshot_at(
     path: &Path,
     value: serde_json::Value,
 ) -> Result<BotConfigFile, FeishuError> {
+    if value
+        .get(BOT_CONFIG_VERSION_KEY)
+        .and_then(serde_json::Value::as_u64)
+        == Some(u64::from(BOT_CONFIG_SCHEMA_VERSION))
+    {
+        return pl_studio_connectors::bot_config::decode_current_snapshot(path, value);
+    }
     let loaded = schema::load_snapshot(path, value).map_err(map_schema_error)?;
     finish_loaded(path, loaded.source_version, loaded.document)
 }
@@ -344,7 +239,7 @@ pub fn load_config(path: &Path) -> Result<BotConfigFile, FeishuError> {
 }
 
 pub fn save_config(path: &Path, config: &BotConfigFile) -> Result<(), FeishuError> {
-    persist_config_bytes(path, &encode_current_config(config)?)
+    pl_studio_connectors::bot_config::save_current_config(path, config)
 }
 
 pub fn save_recognized_config(path: &Path, config: &BotConfigFile) -> Result<(), FeishuError> {

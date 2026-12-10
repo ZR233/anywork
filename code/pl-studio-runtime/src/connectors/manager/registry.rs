@@ -1,10 +1,10 @@
 //! Owns bot identity and the application IDs protected by each live obligation.
-use super::connect::WatchSlot;
 use super::operation::{BotDiagnosticSet, BotOperationOwner};
 use super::owner::{ConnectorManager, ManagedBot};
 use super::storage::BotStateStore;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::{BotCredentialOperation, BotPendingCredentialOperation};
+use pl_studio_connectors::connection_owner::ConnectionWatch;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -15,7 +15,7 @@ pub(super) struct BotRecord {
     pub(crate) operation: Arc<BotOperationOwner>,
     apps: AppReservations,
     pub(super) pending: Option<PendingProjection>,
-    pub(crate) watch: Arc<Mutex<WatchSlot>>,
+    pub(crate) watch: Arc<Mutex<ConnectionWatch>>,
 }
 
 #[derive(Clone)]
@@ -188,7 +188,7 @@ impl ConnectorManager {
             operation: Arc::new(BotOperationOwner::new(runtime, bot_id)),
             apps: AppReservations::default(),
             pending: None,
-            watch: Arc::new(Mutex::new(WatchSlot::new())),
+            watch: Arc::new(Mutex::new(ConnectionWatch::new())),
         }
     }
 

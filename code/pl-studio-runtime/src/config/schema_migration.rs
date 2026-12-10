@@ -48,7 +48,7 @@ pub(super) fn prepare_for_startup(
     resources::prepare(paths, credentials, original, write)
 }
 
-use super::store::{
+use pl_studio_config::store::{
     SCHEMA_MIGRATION_DIR as JOURNAL_DIR_NAME, SCHEMA_MIGRATION_JOURNAL as JOURNAL_FILE_NAME,
 };
 const ORIGINAL_DIR_NAME: &str = "original";
@@ -143,7 +143,7 @@ mod tests {
         let paths = ConfigPaths::from_config_dir(directory.path());
         fs::create_dir_all(paths.config_dir()).unwrap();
         fs::write(paths.config_file(), config).unwrap();
-        let store = crate::config::ConfigStore::new(paths);
+        let store = crate::config::ConfigStore::new(paths, crate::config::config_environment());
         (directory, store)
     }
 
@@ -166,7 +166,8 @@ mod tests {
     #[test]
     fn current_schema_without_new_optional_fields_loads_without_migration() {
         let config = StudioConfig::default_config().expect("default config");
-        let base = crate::config::store::serialize_persisted_config(&config).expect("encode");
+        let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)
+            .expect("encode");
         let mut document: toml::Value = toml::from_str(&base).expect("parse");
         let table = document.as_table_mut().expect("document table");
         table.remove("delegation");
@@ -205,7 +206,8 @@ mod tests {
     #[test]
     fn schema_34_upgrades_to_current_preserving_backup_and_idempotence() {
         let config = StudioConfig::default_config().expect("default config");
-        let base = crate::config::store::serialize_persisted_config(&config).expect("encode");
+        let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)
+            .expect("encode");
         let mut document: toml::Value = toml::from_str(&base).expect("parse");
         document["schema_version"] = toml::Value::Integer(34);
         let legacy_34 = toml::to_string(&document).expect("encode v34");
@@ -231,7 +233,8 @@ mod tests {
     #[test]
     fn pre_cutoff_main_and_v1_journal_fail_closed_preserving_originals() {
         let config = StudioConfig::default_config().expect("default config");
-        let current = crate::config::store::serialize_persisted_config(&config).expect("encode");
+        let current = pl_studio_config::current_document::main::serialize_persisted_config(&config)
+            .expect("encode");
         let mut document: toml::Value = toml::from_str(&current).expect("parse");
         document["schema_version"] = toml::Value::Integer(33);
         let legacy_33 = toml::to_string(&document).expect("encode v33");
