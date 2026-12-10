@@ -139,7 +139,9 @@ impl StartClaim {
         match self {
             StartClaim::New(owner) => {
                 staging
-                    .spawn_publication(async move {
+                    // Keep the tracked future's inline frame small; TaskTracker wraps this
+                    // future before polling it, and the first-input owner captures large state.
+                    .spawn_publication(Box::pin(async move {
                         match command.await {
                             Ok(value) => {
                                 let shared: Box<dyn std::any::Any + Send + Sync> =
@@ -153,7 +155,7 @@ impl StartClaim {
                                 Err(shared_start_error(error))
                             }
                         }
-                    })?
+                    }))?
                     .await?
             }
             StartClaim::Existing(attempt) => {
