@@ -8,12 +8,13 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use pl_studio_session::session_reads::NativeActivationRoute;
 
 use super::SessionReadOwner;
 use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
 use crate::studio::thread_factory::is_workspace_preparation_failure;
-use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord, ThreadVisibility};
-use crate::thread_assembler::{ThreadActivation, ThreadAssemblyError};
+use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord};
+use crate::thread_assembler::ThreadAssemblyError;
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 
 /// Holds the existing admission, staging and storage owners shared by GUI and Bot.
@@ -77,12 +78,7 @@ impl SessionCommandOwner {
         &self,
         thread_id: &str,
     ) -> Result<ThreadRecord> {
-        match self.find_owned_thread(thread_id)? {
-            Some(record) => Ok(record),
-            // An unknown Thread is an API-visible rejection, not an internal failure: the transports
-            // must be able to answer 404 with a typed reason.
-            None => Err(anyhow::Error::new(crate::StudioError::not_found("session"))),
-        }
+        self.reads.canonical().require_directory_thread(thread_id)
     }
 
     pub(in crate::studio::runtime) fn find_owned_thread(
@@ -144,72 +140,24 @@ impl SessionCommandOwner {
             self.residency.touch(id);
             return Ok(thread);
         }
-        let requested_activation = self.thread_factory.activation(id)?;
+        let requested_activation = self.reads.canonical().native_activation_identity(id)?;
         // This operation already borrows the owner. Retain only the residency owner, not
         // another full owner clone, across activation/recovery awaits.
         let _activation_pin = self.residency.pin_many([id.to_owned()]);
-        let mut ancestry: Vec<(ThreadActivation, ThreadRecord)> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut cursor = id.to_owned();
-        loop {
-            anyhow::ensure!(seen.insert(cursor.clone()), "cyclic Thread ancestry");
-            let member = self
-                .directory
-                .directory_member(&cursor)?
-                .or(self.store.directory_member(&cursor)?)
-                .context("activation directory member is missing")?;
-            if !member.is_native() {
-                // Parentage requires its real product identity, not a Native handle,
-                // model route, history or a newly opened ACP connection.
-                let identity = crate::AgentThreadIdentity {
-                    session_id: crate::SessionId::new(member.session.session_id)?,
-                    agent_id: crate::AgentId::new(member.agent.agent_id)?,
-                    parent_agent_id: member
-                        .agent
-                        .parent_agent_id
-                        .map(crate::AgentId::new)
-                        .transpose()?,
-                    thread_id: crate::ThreadId::new(member.agent.thread_id)?,
-                };
+        let ancestry = self.reads.canonical().native_activation_route(
+            requested_activation,
+            |id| {
+                self.session_of(id)
+                    .and_then(|session| session.thread(id))
+                    .is_some()
+            },
+            |identity| {
                 self.sessions
                     .materialize(&identity.session_id)?
-                    .retain_directory_identity(&identity)?;
-                if let Some(parent) = member.parent_thread_id {
-                    cursor = parent;
-                    continue;
-                }
-                break;
-            }
-            if self
-                .session_of(&cursor)
-                .and_then(|session| session.thread(&cursor))
-                .is_some()
-            {
-                break;
-            }
-            let record = self.read_owned_thread(&cursor).await?;
-            // Denied targets must stop before their ancestry is materialized. Each cold
-            // member's workspace and execution access are then checked by its preparation.
-            if cursor == id {
-                self.check_thread_read_access(&crate::Thread::from(record.clone()))?;
-            }
-            anyhow::ensure!(
-                record.visibility == ThreadVisibility::Active,
-                "archived Thread cannot be activated for execution"
-            );
-            let parent = record.parent_thread_id.clone();
-            let activation = if record.id == id {
-                requested_activation.clone()
-            } else {
-                self.thread_factory.activation(&record.id)?
-            };
-            ancestry.push((activation, record));
-            let Some(parent) = parent else {
-                break;
-            };
-            cursor = parent;
-        }
-        for (identity, record) in ancestry.into_iter().rev() {
+                    .retain_directory_identity(identity)
+            },
+        )?;
+        for NativeActivationRoute { identity, record } in ancestry {
             let activated_id = identity.id().to_owned();
             let session = self.sessions.materialize(&identity.agent.session_id)?;
             // The assembler owns/coalesces preparation. Its waiter need not inline that
@@ -294,56 +242,9 @@ impl SessionCommandOwner {
         &self,
         host_thread_id: &str,
     ) -> Result<ThreadRecord> {
-        use crate::{StudioError, StudioErrorCode, StudioErrorReason};
-        if host_thread_id.trim().is_empty() {
-            return Err(anyhow::Error::new(StudioError::invalid_argument(
-                "hostThreadId is required",
-            )));
-        }
-        let host = self.read_owned_thread(host_thread_id).await?;
-        if host.parent_thread_id.is_some() {
-            return Err(anyhow::Error::new(
-                StudioError::new(
-                    StudioErrorCode::PermissionDenied,
-                    "A child session cannot host interaction decisions",
-                    false,
-                )
-                .with_reason(
-                    StudioErrorReason::InteractionNotHosted,
-                    serde_json::json!({ "hostThreadId": host.id, "hostIsChild": true }),
-                ),
-            ));
-        }
-        Ok(host)
-    }
-
-    /// Verifies that `host_thread_id` may act for the interaction's owning session.
-    /// Returns the owning Thread's record, which the caller also needs for its own checks.
-    async fn ensure_interaction_host(
-        &self,
-        host_thread_id: &str,
-        interaction: &InteractionRequest,
-    ) -> Result<ThreadRecord> {
-        use crate::{StudioError, StudioErrorCode, StudioErrorReason};
-        let host = self.ensure_root_host(host_thread_id).await?;
-        let owner = self.read_owned_thread(&interaction.scope.thread_id).await?;
-        if owner.id != host.id && owner.parent_thread_id.as_deref() != Some(host.id.as_str()) {
-            return Err(anyhow::Error::new(
-                StudioError::new(
-                    StudioErrorCode::PermissionDenied,
-                    "The interaction does not belong to this session or its direct children",
-                    false,
-                )
-                .with_reason(
-                    StudioErrorReason::InteractionNotHosted,
-                    serde_json::json!({
-                        "hostThreadId": host.id,
-                        "interactionThreadId": owner.id,
-                    }),
-                ),
-            ));
-        }
-        Ok(owner)
+        self.reads
+            .canonical()
+            .require_interaction_root(host_thread_id)
     }
 
     /// The session authorized to decide the interactions of `thread_id`.
@@ -457,7 +358,10 @@ impl pl_studio_session::interaction_command::NativeInteractionEffects for Sessio
         hosting: &str,
         interaction: &InteractionRequest,
     ) -> Result<pl_studio_session::interaction_command::InteractionTarget> {
-        let owner = self.ensure_interaction_host(hosting, interaction).await?;
+        let owner = self
+            .reads
+            .canonical()
+            .require_interaction_owner(hosting, interaction)?;
         ensure_thread_not_archived(&owner, UserThreadAction::Respond)?;
         Ok(pl_studio_session::interaction_command::InteractionTarget {
             id: owner.id,

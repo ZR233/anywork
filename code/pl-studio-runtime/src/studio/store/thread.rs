@@ -21,18 +21,7 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> Result<Option<crate::studio::records::DirectoryMember>> {
-        let catalog = self.catalog();
-        catalog
-            .agent_by_thread(thread_id)
-            .map(|agent| {
-                let session = catalog
-                    .get_session(&agent.session_id)
-                    .ok_or_else(|| anyhow::anyhow!("directory Session is missing"))?;
-                crate::studio::records::DirectoryMember::resolve(session, agent, |id| {
-                    catalog.get_agent(id)
-                })
-            })
-            .transpose()
+        pl_studio_session::session_reads::read_catalog_member(self.product(), thread_id)
     }
 
     pub(in crate::studio) fn directory_members_for_project(
