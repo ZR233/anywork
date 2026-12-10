@@ -48,13 +48,8 @@ impl Default for SessionRuntime {
     }
 }
 
-/// 会话代次。单向前进，失败停在 Closing。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionPhase {
-    Open,
-    Closing,
-    Closed,
-}
+/// 会话代次事实属于 `pl-studio-session`；本模块只把 Runtime 的代次接到它上面。
+pub(crate) use pl_studio_session::SessionPhase;
 
 #[cfg(test)]
 pub(crate) mod session_close_tests;

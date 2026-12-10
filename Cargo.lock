@@ -4667,6 +4667,7 @@ dependencies = [
  "pl-studio-mcp",
  "pl-studio-migration",
  "pl-studio-protocol",
+ "pl-studio-session",
  "pl-studio-statistics",
  "pl-studio-storage",
  "pl-studio-update",
@@ -4698,6 +4699,15 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "pl-studio-session"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "futures",
+ "pl-protocol",
 ]
 
 [[package]]
