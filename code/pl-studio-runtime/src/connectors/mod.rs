@@ -1,6 +1,6 @@
 //! Shared infrastructure for external conversation connectors.
 
-pub(crate) use pl_studio_connectors::{platforms, port, types};
+pub(crate) use pl_studio_connectors::{port, types};
 pub(crate) mod session;
 
 /// The host-assembled inputs of the connector owner: bot directories, the credential

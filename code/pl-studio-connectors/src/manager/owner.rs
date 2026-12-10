@@ -4,6 +4,7 @@
 //! 快照投影与入站 host。
 
 use super::backend::ConnectorTurnBackend;
+use super::lane::ConnectorLane;
 use super::compat::BotCompatibility;
 use super::config::{BotConfigFile, validate_bot_id};
 use super::occupancy::OccupancyTasks;
@@ -13,6 +14,7 @@ use super::registry::BotRegistry;
 use super::storage::BotStateStore;
 use crate::bot_directories::BotDirectories;
 use crate::connection_owner::BotConnectionOwner;
+use crate::conversation_lanes::ConversationLanes;
 use crate::platforms::feishu::protocol::endpoint::EndpointPolicy;
 use crate::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::platforms::feishu::protocol::http::FeishuHttp;
@@ -70,6 +72,7 @@ pub(crate) struct ConnectorManagerInner {
     pub(super) registration: BotRegistrationOwner,
     host: std::sync::Mutex<Option<Weak<dyn ConnectorTurnBackend>>>,
     publication_stop: CancellationToken,
+    pub(super) lanes: ConversationLanes<ConnectorLane>,
     pub(super) occupancy: OccupancyTasks,
     pub(super) sealed: AtomicU64,
 }
@@ -170,6 +173,7 @@ impl ConnectorManager {
                 registration: BotRegistrationOwner::default(),
                 host: std::sync::Mutex::new(None),
                 publication_stop: CancellationToken::new(),
+                lanes: ConversationLanes::default(),
                 occupancy: OccupancyTasks::new(),
                 sealed: AtomicU64::new(0),
             }),
@@ -614,11 +618,9 @@ impl ConnectorManager {
                 ));
             }
         }
-        if let Some(backend) = self.turn_backend() {
-            backend.close().await.map_err(|error| {
-                FeishuError::new(FeishuErrorKind::Unavailable, error.to_string(), true, None)
-            })?;
-        }
+        self.inner.lanes.close().await.map_err(|error| {
+            FeishuError::new(FeishuErrorKind::Unavailable, error.to_string(), true, None)
+        })?;
         self.publish().await;
         self.release_runtime_records().await;
         self.clear_backend();

@@ -1085,11 +1085,10 @@ impl BotOperationOwner {
     }
 
     async fn close_conversations(&self) -> Result<(), FeishuError> {
-        let Some(backend) = self.runtime.turn_backend() else {
-            return Ok(());
-        };
-        backend
-            .close_connector(self.bot_id.clone())
+        self.runtime
+            .inner
+            .lanes
+            .close_connector(&self.bot_id)
             .await
             .map_err(|error| {
                 FeishuError::new(

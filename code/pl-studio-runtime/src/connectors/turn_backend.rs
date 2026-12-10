@@ -1,35 +1,33 @@
-//! Host assembly of one admitted Bot turn: session, skills, tools and MCP.
+//! Host assembly of one connector lane: session, skills, tools and MCP.
 //!
-//! The connector owner keeps admission, lanes, platform delivery and persistence; this
-//! backend supplies the resident session and its turn assembly for one inbound message.
+//! The connector owner keeps admission, lanes, platform delivery, persistence and the
+//! inbound failure reply; this adapter only supplies the resident state a lane's turns
+//! run on, and retires it.
 use any_agent::context::ContextContent;
 use anyhow::{Context, Result, ensure};
 use pl_studio_connectors::manager::{
-    ConnectorManager, ConnectorTurn, ConnectorTurnBackend, FeishuConversation, ManagedBot,
+    ConnectorLaneHost, ConnectorLaneTurn, ConnectorTurnBackend, connector_operation,
 };
 use pl_studio_connectors::native_turn::{self, NativeTurn};
-use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::port::PlatformConversation;
-use crate::connectors::types::{ChatKind, InboundAttachment};
+use crate::connectors::types::ChatKind;
 use pl_tool::workspace::{AgentWorkspace, SessionFiles, ToolWorkspace};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
 
-use super::session::{ConversationLanes, ConversationState, LaneSession, ResidentSession};
+use super::session::{ConversationState, LaneSession, ResidentSession};
 use crate::{
     agent_host::configured_model,
     studio::{delegation::validate_credential, new_id},
     thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
 };
 
-/// The host's Bot turn assembly behind the connector owner's turn boundary.
+/// Creates the host's resident state for each connector lane.
 pub(crate) struct StudioConnectorTurnBackend {
     config: crate::config::ConfigRuntime,
     home: std::path::PathBuf,
     turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
-    lanes: Arc<ConversationLanes>,
 }
 
 impl StudioConnectorTurnBackend {
@@ -42,148 +40,75 @@ impl StudioConnectorTurnBackend {
             config,
             home,
             turn_resources,
-            lanes: Arc::new(ConversationLanes::default()),
         }
-    }
-
-    fn turn_resources(&self) -> Arc<crate::studio::runtime::ConnectorTurnResources> {
-        self.turn_resources.clone()
     }
 }
 
 impl ConnectorTurnBackend for StudioConnectorTurnBackend {
-    fn admit(
-        &self,
-        turn: ConnectorTurn,
-    ) -> Pin<Box<dyn Future<Output = Result<(), FeishuError>> + Send>> {
-        let lanes = self.lanes.clone();
-        let backend = Self {
+    fn open_lane(&self) -> Box<dyn ConnectorLaneHost> {
+        Box::new(StudioConnectorLane {
             config: self.config.clone(),
             home: self.home.clone(),
             turn_resources: self.turn_resources.clone(),
-            lanes: lanes.clone(),
-        };
-        Box::pin(async move {
-            let ConnectorTurn {
-                manager,
-                bot,
-                bot_id,
-                chat_id,
-                message_id,
-                content_hash,
-                open_id,
-                text,
-                attachments,
-                chat_kind,
-            } = turn;
-            let inbound = Inbound {
-                chat: chat_id.clone(),
-                message: message_id.clone(),
-                sender: open_id,
-                text,
-                attachments,
-                kind: chat_kind,
-            };
-            let failure_id = bot_id.clone();
-            let failure_message = message_id.clone();
-            let lane_bot = bot_id.clone();
-            let lane_chat = chat_id.clone();
-            lanes
-                .admit(
-                    &bot_id,
-                    &chat_id,
-                    message_id,
-                    content_hash,
-                    move |lane, cancel| {
-                        Box::pin(async move {
-                            let platform = FeishuConversation {
-                                manager: &manager,
-                                bot: &lane_bot,
-                                chat: &lane_chat,
-                            };
-                            if let Err(error) = backend
-                                .run_connector_message(
-                                    &manager, lane, &lane_bot, &bot, &inbound, &platform, &cancel,
-                                )
-                                .await
-                            {
-                                tracing::warn!(bot_id = failure_id, %error, "connector turn failed");
-                                if !cancel.is_cancelled() {
-                                    let _ = platform
-                                        .send_text(
-                                            operation(&failure_id, &failure_message, "failure"),
-                                            "会话执行失败，请稍后重试。",
-                                        )
-                                        .await;
-                                }
-                            }
-                        })
-                    },
-                )
-                .map_err(isolated_error)
+            session: LaneSession::default(),
         })
     }
+}
 
-    fn close_connector(
-        &self,
-        bot_id: String,
-    ) -> Pin<Box<dyn Future<Output = Result<(), FeishuError>> + Send>> {
-        let lanes = self.lanes.clone();
-        Box::pin(async move { lanes.close_connector(&bot_id).await.map_err(isolated_error) })
+/// One connector lane's resident state and the turns it runs.
+struct StudioConnectorLane {
+    config: crate::config::ConfigRuntime,
+    home: std::path::PathBuf,
+    turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
+    session: LaneSession,
+}
+
+impl ConnectorLaneHost for StudioConnectorLane {
+    fn run<'a>(
+        &'a mut self,
+        turn: ConnectorLaneTurn<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(self.run_turn(turn))
     }
 
-    fn close(&self) -> Pin<Box<dyn Future<Output = Result<(), FeishuError>> + Send>> {
-        let lanes = self.lanes.clone();
-        Box::pin(async move { lanes.close().await.map_err(isolated_error) })
+    fn retire(&mut self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(self.session.retire())
     }
 }
 
-struct Inbound {
-    chat: String,
-    message: String,
-    sender: String,
-    text: String,
-    attachments: Vec<InboundAttachment>,
-    kind: ChatKind,
-}
-
-impl StudioConnectorTurnBackend {
-    async fn run_connector_message(
-        &self,
-        manager: &ConnectorManager,
-        lane: &mut LaneSession,
-        bot_id: &str,
-        bot: &ManagedBot,
-        inbound: &Inbound,
-        platform: &impl PlatformConversation,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
+impl StudioConnectorLane {
+    async fn run_turn<'a>(&'a mut self, turn: ConnectorLaneTurn<'a>) -> Result<()> {
+        let manager = turn.manager;
+        let bot = turn.bot;
+        let bot_id = turn.bot_id;
+        let platform = turn.platform;
+        let cancel = turn.cancel;
         let bot_config = bot.config.lock().await.clone();
-        let trusted = match inbound.kind {
+        let trusted = match turn.chat_kind {
             ChatKind::Direct => bot_config
                 .feishu()
                 .trusted_open_ids
-                .contains(&inbound.sender),
-            ChatKind::Group => bot_config.feishu().trusted_chat_ids.contains(&inbound.chat),
+                .contains(turn.open_id),
+            ChatKind::Group => bot_config.feishu().trusted_chat_ids.contains(turn.chat_id),
         };
         ensure!(
             bot_config.enabled && trusted,
             "connector authorization was withdrawn"
         );
-        if inbound.kind == ChatKind::Direct {
+        if turn.chat_kind == ChatKind::Direct {
             bot.store
                 .runtime_state
-                .observe_direct(&inbound.chat, Some(&inbound.sender), None)
+                .observe_direct(turn.chat_id, Some(turn.open_id), None)
                 .await?;
         }
-        if inbound.text.trim() == "/new" && inbound.attachments.is_empty() {
-            let id = operation(bot_id, &inbound.message, "new");
+        if turn.text.trim() == "/new" && turn.attachments.is_empty() {
+            let id = connector_operation(bot_id, turn.message_id, "new");
             let repeated = bot.store.runtime_state.has_reset(&id).await?;
             if !repeated {
-                lane.retire().await?;
+                self.session.retire().await?;
                 bot.store
                     .runtime_state
-                    .reset_session(inbound.chat.clone(), id.clone(), || {
+                    .reset_session(turn.chat_id.to_owned(), id.clone(), || {
                         new_id("connector-session")
                     })
                     .await?;
@@ -203,7 +128,7 @@ impl StudioConnectorTurnBackend {
         let id = bot
             .store
             .runtime_state
-            .active_session(inbound.chat.clone(), || new_id("connector-session"))
+            .active_session(turn.chat_id.to_owned(), || new_id("connector-session"))
             .await?;
         ensure!(
             id.starts_with("connector-session-")
@@ -223,17 +148,17 @@ impl StudioConnectorTurnBackend {
         for disk in [paths.scratch(), paths.artifacts(), paths.uploads()] {
             tokio::fs::create_dir_all(workspace.join(disk)).await?;
         }
-        let turn_resources = self.turn_resources();
+        let turn_resources = self.turn_resources.clone();
         let resources = turn_resources.resources_at(directory.join("resources"));
-        let mut content = Vec::with_capacity(1 + 2 * inbound.attachments.len());
-        if !inbound.text.is_empty() {
+        let mut content = Vec::with_capacity(1 + 2 * turn.attachments.len());
+        if !turn.text.is_empty() {
             content.push(ContextContent::Text {
-                text: inbound.text.clone().into(),
+                text: turn.text.to_owned().into(),
             });
         }
         let mut attachment_refs = std::collections::HashMap::new();
         for path in platform
-            .download_attachments(&id, &inbound.message, &inbound.attachments, cancel)
+            .download_attachments(&id, turn.message_id, turn.attachments, cancel)
             .await?
         {
             let reference = resources
@@ -299,14 +224,16 @@ impl StudioConnectorTurnBackend {
             execution: execution.clone(),
             domains: Arc::new(domains),
         };
-        if lane
+        if self
+            .session
             .resident
             .as_ref()
             .is_some_and(|resident| resident.agent.id() != id)
         {
-            lane.retire().await?;
+            self.session.retire().await?;
         }
-        let commands = lane
+        let commands = self
+            .session
             .resident
             .as_ref()
             .map(|resident| resident.agent.commands.clone())
@@ -343,9 +270,10 @@ impl StudioConnectorTurnBackend {
                     None,
                 )
                 .map_err(|error| anyhow::anyhow!("resolve connector MCP configuration: {error}"))?;
-            if lane.mcp.is_some() || !resolved.servers.is_empty() {
+            if self.session.mcp.is_some() || !resolved.servers.is_empty() {
                 use pl_tool::mcp::{McpAvailabilityKind, McpConnector, McpRuntime};
-                let runtime = lane
+                let runtime = self
+                    .session
                     .mcp
                     .get_or_insert_with(|| McpRuntime::new(McpConnector::default()).handle());
                 let servers = resolved
@@ -388,13 +316,13 @@ impl StudioConnectorTurnBackend {
             )?,
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
-        if lane.resident.is_none() {
-            lane.resident = Some(
+        if self.session.resident.is_none() {
+            self.session.resident = Some(
                 turn_resources
                     .open_isolated_session(
                         id,
                         directory,
-                        self.lanes.history_budget(),
+                        turn.history_budget.clone(),
                         resources.clone(),
                         commands,
                     )
@@ -402,7 +330,8 @@ impl StudioConnectorTurnBackend {
             );
         }
         drop(turn_resources);
-        let resident = lane
+        let resident = self
+            .session
             .resident
             .as_mut()
             .context("connector session was not installed")?;
@@ -412,7 +341,7 @@ impl StudioConnectorTurnBackend {
             platform,
             &resources,
             NativeTurn {
-                input_id: operation(bot_id, &inbound.message, "turn"),
+                input_id: connector_operation(bot_id, turn.message_id, "turn"),
                 content,
                 model,
                 tools,
@@ -434,16 +363,6 @@ impl StudioConnectorTurnBackend {
         }
         Ok(())
     }
-}
-
-fn operation(bot: &str, message: &str, phase: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let key = Sha256::digest(format!("{bot}:{message}"));
-    format!("connector:{phase}:{}", hex::encode(key))
-}
-
-fn isolated_error(error: impl std::fmt::Display) -> FeishuError {
-    FeishuError::new(FeishuErrorKind::Unavailable, error.to_string(), true, None)
 }
 
 #[cfg(test)]

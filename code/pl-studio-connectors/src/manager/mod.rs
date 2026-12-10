@@ -14,6 +14,7 @@ mod host;
 #[cfg(test)]
 mod inbound;
 mod ingress;
+mod lane;
 mod media;
 mod occupancy;
 mod operation;
@@ -25,11 +26,12 @@ mod send;
 mod storage;
 mod workspace;
 
-pub use backend::{ConnectorTurn, ConnectorTurnBackend};
+pub use backend::{ConnectorLaneHost, ConnectorLaneTurn, ConnectorTurnBackend};
 pub use compat::BotCompatibility;
 pub use crate::platforms::feishu::protocol::error::FeishuError;
 pub use config::validate_bot_id;
 pub use feishu_turn::FeishuConversation;
+pub use ingress::connector_operation;
 pub use host::StudioBotSessionHost;
 pub use owner::{ConnectorAssembly, ConnectorManager, DefaultModelRoute, ManagedBot};
 pub(super) use send::SendRate;

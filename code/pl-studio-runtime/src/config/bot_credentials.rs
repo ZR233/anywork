@@ -1,5 +1,3 @@
-pub(crate) use pl_studio_config::bot_credentials::BotCredentialCapability;
-
 #[cfg(test)]
 pub(super) mod test_support;
 
