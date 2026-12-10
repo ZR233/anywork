@@ -8,6 +8,7 @@ async fn fresh_home_initializes_current_layout_and_reopens_idempotently() -> Res
     prepare(&paths).await?;
     assert!(paths.layout_file().is_file());
     assert!(paths.database().is_file());
+    assert!(paths.calls_database().is_file());
     let marker = tokio::fs::read(paths.layout_file()).await?;
 
     // Open through StudioStore::prepare_database and initialize authoritative companion files,

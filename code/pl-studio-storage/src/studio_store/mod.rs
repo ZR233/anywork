@@ -344,7 +344,7 @@ async fn load_legacy_retirements(
 ) -> Result<std::collections::BTreeSet<String>> {
     db.query_all_raw(Statement::from_string(
         DatabaseBackend::Sqlite,
-        "SELECT owner_id FROM studio_objects \\
+        "SELECT owner_id FROM studio_objects
          WHERE owner_kind='thread' AND object_kind='agentRetirement'",
     ))
     .await?

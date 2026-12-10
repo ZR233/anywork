@@ -80,7 +80,25 @@ async fn prepare_inner(paths: &StudioPaths) -> Result<()> {
     session_layout::safe_path(paths, stage.data_dir()).await?;
     tokio::fs::create_dir_all(stage.data_dir()).await?;
     let store = StudioStore::prepare_fresh_layout(&stage.database()).await?;
-    store.close().await?;
+    // Publish a complete layout. Statistics owns its database separately, but a reopened
+    // layout requires both databases. No writer or statistics service starts in staging.
+    let calls_result = async {
+        let calls =
+            crate::studio::storage::calls::CallsStore::prepare(&stage.calls_database()).await?;
+        calls.close().await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let product_close = store.close().await;
+    if let Err(error) = calls_result {
+        return Err(match product_close {
+            Ok(()) => error,
+            Err(cleanup) => {
+                pl_studio_storage::product_database::cleanup_error(cleanup).context(error)
+            }
+        });
+    }
+    product_close?;
     persist(
         &stage.layout_file(),
         &Layout {

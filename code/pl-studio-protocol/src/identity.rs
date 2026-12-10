@@ -1,17 +1,8 @@
-//! Process-unique product identity generation shared by the owners that mint ids.
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+//! Persistent product identities and generation-local wire sequences.
 
-static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// One process-unique identity with a caller-selected product prefix.
+/// A persistent identity with a caller-selected product prefix, unique across restarts.
 pub fn new_id(prefix: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros();
-    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{now:x}-{seq:x}")
+    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
 }
 
 /// Canonical wire codec for an execution generation and its positive local sequence.
@@ -73,11 +64,12 @@ mod tests {
     }
 
     #[test]
-    fn new_ids_keep_the_prefix_and_stay_process_unique() {
-        let first = super::new_id("thread");
-        let second = super::new_id("thread");
-        assert!(first.starts_with("thread-"));
-        assert!(second.starts_with("thread-"));
-        assert_ne!(first, second);
+    fn new_ids_keep_the_prefix_and_use_simple_uuid_v4() {
+        let id = super::new_id("thread");
+        let value = id.strip_prefix("thread-").unwrap();
+        let uuid = uuid::Uuid::parse_str(value).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        assert_eq!(uuid.simple().to_string(), value);
+        assert_eq!(value.len(), 32);
     }
 }
