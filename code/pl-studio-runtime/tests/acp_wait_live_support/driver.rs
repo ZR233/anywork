@@ -19,7 +19,8 @@ use pl_studio_runtime::{
 };
 
 use super::config::{Backend, LiveConfig};
-use super::facts;
+use super::facts::{self, ExactTarget};
+use super::lifecycle::{Intent, Lifecycle, ParkFacts, Phase};
 use super::metrics::RunRecord;
 use super::scenario::Scenario;
 use super::trace::{Capabilities, Evidence, TraceSummary, summarize, summarize_for};
@@ -27,8 +28,6 @@ use super::trace::{Capabilities, Evidence, TraceSummary, summarize, summarize_fo
 /// The deterministic peer shipped with this test target.
 pub const PEER: &str = include_str!("acp_live_peer.py");
 
-/// How long the harness waits for a host continuation after the first prompt.
-const CONTINUATION_WINDOW: Duration = Duration::from_secs(180);
 /// How long the harness watches a cancelled session for an unwanted revival.
 const CANCEL_WINDOW: Duration = Duration::from_secs(30);
 const CHILD_PROFILE: &str = "acp-live-fixture-child-profile";
@@ -167,6 +166,7 @@ impl Driver {
             Ok(project) => project,
             Err(error) => {
                 record.assertion = "fail".to_string();
+                record.functional_result = "fail".to_string();
                 record.assertion_detail = "project.setup_failed".to_string();
                 record.exit_reason = "project setup failed".to_string();
                 record.wall_ms = started.elapsed().as_millis() as u64;
@@ -211,6 +211,30 @@ impl Driver {
         if scenario.id == "L4-HARD-TIMEOUT" && self.config.backend == Backend::Fixture {
             record.client_timeout_count = self.peer_timeout_count(peer_offset);
         }
+        record.functional_result.clone_from(&record.assertion);
+        record.efficiency_result =
+            if record.assertion == "pass" && record.client_timeout_count.is_some_and(|n| n > 0) {
+                "constrained"
+            } else if !scenario.dependent_program() || scenario.intent == Intent::CancelPark {
+                "not_applicable"
+            } else if record.assertion != "pass" {
+                "unknown"
+            } else if record.wait_strategy == "auto_inline"
+                && record.host_mcp_calls.run_code == Some(1)
+                && record.host_mcp_calls.wait == Some(0)
+                && record.host_mcp_calls.task == Some(0)
+                && record.continuation_prompt_count == 0
+            {
+                "pass"
+            } else if matches!(record.wait_strategy, "detached_observe" | "explicit_park")
+                || record.host_mcp_calls.run_code.is_some_and(|n| n > 1)
+                || record.host_mcp_calls.wait.is_some_and(|n| n > 0)
+                || record.host_mcp_calls.task.is_some_and(|n| n > 0)
+            {
+                "not_met"
+            } else {
+                "unknown"
+            };
         record.cleanup = self.cleanup(&project);
         Ok(record)
     }
@@ -307,130 +331,220 @@ impl Driver {
                 bail!("submit the scenario prompt failed or exceeded budget: {result:?}");
             }
         };
-        // The submitted user prompt is the first prompt of this run.
-        record.prompt_count += 1;
-        let mut expected_runs = vec![run];
-        let mut completed_runs = Vec::new();
+        // The submitted user prompt is the first physical prompt of this task.
+        let mut task = Lifecycle::new(scenario.intent, run, scenario_deadline);
         let mut completions: Vec<String> = Vec::new();
         let mut current = String::new();
-        let mut continuation_prompts = 0u32;
-        let mut exit_reason = String::new();
         let mut files_after_first_completion: Vec<Option<String>> = Vec::new();
-        let mut continuation_deadline = None;
-        let mut stop_settlement_deadline = None;
         let mut cancel_deadline = None;
         let mut cancelled = false;
-        let mut origin_completed = false;
-        let mut park_key = None;
-        let mut continuation_run = None;
         let origin = serde_json::to_value(run)?;
-        let root = open.target.agent_id.clone();
-        let mut targets = None;
+        let root = &open.target.agent_id;
+        let instance = open.target.instance;
+        let mut child_refs = None;
+        let mut park = ParkFacts::default();
         let mut cancel_window_complete = false;
-        loop {
+        let mut released = false;
+        let mut dispatch_released = false;
+        let mut terminal_status = None;
+        let mut admitted_run = None;
+        let exit_reason = loop {
             let now = Instant::now();
-            let mut limit = scenario_deadline;
-            if !completions.is_empty()
-                && scenario.expects_continuation
-                && let Some(continuation_deadline) = continuation_deadline
-            {
-                limit = limit.min(continuation_deadline);
-            }
-            if let Some(stop_deadline) = cancel_deadline.or(stop_settlement_deadline) {
-                limit = limit.min(stop_deadline);
-            }
-            let remaining = limit.saturating_duration_since(now);
-            if remaining.is_zero() {
-                if exit_reason.is_empty() {
-                    exit_reason = if now >= account_deadline {
-                        "account budget exhausted".to_string()
-                    } else if cancelled && cancel_deadline.is_some_and(|end| now >= end) {
-                        cancel_window_complete = true;
-                        "cancel window elapsed".to_string()
-                    } else if cancel_deadline.is_none()
-                        && stop_settlement_deadline.is_some_and(|end| now >= end)
-                    {
-                        "cancel target settlement window elapsed".to_string()
-                    } else if !completions.is_empty() && scenario.expects_continuation {
-                        "continuation window elapsed".to_string()
-                    } else {
-                        "scenario wall deadline exceeded".to_string()
-                    };
-                }
-                break;
+            let limit = task
+                .deadline()
+                .min(cancel_deadline.unwrap_or(scenario_deadline));
+            if now >= limit {
+                break if now >= account_deadline {
+                    "account budget exhausted"
+                } else if now >= scenario_deadline {
+                    "scenario wall deadline exceeded"
+                } else if cancelled && cancel_deadline.is_some_and(|end| now >= end) {
+                    cancel_window_complete = true;
+                    "cancel window elapsed"
+                } else if task.continuation_expired(now) {
+                    "continuation window elapsed"
+                } else {
+                    "scenario wall deadline exceeded"
+                };
             }
             let evidence = self.evidence.since(trace_offset);
-            let count = match scenario.id {
+            let child_count = match scenario.id {
                 "L3" => 5,
                 "L4" | "L4-CANCEL" => 1,
                 _ => 0,
             };
-            if count > 0 && targets.is_none() {
-                targets = facts::accepted(&evidence, &root, open.target.instance, count);
-            }
-            if let Some(refs) = targets.as_ref() {
-                // The peer and the real root use the same release; neither can
-                // assert that its own dispatch was accepted.
-                if !project.path().join("release-dispatch").exists() {
-                    fs::write(project.path().join("release-dispatch"), b"release\n")?;
+            if child_count != 0 {
+                child_refs = facts::accepted(&evidence, root, instance, child_count);
+                if child_refs.is_some() && !dispatch_released {
+                    if fs::write(project.path().join("release-dispatch"), b"release").is_err() {
+                        break "fixture dispatch release failed";
+                    }
+                    dispatch_released = true;
                 }
-                if origin_completed
-                    && park_key.is_none()
-                    && let Some(key) = facts::park_key(&evidence, &origin, refs, "parkRegistered")
-                    && facts::phase(&evidence, &origin, refs, "parkArmed", &key)
+            }
+
+            if !task.completed.is_empty() {
+                let registrations = facts::registration_count(&evidence, &origin);
+                let parked_receipt = facts::host_results(&evidence, root, instance, &origin)
+                    .any(|r| r["toolId"] == "anywork_wait" && r["data"]["reason"] == "parked");
+                park.registration_seen = registrations != 0 || parked_receipt;
+                if registrations > 1
+                    || task.expected.get(1).is_some_and(|next| {
+                        facts::has_registration(&evidence, &serde_json::json!(next))
+                    })
                 {
-                    if scenario.cancel_after_park {
+                    break "host.repeated_park";
+                }
+                if park.registration_seen {
+                    let known_targets = if matches!(scenario.id, "L4" | "L4-CANCEL") {
+                        child_refs
+                            .as_ref()
+                            .map(facts::child_targets)
+                            .unwrap_or_default()
+                    } else {
+                        let mut accepted = facts::programs(&evidence, root, instance, &origin);
+                        if !scenario.dependent_program() {
+                            accepted.extend(
+                                facts::accepted_child_refs(&evidence, root, instance)
+                                    .into_iter()
+                                    .map(ExactTarget::ChildRun),
+                            );
+                        }
+                        facts::registered_targets(&evidence, &origin, &accepted).unwrap_or_default()
+                    };
+                    let key =
+                        facts::exact_park_key(&evidence, &origin, &known_targets, "parkRegistered");
+                    park.exact_key = key.is_some();
+                    if let Some(key) = &key {
+                        let phase = |name| {
+                            facts::exact_phase(&evidence, &origin, &known_targets, name, key)
+                        };
+                        park.armed = phase("parkArmed");
+                        park.revoked = phase("parkRevoked");
+                        park.claimed = phase("parkClaimed");
+                        let admissions = facts::admissions(&evidence, &origin, &known_targets, key);
+                        if admissions.len() > 1
+                            || (scenario.intent == Intent::CancelPark && !admissions.is_empty())
+                        {
+                            break "host.unexpected_continuation";
+                        }
+                        if let [admitted] = admissions.as_slice() {
+                            let id = serde_json::from_value::<pl_studio_runtime::AcpRunId>(
+                                (*admitted).clone(),
+                            )
+                            .ok();
+                            if !id.is_some_and(|next| {
+                                next.instance == run.instance && next.sequence > run.sequence
+                            }) || task.expected.get(1).is_some_and(|seen| Some(*seen) != id)
+                            {
+                                break "admission_identity_mismatch";
+                            }
+                            admitted_run = id;
+                        }
+                        park.exact_admission =
+                            admitted_run.is_some() && task.expected.get(1).copied() == admitted_run;
+                        if phase("parkAdmissionUnknown") {
+                            break "admission_unknown";
+                        }
+                        terminal_status = park_status(
+                            &evidence,
+                            &known_targets,
+                            scenario.intent == Intent::CancelPark,
+                        );
+                        park.settled = terminal_status.is_some();
+                        if terminal_status == Some("unexpected_terminal") {
+                            break "park target ended unexpectedly";
+                        }
+                    }
+                }
+
+                // Registered is emitted synchronously by the Host before it returns `parked`.
+                // Take the trace cut after receiving the SDK completion; if a receipt or
+                // continuation independently indicates a park, reconcile its facts instead.
+                let catalogue = evidence
+                    .iter()
+                    .rev()
+                    .find(|r| {
+                        r["kind"] == "acp_host_catalog" && r["callerAgentId"] == root.as_str()
+                    })
+                    .map(super::trace::catalog_capabilities);
+                let held_program = scenario.held_program();
+                if !park.registration_seen
+                    && catalogue.as_ref().is_some_and(|c| !c.park_supported())
+                    && (scenario.intent != Intent::NormalWork || held_program)
+                {
+                    break "park unsupported";
+                }
+                let no_park = !park.registration_seen
+                    && catalogue.as_ref().is_some_and(|caps| {
+                        !caps.park_supported()
+                            || trace_coverage(
+                                &evidence,
+                                root,
+                                instance,
+                                std::slice::from_ref(&origin),
+                            )
+                            .complete_v4
+                    });
+                if no_park && scenario.intent != Intent::NormalWork {
+                    break "park.not_registered";
+                }
+                if let Err(reason) = task.reconcile(now, &park, no_park) {
+                    break reason;
+                }
+                if task.phase == Phase::Finished {
+                    break "completed";
+                }
+
+                // Existing child and new Program barriers never release before confirmed arm
+                // at this origin's normal EndTurn. A held Program must have really started.
+                let program_started = !held_program
+                    || project.read("program-executions").as_deref() == Some("start\n");
+                if park.armed && program_started && !released {
+                    if scenario.intent == Intent::CancelPark && !cancelled {
                         match tokio::time::timeout_at(
                             scenario_deadline.into(),
                             self.runtime.interrupt_acp_session(open.target.clone(), run),
                         )
                         .await
                         {
-                            Ok(Ok(())) => {
-                                cancelled = true;
-                                stop_settlement_deadline =
-                                    Some(Instant::now() + CONTINUATION_WINDOW);
-                            }
+                            Ok(Ok(())) => cancelled = true,
                             Ok(Err(error)) => {
                                 eprintln!("acp_wait_live: park stop rejected: {:?}", error.kind);
-                                exit_reason = "park stop rejected".to_string();
-                                break;
+                                break "park stop rejected";
                             }
-                            Err(_) => {
-                                exit_reason = if Instant::now() >= account_deadline {
-                                    "account budget exhausted"
-                                } else {
-                                    "scenario wall deadline exceeded"
-                                }
-                                .to_string();
-                                break;
+                            Err(_) if Instant::now() >= account_deadline => {
+                                break "account budget exhausted";
                             }
+                            Err(_) => break "scenario wall deadline exceeded",
                         }
-                    } else {
-                        continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
                     }
-                    park_key = Some(key);
-                    // Stop success does not itself prove revocation. Do not
-                    // release until the matching host fact is visible.
+                    if scenario.intent != Intent::CancelPark || park.revoked {
+                        let release = if held_program {
+                            "release-program"
+                        } else {
+                            "release-child"
+                        };
+                        // For Program CancelPark specifically, Stop cancels the original
+                        // Program. Never release it; require its published cancelled terminal.
+                        if !(held_program && cancelled)
+                            && (held_program || child_refs.is_some())
+                            && fs::write(project.path().join(release), b"release").is_err()
+                        {
+                            break "fixture target release failed";
+                        }
+                        released = true;
+                    }
                 }
-                if let Some(key) = park_key.as_ref() {
-                    let permitted = !scenario.cancel_after_park
-                        || facts::phase(&evidence, &origin, refs, "parkRevoked", key);
-                    if permitted && !project.path().join("release-child").exists() {
-                        fs::write(project.path().join("release-child"), b"release\n")?;
-                    }
-                    // Observe from Stop onward, but give the actual child enough
-                    // time to finish (75s at scale=1). Require the full quiet
-                    // window after its frozen report, not merely after Stop.
-                    if cancelled
-                        && permitted
-                        && cancel_deadline.is_none()
-                        && facts::reports(&evidence, refs)
-                    {
-                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
-                    }
+                // The quiet period starts after the real, exact terminal, not the Stop reply.
+                if cancelled && park.revoked && park.settled {
+                    cancel_deadline.get_or_insert_with(|| now + CANCEL_WINDOW);
                 }
             }
+            let remaining = task
+                .deadline()
+                .min(cancel_deadline.unwrap_or(scenario_deadline))
+                .saturating_duration_since(Instant::now());
             let receive_for = remaining.min(Duration::from_millis(100));
             match tokio::time::timeout(receive_for, observation.recv()).await {
                 Ok(Some(AcpSessionEvent::Update { update, .. })) => {
@@ -455,85 +569,51 @@ impl Driver {
                     }
                 }
                 Ok(Some(AcpSessionEvent::HostPromptStarted { run })) => {
-                    continuation_run = Some(serde_json::to_value(run)?);
-                    // A host continuation is an extra prompt on top of the submitted one.
-                    expected_runs.push(run);
-                    continuation_prompts += 1;
-                    record.continuation_prompt_count += 1;
-                    record.prompt_count += 1;
+                    if let Err(reason) = task.started(run) {
+                        record.continuation_prompt_count += 1;
+                        break reason;
+                    }
                 }
                 Ok(Some(AcpSessionEvent::Completed { completed })) => {
-                    if completions.is_empty()
-                        && (scenario.cancel_after_park || scenario.expects_continuation)
-                    {
-                        if completed.run != run
-                            || completed.local_stop.is_some()
-                            || !completed.result.as_ref().is_ok_and(|response| {
-                                response.stop_reason
-                                    == pl_studio_runtime::acp_schema::StopReason::EndTurn
-                            })
-                        {
-                            exit_reason = "origin did not end normally".to_string();
-                            break;
-                        }
-                        if project.read("child-done.txt").is_some()
-                            || project.read("summary.txt").is_some()
-                        {
-                            exit_reason =
-                                "child or summary existed before origin ended".to_string();
-                            break;
-                        }
-                        origin_completed = true;
-                    } else if scenario.expects_continuation {
-                        let completed_id = serde_json::to_value(completed.run)?;
-                        if continuation_run.as_ref() != Some(&completed_id)
-                            || completed.local_stop.is_some()
-                            || !completed.result.as_ref().is_ok_and(|response| {
-                                response.stop_reason
-                                    == pl_studio_runtime::acp_schema::StopReason::EndTurn
-                            })
-                        {
-                            exit_reason = "continuation did not end normally".to_string();
-                            break;
-                        }
+                    let normal = completed.local_stop.is_none()
+                        && completed.result.as_ref().is_ok_and(|response| {
+                            response.stop_reason
+                                == pl_studio_runtime::acp_schema::StopReason::EndTurn
+                        });
+                    match task.complete(completed.run, normal) {
+                        Err(reason) => break reason,
+                        Ok(false) => continue,
+                        Ok(true) => {}
                     }
-                    completed_runs.push(completed.run);
                     completions.push(std::mem::take(&mut current));
                     if completions.len() == 1 {
+                        if matches!(scenario.id, "L4" | "L4-CANCEL")
+                            && (project.read("child-done.txt").is_some()
+                                || project.read("summary.txt").is_some())
+                        {
+                            break "child or summary existed before origin ended";
+                        }
                         files_after_first_completion = scenario
                             .files
                             .iter()
                             .map(|(name, _)| project.read(name))
                             .collect();
                     }
-                    if completions.len() == 1
-                        && (scenario.cancel_after_park || scenario.expects_continuation)
-                    {
-                        continue;
-                    }
-                    exit_reason = "completed".to_string();
-                    break;
                 }
                 Ok(Some(AcpSessionEvent::Failed { error })) => {
-                    exit_reason = "session failed".to_string();
                     eprintln!("acp_wait_live: the session failed: {:?}", error.kind);
-                    break;
+                    break "session failed";
                 }
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    exit_reason = "the observation stream ended".to_string();
-                    break;
-                }
-                Err(_) => continue,
+                Ok(Some(_)) | Err(_) => {}
+                Ok(None) => break "the observation stream ended",
             }
-        }
-        if record.exit_reason.is_empty()
-            && (exit_reason == "scenario wall deadline exceeded"
-                || exit_reason == "account budget exhausted")
-        {
-            // Abort blocked fixture workers without releasing their work. Give
-            // their real prompts a bounded opportunity to finish before close.
-            fs::write(project.path().join("abort-fixture"), b"abort\n")?;
+        };
+        if matches!(
+            exit_reason,
+            "scenario wall deadline exceeded" | "account budget exhausted"
+        ) {
+            // Let blocked fixture workers abort before Close; never release held work on failure.
+            let _ = fs::write(project.path().join("abort-fixture"), b"abort");
             if completions.is_empty() {
                 let _ = tokio::time::timeout(Duration::from_secs(3), async {
                     while let Some(event) = observation.recv().await {
@@ -549,60 +629,43 @@ impl Driver {
             }
         }
         let final_facts = self.evidence.since(trace_offset);
-        record.completion_count = completions.len() as u32;
-        if self.config.backend == Backend::Live && expected_runs == completed_runs {
+        record.completion_count = task.completed.len() as u32;
+        record.continuation_prompt_count += (task.expected.len() - 1) as u32;
+        record.prompt_count = 1 + u64::from(record.continuation_prompt_count);
+        record.expected_runs = std::iter::once(run).chain(admitted_run).collect();
+        record.completed_runs = task.completed.clone();
+        record.phase = Some(task.phase.label());
+        record.park_target_status = if park.registration_seen {
+            Some(terminal_status.unwrap_or(if park.exact_key { "pending" } else { "unknown" }))
+        } else {
+            None
+        };
+        if self.config.backend == Backend::Live
+            && usize::try_from(record.prompt_count).ok() == Some(task.expected.len())
+        {
             record.model_step_count = super::steps::measured_steps(
                 &self.runtime,
                 &open.target,
-                &expected_runs,
+                &task.expected,
                 scenario_deadline.into(),
             )
             .await;
         }
-        let close = self.runtime.close_acp_session(open.target.clone()).await;
-        if let Err(error) = close {
-            bail!("close the ACP session failed: {error:?}");
-        }
-        if exit_reason.is_empty() {
-            exit_reason = "completed".to_string();
-        }
-        record.exit_reason = exit_reason;
         let outcome = SessionOutcome {
             completions,
-            continuation_prompts,
+            continuation_prompts: record.continuation_prompt_count,
             stop_confirmed: cancelled,
             files_after_first_completion,
         };
+        record.exit_reason = exit_reason.to_owned();
         // Only this root instance and observed SDK runs may contribute calls.
-        let observed: Vec<_> = expected_runs
+        let observed: Vec<_> = task
+            .expected
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()?;
-        let scoped: Vec<_> = final_facts
-            .iter()
-            .filter(|value| {
-                value["callerAgentId"].as_str() == Some(root.as_str())
-                    && (value["kind"] == "acp_host_catalog"
-                        || (value["runtimeInstance"].as_u64() == Some(open.target.instance)
-                            && observed.contains(&value["run"])))
-            })
-            .cloned()
-            .collect();
-        let trace = if scoped.iter().any(|value| {
-            value["version"] == 4
-                && matches!(
-                    value["kind"].as_str(),
-                    Some("acp_host_call_start" | "acp_host_call_terminal" | "acp_host_call_result")
-                )
-        }) {
-            summarize(&scoped)
-        } else {
-            let mut fallback = summarize_for(&final_facts, &root, None, None);
-            fallback.capabilities = summarize(&scoped).capabilities;
-            fallback
-        };
+        let trace = trace_coverage(&final_facts, root, instance, &observed);
         self.apply_trace(record, &trace);
-        record.capabilities = trace.capabilities.clone();
         // Only booleans and sizes leave the session; the answers stay in memory.
         record.answer_bytes = Some(
             outcome
@@ -613,24 +676,24 @@ impl Driver {
         );
         if let Some(initial) = outcome.completions.first() {
             record.marker_in_initial_answer = Some(
-                scenario
-                    .markers
-                    .iter()
+                project
+                    .markers(scenario)
                     .all(|marker| initial.contains(marker)),
             );
         }
         if let Some(continuation) = outcome.completions.get(1) {
             record.marker_in_continuation_answer = Some(
-                scenario
-                    .markers
-                    .iter()
+                project
+                    .markers(scenario)
                     .all(|marker| continuation.contains(marker)),
             );
         }
-        if scenario.cancel_after_park {
+        if scenario.intent == Intent::CancelPark {
             record.cancel_without_revival = Some(
                 outcome.stop_confirmed
                     && cancel_window_complete
+                    && admitted_run.is_none()
+                    && !facts::has_park_fact(&final_facts, &origin, "parkAdmitted")
                     && outcome.continuation_prompts == 0
                     && record.completion_count == 1,
             );
@@ -638,138 +701,68 @@ impl Driver {
         let assertion = evaluate(scenario, project, &outcome, record);
         record.assertion = assertion.status;
         record.assertion_detail = assertion.detail;
-        if !matches!(record.assertion.as_str(), "pass" | "unsupported")
-            && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
+        if record.assertion == "pass"
+            && scenario.id == "L3"
+            && !child_refs.as_ref().is_some_and(|refs| {
+                facts::reports(&final_facts, refs)
+                    && facts::all_wait_exact(&final_facts, root, instance, &origin, refs)
+            })
         {
-            let has_v1 = final_facts
-                .iter()
-                .any(|v| v["kind"] == "acp_wait_fact" && v["version"] == 1);
-            let detail = if trace.version == Some(3) && !has_v1 {
-                "baseline.fact_unavailable"
-            } else if !has_v1 {
-                "host.fact_missing"
-            } else if let Some(refs) = targets.as_ref() {
-                if scenario.id == "L3" {
-                    "target_not_settled"
-                } else if record.exit_reason == "origin did not end normally" {
-                    "origin_failed"
-                } else {
-                    let park_calls: Vec<_> = scoped
-                        .iter()
-                        .filter(|v| {
-                            v["kind"] == "acp_host_call_result"
-                                && v["toolId"] == "anywork_wait"
-                                && v["arguments"]["mode"] == "park"
-                        })
-                        .collect();
-                    if park_calls.is_empty() {
-                        "park_not_called"
-                    } else if park_calls.iter().any(|v| {
-                        v["isError"] == true
-                            || (v["data"]["reason"].is_string() && v["data"]["reason"] != "parked")
-                    }) {
-                        "park_rejected"
-                    } else if !origin_completed {
-                        "park_registered_origin_not_ended"
-                    } else if let Some(key) = park_key.as_ref() {
-                        if !facts::reports(&final_facts, refs) {
-                            "target_not_settled"
-                        } else if scenario.cancel_after_park {
-                            "cancel.observation_incomplete"
-                        } else if !facts::phase(&final_facts, &origin, refs, "parkClaimed", key) {
-                            "continuation_not_claimed"
-                        } else if facts::phase(&final_facts, &origin, refs, "parkRevoked", key) {
-                            "admission_rejected"
-                        } else if !facts::admitted(
-                            &final_facts,
-                            &origin,
-                            refs,
-                            key,
-                            continuation_run.as_ref(),
-                        ) {
-                            "admission_unknown"
-                        } else {
-                            "continuation_started_but_no_final_result"
-                        }
-                    } else {
-                        "host.park_identity_missing"
-                    }
-                }
+            record.assertion = "unknown".to_owned();
+            record.assertion_detail = "host.all_wait_identity_missing".to_owned();
+        }
+        if record.assertion == "pass" && scenario.dependent_program() {
+            let programs = facts::programs(&final_facts, root, instance, &origin);
+            let expected = if cancelled { "cancelled" } else { "succeeded" };
+            let terminal_cut = if let Some(next) = admitted_run {
+                facts::before_admission(&final_facts, &origin, &serde_json::json!(next))
             } else {
-                "dispatch_incomplete"
+                Some(final_facts.as_slice())
             };
-            record.assertion_detail = detail.to_string();
-            if matches!(
-                detail,
-                "baseline.fact_unavailable" | "host.fact_missing" | "host.park_identity_missing"
-            ) {
-                record.assertion = "unknown".to_string();
+            if programs.len() > 1 {
+                record.assertion = "fail".to_owned();
+                record.assertion_detail = "program.executed_more_than_once".to_owned();
+            } else if programs.len() != 1
+                || !terminal_cut.is_some_and(|cut| {
+                    programs
+                        .iter()
+                        .all(|id| facts::program_terminal(cut, id) == Some(expected))
+                })
+            {
+                record.assertion = "unknown".to_owned();
+                record.assertion_detail = "program.original_terminal_unproven".to_owned();
             }
         }
-        if record.assertion != "unsupported"
-            && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
-            && trace.version == Some(3)
-            && !final_facts
-                .iter()
-                .any(|v| v["kind"] == "acp_wait_fact" && v["version"] == 1)
-        {
-            record.assertion = "unknown".to_string();
-            record.assertion_detail = "baseline.fact_unavailable".to_string();
-        }
-        if record.exit_reason == "account budget exhausted" {
-            record.assertion = "unknown".to_string();
-            record.assertion_detail = "budget.exhausted".to_string();
-        }
-        if record.assertion == "pass" && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
-            let proven = targets.as_ref().is_some_and(|refs| {
-                if !facts::reports(&final_facts, refs) {
-                    return false;
+        if !matches!(record.assertion.as_str(), "unsupported" | "pass") {
+            let detail = match exit_reason {
+                "account budget exhausted" => Some(("unknown", "budget.exhausted")),
+                "admission_unknown" => Some(("unknown", "admission_unknown")),
+                "completed" | "cancel window elapsed" => None,
+                _ if park.registration_seen && !park.exact_key => {
+                    Some(("unknown", "host.park_identity_missing"))
                 }
-                if scenario.id == "L3" {
-                    return facts::all_wait_exact(
-                        &final_facts,
-                        &root,
-                        open.target.instance,
-                        &origin,
-                        refs,
-                    );
+                _ if matches!(
+                    exit_reason,
+                    "scenario wall deadline exceeded" | "continuation window elapsed"
+                ) =>
+                {
+                    Some(("fail", task.phase.label()))
                 }
-                let Some(key) = park_key.as_ref() else {
-                    return false;
-                };
-                if scenario.cancel_after_park {
-                    cancel_window_complete
-                        && facts::phase(&final_facts, &origin, refs, "parkRevoked", key)
-                } else {
-                    facts::phase(&final_facts, &origin, refs, "parkClaimed", key)
-                        && facts::admitted(
-                            &final_facts,
-                            &origin,
-                            refs,
-                            key,
-                            continuation_run.as_ref(),
-                        )
-                }
-            });
-            if !proven {
-                record.assertion = "unknown".to_string();
-                record.assertion_detail = if scenario.id == "L3" {
-                    "host.all_wait_identity_missing"
-                } else if final_facts.iter().any(|v| {
-                    v["kind"] == "acp_wait_fact"
-                        && v["fact"] == "parkAdmissionUnknown"
-                        && v["origin"] == origin
-                }) {
-                    "admission_unknown"
-                } else {
-                    "host.identity_evidence_missing"
-                }
-                .to_string();
+                _ => Some(("fail", exit_reason)),
+            };
+            if let Some((status, code)) = detail {
+                record.assertion = status.to_owned();
+                record.assertion_detail = code.to_owned();
             }
         }
         if let Some(detail) = assertion.raw_detail {
             eprintln!("acp_wait_live: {detail}");
         }
+        // Capture and judge all task evidence while the original owner/session is still open.
+        self.runtime
+            .close_acp_session(open.target.clone())
+            .await
+            .map_err(|error| anyhow::anyhow!("close the ACP session failed: {error:?}"))?;
         Ok(())
     }
 
@@ -782,26 +775,12 @@ impl Driver {
             return;
         }
         record.trace_source = Some("host_evidence_trace".to_string());
-        record.trace_calls = trace.calls.clone();
-        record.host_mcp_calls = trace.calls.clone();
-        record.started_count = trace.started_count;
-        record.terminal_unique_count = trace.terminal_unique_count;
-        record.all_count = trace.all_count;
-        record.parked_count = trace.parked_count;
-        record.task_target_count = trace.task_target_count;
-        record.run_target_count = trace.run_target_count;
-        record.settled_target_count = trace.settled_target_count;
-        record.task_tick_count = trace.task_tick_count;
-        record.host_mcp_schema_version = trace.version;
-        record.capabilities = trace.capabilities.clone();
-        if trace.empty_waits.is_some() {
-            record.empty_wait_count = trace.empty_waits;
+        record.apply_trace_summary(trace);
+        if trace.complete_v4 || trace.version == Some(3) {
+            record.host_mcp_calls = trace.calls.clone();
         }
-        if trace.observation_deadlines.is_some() {
-            record.observation_deadline_count = trace.observation_deadlines;
-        }
-        record.waits_with_cursor = trace.waits_with_cursor;
-        record.run_code_with_request_id = trace.run_code_with_request_id;
+        record.wait_strategy = trace.wait_strategy.unwrap_or("unknown");
+        record.auto_result_inline = trace.auto_result_inline;
         if trace.version == Some(3) {
             record.notes.push(
                 "the host MCP evidence version 3 exposes no run mode and no wait target set; \
@@ -859,6 +838,7 @@ those metrics stay unknown unless the client side log is available"
 /// The synthetic project directory of one scenario run.
 pub struct ProjectFixture {
     path: PathBuf,
+    random_marker: Option<String>,
 }
 
 impl ProjectFixture {
@@ -869,7 +849,12 @@ impl ProjectFixture {
         let project = directory.join("project");
         std::fs::create_dir_all(&project)?;
         std::fs::write(project.join("seed.txt"), "7\n")?;
-        let marker_values = if scenario.id == "L4-CANCEL" {
+        let random_marker = scenario
+            .dependent_program()
+            .then(|| format!("ACPLIVE-{}", uuid::Uuid::new_v4()));
+        let marker_values = if let Some(marker) = random_marker.as_deref() {
+            vec![marker]
+        } else if scenario.id == "L4-CANCEL" {
             vec!["ACPLIVE-L4-MARKER"]
         } else {
             scenario.markers.to_vec()
@@ -899,7 +884,18 @@ impl ProjectFixture {
                 "synthetic seed",
             ],
         )?;
-        Ok(Self { path: project })
+        Ok(Self {
+            path: project,
+            random_marker,
+        })
+    }
+
+    fn markers<'a>(&'a self, scenario: &'a Scenario) -> impl Iterator<Item = &'a str> {
+        scenario.markers.iter().map(|marker| self.expected(marker))
+    }
+
+    fn expected<'a>(&'a self, static_value: &'a str) -> &'a str {
+        self.random_marker.as_deref().unwrap_or(static_value)
     }
 
     pub fn path(&self) -> &Path {
@@ -908,6 +904,93 @@ impl ProjectFixture {
 
     pub fn read(&self, name: &str) -> Option<String> {
         std::fs::read_to_string(self.path.join(name)).ok()
+    }
+}
+
+fn trace_coverage(
+    records: &[serde_json::Value],
+    root: &str,
+    instance: u64,
+    runs: &[serde_json::Value],
+) -> TraceSummary {
+    let caller: Vec<_> = records
+        .iter()
+        .filter(|r| r["callerAgentId"].as_str() == Some(root))
+        .collect();
+    let scoped: Vec<_> = caller
+        .iter()
+        .filter(|value| {
+            value["kind"] == "acp_host_catalog"
+                || (value["runtimeInstance"].as_u64() == Some(instance)
+                    && runs.contains(&value["run"]))
+        })
+        .map(|v| (*v).clone())
+        .collect();
+    let mut trace = summarize(&scoped);
+    // Any capture with missing run/instance or an unexplained run on this
+    // materialization is not proof of complete traffic or known zero counts.
+    let unscoped = caller.iter().any(|value| {
+        value["version"] == 4
+            && matches!(
+                value["kind"].as_str(),
+                Some("acp_host_call_start" | "acp_host_call_terminal" | "acp_host_call_result")
+            )
+            && (value["runtimeInstance"].is_null()
+                || (value["runtimeInstance"].as_u64() == Some(instance)
+                    && !runs.contains(&value["run"])))
+    });
+    if unscoped {
+        // Keep known positive observations, not zeros introduced by coverage.
+        for count in [
+            &mut trace.calls.run_code,
+            &mut trace.calls.wait,
+            &mut trace.calls.task,
+            &mut trace.calls.discover,
+            &mut trace.empty_waits,
+            &mut trace.observation_deadlines,
+        ] {
+            if *count == Some(0) {
+                *count = None;
+            }
+        }
+        trace.complete_v4 = false;
+        if trace.wait_strategy != Some("explicit_park") {
+            trace.wait_strategy = None;
+        }
+    } else if trace.version.is_none() {
+        let mut fallback = summarize_for(records, root, None, None);
+        fallback.capabilities = trace.capabilities;
+        trace = fallback;
+    }
+    trace
+}
+
+fn park_status(
+    records: &[serde_json::Value],
+    targets: &std::collections::BTreeSet<ExactTarget>,
+    cancelling: bool,
+) -> Option<&'static str> {
+    let mut runs = std::collections::BTreeSet::new();
+    let mut pending = false;
+    let expected = if cancelling { "cancelled" } else { "succeeded" };
+    for target in targets {
+        match target {
+            ExactTarget::ChildRun(run) => {
+                runs.insert(run.clone());
+            }
+            ExactTarget::Program(_) => match facts::program_terminal(records, target) {
+                Some(status) if status != expected => return Some("unexpected_terminal"),
+                None => pending = true,
+                Some(_) => {}
+            },
+        }
+    }
+    if pending || (!runs.is_empty() && !facts::reports(records, &runs)) {
+        None
+    } else if cancelling && runs.is_empty() {
+        Some("cancelled")
+    } else {
+        Some("succeeded")
     }
 }
 
@@ -946,10 +1029,16 @@ fn evaluate(
         detail: detail.to_string(),
         raw_detail: raw,
     };
+    if record.exit_reason == "park unsupported" {
+        return unsupported;
+    }
     if record.completion_count == 0 {
         return fail("session.did_not_complete", None);
     }
-    if scenario.cancel_after_park {
+    if scenario.held_program() && project.read("program-executions").as_deref() != Some("start\n") {
+        return fail("program.fixture_execution_count_mismatch", None);
+    }
+    if scenario.intent == Intent::CancelPark {
         let park_supported = record
             .capabilities
             .as_ref()
@@ -970,10 +1059,17 @@ fn evaluate(
         if !outcome.stop_confirmed {
             return fail("cancel.stop_not_confirmed", None);
         }
-        if project.read("child-done.txt").as_deref() != Some("ACPLIVE-L4-MARKER")
-            || project.read("summary.txt").is_some()
+        if scenario.id == "L4-CANCEL"
+            && (project.read("child-done.txt").as_deref() != Some("ACPLIVE-L4-MARKER")
+                || project.read("summary.txt").is_some())
         {
             return fail("cancel.child_result_missing_or_summary_present", None);
+        }
+        if scenario.held_program()
+            && (project.read("probe-marker.txt").is_some()
+                || project.path().join("release-program").exists())
+        {
+            return fail("cancel.program_released_or_product_present", None);
         }
         // A cancelled park must not produce a further host prompt.
         let revived = outcome.continuation_prompts > 0 || record.completion_count > 1;
@@ -982,6 +1078,8 @@ fn evaluate(
                 "cancel.revived",
                 Some("a cancelled parked wait produced a further host prompt".to_string()),
             )
+        } else if record.cancel_without_revival != Some(true) {
+            fail("cancel.observation_incomplete", None)
         } else {
             Assertion {
                 status: "pass".to_string(),
@@ -990,7 +1088,13 @@ fn evaluate(
             }
         };
     }
-    if scenario.expects_continuation {
+    if record.exit_reason != "completed" {
+        return fail("session.logical_task_incomplete", None);
+    }
+    if scenario.intent == Intent::RequirePark
+        || scenario.held_program()
+        || outcome.continuation_prompts > 0
+    {
         let park_supported = record
             .capabilities
             .as_ref()
@@ -1032,19 +1136,19 @@ fn evaluate(
             .get(1)
             .map(String::as_str)
             .unwrap_or_default();
-        if scenario
-            .markers
-            .iter()
-            .any(|marker| initial.contains(marker))
+        let held = scenario.intent == Intent::RequirePark || scenario.held_program();
+        if held
+            && project
+                .markers(scenario)
+                .any(|marker| initial.contains(marker))
         {
             return fail(
                 "l4.marker_reported_before_the_continuation",
                 Some("the marker was reported before the continuation".to_string()),
             );
         }
-        if !scenario
-            .markers
-            .iter()
+        if !project
+            .markers(scenario)
             .all(|marker| continuation.contains(marker))
         {
             return fail(
@@ -1054,10 +1158,11 @@ fn evaluate(
         }
         // The product of the continuation must not exist before it.
         for (index, (name, expected)) in scenario.files.iter().enumerate() {
-            if outcome
-                .files_after_first_completion
-                .get(index)
-                .is_some_and(|value| value.is_some())
+            if held
+                && outcome
+                    .files_after_first_completion
+                    .get(index)
+                    .is_some_and(|value| value.is_some())
             {
                 return fail(
                     "l4.product_existed_before_the_continuation",
@@ -1065,11 +1170,11 @@ fn evaluate(
                 );
             }
             match project.read(name) {
-                Some(content) if &content == expected => {}
+                Some(content) if content == project.expected(expected) => {}
                 Some(content) => {
                     return fail(
                         "l4.product_mismatch",
-                        Some(output_mismatch(name, &content, expected)),
+                        Some(output_mismatch(name, &content, project.expected(expected))),
                     );
                 }
                 None => {
@@ -1091,9 +1196,8 @@ fn evaluate(
         .last()
         .map(String::as_str)
         .unwrap_or_default();
-    if !scenario
-        .markers
-        .iter()
+    if !project
+        .markers(scenario)
         .all(|marker| answer.contains(marker))
     {
         return fail(
@@ -1103,11 +1207,11 @@ fn evaluate(
     }
     for (name, expected) in scenario.files {
         match project.read(name) {
-            Some(content) if &content == expected => {}
+            Some(content) if content == project.expected(expected) => {}
             Some(content) => {
                 return fail(
                     "product.mismatch",
-                    Some(output_mismatch(name, &content, expected)),
+                    Some(output_mismatch(name, &content, project.expected(expected))),
                 );
             }
             None => return fail("product.missing", Some(format!("{name} is missing"))),

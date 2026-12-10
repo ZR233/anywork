@@ -221,6 +221,9 @@ pub(super) fn data(tool: &str, _: &str, _: &Value, result: &HostResult, _: bool)
                 "id": task_id(&data["id"]),
                 "status": status(&data["status"]),
                 "reason": reason,
+                "hasOriginalResult": data.get("result").is_some_and(|v| {
+                    v.is_object() && v["unavailable"] != true && v["truncated"] != true
+                }),
                 "eventCount": events.len(),
                 "settledTargetCount": data["settledTargets"].as_array().map_or(0, Vec::len),
                 "programEvents": events.iter().filter_map(|event| {

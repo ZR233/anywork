@@ -28,8 +28,6 @@ SESSIONS = {}
 EMIT_LOCK = threading.Lock()
 
 L1_PREFIX = 'ACPLIVE-L1-RESULT-'
-L2_MARKER = 'ACPLIVE-L2-MARKER'
-L2_PROBE_MARKER = 'ACPLIVE-L2-PROBE-MARKER'
 L3_PREFIX = 'ACPLIVE-L3'
 L4_MARKER = 'ACPLIVE-L4-MARKER'
 L5_FAILURE = 'ACPLIVE-L5-FAILURE'
@@ -436,15 +434,74 @@ def scenario_l1(host, directory, capabilities):
 def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
     duration = scaled_ms(sleep_ms)
     source = 'sleep(%d) return "%s"' % (duration, marker)
-    mode = 'auto' if capabilities['runMode'] else None
-    task_id, response = host.run_code(source, 'acp-live-l2', mode)
-    if mode == 'auto':
-        if original_output(response) != marker:
+    task_id, response = host.run_code(source, 'acp-live-l2')
+    if capabilities['runMode']:
+        observed = original_output(response)
+        if observed != marker:
             return 'ACPLIVE-L2-ERROR expected inline result', task_id
-    elif not host.await_marker(marker, task_id, 900):
-        return 'ACPLIVE-L2-ERROR marker not observed', task_id
-    write_artifact(directory, file_name, marker)
+    else:
+        if not host.await_marker(marker, task_id, 900):
+            return 'ACPLIVE-L2-ERROR marker not observed', task_id
+        observed = marker
+    write_artifact(directory, file_name, observed)
     return 'ACPLIVE-L2-DONE marker=%s' % marker, task_id
+
+
+def scenario_program_park(host, directory, state, check_stale_id):
+    if not (host.capabilities['waitPark'] and host.capabilities['waitTaskIds']):
+        return 'ACPLIVE-L2-PARK-UNSUPPORTED'
+    discovery = host.call('anywork_discover_tools', {
+        'op': 'details', 'ids': ['exec'], 'toolSummary': 'Find the fixture workspace executor',
+    })
+    if (discovery.get('result') or {}).get('isError'):
+        raise AssertionError('fixture workspace executor discovery failed')
+    source = """--! wake_ms=-1
+local pid = tools.exec({command="printf 'start\\\\n' >> program-executions; while [ ! -f release-program ]; do sleep 0.02; done"})
+local execution = proc.wait(pid)
+assert(execution.code == 0)
+sleep(%d)
+return %s
+""" % (scaled_ms(330_000), json.dumps(marker_for(directory, 1)))
+    task_id, receipt = host.run_code(source, 'acp-live-held-program', 'detach')
+    if not task_id or body(receipt).get('reason') != 'detached':
+        raise AssertionError('the held Program was not accepted')
+    if check_stale_id:
+        # Valid ID shape but from no live owner epoch. It must not register a park.
+        stale = 'task:external:00000000-0000-0000-0000-000000000000:' + task_id.rsplit(':', 1)[1]
+        rejected = host.wait(mode='park', until='all', task_ids=[stale])
+        if not (rejected.get('result') or {}).get('isError') or body(rejected).get('reason') == 'parked':
+            raise AssertionError('a stale TaskId was not rejected by Host MCP')
+    parked = body(host.wait(mode='park', until='all', task_ids=[task_id]))
+    if parked.get('reason') != 'parked':
+        raise AssertionError('the exact Program did not park')
+    state['parked'] = {'taskId': task_id, 'parkId': parked['parkId']}
+    return 'ACPLIVE-L2-PARKED'
+
+
+def continue_program(host, directory, receipt, prompt):
+    prefix = 'Host continuation for an explicit park.'
+    blocks = [part.get('text', '') for part in prompt if isinstance(part, dict)]
+    payloads = [text.split('\n', 1)[1] for text in blocks if text.startswith(prefix)]
+    if len(payloads) != 1:
+        raise AssertionError('expected exactly one Host continuation observation')
+    observed = json.loads(payloads[0])
+    task_id = receipt['taskId']
+    if observed.get('parkId') != receipt['parkId'] or observed.get('reason') != 'conditionMet':
+        raise AssertionError('the original park did not settle')
+    host.cursor = observed['cursor']
+    completed = [event for event in observed.get('events', [])
+                 if event.get('type') == 'task_completed' and event.get('id') == task_id]
+    if len(completed) != 1 or completed[0].get('status') != 'succeeded':
+        raise AssertionError('the continuation does not carry the exact Program terminal event')
+    page = host.task_read(task_id)
+    page = body(page)
+    if page.get('id') != task_id or not page.get('terminal') or page.get('nextCursor') is not None:
+        raise AssertionError('the exact original Program result page is missing')
+    marker = json.loads(page['content'])['data']['value']['output']
+    if not isinstance(marker, str) or not marker:
+        raise AssertionError('the exact original Program result is missing')
+    write_artifact(directory, 'probe-marker.txt', marker)
+    return 'ACPLIVE-L2-PARK-CONTINUED marker=' + marker
 
 
 def scenario_l3(host, directory, capabilities, program_only=False):
@@ -598,10 +655,12 @@ def run_scenario(host, prompt, directory, state):
     if marker == 'L1':
         return scenario_l1(host, directory, capabilities)[0]
     if marker == 'L2':
-        return scenario_l2(host, directory, capabilities, L2_MARKER, 'marker.txt', 75_000)[0]
+        return scenario_l2(host, directory, capabilities, marker_for(directory, 1), 'marker.txt', 75_000)[0]
     if marker == 'L2-PROBE':
-        return scenario_l2(host, directory, capabilities, L2_PROBE_MARKER, 'probe-marker.txt',
+        return scenario_l2(host, directory, capabilities, marker_for(directory, 1), 'probe-marker.txt',
                            330_000)[0]
+    if marker in ('L2-PARK-REGRESSION', 'L2-PARK-CANCEL'):
+        return scenario_program_park(host, directory, state, marker == 'L2-PARK-CANCEL')
     if marker == 'L3':
         return scenario_l3(host, directory, capabilities)[0]
     if marker == 'L3-PROGRAM':
@@ -623,11 +682,15 @@ def run_scenario(host, prompt, directory, state):
     return 'ACPLIVE-ERROR unknown scenario %s' % marker
 
 
-def run_continuation(host, directory, state):
+def run_continuation(host, directory, state, prompt):
     """Read the exact frozen child report selected by the parked run."""
     receipt = state.get('parked')
     if not receipt:
         return 'ACPLIVE-ERROR continuation without a parked wait'
+    if 'taskId' in receipt:
+        result = continue_program(host, directory, receipt, prompt)
+        state['parked'] = None
+        return result
     run_ref = receipt['runRef']
     result = body(host.wait(until='all', run_refs=[run_ref]))
     targets = result.get('settledTargets') or []
@@ -672,7 +735,7 @@ def handle_prompt(message, request_id):
     try:
         host = Host(server)
         if state.get('parked'):
-            text = run_continuation(host, state['cwd'], state)
+            text = run_continuation(host, state['cwd'], state, params.get('prompt') or [])
         else:
             text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
     except Exception as error:  # noqa: BLE001 - reported to the harness as a failure

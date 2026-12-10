@@ -78,6 +78,13 @@ pub struct RunRecord {
     /// Real model steps; `None` unless the backend exposes verified evidence.
     pub model_step_count: Option<u64>,
     pub wall_ms: u64,
+    pub expected_runs: Vec<pl_studio_runtime::AcpRunId>,
+    pub completed_runs: Vec<pl_studio_runtime::AcpRunId>,
+    pub phase: Option<&'static str>,
+    pub wait_strategy: &'static str,
+    pub efficiency_result: &'static str,
+    pub functional_result: String,
+    pub park_target_status: Option<&'static str>,
     /// `pass`, `fail`, `skipped` or `unsupported`.
     pub assertion: String,
     /// A short status code. Never raw answers, errors or file contents.
@@ -136,6 +143,13 @@ impl RunRecord {
             task_tick_count: None,
             model_step_count: None,
             wall_ms: 0,
+            expected_runs: Vec::new(),
+            completed_runs: Vec::new(),
+            phase: None,
+            wait_strategy: "unknown",
+            efficiency_result: "unknown",
+            functional_result: "skipped".to_owned(),
+            park_target_status: None,
             assertion: "skipped".to_string(),
             assertion_detail: String::new(),
             exit_reason: String::new(),
@@ -236,7 +250,7 @@ impl ReportWriter {
         writeln!(self.markdown)?;
         writeln!(
             self.markdown,
-            "| scenario | repeat | assertion | detail | completions | continuations | prompt | run_code | wait | task | discover | empty wait | deadline | cursor ack | wait mode | run mode | wall ms | exit |"
+            "| scenario | repeat | functional result | detail | wait strategy | efficiency result | completions | continuations | prompts | run_code | wait | task | discover | model steps | client timeout | observation deadline | wall ms | exit |"
         )?;
         writeln!(
             self.markdown,
@@ -248,8 +262,10 @@ impl ReportWriter {
                 "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 record.scenario,
                 record.repeat,
-                record.assertion,
+                record.functional_result,
                 record.assertion_detail,
+                record.wait_strategy,
+                record.efficiency_result,
                 record.completion_count,
                 record.continuation_prompt_count,
                 record.prompt_count,
@@ -267,11 +283,9 @@ impl ReportWriter {
                         .discover
                         .or(record.host_mcp_calls.discover)
                 ),
-                show(record.empty_wait_count),
+                show(record.model_step_count),
+                show(record.client_timeout_count),
                 show(record.observation_deadline_count),
-                show(record.waits_with_cursor),
-                record.wait_mode.as_deref().unwrap_or("unknown"),
-                record.run_code_mode.as_deref().unwrap_or("unknown"),
                 record.wall_ms,
                 record.exit_reason,
             )?;

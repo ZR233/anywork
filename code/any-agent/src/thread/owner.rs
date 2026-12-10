@@ -1679,11 +1679,37 @@ impl Owner {
             events::CoreCommitEvent {
                 thread_id: self.id.clone(),
                 sequence,
-                export,
+                export: export.clone(),
             },
         )));
         self.admit_cold();
         self.publish_snapshot();
+        if tracing::enabled!(target: "any_agent::program_terminal_evidence", tracing::Level::TRACE)
+        {
+            for task in export.effect.tasks.iter().filter(|task| {
+                task.kind == task::TaskKind::Program
+                    && task.external_epoch == Some(self.runtime_epoch)
+                    && task.origin_program_id.is_none()
+                    && task.status.is_terminal()
+                    && export
+                        .effect
+                        .deliveries
+                        .iter()
+                        .any(|d| d.call_id == task.call_id)
+            }) {
+                tracing::trace!(
+                    target: "any_agent::program_terminal_evidence",
+                    record_json = %serde_json::json!({
+                        "kind": "acp_wait_fact",
+                        "version": 1,
+                        "fact": "programTerminalPublished",
+                        "taskId": task.id,
+                        "status": task.status,
+                    }),
+                    "external_program_terminal_published"
+                );
+            }
+        }
         Ok(())
     }
 

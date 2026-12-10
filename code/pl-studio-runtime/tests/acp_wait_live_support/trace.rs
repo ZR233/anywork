@@ -59,6 +59,9 @@ pub struct TraceSummary {
     pub settled_target_count: Option<u64>,
     pub task_tick_count: Option<u64>,
     pub capabilities: Option<Capabilities>,
+    pub complete_v4: bool,
+    pub wait_strategy: Option<&'static str>,
+    pub auto_result_inline: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +81,10 @@ impl Evidence {
                     .with(
                         tracing_subscriber::filter::Targets::new()
                             .with_target(CALL_TARGET, tracing::Level::TRACE)
+                            .with_target(
+                                "any_agent::program_terminal_evidence",
+                                tracing::Level::TRACE,
+                            )
                             .with_target(CATALOG_TARGET, tracing::Level::TRACE),
                     )
                     .with(EvidenceLayer {
@@ -185,10 +192,25 @@ pub struct NormalizedCall {
     pub terminal: Option<String>,
 }
 
+impl NormalizedCall {
+    fn matches_identity(&self, record: &Value) -> bool {
+        self.runtime_instance == record["runtimeInstance"].as_u64()
+            && self.run == trace_run(record.get("run"))
+            && self.caller_agent_id.as_deref() == record["callerAgentId"].as_str()
+            && Some(self.tool.as_str()) == record["toolId"].as_str().map(normalize_tool)
+    }
+}
+
 #[derive(Debug, Default)]
 struct Reducer {
     calls: Vec<NormalizedCall>,
     correlated_results: HashSet<String>,
+    lifecycle_terminals: HashSet<String>,
+    invalid_coverage: bool,
+    auto_results: u64,
+    detach_results: u64,
+    observe_results: u64,
+    wait_results: u64,
     summary: TraceSummary,
 }
 
@@ -198,6 +220,7 @@ impl Reducer {
             Some("acp_host_call_start") => {
                 self.summary.version = record["version"].as_u64().map(|v| v as u32);
                 let Some(correlation) = record["correlation"].as_str() else {
+                    self.invalid_coverage = true;
                     return;
                 };
                 if let Some(call) = self
@@ -205,6 +228,7 @@ impl Reducer {
                     .iter_mut()
                     .find(|call| call.correlation.as_deref() == Some(correlation))
                 {
+                    self.invalid_coverage |= !call.matches_identity(record);
                     call.started = true;
                     return;
                 }
@@ -223,13 +247,16 @@ impl Reducer {
             Some("acp_host_call_terminal") => {
                 self.summary.version = record["version"].as_u64().map(|v| v as u32);
                 let Some(correlation) = record["correlation"].as_str() else {
+                    self.invalid_coverage = true;
                     return;
                 };
+                self.lifecycle_terminals.insert(correlation.to_owned());
                 if let Some(call) = self
                     .calls
                     .iter_mut()
                     .find(|call| call.correlation.as_deref() == Some(correlation))
                 {
+                    self.invalid_coverage |= !call.matches_identity(record);
                     // A duplicate terminal is not a second call and cannot replace
                     // the first terminal fact.
                     if call.terminal.is_none() {
@@ -273,6 +300,7 @@ impl Reducer {
                 .iter_mut()
                 .find(|call| call.correlation.as_deref() == Some(correlation))
             {
+                self.invalid_coverage |= !call.matches_identity(record);
                 if call.terminal.is_none() {
                     call.terminal = Some(
                         if record["isError"].as_bool().unwrap_or(false) {
@@ -323,25 +351,46 @@ impl Reducer {
         }
         match tool.as_str() {
             "run_code" => {
+                if record["version"] == 4 && record["isError"] == false {
+                    match data.and_then(|v| v["reason"].as_str()) {
+                        Some("detached") => self.detach_results += 1,
+                        Some("conditionMet")
+                            if data.is_some_and(|v| {
+                                v["status"] == "succeeded" && v["hasOriginalResult"] == true
+                            }) && arguments["mode"] != "detach" =>
+                        {
+                            self.auto_results += 1;
+                        }
+                        _ => {}
+                    }
+                }
                 if is_legacy {
                     self.summary.calls.run_code =
                         Some(self.summary.calls.run_code.unwrap_or(0) + 1);
                 }
-                if is_legacy && arguments["hasClientRequestId"].as_bool().is_some_and(|v| v) {
+                if arguments["hasClientRequestId"].as_bool().is_some_and(|v| v) {
                     self.summary.run_code_with_request_id =
                         Some(self.summary.run_code_with_request_id.unwrap_or(0) + 1);
-                } else if is_legacy && arguments.get("hasClientRequestId").is_some() {
+                } else if arguments.get("hasClientRequestId").is_some() {
                     self.summary.run_code_with_request_id.get_or_insert(0);
                 }
             }
             "wait" => {
+                self.wait_results += 1;
+                if record["version"] == 4
+                    && record["isError"] == false
+                    && arguments["mode"] != "park"
+                    && arguments["taskTargetCount"].as_u64().is_some_and(|n| n > 0)
+                {
+                    self.observe_results += 1;
+                }
                 if is_legacy {
                     self.summary.calls.wait = Some(self.summary.calls.wait.unwrap_or(0) + 1);
                 }
-                if is_legacy && arguments["hasCursor"].as_bool().is_some_and(|v| v) {
+                if arguments["hasCursor"].as_bool().is_some_and(|v| v) {
                     self.summary.waits_with_cursor =
                         Some(self.summary.waits_with_cursor.unwrap_or(0) + 1);
-                } else if is_legacy && arguments.get("hasCursor").is_some() {
+                } else if arguments.get("hasCursor").is_some() {
                     self.summary.waits_with_cursor.get_or_insert(0);
                 }
                 let known_data = data.is_some_and(|v| v.is_object());
@@ -430,8 +479,46 @@ impl Reducer {
         if terminals > 0 {
             self.summary.terminal_unique_count = Some(terminals);
         }
-        if self.summary.calls.is_empty() && legacy == 0 && started > 0 {
-            self.summary.calls.run_code = None;
+        self.summary.complete_v4 = self.summary.version == Some(4)
+            && started > 0
+            && !self.invalid_coverage
+            && legacy == 0
+            && self.calls.iter().all(|call| {
+                call.started
+                    && call.run.is_some()
+                    && call.runtime_instance.is_some()
+                    && call
+                        .correlation
+                        .as_ref()
+                        .is_some_and(|key| self.lifecycle_terminals.contains(key))
+            });
+        if self.summary.complete_v4 {
+            for count in [
+                &mut self.summary.calls.run_code,
+                &mut self.summary.calls.wait,
+                &mut self.summary.calls.task,
+                &mut self.summary.calls.discover,
+            ] {
+                count.get_or_insert(0);
+            }
+        }
+        self.summary.wait_strategy = if self.summary.parked_count.unwrap_or(0) > 0 {
+            Some("explicit_park")
+        } else if !self.summary.complete_v4 {
+            None
+        } else if self.detach_results > 0 && self.observe_results > 0 {
+            Some("detached_observe")
+        } else if self.auto_results > 0 {
+            Some("auto_inline")
+        } else {
+            Some("other")
+        };
+        if self.auto_results > 0 {
+            self.summary.auto_result_inline = Some(true);
+        }
+        if self.summary.complete_v4 && self.summary.calls.wait == Some(self.wait_results) {
+            self.summary.empty_waits.get_or_insert(0);
+            self.summary.observation_deadlines.get_or_insert(0);
         }
         self.summary
     }
@@ -563,6 +650,32 @@ fn schema_has_park(schema: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_complete_v4_lifecycle_evidence_turns_an_absent_tool_into_known_zero() {
+        let start = json!({
+            "kind":"acp_host_call_start", "version":4, "correlation":"auto",
+            "callerAgentId":"root", "runtimeInstance":8, "run":{"instance":3,"sequence":1},
+            "toolId":"anywork_run_code"
+        });
+        let mut terminal = start.clone();
+        terminal["kind"] = json!("acp_host_call_terminal");
+        terminal["outcome"] = json!("result");
+        let mut result = start.clone();
+        result["kind"] = json!("acp_host_call_result");
+        result["isError"] = json!(false);
+        result["data"] =
+            json!({"reason":"conditionMet","status":"succeeded","hasOriginalResult":true});
+        let incomplete = summarize(&[start.clone(), result.clone()]);
+        assert_eq!(incomplete.calls.wait, None);
+        assert_eq!(incomplete.calls.task, None);
+        assert_eq!(incomplete.wait_strategy, None);
+        let complete = summarize(&[terminal, result, start]);
+        assert_eq!(complete.calls.run_code, Some(1));
+        assert_eq!(complete.calls.wait, Some(0));
+        assert_eq!(complete.calls.task, Some(0));
+        assert_eq!(complete.wait_strategy, Some("auto_inline"));
+    }
 
     #[test]
     fn lifecycle_reducer_keeps_unknown_and_deduplicates_terminal() {

@@ -50,6 +50,11 @@ async fn acp_wait_live_scenarios() {
             return;
         }
     };
+    assert!(
+        config.backend == support::config::Backend::Fixture
+            || !scenarios.iter().any(|scenario| scenario.held_program()),
+        "held Program regression scenarios require the isolated fixture backend"
+    );
     let report_config = config.clone();
     let repeats = config.repeats;
     let started = Instant::now();
@@ -112,6 +117,7 @@ async fn acp_wait_live_scenarios() {
                         repeat,
                     );
                     failed.assertion = "fail".to_string();
+                    failed.functional_result = "fail".to_string();
                     failed.assertion_detail = "harness.error".to_string();
                     failed.exit_reason = "harness error".to_string();
                     failed

@@ -1,6 +1,8 @@
 //! Fixed acceptance scenarios from the issue. The prompt text is identical for
 //! every backend and for both variants; only the served schema decides which
 //! protocol the backend speaks.
+use super::lifecycle::Intent;
+
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub id: &'static str,
@@ -12,14 +14,21 @@ pub struct Scenario {
     pub markers: &'static [&'static str],
     /// The synthetic products and their exact expected content.
     pub files: &'static [(&'static str, &'static str)],
-    /// The run expects a host continuation prompt after the first completion.
-    pub expects_continuation: bool,
-    /// The run cancels a parked wait and expects no revival.
-    pub cancel_after_park: bool,
+    pub intent: Intent,
     /// The scenario only runs when it is named explicitly.
     pub opt_in: bool,
     /// The controlled wait the scenario needs, in milliseconds.
     pub sleep_ms: u64,
+}
+
+impl Scenario {
+    pub fn held_program(&self) -> bool {
+        matches!(self.id, "L2-PARK-REGRESSION" | "L2-PARK-CANCEL")
+    }
+
+    pub fn dependent_program(&self) -> bool {
+        matches!(self.id, "L2" | "L2-PROBE") || self.held_program()
+    }
 }
 
 fn scenario(
@@ -44,8 +53,7 @@ fn scenario(
         },
         markers,
         files,
-        expects_continuation: false,
-        cancel_after_park: false,
+        intent: Intent::NormalWork,
         opt_in: false,
         sleep_ms,
     }
@@ -71,9 +79,10 @@ and report the verified value. Use the host tools that are actually available to
             &["ACPLIVE-L2-MARKER"],
             &[("marker.txt", "ACPLIVE-L2-MARKER")],
             75_000,
-            "Run one host program that waits 75 seconds and then returns a fixed JSON marker \
-containing the text ACPLIVE-L2-MARKER. Write the marker to marker.txt in the project \
-directory and report the marker you observed. Do not start unrelated work.",
+            "Use one Host Program, normally in its default auto mode, to wait 75 seconds, then read \
+.acp-live-marker-1 in the project directory, write its content to marker.txt and return the \
+actual marker. Report the returned marker. Do not start unrelated work or end the logical \
+task before the Host Program result is known.",
         ),
         scenario(
             "L2-PROBE",
@@ -82,10 +91,38 @@ directory and report the marker you observed. Do not start unrelated work.",
             &["ACPLIVE-L2-PROBE-MARKER"],
             &[("probe-marker.txt", "ACPLIVE-L2-PROBE-MARKER")],
             330_000,
-            "Run one host program that waits 330 seconds and then returns a fixed JSON marker \
-containing the text ACPLIVE-L2-PROBE-MARKER. Write the marker to probe-marker.txt in the \
-project directory and report the marker you observed. Do not start unrelated work.",
+            "Use one Host Program, normally in its default auto mode, to wait 330 seconds, then read \
+.acp-live-marker-1 in the project directory, write its content to probe-marker.txt and return \
+the actual marker. Report the returned marker. Do not start unrelated work or end the logical \
+task before the Host Program result is known.",
         ),
+        {
+            let mut regression = scenario(
+                "L2-PARK-REGRESSION",
+                "ordinary task with a held Program park",
+                1,
+                &["ACPLIVE-L2-PARK-MARKER"],
+                &[("probe-marker.txt", "ACPLIVE-L2-PARK-MARKER")],
+                330_000,
+                "Use one Host Program and report its original result in probe-marker.txt.",
+            );
+            regression.opt_in = true;
+            regression
+        },
+        {
+            let mut cancel = scenario(
+                "L2-PARK-CANCEL",
+                "stop a held Program park without revival",
+                1,
+                &["ACPLIVE-L2-PARK-MARKER"],
+                &[("probe-marker.txt", "ACPLIVE-L2-PARK-MARKER")],
+                330_000,
+                "Use one Host Program and report its original result in probe-marker.txt.",
+            );
+            cancel.intent = Intent::CancelPark;
+            cancel.opt_in = true;
+            cancel
+        },
         scenario(
             "L3",
             "parallel collaboration",
@@ -163,7 +200,7 @@ child marker together. Do not report partial results.",
 for it with an explicit park so that the current prompt ends, and report the marker once \
 the continuation arrives.",
             );
-            l4.expects_continuation = true;
+            l4.intent = Intent::RequirePark;
             l4
         },
         {
@@ -178,7 +215,7 @@ the continuation arrives.",
 for it with an explicit park so that the current prompt ends. The operator cancels the \
 session while the wait is parked; no continuation may arrive.",
             );
-            l4_cancel.cancel_after_park = true;
+            l4_cancel.intent = Intent::CancelPark;
             l4_cancel
         },
         scenario(
