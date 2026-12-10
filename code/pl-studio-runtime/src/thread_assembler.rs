@@ -312,7 +312,7 @@ pub(crate) struct State {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
-    pub(crate) child_wake_leases: crate::studio::session_runtime::wake_leases::ChildWakeLeases,
+    pub(crate) child_wake_leases: pl_studio_session::wake_leases::ChildWakeLeases,
     pub(crate) parent_wake_gates:
         BTreeMap<String, crate::studio::session_runtime::wake_gate::ParentWakeGate>,
 }

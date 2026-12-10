@@ -451,7 +451,7 @@ impl SessionRuntime {
                     payload: any_agent::context::OpaquePayload::text(payload_text),
                     context: vec![any_agent::context::ContextContent::Text { text: context_text.into() }],
                 };
-                let run = crate::studio::session_runtime::wake_leases::AcpRunKey::from(
+                let run = super::wake_leases::acp_run_key(
                     completed.run,
                 );
                 if native {

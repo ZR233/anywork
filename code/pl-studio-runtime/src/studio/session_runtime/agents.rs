@@ -727,7 +727,7 @@ impl StudioAgentHost {
                 )
                 .await
                 .map_err(ControlError::service)?;
-            lease.bind_acp_run(run.into());
+            lease.bind_acp_run(super::wake_leases::acp_run_key(run));
             let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
             self.bind_accepted_run(&run_ref).await?;
             Ok::<_, ControlError>(run_ref)
@@ -1215,7 +1215,7 @@ impl AgentControlHost for StudioAgentHost {
             let run = send_result.map_err(ControlError::service)?;
             // The replaced run is already settled by its own terminal callback; only this run owns
             // the acquisition.
-            lease.bind_acp_run(run.into());
+            lease.bind_acp_run(super::wake_leases::acp_run_key(run));
             let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
             self.bind_accepted_run(&run_ref).await?;
             return Ok(AgentSendResult {
