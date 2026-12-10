@@ -15,6 +15,7 @@ pub mod agent_close;
 mod assembly_contract;
 pub mod chat;
 pub mod chat_item;
+pub mod directory_state;
 pub mod interaction_router;
 pub mod mode;
 pub mod permission_projection;
@@ -58,6 +59,14 @@ pub mod user_input;
 pub mod wake_gate;
 pub mod wake_leases;
 pub mod workspace_receipt;
+
+/// Directory and close facts stamp their own wall clock; storage keeps no second clock.
+pub(crate) fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;

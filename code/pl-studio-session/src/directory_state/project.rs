@@ -2,15 +2,19 @@
 
 use anyhow::Result;
 
-use crate::studio::{paths::StudioPaths, store::directory::ProjectRemoval};
-use crate::{StudioProjectDirectoryData, StudioProjectDirectoryState};
+use pl_studio_protocol::{StudioProjectDirectoryData, StudioProjectDirectoryState};
+use pl_studio_storage::paths::StudioPaths;
+use pl_studio_storage::studio_store::directory::ProjectRemoval;
 
 use super::StudioDirectoryState;
 
 /// Old releases registered the connector's managed workspace as an ordinary project.
 /// Keep its stored project and history readable by identity, outside the ProjectDirectory.
-pub(super) fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
-    if project.kind != crate::WorkspaceKind::Project || project.ssh_alias.is_some() {
+pub(super) fn is_public_project(
+    paths: &StudioPaths,
+    project: &pl_studio_protocol::WorkspaceRecord,
+) -> bool {
+    if project.kind != pl_studio_protocol::WorkspaceKind::Project || project.ssh_alias.is_some() {
         return true;
     }
     let Ok(suffix) = dunce::simplified(std::path::Path::new(&project.path))
@@ -53,9 +57,7 @@ impl StudioDirectoryState {
         Ok(())
     }
 
-    pub(in crate::studio) fn subscribe_project_directory(
-        &self,
-    ) -> tokio::sync::watch::Receiver<()> {
+    pub fn subscribe_project_directory(&self) -> tokio::sync::watch::Receiver<()> {
         self.project_updates.subscribe()
     }
 
@@ -74,7 +76,10 @@ impl StudioDirectoryState {
         })
     }
 
-    fn public_projects(&self, projects: &[crate::WorkspaceRecord]) -> Vec<crate::WorkspaceRecord> {
+    fn public_projects(
+        &self,
+        projects: &[pl_studio_protocol::WorkspaceRecord],
+    ) -> Vec<pl_studio_protocol::WorkspaceRecord> {
         projects
             .iter()
             .filter(|project| is_public_project(self.store.paths(), project))
@@ -82,7 +87,7 @@ impl StudioDirectoryState {
             .collect()
     }
 
-    pub(in crate::studio) async fn project_snapshot(&self) -> Vec<crate::WorkspaceRecord> {
+    pub async fn project_snapshot(&self) -> Vec<pl_studio_protocol::WorkspaceRecord> {
         self.project_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -92,7 +97,7 @@ impl StudioDirectoryState {
     #[cfg(test)]
     pub(super) async fn apply_project_delta(
         &self,
-        upserted: &[crate::WorkspaceRecord],
+        upserted: &[pl_studio_protocol::WorkspaceRecord],
         removed: &[ProjectRemoval],
     ) -> bool {
         if upserted.is_empty() && removed.is_empty() {
@@ -117,7 +122,7 @@ impl StudioDirectoryState {
 
     pub(super) fn apply_project_snapshot_delta(
         &self,
-        upserted: &[crate::WorkspaceRecord],
+        upserted: &[pl_studio_protocol::WorkspaceRecord],
         removed: &[ProjectRemoval],
     ) -> bool {
         if upserted.is_empty() && removed.is_empty() {
@@ -154,7 +159,7 @@ impl StudioDirectoryState {
 
     /// 把调用方已经提交的 Project 事实直接应用到内存目录。
     #[cfg(test)]
-    pub(crate) async fn apply_project_entry(&self, project: crate::WorkspaceRecord) -> bool {
+    pub async fn apply_project_entry(&self, project: pl_studio_protocol::WorkspaceRecord) -> bool {
         self.apply_project_delta(std::slice::from_ref(&project), &[])
             .await
     }

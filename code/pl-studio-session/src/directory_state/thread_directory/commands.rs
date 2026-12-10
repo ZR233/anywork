@@ -71,20 +71,20 @@ impl StudioDirectoryState {
                 .get_agent(&agent.agent_id)
                 .expect("explicit close retains its directory agent");
             if let Some(status) = existing.native_status() {
-                agent.set_native_status(pl_studio_session::records::directory_status(status, true));
+                agent.set_native_status(crate::records::directory_status(status, true));
             }
         }
     }
 
     /// Publish progress already saved by the close owner into the original metadata boundary.
     /// Ordinary Core observations cannot advance this progress.
-    pub(in crate::studio) async fn commit_explicit_close(&self, thread_id: &str) -> Result<()> {
+    pub async fn commit_explicit_close(&self, thread_id: &str) -> Result<()> {
         let _command = self.directory_commands.lock().await;
         // Read inside the publication boundary: a restore waiting on this lock
         // cannot carry an old false past a newer execution-close ACK.
         let close_status = self
             .store
-            .agent_close(thread_id)
+            .agent_close(thread_id, self.validate_lease)
             .await?
             .context("close progress requires its durable intent")?
             .lifecycle_status();
@@ -128,8 +128,8 @@ impl StudioDirectoryState {
         let previous_status = agent.native_status();
         let had_activity = if matches!(
             close_status,
-            crate::studio::store::agent_close::AgentCloseStatus::Closed
-                | crate::studio::store::agent_close::AgentCloseStatus::CloseFailed
+            pl_studio_storage::agent_close::AgentCloseStatus::Closed
+                | pl_studio_storage::agent_close::AgentCloseStatus::CloseFailed
         ) {
             index.native_activity.remove(&agent.agent_id).is_some()
         } else {
@@ -158,10 +158,10 @@ impl StudioDirectoryState {
     /// Records only the Mode fact already committed by core, not an earlier whole-row copy.
     /// A failed/cancelled wait cannot reject that fact: write-behind retains the exact delta and
     /// exposes its normal PersistenceState/retry path. No core operation is replayed on retry.
-    pub(in crate::studio) async fn commit_observed_thread_mode(
+    pub async fn commit_observed_thread_mode(
         &self,
         thread_id: &str,
-        mode: crate::mode::ThreadModeId,
+        mode: pl_studio_protocol::ThreadModeId,
         committed_at: i64,
     ) -> Result<StudioThreadDirectoryDelta> {
         let (ticket, event) = {
@@ -175,7 +175,10 @@ impl StudioDirectoryState {
                 .ok_or_else(|| StudioError::not_found("session"))?;
             anyhow::ensure!(
                 agent.is_root_agent()
-                    && matches!(agent.backend, crate::AgentBackend::Native { .. }),
+                    && matches!(
+                        agent.backend,
+                        pl_studio_protocol::AgentBackend::Native { .. }
+                    ),
                 "only a Native root owns workflow mode"
             );
             session.native_mode = Some(mode);
@@ -203,7 +206,7 @@ impl StudioDirectoryState {
     /// 提交一次目录事实：持久化成功后更新唯一内存摘要并广播。
     ///
     /// 这是会话/成员/Project 目录 mutation 的唯一命令通道；后台保存不能拒绝目录事实。
-    pub(in crate::studio) async fn commit_directory(
+    pub async fn commit_directory(
         &self,
         delta: DirectoryDelta,
     ) -> Result<Option<StudioThreadDirectoryDelta>> {
@@ -212,7 +215,7 @@ impl StudioDirectoryState {
     }
 
     /// The caller freezes this baseline when deriving its update, before any await.
-    pub(in crate::studio) async fn commit_session_update(
+    pub async fn commit_session_update(
         &self,
         baseline: SessionDirectoryRecord,
         updated: SessionDirectoryRecord,
@@ -235,7 +238,7 @@ impl StudioDirectoryState {
     }
 
     /// The caller freezes the member baseline before deriving an ACP association update.
-    pub(in crate::studio) async fn commit_agent_update(
+    pub async fn commit_agent_update(
         &self,
         baseline: AgentDirectoryRecord,
         updated: AgentDirectoryRecord,
@@ -309,7 +312,7 @@ impl StudioDirectoryState {
         let project_upserts = delta
             .project_upserts
             .iter()
-            .map(crate::WorkspaceRecord::from)
+            .map(pl_studio_protocol::WorkspaceRecord::from)
             .collect::<Vec<_>>();
         let project_changed = !project_upserts.is_empty() || !delta.project_removals.is_empty();
         let thread_delta = {
@@ -452,37 +455,35 @@ impl StudioDirectoryState {
     }
 
     /// 注册一个 child 成员：typed delta 与摘要集合共同形成内存提交。
-    pub(in crate::studio) async fn register_child_agent(
+    pub async fn register_child_agent(
         &self,
-        spec: crate::studio::store::directory::RegisteredChildAgent,
+        spec: pl_studio_storage::studio_store::directory::RegisteredChildAgent,
     ) -> Result<()> {
         let delta = DirectoryDelta::register_child_agent(spec);
         self.commit_directory(delta).await?;
         Ok(())
     }
 
-    pub(in crate::studio) async fn fault_unregistered_child(
-        &self,
-        id: &str,
-        message: &str,
-    ) -> Result<()> {
+    pub async fn fault_unregistered_child(&self, id: &str, message: &str) -> Result<()> {
         let mut agent = self
             .store
             .catalog()
             .agent_by_thread(id)
             .ok_or_else(|| anyhow::anyhow!("unregistered child is not resident: {id}"))?;
         let baseline = agent.clone();
-        let state = crate::studio::records::DirectoryState {
-            kind: crate::ThreadStatus::Faulted,
+        let state = crate::records::DirectoryState {
+            kind: pl_studio_protocol::ThreadStatus::Faulted,
             error: Some(message.into()),
         };
-        agent.set_native_status(crate::ThreadStatus::Faulted);
-        agent.updated_at = crate::studio::unix_seconds();
+        agent.set_native_status(pl_studio_protocol::ThreadStatus::Faulted);
+        agent.updated_at = crate::unix_seconds();
         let delta = DirectoryDelta {
-            unregistered_faults: vec![crate::studio::store::directory::UnregisteredChildFault {
-                agent_id: baseline.agent_id.clone(),
-                state,
-            }],
+            unregistered_faults: vec![
+                pl_studio_storage::studio_store::directory::UnregisteredChildFault {
+                    agent_id: baseline.agent_id.clone(),
+                    state,
+                },
+            ],
             agent_upserts: vec![agent],
             ..Default::default()
         };
@@ -495,7 +496,7 @@ impl StudioDirectoryState {
 
 /// 命令通道提交时携带的冻结基线：调用方在任意 await 之前读取。
 #[derive(Default)]
-pub(in crate::studio) struct DirectoryBaselines {
+pub struct DirectoryBaselines {
     pub(super) sessions: HashMap<String, SessionDirectoryRecord>,
     pub(super) agents: HashMap<String, AgentDirectoryRecord>,
 }

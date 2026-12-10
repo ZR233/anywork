@@ -1,10 +1,10 @@
 //! Root-scoped pending child interaction projection.
 
-use crate::{ChildInteractionSummary, ObservedResource, SessionDirectoryRow};
 use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
 use anyhow::Result;
+use pl_studio_protocol::{ChildInteractionSummary, ObservedResource, SessionDirectoryRow};
 
-use crate::StudioChildInteractionsState;
+use pl_studio_protocol::StudioChildInteractionsState;
 
 use super::{
     ChildInteractionsHost, ChildInteractionsMember, ChildInteractionsProjection,
@@ -14,7 +14,7 @@ use super::{
 pl_bus::channel_family!(CHILD_INTERACTIONS: String => (), Signal);
 
 impl StudioDirectoryState {
-    pub(in crate::studio) fn subscribe_child_interactions(
+    pub fn subscribe_child_interactions(
         &self,
         host_thread_id: String,
     ) -> pl_bus::Subscription<(), pl_bus::Signal> {
@@ -76,13 +76,13 @@ impl StudioDirectoryState {
     ///
     /// Projection happens before locking. The critical section only verifies current directory
     /// ownership, compares the original Thread commit sequence and replaces one child's summaries.
-    pub(in crate::studio) fn update_child_interactions(
+    pub fn update_child_interactions(
         &self,
         thread_id: &str,
         snapshot: &ThreadSnapshot,
     ) -> Result<bool> {
         let summaries = if snapshot.lifecycle == ThreadLifecycle::Open {
-            crate::thread_assembler::project_pending_child_interactions(thread_id, snapshot)?
+            crate::interaction_router::project_pending_child_interactions(thread_id, snapshot)?
         } else {
             Vec::new()
         };
@@ -262,7 +262,7 @@ fn initialize_host(projection: &mut ChildInteractionsProjection, host_thread_id:
         .entry(host_thread_id.to_owned())
         .or_insert_with(|| ChildInteractionsHost {
             revision: 1,
-            updated_at: crate::studio::unix_seconds(),
+            updated_at: crate::unix_seconds(),
             children: Default::default(),
         });
 }
@@ -276,7 +276,7 @@ fn mark_changed(projection: &mut ChildInteractionsProjection, host_thread_id: &s
         .revision
         .checked_add(1)
         .expect("child interaction revision exhausted");
-    host.updated_at = crate::studio::unix_seconds();
+    host.updated_at = crate::unix_seconds();
 }
 
 fn flatten(host: &ChildInteractionsHost) -> Vec<ChildInteractionSummary> {
@@ -298,18 +298,18 @@ mod tests {
             thread_id: id.into(),
             workspace_id: String::new(),
             title: String::new(),
-            mode: Some(crate::mode::ThreadModeId::auto()),
-            workspace_mode: crate::ThreadWorkspaceMode::Local,
+            mode: Some(pl_studio_protocol::ThreadModeId::auto()),
+            workspace_mode: pl_studio_protocol::ThreadWorkspaceMode::Local,
             delegation_mode: Default::default(),
             delegation_preference: Default::default(),
             workspace_path: String::new(),
             role: String::new(),
-            backend: crate::AgentBackend::Native {
-                config: crate::NativeAgentConfig {
+            backend: pl_studio_protocol::AgentBackend::Native {
+                config: pl_studio_protocol::NativeAgentConfig {
                     route: None,
                     system_instructions: None,
                 },
-                status: crate::ThreadStatus::Idle,
+                status: pl_studio_protocol::ThreadStatus::Idle,
             },
             acp_activity: None,
             created_at: 0,

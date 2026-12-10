@@ -2,7 +2,7 @@
 
 use super::acp_activity::AcpActivityProjection;
 use super::*;
-use crate::{DirectoryCandidate, projected_directory_status};
+use pl_studio_protocol::{DirectoryCandidate, projected_directory_status};
 use std::num::NonZeroU64;
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -54,7 +54,7 @@ impl SessionDirectoryEntry {
     }
 }
 
-pub(in crate::studio::directory_state) struct ThreadDirectoryIndex {
+pub struct ThreadDirectoryIndex {
     pub(super) sessions: HashMap<String, SessionDirectoryEntry>,
     pub(super) order: BTreeSet<(i64, String)>,
     order_by_workspace: HashMap<(String, bool), BTreeSet<(i64, String)>>,
@@ -81,7 +81,7 @@ struct ProjectSearchEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::studio) struct NativeAgentObservation {
+pub struct NativeAgentObservation {
     pub(super) session_id: String,
     pub(super) agent_id: String,
     pub(super) thread_id: String,
@@ -146,10 +146,10 @@ impl ThreadDirectoryIndex {
         ))
     }
 
-    pub(in crate::studio::directory_state) fn new(
+    pub fn new(
         sessions: Vec<SessionDirectoryRecord>,
         agents: Vec<AgentDirectoryRecord>,
-        projects: &[crate::WorkspaceRecord],
+        projects: &[pl_studio_protocol::WorkspaceRecord],
         navigable_ids: &HashSet<&str>,
         updates: pl_bus::Bus,
     ) -> ThreadDirectoryIndex {
@@ -291,8 +291,13 @@ impl ThreadDirectoryIndex {
             && previous.as_ref().is_none_or(|previous| {
                 previous.parent_agent_id != agent.parent_agent_id
                     || previous.session_id != agent.session_id
-                    || matches!(previous.backend, crate::AgentBackend::Native { .. })
-                        != matches!(agent.backend, crate::AgentBackend::Native { .. })
+                    || matches!(
+                        previous.backend,
+                        pl_studio_protocol::AgentBackend::Native { .. }
+                    ) != matches!(
+                        agent.backend,
+                        pl_studio_protocol::AgentBackend::Native { .. }
+                    )
             });
         let mut changed = self
             .directory_facts(&agent.thread_id)
@@ -322,7 +327,10 @@ impl ThreadDirectoryIndex {
             .is_some_and(|projection| {
                 projection.observation.session_id != agent.session_id
                     || projection.observation.thread_id != agent.thread_id
-                    || !matches!(agent.backend, crate::AgentBackend::Native { .. })
+                    || !matches!(
+                        agent.backend,
+                        pl_studio_protocol::AgentBackend::Native { .. }
+                    )
             })
         {
             self.native_activity.remove(&agent.agent_id);
@@ -448,10 +456,10 @@ impl ThreadDirectoryIndex {
         Some({
             let native = self.native_activity.get(&agent.agent_id);
             let mut activity = match agent.backend {
-                crate::AgentBackend::Native { .. } => native
+                pl_studio_protocol::AgentBackend::Native { .. } => native
                     .and_then(|projection| projection.activity.clone())
                     .unwrap_or_else(|| cold_native_activity(agent)),
-                crate::AgentBackend::Acp { .. } => StudioAgentActivity::Acp {
+                pl_studio_protocol::AgentBackend::Acp { .. } => StudioAgentActivity::Acp {
                     explicitly_closed: agent.explicitly_closed,
                 },
             };
@@ -464,13 +472,15 @@ impl ThreadDirectoryIndex {
                 } = &mut activity
             {
                 *state = match agent.native_status() {
-                    Some(ThreadStatus::Closed) => {
-                        crate::AgentState::Closed(crate::ClosedAgentState::new())
-                    }
-                    Some(ThreadStatus::CloseFailed) => {
-                        crate::AgentState::CloseFailed(crate::CloseFailedAgentState::new())
-                    }
-                    _ => crate::AgentState::Closing(crate::ClosingAgentState::new()),
+                    Some(ThreadStatus::Closed) => pl_studio_protocol::AgentState::Closed(
+                        pl_studio_protocol::ClosedAgentState::new(),
+                    ),
+                    Some(ThreadStatus::CloseFailed) => pl_studio_protocol::AgentState::CloseFailed(
+                        pl_studio_protocol::CloseFailedAgentState::new(),
+                    ),
+                    _ => pl_studio_protocol::AgentState::Closing(
+                        pl_studio_protocol::ClosingAgentState::new(),
+                    ),
                 };
                 *execution = None;
                 *can_stop = false;
@@ -644,7 +654,10 @@ impl ThreadDirectoryIndex {
         if session.archived
             || agent.session_id != observation.session_id
             || agent.agent_id != observation.agent_id
-            || !matches!(agent.backend, crate::AgentBackend::Native { .. })
+            || !matches!(
+                agent.backend,
+                pl_studio_protocol::AgentBackend::Native { .. }
+            )
             || projection.observation != *observation
         {
             return None;
@@ -657,8 +670,8 @@ impl ThreadDirectoryIndex {
         &self,
         thread_id: &str,
     ) -> Option<(
-        crate::AgentThreadIdentity,
-        crate::AgentBinding,
+        pl_studio_protocol::AgentThreadIdentity,
+        pl_studio_protocol::AgentBinding,
         Option<crate::ThreadId>,
     )> {
         let (session, agent) = self.directory_facts(thread_id)?;
@@ -670,13 +683,13 @@ impl ThreadDirectoryIndex {
             .transpose()
             .ok()?;
         Some((
-            crate::AgentThreadIdentity {
+            pl_studio_protocol::AgentThreadIdentity {
                 session_id: crate::SessionId::new(session.session_id.clone()).ok()?,
-                agent_id: crate::AgentId::new(agent.agent_id.clone()).ok()?,
+                agent_id: pl_studio_protocol::AgentId::new(agent.agent_id.clone()).ok()?,
                 parent_agent_id: agent
                     .parent_agent_id
                     .clone()
-                    .map(crate::AgentId::new)
+                    .map(pl_studio_protocol::AgentId::new)
                     .transpose()
                     .ok()?,
                 thread_id: crate::ThreadId::new(agent.thread_id.clone()).ok()?,
@@ -687,7 +700,10 @@ impl ThreadDirectoryIndex {
     }
 
     /// 从目录事实投影 Native 执行域 Thread（既有 Native 消费方使用）。
-    pub(super) fn thread_snapshot(&self, thread_id: &str) -> Result<Option<crate::Thread>> {
+    pub(super) fn thread_snapshot(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<pl_studio_protocol::Thread>> {
         self.directory_facts(thread_id)
             .map(|(session, agent)| {
                 thread_projection(session, agent, |id| {
@@ -701,15 +717,15 @@ impl ThreadDirectoryIndex {
             .transpose()
     }
 
-    pub(in crate::studio::directory_state) fn update_projects(
+    pub fn update_projects(
         &mut self,
-        upserted: &[crate::WorkspaceRecord],
-        removed: &[crate::studio::store::directory::ProjectRemoval],
-        navigable: impl Fn(&crate::WorkspaceRecord) -> bool,
+        upserted: &[pl_studio_protocol::WorkspaceRecord],
+        removed: &[pl_studio_storage::studio_store::directory::ProjectRemoval],
+        navigable: impl Fn(&pl_studio_protocol::WorkspaceRecord) -> bool,
     ) -> bool {
         let mut changed = false;
         for project in upserted {
-            let active_order_time = (project.kind == crate::WorkspaceKind::Project
+            let active_order_time = (project.kind == pl_studio_protocol::WorkspaceKind::Project
                 && navigable(project))
             .then_some(project.updated_at);
             let projection = ProjectSearchEntry {
@@ -804,7 +820,7 @@ impl ThreadDirectoryIndex {
             metrics.visited += 1;
             let project_matches = !search.is_empty() && self.projects[id].label.contains(&search);
             let header_matches = !query.archived
-                && query.filter == crate::ThreadDirectoryFilter::All
+                && query.filter == pl_studio_protocol::ThreadDirectoryFilter::All
                 && project_matches;
             let mut root_matches = || {
                 self.order_by_workspace
@@ -848,9 +864,9 @@ impl ThreadDirectoryIndex {
     ) -> Option<&'a AgentDirectoryRecord> {
         let agent = entry.root_agent()?;
         let session = &entry.session;
-        let native = agent.native_status().map(|status| {
-            pl_studio_session::records::directory_status(status, agent.explicitly_closed)
-        });
+        let native = agent
+            .native_status()
+            .map(|status| crate::records::directory_status(status, agent.explicitly_closed));
         let acp = self
             .acp_activity
             .get(&agent.thread_id)

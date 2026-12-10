@@ -5,22 +5,22 @@ use super::*;
 fn active_acp_member<'a>(
     index: &'a ThreadDirectoryIndex,
     thread_id: &str,
-    reference: &crate::AcpSessionReference,
+    reference: &pl_studio_protocol::AcpSessionReference,
 ) -> Option<(&'a SessionDirectoryRecord, &'a AgentDirectoryRecord)> {
     let (session, agent) = index.directory_facts(thread_id)?;
     (!session.archived
         && !agent.explicitly_closed
-        && matches!(&agent.backend, crate::AgentBackend::Acp { reference: actual } if actual == reference))
+        && matches!(&agent.backend, pl_studio_protocol::AgentBackend::Acp { reference: actual } if actual == reference))
         .then_some((session, agent))
 }
 
 impl StudioDirectoryState {
     /// An accepted input is already a fact. Update the directory and enqueue its
     /// persistence together, so a write failure cannot re-arm the first-input label.
-    pub(in crate::studio) async fn record_acp_first_input_title(
+    pub async fn record_acp_first_input_title(
         &self,
         thread_id: &str,
-        reference: &crate::AcpSessionReference,
+        reference: &pl_studio_protocol::AcpSessionReference,
         title: String,
     ) {
         self.observe_acp_root_title(thread_id, reference, |session, metadata| {
@@ -34,10 +34,10 @@ impl StudioDirectoryState {
         .await;
     }
 
-    pub(in crate::studio) async fn record_acp_pushed_title(
+    pub async fn record_acp_pushed_title(
         &self,
         thread_id: &str,
-        reference: &crate::AcpSessionReference,
+        reference: &pl_studio_protocol::AcpSessionReference,
         peer: AcpPeerTitle,
     ) {
         self.observe_acp_root_title(thread_id, reference, |_, metadata| {
@@ -53,7 +53,7 @@ impl StudioDirectoryState {
     pub(super) async fn observe_acp_root_title(
         &self,
         thread_id: &str,
-        reference: &crate::AcpSessionReference,
+        reference: &pl_studio_protocol::AcpSessionReference,
         apply: impl FnOnce(&mut SessionDirectoryRecord, &mut AcpDirectoryTitle) -> bool,
     ) {
         let _command = self.directory_commands.lock().await;
@@ -79,11 +79,11 @@ impl StudioDirectoryState {
 
     /// An explicit external-list page only supplies titles to already-associated roots.
     /// It can neither create membership nor outrank a push, even a push that cleared it.
-    pub(in crate::studio) async fn record_acp_list_titles(
+    pub async fn record_acp_list_titles(
         &self,
         source_thread_id: &str,
-        source: &crate::AcpSessionReference,
-        listed: &[crate::acp_schema::SessionInfo],
+        source: &pl_studio_protocol::AcpSessionReference,
+        listed: &[pl_studio_protocol::prelude::acp_schema::SessionInfo],
     ) {
         let titles: HashMap<_, _> = listed
             .iter()
@@ -109,7 +109,7 @@ impl StudioDirectoryState {
             .values()
             .filter_map(|entry| {
                 let root = entry.root_agent()?;
-                let crate::AgentBackend::Acp { reference } = &root.backend else {
+                let pl_studio_protocol::AgentBackend::Acp { reference } = &root.backend else {
                     return None;
                 };
                 if entry.session.archived
@@ -177,7 +177,7 @@ impl StudioDirectoryState {
         }
     }
 
-    pub(in crate::studio) async fn rename_acp_root_title(
+    pub async fn rename_acp_root_title(
         &self,
         thread_id: &str,
         title: String,
@@ -189,7 +189,7 @@ impl StudioDirectoryState {
         anyhow::ensure!(
             agent.is_root_agent()
                 && !session.archived
-                && matches!(&agent.backend, crate::AgentBackend::Acp { .. }),
+                && matches!(&agent.backend, pl_studio_protocol::AgentBackend::Acp { .. }),
             "ACP root cannot be renamed"
         );
         let metadata = session
@@ -199,7 +199,7 @@ impl StudioDirectoryState {
         let changed = session.title != title || metadata.label != AcpTitleLabel::Alias;
         metadata.label = AcpTitleLabel::Alias;
         session.title = title;
-        session.updated_at = crate::studio::unix_seconds();
+        session.updated_at = crate::unix_seconds();
         let event = self
             .commit_directory_locked(
                 DirectoryDelta {

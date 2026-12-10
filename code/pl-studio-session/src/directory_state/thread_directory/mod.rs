@@ -7,27 +7,27 @@
 //! 成员归属。会话级事实（标题、排序时间、归档、Mode、工作区、分发设置）唯一归属
 //! 会话记录；成员关系唯一归属成员记录的 `parent_agent_id`。
 
-use crate::{
+use anyhow::{Context, Result};
+use pl_studio_protocol::{
     ResourceStamp, StudioError, StudioErrorCode, ThreadDirectoryFrame, ThreadDirectoryQuery,
     ThreadDirectoryWindow, ThreadMetadataFrame,
 };
-use crate::{SessionDirectoryRow, ThreadStatus};
-use anyhow::{Context, Result};
+use pl_studio_protocol::{SessionDirectoryRow, ThreadStatus};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
 
-use crate::studio::records::{
+use crate::records::{
     AcpDirectoryTitle, AcpPeerTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
     row_projection, thread_projection,
 };
-use crate::studio::store::directory::{
-    DirectoryDelta, ThreadDirectoryCursor, WorkspaceDirectoryCursor,
-};
-use crate::{
+use pl_studio_protocol::{
     StudioAgentActivity, StudioAgentDirectoryData, StudioAgentDirectoryEntry,
     StudioAgentDirectoryState, StudioThreadDirectoryData, StudioThreadDirectoryDelta,
     StudioThreadDirectoryPage, StudioThreadDirectoryPageData, StudioThreadDirectoryState,
+};
+use pl_studio_storage::studio_store::directory::{
+    DirectoryDelta, ThreadDirectoryCursor, WorkspaceDirectoryCursor,
 };
 
 use super::StudioDirectoryState;
@@ -52,13 +52,13 @@ mod index;
 
 use agent_directory::cold_native_activity;
 use commands::*;
-pub(in crate::studio) use index::NativeAgentObservation;
+pub use index::NativeAgentObservation;
 pub(super) use index::ThreadDirectoryIndex;
 use index::*;
 
 /// A single-session RAM cut. Deleted has no fabricated deletion revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::studio) enum SessionCostDirectorySample {
+pub enum SessionCostDirectorySample {
     Unknown,
     Deleted,
     Present(SessionCostDirectoryState),
@@ -66,7 +66,7 @@ pub(in crate::studio) enum SessionCostDirectorySample {
 
 impl SessionCostDirectorySample {
     /// Accessors allow consumers to use the inferred return type without exporting this module.
-    pub(in crate::studio) fn present(&self) -> Option<&SessionCostDirectoryState> {
+    pub fn present(&self) -> Option<&SessionCostDirectoryState> {
         match self {
             Self::Present(state) => Some(state),
             Self::Unknown | Self::Deleted => None,
@@ -74,46 +74,46 @@ impl SessionCostDirectorySample {
     }
 
     #[cfg(test)]
-    pub(in crate::studio) fn is_unknown(&self) -> bool {
+    pub fn is_unknown(&self) -> bool {
         matches!(self, Self::Unknown)
     }
 
-    pub(in crate::studio) fn is_deleted(&self) -> bool {
+    pub fn is_deleted(&self) -> bool {
         matches!(self, Self::Deleted)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::studio) struct SessionCostDirectoryState {
-    pub(in crate::studio) session_id: pl_protocol::SessionId,
-    pub(in crate::studio) workspace_id: String,
-    pub(in crate::studio) archived: bool,
-    pub(in crate::studio) root_agent_id: String,
-    pub(in crate::studio) root: Option<SessionCostRootIdentity>,
-    pub(in crate::studio) generation: std::num::NonZeroU64,
+pub struct SessionCostDirectoryState {
+    pub session_id: pl_protocol::SessionId,
+    pub workspace_id: String,
+    pub archived: bool,
+    pub root_agent_id: String,
+    pub root: Option<SessionCostRootIdentity>,
+    pub generation: std::num::NonZeroU64,
 }
 
 /// Identity and root qualification only, never activity/status/title watermarks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::studio) struct SessionCostRootIdentity {
-    pub(in crate::studio) session_id: String,
-    pub(in crate::studio) agent_id: String,
-    pub(in crate::studio) thread_id: String,
-    pub(in crate::studio) parent_agent_id: Option<String>,
+pub struct SessionCostRootIdentity {
+    pub session_id: String,
+    pub agent_id: String,
+    pub thread_id: String,
+    pub parent_agent_id: Option<String>,
 }
 
 #[cfg(test)]
 pub(super) mod tests;
 
 /// A demand-scoped wakeup registration, not a metadata/version source.
-pub(in crate::studio) struct ChildMembershipSignal {
+pub struct ChildMembershipSignal {
     receiver: Option<watch::Receiver<()>>,
     index: Weak<Mutex<ThreadDirectoryIndex>>,
     registration: WatchLease<String>,
 }
 
 impl ChildMembershipSignal {
-    pub(crate) fn receiver(&mut self) -> &mut watch::Receiver<()> {
+    pub fn receiver(&mut self) -> &mut watch::Receiver<()> {
         self.receiver
             .as_mut()
             .expect("live child membership registration")
@@ -158,7 +158,7 @@ struct DirectoryRead {
 impl DirectoryRead {
     fn into_page(self) -> Result<StudioThreadDirectoryPage> {
         let page = StudioThreadDirectoryPage {
-            state: crate::ObservedResource::ready(
+            state: pl_studio_protocol::ObservedResource::ready(
                 self.stamp.revision,
                 self.updated_at,
                 StudioThreadDirectoryPageData {
@@ -184,10 +184,7 @@ impl DirectoryRead {
 }
 
 impl StudioDirectoryState {
-    pub(in crate::studio) fn subscribe_child_membership(
-        &self,
-        session_id: &str,
-    ) -> ChildMembershipSignal {
+    pub fn subscribe_child_membership(&self, session_id: &str) -> ChildMembershipSignal {
         let (receiver, registration) = self
             .thread_index
             .lock()
@@ -201,7 +198,7 @@ impl StudioDirectoryState {
         }
     }
 
-    pub(crate) fn subscribe_thread_metadata(&self, thread_id: &str) -> Subscription<(), Signal> {
+    pub fn subscribe_thread_metadata(&self, thread_id: &str) -> Subscription<(), Signal> {
         // Register under the same lock used to test demand and materialize member rows.
         let index = self
             .thread_index
@@ -213,7 +210,7 @@ impl StudioDirectoryState {
             .expect("directory owns the signal bus")
     }
 
-    pub(in crate::studio) fn subscribe_session_cost_directory(
+    pub fn subscribe_session_cost_directory(
         &self,
         session_id: &pl_protocol::SessionId,
     ) -> Subscription<(), Signal> {
@@ -228,7 +225,7 @@ impl StudioDirectoryState {
     }
 
     #[cfg(test)]
-    pub(in crate::studio) fn has_session_cost_directory_subscribers(
+    pub fn has_session_cost_directory_subscribers(
         &self,
         session_id: &pl_protocol::SessionId,
     ) -> bool {
@@ -395,7 +392,7 @@ impl StudioDirectoryState {
         self.read_legacy_thread_page(query, cursor, limit).await
     }
 
-    pub(in crate::studio) fn subscribe_thread_window(&self) -> Subscription<(), Signal> {
+    pub fn subscribe_thread_window(&self) -> Subscription<(), Signal> {
         // Register under the same lock the publishers hold through revision and dispatch.
         let index = self
             .thread_index
@@ -408,7 +405,7 @@ impl StudioDirectoryState {
     }
 
     #[cfg(test)]
-    pub(in crate::studio) fn has_thread_window_subscribers(&self) -> bool {
+    pub fn has_thread_window_subscribers(&self) -> bool {
         self.directory_updates
             .has_subscribers(&THREAD_WINDOW.at(()))
     }
@@ -439,7 +436,7 @@ impl StudioDirectoryState {
     /// rejected submissions never reach this point). The timestamp never regresses, and a missing
     /// or archived entry is not reinserted. Persistence rides the same write-behind directory
     /// queue as runtime patches; a later model/storage failure cannot undo the recorded fact.
-    pub(in crate::studio) fn record_user_message(&self, thread_id: &str, accepted_at: i64) {
+    pub fn record_user_message(&self, thread_id: &str, accepted_at: i64) {
         let mut index = self
             .thread_index
             .lock()
@@ -473,7 +470,7 @@ impl StudioDirectoryState {
     }
 
     /// Reads the current metadata summary without activating a cold Thread.
-    pub(crate) fn thread_snapshot(&self, thread_id: &str) -> Result<Option<crate::Thread>> {
+    pub fn thread_snapshot(&self, thread_id: &str) -> Result<Option<pl_studio_protocol::Thread>> {
         self.thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -481,12 +478,12 @@ impl StudioDirectoryState {
     }
 
     /// 纯读目录提交切面；不激活成员，也不读取 Native history/snapshot。
-    pub(crate) fn agent_execution_identity(
+    pub fn agent_execution_identity(
         &self,
         thread_id: &str,
     ) -> Option<(
-        crate::AgentThreadIdentity,
-        crate::AgentBinding,
+        pl_studio_protocol::AgentThreadIdentity,
+        pl_studio_protocol::AgentBinding,
         Option<crate::ThreadId>,
     )> {
         self.thread_index
@@ -496,11 +493,11 @@ impl StudioDirectoryState {
     }
 
     /// Resolve a product member without activating Native resources or reading history.
-    pub(crate) fn member_identity(
+    pub fn member_identity(
         &self,
         session: &crate::SessionId,
-        agent: &crate::AgentId,
-    ) -> Option<crate::AgentThreadIdentity> {
+        agent: &pl_studio_protocol::AgentId,
+    ) -> Option<pl_studio_protocol::AgentThreadIdentity> {
         let index = self
             .thread_index
             .lock()
@@ -516,7 +513,7 @@ impl StudioDirectoryState {
     }
 
     /// 当前摘要中一个 Thread 的会话/成员事实快照（目录 owner 提交切面）。
-    pub(in crate::studio) fn directory_facts(
+    pub fn directory_facts(
         &self,
         thread_id: &str,
     ) -> Option<(SessionDirectoryRecord, AgentDirectoryRecord)> {
@@ -530,7 +527,7 @@ impl StudioDirectoryState {
     /// Session eligibility and its checked per-session generation, independent of activity.
     /// Register the session signal before this read. The cut is scoped to this Owner epoch;
     /// SQL readers must recheck it after I/O and never compare generations across Owners.
-    pub(in crate::studio) fn session_cost_directory_sample(
+    pub fn session_cost_directory_sample(
         &self,
         session_id: &pl_protocol::SessionId,
     ) -> std::result::Result<SessionCostDirectorySample, StudioError> {
@@ -540,10 +537,10 @@ impl StudioDirectoryState {
             .session_cost_directory_sample(session_id)
     }
 
-    pub(in crate::studio) fn directory_member(
+    pub fn directory_member(
         &self,
         thread_id: &str,
-    ) -> Result<Option<crate::studio::records::DirectoryMember>> {
+    ) -> Result<Option<crate::records::DirectoryMember>> {
         let index = self
             .thread_index
             .lock()
@@ -551,26 +548,22 @@ impl StudioDirectoryState {
         index
             .directory_facts(thread_id)
             .map(|(session, agent)| {
-                crate::studio::records::DirectoryMember::resolve(
-                    session.clone(),
-                    agent.clone(),
-                    |id| {
-                        index
-                            .sessions
-                            .get(&session.session_id)?
-                            .agents
-                            .get(id)
-                            .cloned()
-                    },
-                )
+                crate::records::DirectoryMember::resolve(session.clone(), agent.clone(), |id| {
+                    index
+                        .sessions
+                        .get(&session.session_id)?
+                        .agents
+                        .get(id)
+                        .cloned()
+                })
             })
             .transpose()
     }
 
-    pub(in crate::studio) fn members_for_root(
+    pub fn members_for_root(
         &self,
         root_thread_id: &str,
-    ) -> Result<Vec<crate::studio::records::DirectoryMember>> {
+    ) -> Result<Vec<crate::records::DirectoryMember>> {
         let index = self
             .thread_index
             .lock()
@@ -591,7 +584,7 @@ impl StudioDirectoryState {
             .agents
             .values()
             .map(|agent| {
-                crate::studio::records::DirectoryMember::resolve(
+                crate::records::DirectoryMember::resolve(
                     entry.session.clone(),
                     agent.clone(),
                     |id| entry.agents.get(id).cloned(),

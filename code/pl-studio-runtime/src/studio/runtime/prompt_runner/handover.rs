@@ -30,9 +30,11 @@ impl StudioRuntime {
         self.ensure_root_host(host_thread_id).await?;
         let mut summaries = Vec::new();
         for (child_id, snapshot) in self.child_states(host_thread_id).await? {
-            summaries.extend(crate::thread_assembler::project_pending_child_interactions(
-                &child_id, &snapshot,
-            )?);
+            summaries.extend(
+                pl_studio_session::interaction_router::project_pending_child_interactions(
+                    &child_id, &snapshot,
+                )?,
+            );
         }
         Ok(summaries)
     }

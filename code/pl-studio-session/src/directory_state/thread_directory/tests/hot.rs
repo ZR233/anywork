@@ -133,7 +133,7 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
                     HotMutation::Runtime => {
                         worker_events.patch_thread_runtime(
                             worker_events.begin_native_observation("first").as_ref(),
-                            crate::ThreadStatus::Running,
+                            pl_studio_protocol::ThreadStatus::Running,
                             10,
                             &any_agent::thread::ThreadSnapshot::default(),
                             None,
@@ -150,7 +150,7 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
                     HotMutation::Observed => {
                         runtime.block_on(worker_events.commit_observed_thread_mode(
                             &first.thread_id,
-                            crate::mode::ThreadModeId::new("mode.custom").unwrap(),
+                            pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap(),
                             10,
                         ))?;
                     }
@@ -216,8 +216,8 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
     match mutation {
         HotMutation::Runtime => assert!(matches!(
             &first_row.backend,
-            crate::AgentBackend::Native {
-                status: crate::ThreadStatus::Running,
+            pl_studio_protocol::AgentBackend::Native {
+                status: pl_studio_protocol::ThreadStatus::Running,
                 ..
             }
         )),
@@ -225,7 +225,7 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
         HotMutation::Delta => assert_eq!(first_row.title, "New first title"),
         HotMutation::Observed => assert_eq!(
             first_row.mode.as_ref(),
-            Some(&crate::mode::ThreadModeId::new("mode.custom").unwrap())
+            Some(&pl_studio_protocol::ThreadModeId::new("mode.custom").unwrap())
         ),
     }
     let frame = query(&events, &ThreadDirectoryQuery::default(), None, 10)?;

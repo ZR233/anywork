@@ -8,13 +8,17 @@ pl_bus::channel_family!(AGENT_DIRECTORY: () => (), Signal);
 pl_bus::channel_family!(SESSION_AGENTS: SessionId => (), Signal);
 
 pub(super) fn cold_native_activity(agent: &AgentDirectoryRecord) -> StudioAgentActivity {
-    let state = match crate::studio::records::projected_backend(agent).native_status() {
-        Some(ThreadStatus::Closed) => crate::AgentState::Closed(crate::ClosedAgentState::new()),
-        Some(ThreadStatus::CloseFailed) => {
-            crate::AgentState::CloseFailed(crate::CloseFailedAgentState::new())
+    let state = match crate::records::projected_backend(agent).native_status() {
+        Some(ThreadStatus::Closed) => {
+            pl_studio_protocol::AgentState::Closed(pl_studio_protocol::ClosedAgentState::new())
         }
-        Some(ThreadStatus::Closing) => crate::AgentState::Closing(crate::ClosingAgentState::new()),
-        _ => crate::AgentState::idle(),
+        Some(ThreadStatus::CloseFailed) => pl_studio_protocol::AgentState::CloseFailed(
+            pl_studio_protocol::CloseFailedAgentState::new(),
+        ),
+        Some(ThreadStatus::Closing) => {
+            pl_studio_protocol::AgentState::Closing(pl_studio_protocol::ClosingAgentState::new())
+        }
+        _ => pl_studio_protocol::AgentState::idle(),
     };
     StudioAgentActivity::Native {
         state,
@@ -26,15 +30,13 @@ pub(super) fn cold_native_activity(agent: &AgentDirectoryRecord) -> StudioAgentA
 
 impl StudioDirectoryState {
     /// Membership, runtime projection and revision belong to this same published RAM slice.
-    pub(in crate::studio) fn subscribe_agent_directory(
-        &self,
-    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
+    pub fn subscribe_agent_directory(&self) -> pl_bus::Subscription<(), pl_bus::Signal> {
         self.directory_updates
             .subscribe(AGENT_DIRECTORY.at(()))
             .expect("the directory owner does not explicitly close its bus")
     }
 
-    pub(in crate::studio) fn subscribe_session_agents(
+    pub fn subscribe_session_agents(
         &self,
         session_id: &SessionId,
     ) -> pl_bus::Subscription<(), pl_bus::Signal> {
@@ -48,7 +50,7 @@ impl StudioDirectoryState {
             .expect("no prior agent directory revision")
     }
 
-    pub(in crate::studio) fn read_agent_directory_if_changed(
+    pub fn read_agent_directory_if_changed(
         &self,
         previous: Option<u64>,
     ) -> Option<StudioAgentDirectoryState> {
@@ -64,11 +66,11 @@ impl StudioDirectoryState {
         Some(self.agent_directory_state_locked(agents))
     }
 
-    pub(in crate::studio) fn read_session_agents(
+    pub fn read_session_agents(
         &self,
         session_id: &SessionId,
         previous: Option<u64>,
-    ) -> Option<crate::StudioSessionAgentsState> {
+    ) -> Option<pl_studio_protocol::StudioSessionAgentsState> {
         let index = self
             .thread_index
             .lock()
@@ -76,7 +78,7 @@ impl StudioDirectoryState {
         if previous == Some(self.revision(&self.revisions.agent).0) {
             return None;
         }
-        Some(crate::StudioSessionAgentsState {
+        Some(pl_studio_protocol::StudioSessionAgentsState {
             session_id: session_id.to_string(),
             directory: self.agent_directory_state_locked(index.session_agent_entries(session_id)),
         })
@@ -123,16 +125,18 @@ impl StudioDirectoryState {
         }
     }
 
-    pub(in crate::studio) fn begin_native_observation(
-        &self,
-        thread_id: &str,
-    ) -> Option<NativeAgentObservation> {
+    pub fn begin_native_observation(&self, thread_id: &str) -> Option<NativeAgentObservation> {
         let mut index = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (session, agent) = index.directory_facts(thread_id)?;
-        if session.archived || !matches!(agent.backend, crate::AgentBackend::Native { .. }) {
+        if session.archived
+            || !matches!(
+                agent.backend,
+                pl_studio_protocol::AgentBackend::Native { .. }
+            )
+        {
             return None;
         }
         let before = index.agent_directory_members([agent.agent_id.clone()]);
@@ -172,14 +176,14 @@ impl StudioDirectoryState {
     }
 
     /// Cold continuation reconciliation cannot take over a live observation incarnation.
-    pub(in crate::studio) fn publish_cold_agent_scheduling(
+    pub fn publish_cold_agent_scheduling(
         &self,
         session_id: &str,
         agent_id: &str,
         thread_id: &str,
         snapshot: &any_agent::thread::ThreadSnapshot,
     ) -> Result<()> {
-        let scheduling = pl_studio_session::thread_projection::awaiting_scheduling(snapshot)?;
+        let scheduling = crate::thread_projection::awaiting_scheduling(snapshot)?;
         let mut index = self
             .thread_index
             .lock()
@@ -190,7 +194,10 @@ impl StudioDirectoryState {
         if session.session_id != session_id
             || agent.agent_id != agent_id
             || session.archived
-            || !matches!(agent.backend, crate::AgentBackend::Native { .. })
+            || !matches!(
+                agent.backend,
+                pl_studio_protocol::AgentBackend::Native { .. }
+            )
             || index
                 .native_activity
                 .get(&agent.agent_id)
@@ -229,7 +236,7 @@ impl StudioDirectoryState {
     /// Distinguishes an older cut already covered by this same valid observation from revocation.
     /// The membership/identity check is shared with the patch; revisions from other generations,
     /// removed or archived resources and non-Native backends never establish terminal coverage.
-    pub(in crate::studio) fn native_observation_covers(
+    pub fn native_observation_covers(
         &self,
         observation: Option<&NativeAgentObservation>,
         snapshot: &any_agent::thread::ThreadSnapshot,
@@ -252,10 +259,10 @@ impl StudioDirectoryState {
 
     /// Applies only runtime-owned fields to the current directory summary.
     /// Missing or archived entries are never reinserted by a delayed observation.
-    pub(in crate::studio) fn patch_thread_runtime(
+    pub fn patch_thread_runtime(
         &self,
         observation: Option<&NativeAgentObservation>,
-        status: crate::ThreadStatus,
+        status: pl_studio_protocol::ThreadStatus,
         committed_at: i64,
         snapshot: &any_agent::thread::ThreadSnapshot,
         summary: Option<Option<String>>,
@@ -263,7 +270,7 @@ impl StudioDirectoryState {
         let Some(observation) = observation else {
             return Ok(None);
         };
-        let activity = pl_studio_session::thread_projection::native_activity(snapshot)?;
+        let activity = crate::thread_projection::native_activity(snapshot)?;
         let mut index = self
             .thread_index
             .lock()
