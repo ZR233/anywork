@@ -268,23 +268,6 @@ impl SessionRuntime {
                 .map_err(preparation_storage_error)?,
             None => None,
         };
-        let mut preparation_storage = None;
-        if let Some(services) = &services
-            && preparation.as_ref().is_some_and(|record| !record.published)
-        {
-            let incarnation = crate::studio::new_id("preparation-storage");
-            let through = self
-                .observed_thread(id)
-                .ok_or(ThreadAssemblyError::Closed)?
-                .snapshot()
-                .commit_sequence;
-            services
-                .store
-                .require_preparation_save(id, &incarnation, through)
-                .await
-                .map_err(preparation_storage_error)?;
-            preparation_storage = Some(incarnation);
-        }
         let (thread, channel, identity) = {
             let state = self.0.state();
             let entry = state
@@ -326,8 +309,32 @@ impl SessionRuntime {
         let current = binding.as_ref().map(|binding| binding.conversation.clone());
         let attachment = self.0.state().close.attachment.clone();
         // 统计绑定先于模型安装：绑定 sink 交付原生回执入口，Live 订阅在执行开始前建立。
+        // 它也先于持久的保存义务：这里的失败不留下任何无人拥有的 Required 检查点。
         let statistics =
             Self::bind_execution_statistics(services.as_ref(), &identity, &thread, &storage)?;
+        let preparation_storage = if let Some(services) = &services
+            && preparation.as_ref().is_some_and(|record| !record.published)
+        {
+            let incarnation = crate::studio::new_id("preparation-storage");
+            let through = thread.snapshot().commit_sequence;
+            if let Err(error) = services
+                .store
+                .require_preparation_save(id, &incarnation, through)
+                .await
+            {
+                if let Some(statistics) = &statistics {
+                    services.statistics.end_native_execution(statistics).await;
+                }
+                return Err(preparation_storage_error(error));
+            }
+            Some(incarnation)
+        } else {
+            None
+        };
+        // The durable obligation and the registration of its one original operation are not
+        // separated by any fallible or cancellable step. A Required record therefore always
+        // has either this registered request, whose real result its owner must join, or it is
+        // the residue of a crash that no later owner may discharge.
         let completion = retain_attachment(attachment, thread, storage, current);
         self.0
             .state()
@@ -799,16 +806,17 @@ impl SessionRuntime {
             {
                 Some(CloseStorage::Execution {
                     preparation_storage: Some(token),
+                    completion,
                     ..
                 }) => state
                     .agent_services
                     .clone()
-                    .map(|services| (services, token.clone())),
+                    .map(|services| (services, token.clone(), completion.clone())),
                 _ => None,
             }
         };
         let original = match original {
-            Some((services, token))
+            Some((services, token, completion))
                 if services
                     .store
                     .thread_preparation(id)
@@ -816,10 +824,21 @@ impl SessionRuntime {
                     .map_err(preparation_storage_error)?
                     .is_some_and(|record| !record.published) =>
             {
-                Some((services, token))
+                Some((services, token, completion))
             }
             _ => None,
         };
+        if let Some((_, _, completion)) = &original {
+            // This private checkpoint's own request was submitted. Its real admission result
+            // decides: a later close of this Core can neither replace nor acknowledge it.
+            completion
+                .clone()
+                .await
+                .map_err(|source| ThreadAssemblyError::Resource {
+                    operation: "join ordinary storage attachment",
+                    source: Box::new(source),
+                })?;
+        }
         let through = if original.is_some() {
             let thread = self
                 .observed_thread(id)
@@ -831,7 +850,7 @@ impl SessionRuntime {
         } else {
             0
         };
-        if let Some((services, token)) = &original {
+        if let Some((services, token, _)) = &original {
             services
                 .store
                 .target_preparation_save(id, token, through)
@@ -862,7 +881,7 @@ impl SessionRuntime {
                 }
             })?;
         }
-        if let Some((services, token)) = original {
+        if let Some((services, token, _)) = original {
             services
                 .store
                 .confirm_preparation_save(id, &token, through)
