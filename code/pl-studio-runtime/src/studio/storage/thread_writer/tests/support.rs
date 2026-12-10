@@ -106,9 +106,15 @@ impl CloseFactoryFixture {
         self.worktrees.ensure_thread_workspace_idle(id).is_err()
     }
 
-    pub(crate) fn install(&self, owner: &crate::thread_assembler::SessionRuntime) -> Result<()> {
-        let statistics = crate::studio::runtime::StatisticsService::new(
-            self.store.clone(),
+    pub(crate) async fn install(
+        &self,
+        owner: &crate::thread_assembler::SessionRuntime,
+    ) -> Result<()> {
+        let calls =
+            crate::studio::storage::calls::CallsStore::open(self.store.paths().calls_database())
+                .await?;
+        let statistics = crate::studio::runtime::statistics::new_statistics_service(
+            calls,
             self.events.clone(),
             "close-fault-fixture".into(),
         );
@@ -145,8 +151,9 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         mode_registry,
     )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
-    let bots =
-        crate::connectors::manager::ConnectorManager::new(store.paths().clone(), config.clone())?;
+    let bots = pl_studio_connectors::manager::ConnectorManager::new(
+        crate::connectors::connector_assembly(store.paths(), &config),
+    )?;
     let worktrees =
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
     let factory = StudioThreadFactory::new(StudioThreadServices {

@@ -18,8 +18,6 @@ pub(crate) use pl_studio_storage::thread_writer::{
 
 #[cfg(feature = "benchmarks")]
 pub(crate) mod benchmark;
-#[cfg(feature = "benchmarks")]
-use super::calls::observation::Metric as BenchMetric;
 
 mod projection;
 pub(crate) use projection::FileDisplayFact;

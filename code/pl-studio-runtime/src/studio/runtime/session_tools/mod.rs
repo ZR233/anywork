@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use super::SessionCommandOwner;
 use super::SessionReadOwner;
-use crate::connectors::manager::ConnectorManager;
 use crate::thread_assembler::ThreadAssemblyError;
+use pl_studio_connectors::manager::ConnectorManager;
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -69,6 +69,7 @@ impl Operation {
 struct SessionTool {
     definition: ToolDefinition,
     bots: ConnectorManager,
+    host: std::sync::Weak<super::ConnectorTurnResources>,
     source_thread_id: String,
     connector: Arc<ConnectorToolSource>,
     operation: Operation,
@@ -91,6 +92,7 @@ pub(crate) struct ConnectorToolSource {
 
 pub(crate) fn connector_registrations(
     bots: ConnectorManager,
+    host: std::sync::Weak<super::ConnectorTurnResources>,
     thread_id: &str,
     source: ConnectorToolSource,
 ) -> Result<Vec<Registration>, ThreadAssemblyError> {
@@ -122,7 +124,7 @@ pub(crate) fn connector_registrations(
         };
         let definition = ToolDefinition::json(operation.name(), description, input_schema)?;
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
+        let tool = SessionTool { definition, bots: bots.clone(), host: host.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
         Ok(prepared.attach(ToolHandle::new(tool)))
     }).collect()
 }
@@ -181,18 +183,20 @@ impl SessionTool {
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput> {
+        let host = self
+            .host
+            .upgrade()
+            .context("Studio session host is closed")?;
         if self.operation.reads() {
-            let product = self
-                .bots
-                .turn_resources()
-                .and_then(|host| host.session_reads.upgrade())
+            let product = host
+                .session_reads
+                .upgrade()
                 .context("Studio session reads are closed")?;
             return self.read(&product, input, &context).await;
         }
-        let owner = self
-            .bots
-            .turn_resources()
-            .and_then(|host| host.session_commands.upgrade())
+        let owner = host
+            .session_commands
+            .upgrade()
             .context("Studio session interactions are closed")?;
         if matches!(self.operation, Operation::Send) {
             return self.command(&owner, bot_id, input, &context).await;

@@ -4,49 +4,10 @@ use std::collections::BTreeMap;
 
 use any_agent::context::{ContextContent, ContextRecord, OpaquePayload};
 use anyhow::{Context, Result, ensure};
-use pl_model::completion::legacy_billing::{
-    LegacyInferenceAccountingV1, LegacyPricingOutcomeV1, LegacyUnpricedReasonV1,
-};
-use pl_model::model::{
-    CostAssessment, CostEvidence, CostUnknownReason, CostValue, InferenceAccounting, UsageCosts,
-    ZeroCostReason,
-};
+use pl_model::completion::legacy_billing::LegacyInferenceAccountingV1;
+pub use pl_model::completion::legacy_billing::legacy_receipt_costs;
+use pl_model::model::InferenceAccounting;
 use serde_json::value::{RawValue, to_raw_value};
-
-/// An old estimate did not label the tariff as standard or actual. Leave the
-/// original amount in the immutable payload; absence of a label is not zero.
-pub fn legacy_receipt_costs(pricing: &LegacyPricingOutcomeV1) -> UsageCosts {
-    let reason = match pricing {
-        LegacyPricingOutcomeV1::Estimated { .. } | LegacyPricingOutcomeV1::NoCharge => {
-            CostUnknownReason::LegacyUnknown
-        }
-        LegacyPricingOutcomeV1::Disabled => CostUnknownReason::Disabled,
-        LegacyPricingOutcomeV1::Unpriced { reason } => match reason {
-            LegacyUnpricedReasonV1::MissingUsage => CostUnknownReason::MissingUsage,
-            LegacyUnpricedReasonV1::InvalidUsage => CostUnknownReason::InvalidUsage,
-            LegacyUnpricedReasonV1::MissingPrice => CostUnknownReason::MissingPrice,
-            LegacyUnpricedReasonV1::MissingCacheUsage => CostUnknownReason::MissingCacheUsage,
-            LegacyUnpricedReasonV1::UnsupportedServiceTier => {
-                CostUnknownReason::UnsupportedServiceTier
-            }
-        },
-    };
-    let standard = CostAssessment::unknown(reason);
-    let actual = if matches!(pricing, LegacyPricingOutcomeV1::NoCharge) {
-        CostAssessment {
-            value: CostValue::Zero {
-                currency: None,
-                reason: ZeroCostReason::NoCharge,
-                evidence: CostEvidence::BillingPolicy,
-            },
-            tariff_snapshot: None,
-            breakdown: None,
-        }
-    } else {
-        standard.clone()
-    };
-    UsageCosts { standard, actual }
-}
 
 // Open producer envelopes retain unknown fields and exact numeric tokens. Serde owns JSON parsing;
 // only schema-known object paths are edited, never recursive key/string discovery.

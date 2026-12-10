@@ -242,7 +242,7 @@ pub struct StudioRuntime {
     instance_lock: super::runtime_lock::RuntimeLockOwner,
     store: StudioStore,
     #[cfg(feature = "bot")]
-    bots: crate::connectors::manager::ConnectorManager,
+    bots: pl_studio_connectors::manager::ConnectorManager,
     config_runtime: ConfigRuntime,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
@@ -286,7 +286,9 @@ pub struct StudioRuntime {
     title_tasks: ThreadTitleTasks,
     // The manager holds a weak lease to the resources for its isolated native turn.
     #[cfg(feature = "bot")]
-    connector_turn_resources: std::sync::Arc<ConnectorTurnResources>,
+    #[cfg(feature = "bot")]
+    connector_turn_backend:
+        std::sync::Arc<crate::connectors::turn_backend::StudioConnectorTurnBackend>,
     // Cross-session reads take these owner leases; the manager holds them weakly with the host.
     session_reads: std::sync::Arc<SessionReadOwner>,
     // Desktop and Bot share one owner for input and interaction commands.
@@ -589,7 +591,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
-        self.statistics.global().observe_model_performance(
+        statistics::observe_global_model_performance(
+            self.statistics.global(),
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -601,7 +604,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::BotsStateSnapshot> {
-        self.bots.observe_bots(
+        bots_api::observe_bots(
+            &self.bots,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -628,7 +632,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioPersistenceQueueStateSnapshot> {
         self.store.thread_persistence().observe_persistence_queue(
-            self.store.calls().clone(),
+            self.statistics.calls().clone(),
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -705,7 +709,7 @@ impl StudioRuntime {
     pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
         self.store
             .thread_persistence()
-            .queue_state(self.store.calls())
+            .queue_state(self.statistics.calls())
     }
 
     /// Process-wide persistence pressure and per-Thread watermarks.
@@ -858,7 +862,7 @@ pub(crate) mod bot_archive_test_host {
             })
         }
 
-        pub(crate) fn bots(&self) -> crate::connectors::manager::ConnectorManager {
+        pub(crate) fn bots(&self) -> pl_studio_connectors::manager::ConnectorManager {
             self.runtime.bots.clone()
         }
     }

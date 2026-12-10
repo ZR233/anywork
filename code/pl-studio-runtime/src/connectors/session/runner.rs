@@ -30,7 +30,7 @@ mod tests {
     use super::*;
     use crate::{
         agent_host::{configured_model, session::ComposedAgentSession},
-        channel_output::{
+        pl_studio_connectors::channel_output::{
             ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget,
             FileDelivery,
         },
@@ -169,7 +169,10 @@ mod tests {
             },
         )?;
         let studio = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
-        let statistics = StatisticsService::open(studio.clone(), "connector-runner-test".into());
+        let statistics = crate::studio::runtime::statistics::open_statistics_service(
+            &studio,
+            "connector-runner-test".into(),
+        )?;
         let session_dir = dir.path().join("session");
         tokio::fs::create_dir_all(&session_dir).await?;
         let store = FileResourceStore::new(session_dir.join("resources"));

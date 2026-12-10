@@ -14,7 +14,9 @@ use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 use pl_studio_statistics::{AgentKey, AgentStatisticsSnapshot, Evidence};
 use serde::{Deserialize, Serialize};
 
-use super::{AgentStatisticsEvent, AgentStatisticsFeed, StatisticsService};
+use super::{
+    AgentStatisticsEvent, AgentStatisticsFeed, StatisticsService, studio_error_from_statistics,
+};
 use crate::{StudioError, StudioErrorCode, StudioResult};
 
 /// `TokenSpeed` 的来源：live rate 优先，其次最近终态；两者都不可用时为未知。
@@ -119,7 +121,7 @@ impl PullSignal for AgentStatisticsSignal {
             // Owner 侧终态（Deleted 之后或订阅关闭）：信号结束，观察随之结束。
             Ok(None) => Err(SignalClosed),
             Err(error) => {
-                self.store(Pending::Failed(error));
+                self.store(Pending::Failed(error.into()));
                 Ok(())
             }
         }
@@ -232,7 +234,10 @@ pub(crate) async fn observe_token_speed(
     cancellation: CancellationToken,
     runtime_cancellation: CancellationToken,
 ) -> StudioResult<TokenSpeedObservation> {
-    let feed = owner.open_agent_statistics_feed(key.clone()).await?;
+    let feed = owner
+        .open_agent_statistics_feed(key.clone())
+        .await
+        .map_err(studio_error_from_statistics)?;
     let pending = Arc::new(Mutex::new(None));
     let signal = AgentStatisticsSignal {
         feed,
@@ -675,7 +680,7 @@ mod tests {
     async fn real_owner_rejects_an_unknown_agent() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-        let service = StatisticsService::open(store, "epoch-1".into());
+        let service = super::open_statistics_service(&store, "epoch-1".into())?;
         let Err(error) = observe_token_speed(
             &service,
             agent(),

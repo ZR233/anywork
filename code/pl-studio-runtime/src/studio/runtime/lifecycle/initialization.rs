@@ -142,12 +142,14 @@ impl StudioRuntime {
             crate::StudioConfigurationSource::User
         ) {
             let paths = resolved.paths.config_paths();
-            tokio::task::spawn_blocking(move || ConfigStore::check_current_startup(paths))
-                .await
-                .map_err(|error| internal("prepare_configuration", error))?
-                .map_err(|error| {
-                    StudioStartupError::input("prepare_configuration", input_error(error))
-                })?;
+            tokio::task::spawn_blocking(move || {
+                ConfigStore::check_current_startup(paths, crate::config::config_environment())
+            })
+            .await
+            .map_err(|error| internal("prepare_configuration", error))?
+            .map_err(|error| {
+                StudioStartupError::input("prepare_configuration", input_error(error))
+            })?;
         }
         let mut backup = tokio::task::spawn_blocking(move || {
             if !interactive_recovery {
@@ -419,7 +421,7 @@ impl StudioRuntime {
         if let Err(error) = self.statistics.backfill_agent_identity().await {
             tracing::warn!(%error, "agent statistics identity backfill incomplete");
         }
-        self.store.calls().start().await;
+        self.statistics.calls().start().await;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
             self.start_model_catalog_probes()
                 .await

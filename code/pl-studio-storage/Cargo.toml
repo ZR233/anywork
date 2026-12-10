@@ -10,6 +10,8 @@ doctest = false
 
 [dependencies]
 pl-studio-config = { workspace = true }
+pl-studio-db-support = { workspace = true }
+pl-protocol = { workspace = true }
 pl-studio-protocol = { workspace = true }
 version-migrate = { workspace = true }
 anyhow = { workspace = true }

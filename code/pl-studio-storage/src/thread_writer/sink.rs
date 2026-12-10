@@ -22,8 +22,6 @@ pub trait NativeHistoryProjection: Send + Sync {
     ) -> std::pin::Pin<
         Box<dyn Future<Output = Result<Option<crate::history::HistoryEvent>>> + Send + 'a>,
     >;
-
-    fn effect_encoding(&self) {}
 }
 
 /// How long one writer incarnation may keep retrying a transient storage conflict before it must
@@ -851,9 +849,6 @@ impl ThreadStorageSink {
             });
         }
         let sequence = write.effect.sequence;
-        if let Some(projection) = &self.0.native_projection {
-            projection.effect_encoding();
-        }
         let bytes = encoded_bytes(&write.effect);
         let mut progress = lock_progress(&self.0);
         if progress.stopped {

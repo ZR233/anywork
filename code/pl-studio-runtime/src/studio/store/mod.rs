@@ -6,7 +6,7 @@ use crate::history::HistoryStore;
 use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
 use crate::studio::storage::history_migration::prepare_history;
-use crate::studio::storage::{calls::CallsStore, state::StateStore};
+use crate::studio::storage::state::StateStore;
 use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) mod acp_file_display;
@@ -33,7 +33,6 @@ pub(in crate::studio) mod workspaces;
 #[derive(Clone)]
 pub struct StudioStore {
     db: ProductDatabase,
-    calls: CallsStore,
     catalog: crate::studio::catalog::CatalogStore,
     settings: settings::SettingsStore,
     workspaces: workspaces::WorkspaceStore,
@@ -273,10 +272,6 @@ impl StudioStore {
                 .to_path_buf(),
             thread_id,
         ))
-    }
-
-    pub(crate) fn calls(&self) -> &CallsStore {
-        &self.calls
     }
 
     pub(crate) fn thread_persistence(&self) -> &ThreadPersistenceCoordinator {

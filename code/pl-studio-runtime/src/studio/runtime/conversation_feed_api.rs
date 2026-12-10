@@ -184,7 +184,7 @@ impl SessionReadOwner {
         meta.parent_thread_id = thread.parent_thread_id.clone();
         meta.root_thread_id = thread.root_thread_id.clone();
         meta.mode = thread.mode.clone();
-        let committed_usage = match self.store.calls().thread_usage(&thread.id).await {
+        let committed_usage = match self.statistics.calls().thread_usage(&thread.id).await {
             Ok(summary) => summary,
             Err(error) => {
                 tracing::warn!(thread_id = thread.id, %error, "could not read committed call usage");

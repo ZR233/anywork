@@ -635,7 +635,9 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     let fixture = Fixture::new(id).await?;
     let session = ModelFactory::new(model.clone()).open_session().await?;
     let owner = AgentHost::start_current(id.into(), Some(session))?;
-    let calls = fixture.store.calls();
+    let calls =
+        crate::studio::storage::calls::CallsStore::open(fixture.store.paths().calls_database())
+            .await?;
     let run_id = "manual-compaction-run";
     owner.install_api_call_sink(Arc::new(calls.native_call_sink(
         id,
@@ -690,6 +692,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     assert_eq!(receipt.turn_id, None);
     assert_eq!(receipt.billing.purpose.as_deref(), Some("compaction"));
     assert_eq!(calls.thread_usage(id).await?.totals.total_tokens, 18);
+    calls.close().await?;
     fixture.store.close().await?;
     Ok(())
 }

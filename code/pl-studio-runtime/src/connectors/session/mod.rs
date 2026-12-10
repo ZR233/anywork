@@ -8,6 +8,7 @@ use anyhow::Result;
 pub(crate) use pl_studio_connectors::conversation_lanes::ConversationState;
 use tokio::sync::mpsc;
 
+#[cfg(test)]
 pub(crate) type ConversationLanes =
     pl_studio_connectors::conversation_lanes::ConversationLanes<LaneSession>;
 

@@ -20,7 +20,7 @@ config-document-migration = ["pl-studio-config/config-document-migration", "pl-s
 # Gates frozen product-record codecs; the current owner still validates every row.
 product-state-migration = ["pl-studio-migration/product-state-migration"]
 live-tests = []
-benchmarks = ["dep:criterion"]
+benchmarks = ["dep:criterion", "pl-studio-statistics/benchmarks"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

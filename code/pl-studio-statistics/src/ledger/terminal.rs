@@ -5,7 +5,7 @@
 //! 按原顺序在同一事务内提交，这里不开启也不提交事务，不读取调用库之外的数据。
 
 use anyhow::{Context, Result, ensure};
-use sea_orm::{ConnectionTrait, Value};
+use sea_orm::ConnectionTrait;
 
 use super::identity::{CallAgentKey, CallIdentity};
 use super::statement;

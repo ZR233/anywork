@@ -433,7 +433,7 @@ impl StudioRuntime {
     /// 会话归档与成员普通关闭不走这里。
     async fn delete_thread_statistics(&self, thread_ids: &[String]) -> Result<()> {
         let agents = self.statistics.revoke_threads(thread_ids);
-        self.store
+        self.statistics
             .calls()
             .delete_threads_and_agents(thread_ids, &agents)
             .await

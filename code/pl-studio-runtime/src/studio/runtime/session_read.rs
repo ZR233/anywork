@@ -15,6 +15,7 @@ use anyhow::Result;
 
 use crate::config::ConfigRuntime;
 use crate::session::{SessionRuntime, WeakSessionTable};
+use crate::studio::runtime::StatisticsService;
 use crate::studio::runtime::session_entry::locate_session;
 use crate::studio::session_runtime::native_delivery::ConversationSource;
 use crate::studio::{StudioDirectoryState, StudioRecoveryRegistry, StudioStore};
@@ -29,6 +30,7 @@ pub(crate) struct SessionReadOwner {
     pub(in crate::studio::runtime) recovery: StudioRecoveryRegistry,
     pub(in crate::studio::runtime) observations: ConversationSource,
     pub(in crate::studio::runtime) config: ConfigRuntime,
+    pub(in crate::studio::runtime) statistics: StatisticsService,
 }
 
 impl SessionReadOwner {

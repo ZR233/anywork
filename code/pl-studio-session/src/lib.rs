@@ -7,6 +7,7 @@
 //! 不取消、不解释业务结果。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
+mod assembly_contract;
 pub mod command_receipts;
 pub mod composer_staging;
 pub mod execution_commit;
@@ -29,6 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use any_agent::thread::AgentHost;
 
+pub use assembly_contract::{ThreadAssemblyError, ThreadPreparationGuard};
 pub use pl_protocol::{AgentId, SessionId, ThreadId};
 
 /// 会话代次。单向前进，失败停在 Closing。

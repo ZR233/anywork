@@ -5,17 +5,44 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-ledger = ["dep:anyhow", "dep:sea-orm"]
+benchmarks = []
+ledger = [
+    "dep:any-agent",
+    "dep:anyhow",
+    "dep:sea-orm",
+    "dep:pl-bus",
+    "dep:pl-model",
+    "dep:pl-model-wire",
+    "dep:pl-tool",
+    "dep:sea-orm-migration",
+    "dep:pl-studio-db-support",
+    "dep:tempfile",
+    "dep:futures",
+    "dep:tracing",
+]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+pl-bus = { workspace = true, optional = true }
+any-agent = { workspace = true, optional = true }
+pl-model = { workspace = true, optional = true }
+pl-model-wire = { workspace = true, optional = true }
+pl-tool = { workspace = true, optional = true }
+sea-orm-migration = { workspace = true, optional = true }
+pl-studio-db-support = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 num-bigint = { workspace = true }
 pl-model-types = { workspace = true }
 pl-protocol = { workspace = true }
 sea-orm = { workspace = true, optional = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
+tempfile = { workspace = true, optional = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

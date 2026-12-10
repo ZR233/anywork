@@ -64,14 +64,6 @@ impl NativeHistoryProjection for NativeProjection {
             .map(Some)
         })
     }
-
-    #[cfg(feature = "benchmarks")]
-    fn effect_encoding(&self) {
-        self.store
-            .calls()
-            .observation()
-            .increment(BenchMetric::EffectEncode);
-    }
 }
 
 impl ThreadStorageSink {

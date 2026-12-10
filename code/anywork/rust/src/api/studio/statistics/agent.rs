@@ -201,7 +201,7 @@ impl ManagedResource for BridgeAgentStatisticsFeedInner {
         // 串行化流的创建与关闭：通过此门后不再安装新任务。
         let event_start = self.event_start.lock().await;
         drop(event_start);
-        let (feed, producer, sink) = tokio::join!(
+        let (_, producer, sink) = tokio::join!(
             self.feed.close(),
             async {
                 self.producer
@@ -223,10 +223,6 @@ impl ManagedResource for BridgeAgentStatisticsFeedInner {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        if let Err(error) = feed {
-            let error = BridgeError::from(error);
-            failures.record("feed", error);
-        }
         if let Err(error) = producer {
             failures.record("producer", error);
         }
@@ -292,7 +288,9 @@ impl BridgeAgentStatisticsFeed {
                         Ok(None) => None,
                         Err(error) => {
                             let event = BridgeAgentStatisticsFeedEvent::Failure {
-                                error: BridgeError::from(error),
+                                error: BridgeError::from(pl_studio_runtime::StudioError::from(
+                                    error,
+                                )),
                             };
                             if !send_or_cancel(&cancellation, &sender, event).await
                                 && !cancellation.is_cancelled()
