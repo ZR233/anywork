@@ -152,11 +152,11 @@ impl LiveOwner {
         } else {
             None
         };
-        conversation.attach_execution(&binding)?;
         let runtime_epoch = handle.runtime_epoch();
+        conversation.require_current_owner(runtime_epoch).await?;
+        conversation.attach_execution(&binding)?;
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
         let prepared = async {
-            conversation.attach_current(handle.clone()).await?;
             bus.observe_loop(handle.clone());
             *state
                 .bus

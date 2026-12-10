@@ -134,6 +134,19 @@ impl ConversationStore {
         }))
     }
 
+    /// Presentation may borrow an existing Current writer, never install or replace one.
+    pub(crate) async fn require_current_owner(
+        &self,
+        epoch: any_agent::thread::current::RuntimeEpoch,
+    ) -> anyhow::Result<()> {
+        let state = self.state.lock().await;
+        anyhow::ensure!(
+            state.current_save_state()?.runtime_epoch == Some(epoch),
+            "observer has a stale Current writer"
+        );
+        Ok(())
+    }
+
     /// Registers the live Core owner as the independent current JSON source.
     ///
     /// This path never opens or waits for history. The writer observes the owner's small dirty

@@ -559,42 +559,53 @@ impl SessionRuntime {
                         entry.native_mut()?.close_storage =
                             Some(CloseStorage::Initialized(binding));
                     }
-                    // The initialized sink supplies this exact channel; never resolve by ID later.
-                    self.publish_observation(id, &thread);
                 }
                 Some(CloseStorage::Initialized(binding)) => {
-                    let mut state = self.0.state();
-                    let entry = state
-                        .members
-                        .entries
-                        .get(id)
-                        .filter(|entry| {
-                            entry
-                                .native()
-                                .is_ok_and(|native| Arc::ptr_eq(&native.incarnation, &incarnation))
-                        })
-                        .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                    if !matches!(entry.native()?.close_storage.as_ref(), Some(CloseStorage::Initialized(current))
-                        if Arc::ptr_eq(current, &binding))
+                    // Current admission does not wait for History. Install its exact writer before
+                    // publishing observation, since AttachCold may then wait for a save barrier.
+                    binding
+                        .conversation
+                        .attach_current(thread.clone())
+                        .await
+                        .map_err(|source| ThreadAssemblyError::Resource {
+                            operation: "attach close-only Current writer",
+                            source: source.into_boxed_dyn_error(),
+                        })?;
                     {
-                        continue;
+                        let mut state = self.0.state();
+                        let entry = state
+                            .members
+                            .entries
+                            .get(id)
+                            .filter(|entry| {
+                                entry.native().is_ok_and(|native| {
+                                    Arc::ptr_eq(&native.incarnation, &incarnation)
+                                })
+                            })
+                            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+                        if !matches!(entry.native()?.close_storage.as_ref(), Some(CloseStorage::Initialized(current))
+                        if Arc::ptr_eq(current, &binding))
+                        {
+                            continue;
+                        }
+                        let attachment = state.close.attachment.clone();
+                        let completion = retain_attachment(
+                            attachment,
+                            thread.clone(),
+                            binding.storage.clone(),
+                            None,
+                        );
+                        let entry = state
+                            .members
+                            .entries
+                            .get_mut(id)
+                            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+                        entry.native_mut()?.close_storage = Some(CloseStorage::Attaching {
+                            binding,
+                            completion,
+                        });
                     }
-                    let attachment = state.close.attachment.clone();
-                    let completion = retain_attachment(
-                        attachment,
-                        thread,
-                        binding.storage.clone(),
-                        Some(binding.conversation.clone()),
-                    );
-                    let entry = state
-                        .members
-                        .entries
-                        .get_mut(id)
-                        .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                    entry.native_mut()?.close_storage = Some(CloseStorage::Attaching {
-                        binding,
-                        completion,
-                    });
+                    self.publish_observation(id, &thread);
                 }
                 Some(CloseStorage::Attaching {
                     binding,
@@ -632,7 +643,7 @@ impl SessionRuntime {
         }
     }
 
-    /// writer 初始化后观察者即可借用原绑定恢复投影；Core 的附加完成仍由关闭流程确认。
+    /// Current writer 准入后观察者可借用原绑定恢复投影；History 的附加由原操作确认。
     /// 观察者不能等待 Core 附加命令，否则该命令的保存屏障可能反过来等待观察者。
     pub(crate) fn projection_storage_binding(
         &self,
@@ -646,11 +657,9 @@ impl SessionRuntime {
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
         match entry.native()?.close_storage.as_ref() {
             Some(CloseStorage::Execution { binding, .. }) => Ok(binding.clone()),
-            Some(
-                CloseStorage::Initialized(binding)
-                | CloseStorage::Attaching { binding, .. }
-                | CloseStorage::Attached(binding),
-            ) => Ok(Some(binding.clone())),
+            Some(CloseStorage::Attaching { binding, .. } | CloseStorage::Attached(binding)) => {
+                Ok(Some(binding.clone()))
+            }
             None if entry.native()?.purpose == EntryPurpose::Execution => Ok(None),
             _ => Err(ThreadAssemblyError::Preparing(id.to_owned())),
         }
