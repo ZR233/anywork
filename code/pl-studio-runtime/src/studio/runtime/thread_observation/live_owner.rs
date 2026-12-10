@@ -111,8 +111,45 @@ pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) write: Arc<HistoryExport>,
     pub(in crate::studio) prepared: Arc<crate::studio::thread_projection::PreparedEffect>,
     pub(in crate::studio) admitted: bool,
+    /// 准入那一刻记录的首次准入事实；重入不重算。
+    newly_admitted: bool,
     terminal: Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>,
     pub(super) mode: HandoffMode,
+    /// 可重入顺序的阶段与冻结事实；一笔批次只前进、只冻结一次。
+    stage: HandoffStage,
+    frozen: Option<FrozenFacts>,
+}
+
+/// 一个 retained handoff 的可重入阶段。只前进不回退；重入从当前阶段继续，
+/// 不重复冻结，也不越过未完成的阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HandoffStage {
+    /// 已准备，尚未准入。
+    Prepared,
+    /// 已准入，事实尚未冻结。
+    Admitted,
+    /// 事实已冻结；固定窗口可能仍未签发。
+    Frozen,
+    /// 原批本地 handoff 已完成。
+    Staged,
+    /// 实际 terminal transfer 明确成功。
+    Transferred,
+    /// 显示 feed 已发。
+    Displayed,
+    /// RunCapture 已送。
+    Exported,
+}
+
+/// 一笔批次只冻结一次的最小不可变事实与原窗口。
+struct FrozenFacts {
+    recorded_at: i64,
+    display_eligible: bool,
+    export: bool,
+    usage: UsageSummary,
+    /// 基线来源：owner snapshot 的 commit 序号，不与本批 effect 序号合并。
+    current_revision: u64,
+    owner_id: String,
+    window: Option<Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>>,
 }
 
 impl LiveOwner {
@@ -290,10 +327,13 @@ impl LiveOwner {
         };
         self.retained.pending = Some(PendingHandoff {
             admitted: false,
+            newly_admitted: false,
             write: Arc::clone(write),
             prepared,
             terminal: None,
             mode,
+            stage: HandoffStage::Prepared,
+            frozen: None,
         });
         let result = self.finish_pending(services, snapshot).await;
         tracing::debug!(
@@ -311,51 +351,250 @@ impl LiveOwner {
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
-        self.publish_retained()?;
-        self.prepare_parent_report()?;
-        self.prepare_terminal_delivery(services)?;
-        self.prepare_handoff(services, snapshot)?;
-        let newly_admitted = self
+        // 仅 Prepared 阶段执行原四项准备、原资格检查与准入，并记录首次准入事实；其余阶段
+        // 从各自守卫重入，不再重读当前 generation 的显示目录 patch 或 Mode::Ready。
+        if self
             .retained
             .pending
             .as_ref()
-            .is_some_and(|pending| !pending.admitted);
-        self.binding
-            .conversation
-            .admit_prepared(&self.binding, &mut self.retained)?;
-        if newly_admitted && let Some(pending) = &self.retained.pending {
+            .is_some_and(|pending| pending.stage == HandoffStage::Prepared)
+        {
+            self.publish_retained()?;
+            self.prepare_parent_report()?;
+            self.prepare_terminal_delivery(services)?;
+            self.prepare_handoff(services, snapshot)?;
+            let newly_admitted = self
+                .retained
+                .pending
+                .as_ref()
+                .is_some_and(|pending| !pending.admitted);
+            self.binding
+                .conversation
+                .admit_prepared(&self.binding, &mut self.retained)?;
+            self.mark_admitted(newly_admitted);
+        }
+        // 可重入顺序：同一 retained handoff 只前进不回退，重入从当前阶段继续；
+        // 本批未结清前不会处理下一批（advance 要求 pending 为空）。
+        self.freeze_pending(services, snapshot)?;
+        self.issue_pending_window().await;
+        self.stage_local_handoff();
+        self.transfer_pending_terminal(services).await?;
+        self.publish_pending_display();
+        self.export_pending(services).await;
+        self.finish_pending_handoff();
+        // 未走完阶段就不返回成功：让本遍失败并按原水位重试，避免在同一保留批次上空转。
+        if self.retained.pending.is_some() {
+            anyhow::bail!("retained handoff has not reached its terminal stage");
+        }
+        Ok(())
+    }
+
+    /// 准入成功后立即记录本批是否首次准入并推进到 `Admitted`；重入不再重算。
+    fn mark_admitted(&mut self, newly_admitted: bool) {
+        if let Some(pending) = self.retained.pending.as_mut()
+            && pending.stage == HandoffStage::Prepared
+        {
+            pending.newly_admitted = newly_admitted;
+            pending.stage = HandoffStage::Admitted;
+        }
+    }
+
+    /// 阶段一：冻结本批事实（只一次）。时间戳换算失败时阶段仍为 `Admitted`，下一遍重试。
+    fn freeze_pending(
+        &mut self,
+        services: &ObservationServices,
+        snapshot: &ThreadSnapshot,
+    ) -> Result<()> {
+        let Some(pending) = self.retained.pending.as_ref() else {
+            return Ok(());
+        };
+        if pending.stage != HandoffStage::Admitted {
+            return Ok(());
+        }
+        let recorded_at = crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?;
+        let export = self.export_history.is_some()
+            && services.run_export.as_ref().is_some_and(|exporter| {
+                exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
+            });
+        let owner_id = self
+            .retained
+            .projection
+            .owner_id()
+            .unwrap_or(&self.thread.id)
+            .to_owned();
+        let facts = FrozenFacts {
+            recorded_at,
+            display_eligible: pending.newly_admitted,
+            export,
+            usage: snapshot.usage_summary.clone(),
+            current_revision: snapshot.commit_sequence,
+            owner_id,
+            window: None,
+        };
+        if let Some(pending) = self.retained.pending.as_mut() {
+            pending.frozen = Some(facts);
+            pending.stage = HandoffStage::Frozen;
+        }
+        Ok(())
+    }
+
+    /// 阶段一（续）：按原合同签发固定窗口；已签发则跳过。await 前不移走唯一状态。
+    async fn issue_pending_window(&mut self) {
+        let Some(pending) = self.retained.pending.as_ref() else {
+            return;
+        };
+        if pending.stage != HandoffStage::Frozen {
+            return;
+        }
+        let Some(frozen) = pending.frozen.as_ref() else {
+            return;
+        };
+        if !frozen.export || frozen.window.is_some() {
+            return;
+        }
+        let Some(history) = self.export_history.as_ref() else {
+            return;
+        };
+        let window = history.issue_window().await;
+        if let Some(pending) = self.retained.pending.as_mut()
+            && let Some(frozen) = pending.frozen.as_mut()
+        {
+            frozen.window = Some(window);
+        }
+    }
+
+    /// 阶段二：原批本地 handoff；窗口未签发时不推进阶段。
+    fn stage_local_handoff(&mut self) {
+        let Some(pending) = self.retained.pending.as_ref() else {
+            return;
+        };
+        if pending.stage != HandoffStage::Frozen {
+            return;
+        }
+        let Some(frozen) = pending.frozen.as_ref() else {
+            return;
+        };
+        if frozen.export && frozen.window.is_none() {
+            return;
+        }
+        if let Some(turn) =
+            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
+        {
+            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
+        }
+        let terminal = pending.terminal.clone();
+        if let Some(terminal) = terminal {
+            let mut transfer = self
+                .terminal_transfer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                transfer.is_none(),
+                "terminal responsibility was validated before admission"
+            );
+            *transfer = Some(terminal);
+        }
+        if let Some(pending) = self.retained.pending.as_mut() {
+            pending.stage = HandoffStage::Staged;
+        }
+    }
+
+    /// 阶段三：实际 terminal transfer 明确成功后才推进。
+    async fn transfer_pending_terminal(&mut self, services: &ObservationServices) -> Result<()> {
+        let Some(pending) = self.retained.pending.as_ref() else {
+            return Ok(());
+        };
+        if pending.stage != HandoffStage::Staged {
+            return Ok(());
+        }
+        super::worker::transfer_terminal(services, &self.state).await?;
+        if let Some(pending) = self.retained.pending.as_mut() {
+            pending.stage = HandoffStage::Transferred;
+        }
+        Ok(())
+    }
+
+    /// 阶段四：显示 feed；已过本阶段不重发。
+    fn publish_pending_display(&mut self) {
+        let Some(pending) = self.retained.pending.as_ref() else {
+            return;
+        };
+        if pending.stage != HandoffStage::Transferred {
+            return;
+        }
+        let Some(frozen) = pending.frozen.as_ref() else {
+            return;
+        };
+        if frozen.display_eligible {
             self.bus.observe_effect(
                 pending.write.effect.turn.as_ref(),
                 &pending.prepared.history_events,
-                crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
+                frozen.recorded_at,
             );
         }
-        if let (Some(exporter), Some(history), Some(pending)) = (
-            &services.run_export,
-            &self.export_history,
-            &self.retained.pending,
-        ) && exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
-        {
-            let owner_id = self
-                .retained
-                .projection
-                .owner_id()
-                .unwrap_or(&self.thread.id);
+        if let Some(pending) = self.retained.pending.as_mut() {
+            pending.stage = HandoffStage::Displayed;
+        }
+    }
+
+    /// 阶段五：RunCapture；原 sink 返回后才推进，取消时留在 `Displayed` 由下一遍重试。
+    async fn export_pending(&mut self, services: &ObservationServices) {
+        let Some(pending) = self.retained.pending.as_ref() else {
+            return;
+        };
+        if pending.stage != HandoffStage::Displayed {
+            return;
+        }
+        let Some(frozen) = pending.frozen.as_ref() else {
+            return;
+        };
+        if frozen.export {
+            let Some(window) = frozen.window.as_ref() else {
+                // 窗口仍不可用：义务保留，不推进阶段。
+                return;
+            };
+            let Some(exporter) = services.run_export.as_ref() else {
+                return;
+            };
+            // 原窗口始终留在槽位直到 sink 返回：成功只克隆 Arc；失败保留原错误与完整错误链，
+            // 按现行 exporter 只格式化的合同重放错误链文本，不吞错误。
+            let history = match window {
+                Ok(window) => Ok(Arc::clone(window)),
+                Err(error) => Err(anyhow::anyhow!("{error:#}")),
+            };
+            let thread_id = self.thread.id.clone();
+            let sequence = pending.prepared.sequence;
             let lifecycle = crate::history::capture_lifecycle(&pending.prepared.history_events);
+            let usage = frozen.usage.clone();
+            let owner_id = frozen.owner_id.clone();
+            let current_revision = frozen.current_revision;
             exporter
                 .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
-                    thread_id: &self.thread.id,
-                    sequence: pending.prepared.sequence,
+                    thread_id: &thread_id,
+                    sequence,
                     lifecycle,
-                    usage: &snapshot.usage_summary,
-                    current_owner_id: owner_id,
-                    current_revision: snapshot.commit_sequence,
-                    history: history.issue_window().await,
+                    usage: &usage,
+                    current_owner_id: &owner_id,
+                    current_revision,
+                    history,
                 })
                 .await;
         }
-        self.complete_handoff();
-        Ok(())
+        if let Some(pending) = self.retained.pending.as_mut() {
+            pending.stage = HandoffStage::Exported;
+        }
+    }
+
+    /// 完成清槽：只有走完全部阶段才释放 retained handoff。
+    fn finish_pending_handoff(&mut self) {
+        if self
+            .retained
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.stage == HandoffStage::Exported)
+        {
+            self.retained.pending = None;
+        }
     }
 
     /// Freezes the managed terminal-delivery authority beside the retained batch.
@@ -504,28 +743,6 @@ impl LiveOwner {
             self.prepare_terminal_runtime(services, snapshot, sequence, committed_at)?;
         }
         Ok(())
-    }
-
-    /// The reliable channel owns the prepared batch. Finish transferring its product obligations.
-    fn complete_handoff(&mut self) {
-        let pending = self.retained.pending.take().expect("admitted handoff");
-        if let Some(turn) =
-            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
-        {
-            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
-        }
-        let terminal = pending.terminal;
-        if let Some(terminal) = terminal {
-            let mut transfer = self
-                .terminal_transfer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert!(
-                transfer.is_none(),
-                "terminal responsibility was validated before admission"
-            );
-            *transfer = Some(terminal);
-        }
     }
 
     /// Freezes the original terminal report of the retained batch into its prepared content.

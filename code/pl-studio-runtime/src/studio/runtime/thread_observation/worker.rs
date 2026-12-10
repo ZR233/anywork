@@ -481,7 +481,10 @@ struct ProjectionWorker {
     continuous: bool,
 }
 
-async fn transfer_terminal(services: &ObservationServices, state: &WorkerState) -> Result<()> {
+pub(super) async fn transfer_terminal(
+    services: &ObservationServices,
+    state: &WorkerState,
+) -> Result<()> {
     let pending = state
         .terminal_transfer
         .lock()
@@ -704,7 +707,6 @@ impl ProjectionWorker {
                 if mode == HandoffMode::Live {
                     newest_commit_at = newest_commit_at.max(write.effect.committed_at);
                 }
-                transfer_terminal(services, state).await?;
                 continue;
             }
             if sequence <= recovered_through {
@@ -712,13 +714,11 @@ impl ProjectionWorker {
                 // the snapshot the projection was seeded from, so it is folded for durability only.
                 live.advance(services, &write, snapshot, HandoffMode::Behind)
                     .await?;
-                transfer_terminal(services, state).await?;
                 continue;
             }
             live.advance(services, &write, snapshot, HandoffMode::Live)
                 .await?;
             newest_commit_at = newest_commit_at.max(write.effect.committed_at);
-            transfer_terminal(services, state).await?;
         }
         live.retained
             .projection
