@@ -40,6 +40,35 @@ pub use pl_model_types::model::{
     Decimal, Money, TariffSnapshot, UsageCosts, ZeroCostReason,
 };
 pub use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
+
+#[cfg(feature = "ledger")]
+pub use pl_model::completion::{
+    InferenceBillingRecord, InferenceModelObservation, InferenceTiming,
+};
+#[cfg(feature = "ledger")]
+pub use pl_model::model::{InferenceAccounting, UsageReport};
+#[cfg(feature = "ledger")]
+pub use pl_model_wire::completion::legacy_billing::{LegacyCostAmount, legacy_finite_number};
+
+#[cfg(feature = "ledger")]
+pub(crate) fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[cfg(feature = "ledger")]
+pub(crate) fn new_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros();
+    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{now:x}-{seq:x}")
+}
 pub use reducer::{
     AcpPromptCoverage, AcpPromptMatch, AcpReportHead, AcpReportMutation, AgentUsageAccumulator,
     CommittedCosts, CostAccumulator, CostGroupBy, CostQuery, CostQueryTotals, CostReducer,
@@ -60,3 +89,6 @@ pub use snapshot::{
 
 #[cfg(feature = "ledger")]
 pub mod ledger;
+
+#[cfg(feature = "ledger")]
+pub mod service;

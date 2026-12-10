@@ -591,7 +591,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
-        self.statistics.global().observe_model_performance(
+        statistics::observe_global_model_performance(
+            self.statistics.global(),
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -631,7 +632,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioPersistenceQueueStateSnapshot> {
         self.store.thread_persistence().observe_persistence_queue(
-            self.store.calls().clone(),
+            self.statistics.calls().clone(),
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -708,7 +709,7 @@ impl StudioRuntime {
     pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
         self.store
             .thread_persistence()
-            .queue_state(self.store.calls())
+            .queue_state(self.statistics.calls())
     }
 
     /// Process-wide persistence pressure and per-Thread watermarks.

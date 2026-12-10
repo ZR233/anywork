@@ -5,6 +5,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
 
 use crate::{CommittedCosts, CostSummary, SelectedCosts, TerminalObservation};
 
+pub mod calls;
 pub mod identity;
 pub mod performance;
 pub mod terminal;

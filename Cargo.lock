@@ -4563,6 +4563,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-studio-db-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "sea-orm",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "pl-studio-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4623,6 +4633,7 @@ dependencies = [
  "pl-agent-tool",
  "pl-model",
  "pl-model-auth",
+ "pl-model-wire",
  "pl-protocol",
  "pl-studio-statistics",
  "pl-studio-update",
@@ -4752,16 +4763,26 @@ dependencies = [
 name = "pl-studio-statistics"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
+ "futures",
  "num-bigint 0.5.1",
+ "pl-bus",
+ "pl-model",
  "pl-model-types",
+ "pl-model-wire",
  "pl-protocol",
+ "pl-studio-db-support",
+ "pl-tool",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
  "uuid",
 ]
 
@@ -4778,8 +4799,10 @@ dependencies = [
  "hmac 0.13.0",
  "libsqlite3-sys",
  "pl-model",
+ "pl-protocol",
  "pl-remote-helper",
  "pl-studio-config",
+ "pl-studio-db-support",
  "pl-studio-protocol",
  "pl-tool",
  "sea-orm",
