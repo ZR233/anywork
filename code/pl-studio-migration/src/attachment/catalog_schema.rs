@@ -1,13 +1,13 @@
 use anyhow::Result;
 use pl_studio_protocol::StudioAttachmentModality;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
-use super::{ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog};
+#[cfg(test)]
+use super::AttachmentCatalog;
 use crate::records::{AttachmentRecord, AttachmentStorage};
 
-pub const ENTITY: &str = "attachment-catalog";
-pub const VERSION_KEY: &str = "schemaVersion";
+pub use pl_studio_storage::attachments::{ENTITY, VERSION_KEY, decode, decode_v4_table, encode};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,60 +131,6 @@ pub fn decode_v2(path: &std::path::Path, content: &str) -> Result<AttachmentCata
         VERSION_KEY,
     )?;
     Ok(loaded.document)
-}
-
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "4.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AttachmentCatalogV4<A> {
-    pub thread_id: String,
-    pub records: Vec<AttachmentRecord>,
-    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub host_authorizations: Vec<A>,
-}
-
-pub fn decode_v4_table<A: DeserializeOwned>(
-    path: &std::path::Path,
-    table: toml::Table,
-) -> Result<AttachmentCatalog<A>> {
-    let document: AttachmentCatalogV4<A> =
-        crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
-    Ok(AttachmentCatalog {
-        schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
-        thread_id: document.thread_id,
-        records: document.records,
-        host_authorizations: document.host_authorizations,
-    })
-}
-
-pub fn decode<A: DeserializeOwned>(
-    path: &std::path::Path,
-    content: &str,
-) -> Result<AttachmentCatalog<A>> {
-    let target = ATTACHMENT_CATALOG_SCHEMA_VERSION;
-    let table = crate::toml_schema::parse(path, content, ENTITY, target)?;
-    match crate::toml_schema::integer_header(&table, VERSION_KEY) {
-        Some(version) if version == target => decode_v4_table(path, table),
-        version => Err(crate::toml_schema::migration_error(
-            path,
-            ENTITY,
-            version,
-            target,
-            "preflight",
-            anyhow::anyhow!("unsupported attachment catalog schema"),
-        )),
-    }
-}
-
-pub fn encode<A: Serialize + Clone>(document: &AttachmentCatalog<A>) -> Result<String> {
-    crate::toml_schema::encode(
-        &AttachmentCatalogV4 {
-            thread_id: document.thread_id.clone(),
-            records: document.records.clone(),
-            host_authorizations: document.host_authorizations.clone(),
-        },
-        VERSION_KEY,
-    )
 }
 
 #[cfg(test)]

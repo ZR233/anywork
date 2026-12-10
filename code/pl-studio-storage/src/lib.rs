@@ -1,5 +1,6 @@
 //! Studio 持久化事实的存储所有者。
 
+pub mod attachments;
 pub mod catalog;
 pub mod current_file;
 pub mod current_writer;
