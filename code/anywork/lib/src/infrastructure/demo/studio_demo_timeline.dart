@@ -719,7 +719,8 @@ extension _DemoFeedProjection on _DemoHistory {
         lastSeq: block.lastSeq,
         afterBoundarySeq: block.firstSeq == 1 ? null : block.firstSeq - 1,
         beforeBoundarySeq: block.lastSeq + 1,
-        firstEventAtMs: block.members.first.item.updatedAt.millisecondsSinceEpoch,
+        firstEventAtMs:
+            block.members.first.item.updatedAt.millisecondsSinceEpoch,
         lastEventAtMs: block.members.last.item.updatedAt.millisecondsSinceEpoch,
       );
     }
