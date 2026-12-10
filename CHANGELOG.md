@@ -22,6 +22,27 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.87.0](https://github.com/ZR233/anywork/compare/v6.86.0...v6.87.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** [instructions].base_override 仅替换 system 段并保留 host-contract 与各渠道/模式基础段；内置技能发布目录由 <home>/studio/skills/.system/ 迁移至 <home>/studio/builtin/skills/。
+
+### Features
+
+* **studio:** 支持账号启停并按供应商保留模型评价 ([#852](https://github.com/ZR233/anywork/issues/852)) ([2ad11de](https://github.com/ZR233/anywork/commit/2ad11de235f05bf4cf234ca99fc867b77a5dfbe5))
+
+
+### Bug Fixes
+
+* **studio:** 修复持久 ID 跨重启冲突 ([#850](https://github.com/ZR233/anywork/issues/850)) ([848abf0](https://github.com/ZR233/anywork/commit/848abf0e8f01a9a6ba82b1979d9a52d14c321588))
+
+
+### Refactoring
+
+* **studio:** 统一提示词与 Skill 内置资源机制并支持 Preserve 调试启动 ([#849](https://github.com/ZR233/anywork/issues/849)) ([073b6e8](https://github.com/ZR233/anywork/commit/073b6e8bfe869d07172eace93123e82416370c4b))
+
 ## [6.86.0](https://github.com/ZR233/anywork/compare/v6.85.0...v6.86.0) (2026-12-10)
 
 
