@@ -220,7 +220,7 @@ pub async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<Sessi
     Ok(rollups)
 }
 
-pub(super) async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
+pub async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
     Ok(db
         .query_one_raw(statement(
             "SELECT cost_projection_revision FROM calls_meta WHERE id=1",
