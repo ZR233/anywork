@@ -24,7 +24,7 @@ use crate::thread_assembler::Registry;
 /// 成员 `close` 仍按 id 收束单个成员。会话收束是 [`Self::close_session`]：它与成员
 /// 方法同名会冲突，因此用这个名字承载 design 中的 `Session::close`。
 #[derive(Debug, Clone)]
-pub struct SessionRuntime(pub(crate) Arc<Registry>);
+pub(crate) struct SessionRuntime(pub(crate) Arc<Registry>);
 
 impl SessionRuntime {
     /// 创建一个 Open 代次。安装服务与观察由 [`SessionTable`] 的 installer 完成。
@@ -48,13 +48,8 @@ impl Default for SessionRuntime {
     }
 }
 
-/// 会话代次。单向前进，失败停在 Closing。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionPhase {
-    Open,
-    Closing,
-    Closed,
-}
+/// 会话代次事实属于 `pl-studio-session`；本模块只把 Runtime 的代次接到它上面。
+pub(crate) use pl_studio_session::SessionPhase;
 
 #[cfg(test)]
 pub(crate) mod session_close_tests;

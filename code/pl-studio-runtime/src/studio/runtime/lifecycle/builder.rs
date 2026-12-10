@@ -156,7 +156,11 @@ impl StudioRuntime {
             ssh_manager: ssh_manager.clone(),
         });
         // Scheduling and explicit activation share the same workspace Recovery publisher.
-        sessions.install_workspace_recovery(workspace_recovery.scheduled_publisher())?;
+        sessions.push_assignment(
+            crate::thread_assembler::SessionAssignment::workspace_recovery(
+                workspace_recovery.scheduled_publisher(),
+            ),
+        )?;
         let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
             store: store.clone(),
             skills: skills.clone(),
