@@ -1,6 +1,6 @@
-import '../../presentation/providers/settings_store.dart';
-
 import 'package:material_ui/material_ui.dart';
+import 'package:anywork_client/studio_client.dart'
+    show DomainSyncStatus, DomainSyncPhase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../presentation/providers/client_provider.dart';
@@ -13,7 +13,7 @@ import 'settings_agent_profile_dialog.dart';
 import 'settings_agent_routes.dart';
 import 'settings_common.dart';
 import 'settings_scope.dart';
-import 'settings_views.dart';
+import '../../presentation/providers/typed_observation.dart';
 
 String _systemAgentName(BuildContext context, AgentProfileView profile) {
   final localized = context.roleLabel(profile.id);
@@ -68,9 +68,13 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
   Widget build(BuildContext context) {
     // 只在 Agents tab 可见时观察 Agent Profiles topic；隐藏页不因 keep-alive 保持显示观察。
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    if (visible) ref.watch(settingsProfilesDemand);
-    final agents = ref.watch(settingsAgentsViewProvider);
-    final profilesState = agents.profiles;
+    final observation = visible
+        ? ref.watch(observe<AgentProfilesStateView>())
+        : null;
+    final profilesState = observation?.value;
+    final sync = observation == null
+        ? const DomainSyncStatus()
+        : DomainSyncStatus.fromObservation(observation);
     final profiles = profilesState?.data.profiles ?? const <AgentProfileView>[];
     final filtered = profiles.where((profile) {
       final name = profile.system
@@ -94,23 +98,8 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
               label: Text(context.l10n.settingsAgentsAddUserProfile),
             ),
           ),
-          if (visible && agents.profilesFailed)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: SettingsInlineError(
-                message: agents.profilesErrorMessage?.trim().isNotEmpty == true
-                    ? agents.profilesErrorMessage!
-                    : context.l10n.settingsSshStateFailed,
-              ),
-            ),
           if (visible)
-            SettingsObservationStatus<AgentProfilesStateView>(
-              sync: ref.watch(
-                settingsStoreProvider.select(
-                  (state) => state.agentProfilesSync,
-                ),
-              ),
-            ),
+            SettingsObservationStatus<AgentProfilesStateView>(sync: sync),
         ],
       ),
       toolbar: SettingsSearchField(
@@ -121,7 +110,9 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
       child: ListView(
         key: const ValueKey('settings-pane-scroll'),
         children: [
-          if (visible && agents.profilesLoading && profilesState == null)
+          if (visible &&
+              sync.phase != DomainSyncPhase.failed &&
+              profilesState == null)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
               child: Center(child: CircularProgressIndicator()),

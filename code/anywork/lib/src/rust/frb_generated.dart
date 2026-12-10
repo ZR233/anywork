@@ -23024,24 +23024,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeTimelineItem_ConnectionNotice(
           id: dco_decode_String(raw[1]),
           seq: dco_decode_u_64(raw[2]),
-          turnId: dco_decode_opt_String(raw[3]),
-          entityId: dco_decode_opt_String(raw[4]),
-          scope: dco_decode_String(raw[5]),
-          state: dco_decode_String(raw[6]),
-          transport: dco_decode_String(raw[7]),
-          fallbackTransport: dco_decode_opt_String(raw[8]),
-          target: dco_decode_opt_String(raw[9]),
-          code: dco_decode_opt_String(raw[10]),
-          attempt: dco_decode_u_32(raw[11]),
-          maxAttempts: dco_decode_u_32(raw[12]),
-          recoverable: dco_decode_bool(raw[13]),
-          reasonKind: dco_decode_opt_String(raw[14]),
-          reason: dco_decode_opt_String(raw[15]),
+          previousBoundarySeq: dco_decode_opt_box_autoadd_u_64(raw[3]),
+          turnId: dco_decode_opt_String(raw[4]),
+          entityId: dco_decode_opt_String(raw[5]),
+          scope: dco_decode_String(raw[6]),
+          state: dco_decode_String(raw[7]),
+          transport: dco_decode_String(raw[8]),
+          fallbackTransport: dco_decode_opt_String(raw[9]),
+          target: dco_decode_opt_String(raw[10]),
+          code: dco_decode_opt_String(raw[11]),
+          attempt: dco_decode_u_32(raw[12]),
+          maxAttempts: dco_decode_u_32(raw[13]),
+          recoverable: dco_decode_bool(raw[14]),
+          reasonKind: dco_decode_opt_String(raw[15]),
+          reason: dco_decode_opt_String(raw[16]),
           reasonRef: dco_decode_opt_box_autoadd_bridge_resource_content_ref(
-            raw[16],
+            raw[17],
           ),
-          durationMs: dco_decode_opt_box_autoadd_u_64(raw[17]),
-          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[18]),
+          durationMs: dco_decode_opt_box_autoadd_u_64(raw[18]),
+          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[19]),
         );
       case 6:
         return BridgeTimelineItem_TurnOutcome(
@@ -43845,6 +43846,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 5:
         var var_id = sse_decode_String(deserializer);
         var var_seq = sse_decode_u_64(deserializer);
+        var var_previousBoundarySeq = sse_decode_opt_box_autoadd_u_64(
+          deserializer,
+        );
         var var_turnId = sse_decode_opt_String(deserializer);
         var var_entityId = sse_decode_opt_String(deserializer);
         var var_scope = sse_decode_String(deserializer);
@@ -43867,6 +43871,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeTimelineItem_ConnectionNotice(
           id: var_id,
           seq: var_seq,
+          previousBoundarySeq: var_previousBoundarySeq,
           turnId: var_turnId,
           entityId: var_entityId,
           scope: var_scope,
@@ -64153,6 +64158,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeTimelineItem_ConnectionNotice(
         id: final id,
         seq: final seq,
+        previousBoundarySeq: final previousBoundarySeq,
         turnId: final turnId,
         entityId: final entityId,
         scope: final scope,
@@ -64173,6 +64179,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(5, serializer);
         sse_encode_String(id, serializer);
         sse_encode_u_64(seq, serializer);
+        sse_encode_opt_box_autoadd_u_64(previousBoundarySeq, serializer);
         sse_encode_opt_String(turnId, serializer);
         sse_encode_opt_String(entityId, serializer);
         sse_encode_String(scope, serializer);

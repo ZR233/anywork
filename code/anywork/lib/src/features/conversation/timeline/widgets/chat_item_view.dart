@@ -203,45 +203,55 @@ class _ChatItemViewState extends State<ChatItemView> {
 
   Widget _connection(BuildContext context) {
     final reasonBody = item.body('reason');
-    final strip = TimelineConnectionStrip(item: item);
-    if (reasonBody == null) return strip;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [strip, _body(reasonBody)],
+    return TimelineConnectionStrip(
+      item: item,
+      resourceDiagnostic: reasonBody == null
+          ? null
+          : _body(reasonBody, disclosed: true),
     );
   }
 
-  Widget _text() => _textLayout(
-    _textBodies.toList(growable: false),
-    (body, frame) => _body(
-      body,
-      disclosed: true,
-      showCopy: _showTextCopy(frame),
-      frameBody: frame,
-    ),
-    leading: switch (item.modelRecovery) {
-      final recovery? => TimelineModelRecoveryStatus(notice: recovery),
-      null => null,
-    },
-    trailing: widget.inputStatus == null
-        ? _media()
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [_media(), widget.inputStatus!],
-          ),
-  );
+  Widget _text() {
+    if (item.modelRecovery case final recovery?) {
+      final diagnostic =
+          item.body('modelRecoveryFailure') ??
+          (recovery.failure?.message.isNotEmpty == true
+              ? null
+              : item.body('body'));
+      return TimelineModelRecoveryStatus(
+        notice: recovery,
+        diagnostic: diagnostic == null
+            ? null
+            : _body(diagnostic, disclosed: true),
+      );
+    }
+    return _textLayout(
+      _textBodies.toList(growable: false),
+      (body, frame) => _body(
+        body,
+        disclosed: true,
+        showCopy: _showTextCopy(frame),
+        frameBody: frame,
+      ),
+      trailing: widget.inputStatus == null
+          ? _media()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [_media(), widget.inputStatus!],
+            ),
+    );
+  }
 
   /// An input's single Body owns its footer. Frame the content and attachments
   /// together, allowing the same reader to lay out its actions below the frame.
   Widget _textLayout<T>(
     List<T> bodies,
     Widget Function(T body, Widget Function(Widget)? frame) buildBody, {
-    Widget? leading,
     Widget? trailing,
   }) {
     Widget column(List<Widget> children) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [?leading, ...children, ?trailing],
+      children: [...children, ?trailing],
     );
     if (widget.promptBubble && bodies.length == 1) {
       return buildBody(bodies.single, (body) => _promptBubble(column([body])));

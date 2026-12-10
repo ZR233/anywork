@@ -1,9 +1,11 @@
 //! 成员投影差异与 Native observation 的身份／修订裁决。
 
+use pl_protocol::SessionId;
+
 use super::*;
 
 pl_bus::channel_family!(AGENT_DIRECTORY: () => (), Signal);
-pl_bus::channel_family!(SESSION_AGENTS: String => (), Signal);
+pl_bus::channel_family!(SESSION_AGENTS: SessionId => (), Signal);
 
 pub(super) fn cold_native_activity(agent: &AgentDirectoryRecord) -> StudioAgentActivity {
     let state = match crate::studio::records::projected_backend(agent).native_status() {
@@ -34,10 +36,10 @@ impl StudioDirectoryState {
 
     pub(in crate::studio) fn subscribe_session_agents(
         &self,
-        session_id: String,
+        session_id: &SessionId,
     ) -> pl_bus::Subscription<(), pl_bus::Signal> {
         self.directory_updates
-            .subscribe(SESSION_AGENTS.at(session_id))
+            .subscribe(SESSION_AGENTS.at(session_id.clone()))
             .expect("the directory owner does not explicitly close its bus")
     }
 
@@ -64,7 +66,7 @@ impl StudioDirectoryState {
 
     pub(in crate::studio) fn read_session_agents(
         &self,
-        session_id: &str,
+        session_id: &SessionId,
         previous: Option<u64>,
     ) -> Option<crate::StudioSessionAgentsState> {
         let index = self
@@ -75,7 +77,7 @@ impl StudioDirectoryState {
             return None;
         }
         Some(crate::StudioSessionAgentsState {
-            session_id: session_id.to_owned(),
+            session_id: session_id.to_string(),
             directory: self.agent_directory_state_locked(index.session_agent_entries(session_id)),
         })
     }
@@ -112,9 +114,11 @@ impl StudioDirectoryState {
                 .map(|agent| agent.session_id.as_str())
                 .collect();
             for session_id in affected {
-                let _ = self
-                    .directory_updates
-                    .notify(SESSION_AGENTS.at(session_id.to_owned()));
+                // The directory DTO uses strings. Match the same validation as admission;
+                // an invalid DTO identity cannot have a corresponding subscriber.
+                if let Ok(session_id) = SessionId::new(session_id) {
+                    let _ = self.directory_updates.notify(SESSION_AGENTS.at(session_id));
+                }
             }
         }
     }

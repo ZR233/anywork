@@ -647,8 +647,8 @@ mod tests {
                 .0,
             database
         );
-        assert!(!super::super::table_exists(&db, "history_bodies").await?);
-        assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
+        assert!(!crate::history::table_exists(&db, "history_bodies").await?);
+        assert!(!crate::history::table_exists(&db, "history_body_chunks").await?);
         db.close().await?;
         let db =
             super::super::schema::connect(report.backup.as_deref().unwrap(), true, false).await?;
@@ -1142,8 +1142,8 @@ mod tests {
             rejected.contains("append-only"),
             "trigger error did not preserve the append-only failure: {rejected}"
         );
-        assert!(!super::super::table_exists(&db, "history_bodies").await?);
-        assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
+        assert!(!crate::history::table_exists(&db, "history_bodies").await?);
+        assert!(!crate::history::table_exists(&db, "history_body_chunks").await?);
         db.close().await?;
 
         let second =

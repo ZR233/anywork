@@ -117,6 +117,35 @@ pub(super) async fn anchor_exists(db: &impl ConnectionTrait, row: &str) -> Resul
         .is_some())
 }
 
+/// Explicit source-owned obligations only; ordinary History facts never become replay work.
+pub(super) async fn unsettled_source_events(
+    db: &impl ConnectionTrait,
+    source: &HistorySource,
+    kind: &str,
+    settled_prefix: &str,
+) -> Result<Vec<HistoryEventRecord>> {
+    let rows = db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT {D_COLUMNS} FROM history_events d WHERE d.source_id = ? AND d.kind = ? \
+            AND NOT EXISTS (SELECT 1 FROM history_events s WHERE s.event_id = ? || d.message_id \
+                AND s.kind = ? AND s.source_id = d.source_id AND s.message_id = d.message_id \
+                AND json_extract(s.payload_json, '$.messageDigest') = json_extract(d.payload_json, '$.messageDigest')) \
+            ORDER BY d.seq"
+            ),
+            vec![
+                source_key(source)?.into(),
+                kind.to_owned().into(),
+                settled_prefix.to_owned().into(),
+                settled_prefix.trim_end_matches(':').to_owned().into(),
+            ],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| Ok(decode_row(row)?.record))
+        .collect()
+}
+
 pub(super) async fn event(db: &impl ConnectionTrait, id: &str) -> Result<Option<Record>> {
     db.query_one_raw(statement(
         &format!("SELECT {COLUMNS} FROM history_events WHERE event_id=?"),
@@ -295,6 +324,39 @@ pub(super) async fn direct_timeline_entries_at_or_before(
             })
         })
         .collect()
+}
+
+pub(super) async fn has_model_reconnect(
+    db: &impl ConnectionTrait,
+    run: &str,
+    turn: &str,
+    attempt: &str,
+    before: u64,
+    retry: u32,
+) -> Result<bool> {
+    let row = db
+        .query_one_raw(statement(
+            "SELECT EXISTS(SELECT 1 FROM history_events
+                WHERE turn_id=? AND seq<? AND run_id=? AND attempt_id=?
+                  AND kind=? AND timeline_role=2 AND payload_schema=?
+                  AND CASE WHEN json_valid(payload_json) THEN
+                      json_extract(payload_json, '$.data.scope')='model'
+                      AND json_extract(payload_json, '$.data.state')='reconnected'
+                      AND json_extract(payload_json, '$.data.attempt')=?
+                  END) AS present",
+            vec![
+                turn.into(),
+                number(before)?.into(),
+                run.into(),
+                attempt.into(),
+                HistoryEventKind::ConnectionReconnected.as_str().into(),
+                EVENT_SCHEMA.into(),
+                i64::from(retry).into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| HistoryError::Integrity("model reconnect query returned no row".into()))?;
+    Ok(row.try_get::<i64>("", "present")? != 0)
 }
 
 pub(super) async fn has_work_in_range(

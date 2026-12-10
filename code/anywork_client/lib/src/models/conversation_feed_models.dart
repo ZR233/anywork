@@ -429,6 +429,7 @@ final class TimelineConnectionNotice extends TimelineItem {
   const TimelineConnectionNotice({
     required super.id,
     required this.seq,
+    this.previousBoundarySeq,
     this.turnId,
     this.entityId,
     required this.scope,
@@ -447,6 +448,7 @@ final class TimelineConnectionNotice extends TimelineItem {
     this.occurredAtMs,
   });
   final int seq;
+  final int? previousBoundarySeq;
   final String? turnId;
   final String? entityId;
   final String scope;
@@ -469,6 +471,7 @@ final class TimelineConnectionNotice extends TimelineItem {
       other is TimelineConnectionNotice &&
           id == other.id &&
           seq == other.seq &&
+          previousBoundarySeq == other.previousBoundarySeq &&
           turnId == other.turnId &&
           entityId == other.entityId &&
           scope == other.scope &&
@@ -490,6 +493,7 @@ final class TimelineConnectionNotice extends TimelineItem {
     TimelineConnectionNotice,
     id,
     seq,
+    previousBoundarySeq,
     turnId,
     entityId,
     scope,

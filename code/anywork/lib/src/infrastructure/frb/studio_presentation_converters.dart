@@ -193,6 +193,10 @@ TimelineItem _timelineItemFromFrb(
     TimelineConnectionNotice(
       id: row.id,
       seq: exactTimelineInt(row.seq, 'sequence'),
+      previousBoundarySeq: _exactNullableTimelineInt(
+        row.previousBoundarySeq,
+        'previous boundary sequence',
+      ),
       turnId: row.turnId,
       entityId: row.entityId,
       scope: row.scope,

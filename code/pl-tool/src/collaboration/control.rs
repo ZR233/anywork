@@ -44,6 +44,9 @@ pub struct SpawnReceipt {
     pub message_accepted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_sequence: Option<u64>,
+    /// Opaque reference of the first accepted run; absent if no task was accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_ref: Option<String>,
 }
 
 /// Publication survives a failure to admit the first input.
@@ -60,6 +63,8 @@ pub struct AgentSendResult {
     pub message_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sequence: Option<u64>,
+    /// Opaque reference of this accepted run, not proof of completion.
+    pub run_ref: String,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]

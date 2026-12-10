@@ -3,13 +3,13 @@ use super::StudioThreadFactory;
 use crate::Thread;
 use crate::{
     agent::worktree::{
-        ExecutorWorktreeBackend, WorktreeBackend, WorktreeHandle, WorktreeManager,
-        WorktreeRetirementRequest,
+        ChildRetirementError, ExecutorWorktreeBackend, WorktreeBackend, WorktreeHandle,
+        WorktreeManager, WorktreeRetirementRequest, WorktreeStatus,
     },
     studio::{
         agent_close::state_error,
         store::agent_close::{AgentCloseGitGrant, AgentCloseRecord, OwnedWorktreeBinding},
-        worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
+        worktree::worktree_lease::{WorkspaceCloseSeal, WorkspaceEndpoint, WorkspaceIdentity},
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -98,14 +98,8 @@ impl StudioThreadFactory {
             );
         }
         let manager = self.close_worktree_manager(&binding).await?;
-        let handle = WorktreeHandle {
-            path: binding.lease.path.clone().into(),
-            base_commit: binding.lease.base_commit.clone(),
-        };
-        let common = manager
-            .git_common_dir(Path::new(&binding.lease.repository_root))
-            .await?
-            .context("close repository common-dir cannot be resolved")?;
+        let handle = child_handle(&binding);
+        let common = close_repository(&manager, &binding).await?;
         if let Some(grant) = &record.git {
             ensure!(
                 grant.expected_common_dir == common,
@@ -175,6 +169,118 @@ impl StudioThreadFactory {
                 .release_workspace_seal(&record.agent_id, &binding.identity)?;
             return Ok(());
         };
+        ensure!(
+            !record
+                .git
+                .as_ref()
+                .is_some_and(|grant| grant.removal_started),
+            "previous Git removal outcome is unresolved; refusing to replay it against a possible replacement"
+        );
+        let (delivery, request) = self
+            .checked_child_retirement(
+                &manager,
+                &binding,
+                &record.root_id,
+                &site,
+                common,
+                record.force,
+            )
+            .await?;
+        if let Some(grant) = &record.git {
+            ensure!(
+                grant.delivery == delivery,
+                "previous close grant delivery identity changed; possible replacement preserved"
+            );
+        }
+        record.git = Some(AgentCloseGitGrant {
+            delivery,
+            expected_head: request.expected_head.clone(),
+            expected_common_dir: request.expected_common_dir.clone(),
+            removal_started: true,
+        });
+        record.changed()?;
+        // The exact delete grant crosses its real transaction ACK before Git is called.
+        self.services.store.save_agent_close(record).await?;
+        #[cfg(test)]
+        self.child_git_removal_pause.reach(&record.agent_id).await;
+        if let Err(error) = manager.retire_child_classified(&handle, &request).await {
+            let retryable = match &error {
+                ChildRetirementError::BeforeRemoval(_) => true,
+                // A known command refusal can be retried only after re-proving the remaining site.
+                ChildRetirementError::Remove(error) if command_definitely_refused(error) => {
+                    matches!(manager.child_cleanup_site(&handle).await,
+                        Ok((Some(current), true)) if current.head == request.expected_head)
+                }
+                ChildRetirementError::Remove(_) | ChildRetirementError::Verify(_) => false,
+            };
+            if retryable && let Some(grant) = &mut record.git {
+                grant.removal_started = false;
+            }
+            return Err(error.into());
+        }
+        record.worktree_cleanup = AgentWorktreeCleanup::Removed {
+            path: binding.lease.path,
+        };
+        record.error = None;
+        record.changed()?;
+        self.services.store.save_agent_close(record).await?;
+        self.settle_closed_worktree(&record.agent_id).await?;
+        removal.complete();
+        self.services
+            .worktrees
+            .release_workspace_seal(&record.agent_id, &binding.identity)?;
+        Ok(())
+    }
+
+    /// Seal physical admission while the backend checks its existing execution owner and Git.
+    /// The owner's resident lease is not evidence of active execution.
+    pub(super) async fn admit_owned_worktree_close(
+        &self,
+        binding: &OwnedWorktreeBinding,
+        closing: &std::collections::BTreeSet<String>,
+    ) -> Result<WorkspaceCloseSeal> {
+        self.ensure_close_storage_outside(&binding.identity).await?;
+        let id = &binding.lease.owner_thread_id;
+        self.services
+            .worktrees
+            .try_seal_workspace(id, binding.identity.clone(), closing)
+    }
+
+    pub(super) async fn check_owned_worktree_close(
+        &self,
+        binding: &OwnedWorktreeBinding,
+        force: bool,
+    ) -> Result<()> {
+        let manager = self.close_worktree_manager(binding).await?;
+        let common = close_repository(&manager, binding).await?;
+        let (site, _) = manager.child_cleanup_site(&child_handle(binding)).await?;
+        let Some(site) = site else {
+            // There is no checkout to deliver or delete. Cleanup rechecks the
+            // location and reports any remaining Git registration after execution closes.
+            return Ok(());
+        };
+        self.checked_child_retirement(
+            &manager,
+            binding,
+            &binding.lease.root_thread_id,
+            &site,
+            common,
+            force,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Same on-disk identity, actual delivery target and ancestry rule for admission and removal.
+    async fn checked_child_retirement(
+        &self,
+        manager: &WorktreeManager,
+        binding: &OwnedWorktreeBinding,
+        root_id: &str,
+        site: &WorktreeStatus,
+        common: String,
+        force: bool,
+    ) -> Result<(WorkspaceIdentity, WorktreeRetirementRequest)> {
         if binding.identity.endpoint == WorkspaceEndpoint::Local {
             let path = PathBuf::from(&binding.identity.root);
             let expected = path.clone();
@@ -184,38 +290,18 @@ impl StudioThreadFactory {
                 "owned child path changed canonical identity"
             );
         }
-        ensure!(
-            !record
-                .git
-                .as_ref()
-                .is_some_and(|grant| grant.removal_started),
-            "previous Git removal outcome is unresolved; refusing to replay it against a possible replacement"
-        );
-        if !record.force {
-            ensure!(
-                site.changed_files.is_empty(),
-                "child has uncommitted or untracked changes; commit/deliver them or explicitly force close"
-            );
-        }
         let delivery = self
             .services
             .store
-            .workspace_identity(&record.root_id)
+            .workspace_identity(root_id)
             .await?
             .context("actual root delivery workspace has no frozen physical binding")?;
         ensure!(
             delivery.endpoint == binding.identity.endpoint && delivery != binding.identity,
             "root delivery workspace endpoint or identity differs from owned child"
         );
-        if let Some(grant) = &record.git {
-            ensure!(
-                grant.delivery == delivery,
-                "previous close grant delivery identity changed; possible replacement preserved"
-            );
-        }
-        // A confirmed non-removal consumed no content authority. HEAD is checked again for this
-        // attempt and saved in its new grant, never promoted to permanent resource identity.
-        if let Ok((workspace, project)) = self.actual_tool_workspace(&record.root_id) {
+        // A cold or closed root has no live tool package; its frozen identity is the delivery site.
+        if let Ok((workspace, project)) = self.actual_tool_workspace(root_id) {
             let actual = self
                 .resolve_workspace_identity(&project, workspace.root())
                 .await?;
@@ -236,44 +322,12 @@ impl StudioThreadFactory {
             delivery_target: delivery.root.clone().into(),
             expected_head: site.head.clone(),
             expected_common_dir: common.clone(),
-            force: record.force,
+            force,
         };
-        // Content/ancestry refusal precedes the exact destructive grant, so integrating work or
-        // explicitly escalating force can retry without looking like an interrupted Git remove.
-        manager.validate_child_delivery(&request).await?;
-        record.git = Some(AgentCloseGitGrant {
-            delivery: delivery.clone(),
-            expected_head: site.head.clone(),
-            expected_common_dir: common.clone(),
-            removal_started: true,
-        });
-        record.changed()?;
-        // The exact delete grant crosses its real transaction ACK before Git is called.
-        self.services.store.save_agent_close(record).await?;
-        if let Err(error) = manager.retire_child(&handle, &request).await {
-            // A known Git refusal can be retried only after re-proving the same remaining site.
-            // An interrupted job leaves removal_started set and never replays on restart.
-            if removal_definitely_refused(&error)
-                && let Ok((Some(current), true)) = manager.child_cleanup_site(&handle).await
-                && current.head == request.expected_head
-                && let Some(grant) = &mut record.git
-            {
-                grant.removal_started = false;
-            }
-            return Err(error.into());
-        }
-        record.worktree_cleanup = AgentWorktreeCleanup::Removed {
-            path: binding.lease.path,
-        };
-        record.error = None;
-        record.changed()?;
-        self.services.store.save_agent_close(record).await?;
-        self.settle_closed_worktree(&record.agent_id).await?;
-        removal.complete();
-        self.services
-            .worktrees
-            .release_workspace_seal(&record.agent_id, &binding.identity)?;
-        Ok(())
+        manager
+            .validate_child_retirement(&child_handle(binding), &request)
+            .await?;
+        Ok((delivery, request))
     }
 
     async fn settle_closed_worktree(&self, id: &str) -> Result<()> {
@@ -332,6 +386,38 @@ impl StudioThreadFactory {
         }
         Ok(())
     }
+}
+
+fn child_handle(binding: &OwnedWorktreeBinding) -> WorktreeHandle {
+    WorktreeHandle {
+        path: binding.lease.path.clone().into(),
+        base_commit: binding.lease.base_commit.clone(),
+    }
+}
+
+async fn close_repository(
+    manager: &WorktreeManager,
+    binding: &OwnedWorktreeBinding,
+) -> Result<String> {
+    manager
+        .git_common_dir(Path::new(&binding.lease.repository_root))
+        .await?
+        .context("close repository common-dir cannot be resolved")
+}
+
+fn command_definitely_refused(error: &crate::agent::worktree::WorktreeError) -> bool {
+    use crate::agent::worktree::{ExecutionFailure, WorktreeError};
+    matches!(
+        error,
+        WorktreeError::GitExited { .. }
+            | WorktreeError::Execution {
+                source: ExecutionFailure::Spawn(pl_remote_helper::SpawnError {
+                    knowledge: pl_remote_helper::StartKnowledge::NotStarted,
+                    ..
+                }),
+                ..
+            }
+    )
 }
 
 /// Only a confirmed refusal before removal can release the persisted started fence. In

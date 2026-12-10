@@ -527,6 +527,10 @@ impl<'a> Flow<'a> {
                 && receipt
                     .message_sequence
                     .is_some_and(|sequence| sequence > 0)
+                && receipt
+                    .run_ref
+                    .as_ref()
+                    .is_some_and(|reference| !reference.is_empty())
                 && !receipt.agent_id.is_empty(),
             "spawn receipt did not accept the real child input",
         )?;
@@ -791,8 +795,18 @@ impl<'a> Flow<'a> {
         )?;
         let report = self.report(label, check.child, check.output, check.previous.ordinal)?;
         require(
-            report.turn_id != check.previous.turn_id,
-            "continuation reused the previous terminal Turn",
+            report.turn_id != check.previous.turn_id
+                && report.run_refs.contains(&check.input.receipt.run_ref)
+                && !check
+                    .previous
+                    .run_refs
+                    .contains(&check.input.receipt.run_ref)
+                && check
+                    .previous
+                    .run_refs
+                    .iter()
+                    .all(|reference| !report.run_refs.contains(reference)),
+            "continuation did not report its own accepted run independently of the previous terminal",
         )?;
         require(
             self.environment

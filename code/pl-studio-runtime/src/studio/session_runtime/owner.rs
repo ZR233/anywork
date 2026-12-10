@@ -137,8 +137,8 @@ impl super::agents::StudioAgentHost {
         input: SessionInput,
     ) -> Result<SessionQueryResult> {
         self.caller(&context)?;
-        let services = self
-            .owner()?
+        let owner = self.owner()?;
+        let services = owner
             .0
             .state()
             .agent_services
@@ -160,17 +160,43 @@ impl super::agents::StudioAgentHost {
                     .to_string()
             }
         };
-        let (_, target_binding, _) = services
+        let (target, target_binding, _) = services
             .events
             .agent_execution_identity(&resolved_thread)
             .context("agent directory identity is missing")?;
-        anyhow::ensure!(
-            matches!(target_binding, crate::AgentBinding::Native(_)),
-            "read_agent_session only supports Native agents"
-        );
         let path = services
             .authorize(self.identity.thread_id.as_str(), &resolved_thread)
             .await?;
+        if matches!(target_binding, crate::AgentBinding::Acp(_)) {
+            let (reference, offset, max_bytes) = query::validate_report_input(&input)?;
+            let completed = tokio::select! {
+                biased;
+                _ = context.cancellation.cancelled() => anyhow::bail!("report query cancelled"),
+                result = super::acp::read_resident_report(&owner, &target, &reference) => result?,
+            };
+            let Some(completed) = completed else {
+                return Ok(SessionQueryResult::Report(query::unavailable_report(
+                    &reference, offset,
+                )));
+            };
+            let heading = if completed.result.is_err() {
+                "ACP terminal error"
+            } else {
+                "ACP terminal report"
+            };
+            let mut report = query::report_from_frozen_context(
+                &reference,
+                heading,
+                &completed.summary,
+                offset,
+                max_bytes,
+            )?;
+            if completed.truncated {
+                report.status = query::ReportStatus::Incomplete;
+                report.truncated = true;
+            }
+            return Ok(SessionQueryResult::Report(report));
+        }
         services
             .session_query(input, resolved_thread, path, &context.cancellation)
             .await

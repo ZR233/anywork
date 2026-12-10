@@ -2,8 +2,9 @@
 //!
 //! A marker is a delivery obligation, not a second history or report projection. It carries the
 //! exact immutable message until the recipient's Current proves acceptance, then it is deleted.
-//! Before the first marker flush, the original operation still owns retry responsibility, but a
-//! process crash cannot recover RAM-only material. This is not a cross-store atomic transaction.
+//! Native terminal sources also carry an explicit obligation in the terminal History transaction.
+//! Before the first recipient marker flush, that source still owns retry responsibility; other
+//! RAM-only callers must retain their own responsibility. Current and History are not atomic.
 use super::{
     SessionRuntime,
     owner::StudioSessionOwner,
@@ -467,7 +468,7 @@ impl SessionRuntime {
 
 pub(crate) async fn complete_pending_native_delivery(
     services: &StudioSessionOwner,
-    _owner: &SessionRuntime,
+    owner: &SessionRuntime,
     recipient: &str,
     thread: &AgentHost,
     pending: PendingNativeDelivery,
@@ -521,34 +522,38 @@ pub(crate) async fn complete_pending_native_delivery(
         .await?
         .flush_current(thread.runtime_epoch())
         .await?;
-    if pending.wake && allow_wake {
-        // A freshly committed message already answered its sequence. Only a replayed marker has to
-        // resolve the resident identity, and only a resident record can prove the original body.
-        let sequence = match committed {
-            Some(sequence) => Some(sequence),
-            None => {
-                let inbox = thread
-                    .snapshot()
-                    .inbox
-                    .iter()
-                    .find(|record| record.message.id == pending.message.id)
-                    .cloned();
-                if let Some(record) = &inbox {
-                    ensure!(
-                        record.message.digest() == pending.message_digest.as_str(),
-                        "accepted pending Native delivery conflicts with its resident inbox identity"
-                    );
-                }
-                inbox.map(|record| record.sequence)
+    // Identity integrity is independent of wake policy. A cold or closing recipient must not
+    // silently discard a conflicting accepted marker merely because it cannot wake a model.
+    // A freshly committed message already answered its sequence. Only a replayed marker has to
+    // resolve the resident identity, and only a resident record can prove the original body.
+    let sequence = match committed {
+        Some(sequence) => Some(sequence),
+        None => {
+            let inbox = thread
+                .snapshot()
+                .inbox
+                .iter()
+                .find(|record| record.message.id == pending.message.id)
+                .cloned();
+            if let Some(record) = &inbox {
+                ensure!(
+                    record.message.digest() == pending.message_digest.as_str(),
+                    "accepted pending Native delivery conflicts with its resident inbox identity"
+                );
             }
-        };
-        if let Some(sequence) = sequence {
-            thread
-                .wake_accepted_message_if_active(&pending.message.id, sequence)
-                .await?;
+            inbox.map(|record| record.sequence)
         }
+    };
+    if pending.wake
+        && allow_wake
+        && let Some(sequence) = sequence
+    {
+        thread
+            .wake_accepted_message_if_active(&pending.message.id, sequence)
+            .await?;
     }
 
+    owner.acknowledge_native_terminal_pending(&pending).await?;
     let marker = marker_from_snapshot(thread, &extension_id, &pending)?;
     if let Some((marker, revision)) = marker {
         ensure!(

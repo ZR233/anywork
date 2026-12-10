@@ -395,19 +395,13 @@ impl ConnectorManager {
             )?,
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
-        let (agent, files) = self
-            .open_connector_session(
-                &turn_resources,
-                id.clone(),
-                directory.clone(),
-                resources.clone(),
-                commands.clone(),
-            )
-            .await?;
-        drop(turn_resources);
         if lane.resident.is_none() {
+            let (agent, files) = self
+                .open_connector_session(&turn_resources, id, directory, resources.clone(), commands)
+                .await?;
             lane.resident = Some(ResidentSession { agent, files });
         }
+        drop(turn_resources);
         let resident = lane
             .resident
             .as_mut()
@@ -447,6 +441,13 @@ impl ConnectorManager {
             crate::studio::storage::thread_writer::FileDisplayFact,
         >,
     )> {
+        // Reject unsupported History before touching Current; open the writer only after maintenance.
+        pl_studio_migration::history::prepare_isolated_history(
+            &directory.join("history.sqlite"),
+            &id,
+            &directory,
+        )
+        .await?;
         turn_resources
             .prepare_current(&id, directory.clone())
             .await?;
@@ -478,34 +479,49 @@ fn isolated_error(error: impl std::fmt::Display) -> FeishuError {
 #[cfg(test)]
 mod tests {
     use super::super::test_support::Fixture;
-    use crate::{
-        agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile},
-        history::{
-            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole,
-        },
-    };
+    use crate::agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile};
+    #[cfg(feature = "history-migration")]
+    use crate::history::{HistoryDemand, HistoryEventKind, HistoryStore};
     use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
     use anyhow::{Context, Result};
     use std::sync::Arc;
 
+    async fn seed_schema27_run(path: &std::path::Path, thread: &str) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
+        let db = Database::connect(
+            pl_studio_storage::history::maintenance::file_options(path, false, true).await?,
+        )
+        .await?;
+        db.execute_unprepared(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pl-studio-migration/src/history/fixtures/schema27.sql"
+        )))
+        .await?;
+        db.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "INSERT INTO history_store_meta VALUES(1,27,'fixture-db',?)",
+            [thread.into()],
+        ))
+        .await?;
+        db.execute_unprepared(
+            "PRAGMA user_version=3;
+             INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,payload_schema,payload_json)
+             VALUES(1,'saved-run','run_started',0,1,'anywork.business/1','{}');",
+        ).await?;
+        db.close().await?;
+        Ok(())
+    }
+
     #[tokio::test]
-    async fn connector_admission_upgrades_legacy_current_before_strict_open() -> Result<()> {
+    async fn connector_admission_upgrades_legacy_current_and_history_before_strict_open()
+    -> Result<()> {
         let fixture = Fixture::new().await?;
         let id = "connector-session-migration";
         let temp = tempfile::tempdir()?;
         let directory = temp.path().to_path_buf();
 
         let history_path = directory.join("history.sqlite");
-        let history = HistoryStore::open(&history_path, id, Default::default()).await?;
-        history
-            .accept_batch(&[HistoryEvent::new(
-                "saved-run",
-                HistoryEventKind::RunStarted,
-                HistoryTimelineRole::Hidden,
-                1,
-            )])
-            .await?;
-        history.close().await?;
+        seed_schema27_run(&history_path, id).await?;
 
         let file = CurrentFile::new(directory.clone(), id.into());
         let mut current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
@@ -521,7 +537,9 @@ mod tests {
             .bots
             .turn_resources()
             .context("missing Bot turn resources")?;
-        let (session, files) = fixture
+        #[cfg(not(feature = "history-migration"))]
+        let history_before = tokio::fs::read(&history_path).await?;
+        let opened = fixture
             .bots
             .open_connector_session(
                 &turn_resources,
@@ -530,35 +548,56 @@ mod tests {
                 turn_resources.resources_at(directory.join("resources")),
                 Arc::new(pl_tool::command::CommandProcessManager::unbound()),
             )
-            .await?;
-        drop(files);
+            .await;
+        #[cfg(not(feature = "history-migration"))]
+        {
+            let Err(error) = opened else {
+                panic!("legacy History was opened without maintenance");
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("official build with History migration enabled")
+            );
+            assert_eq!(tokio::fs::read(&history_path).await?, history_before);
+            assert_eq!(
+                tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?,
+                legacy
+            );
+            assert!(!directory.join("migration-backups").exists());
+        }
+        #[cfg(feature = "history-migration")]
+        {
+            let (mut session, files) = opened?;
+            drop(files);
 
-        let upgraded: ThreadCurrent =
-            serde_json::from_slice(&tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?)?;
-        assert_eq!(upgraded.schema_version, 4);
-        assert_eq!(upgraded.thread_id, id);
-        assert_eq!(upgraded.snapshot_revision, 7);
-        assert_eq!(
-            tokio::fs::read(
-                directory
-                    .join("migration-backups")
-                    .join("current-resource-uuid-v3")
-                    .join("current.original.json"),
-            )
-            .await?,
-            legacy
-        );
-        drop(session);
+            let upgraded: ThreadCurrent =
+                serde_json::from_slice(&tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?)?;
+            assert_eq!(upgraded.schema_version, 4);
+            assert_eq!(upgraded.thread_id, id);
+            assert_eq!(upgraded.snapshot_revision, 7);
+            assert_eq!(
+                tokio::fs::read(
+                    directory
+                        .join("migration-backups")
+                        .join("current-resource-uuid-v3")
+                        .join("current.original.json"),
+                )
+                .await?,
+                legacy
+            );
+            session.close().await?;
 
-        let reader = HistoryStore::open_reader(&history_path, id, Default::default()).await?;
-        assert_eq!(
-            reader
-                .read_event("saved-run".into(), HistoryDemand::default())
-                .await?
-                .kind,
-            HistoryEventKind::RunStarted
-        );
-        reader.close().await;
+            let reader = HistoryStore::open_reader(&history_path, id, Default::default()).await?;
+            assert_eq!(
+                reader
+                    .read_event("saved-run".into(), HistoryDemand::default())
+                    .await?
+                    .kind,
+                HistoryEventKind::RunStarted
+            );
+            reader.close().await;
+        }
 
         fixture.shutdown().await?;
         assert!(

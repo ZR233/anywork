@@ -1585,13 +1585,13 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
         for mut layer in [layer, cold] {
             assert!(
                 layer
-                    .on_history_record(&work.to_record(), None, None)
+                    .on_history_record(&work.to_record(), None, None, false)
                     .is_empty()
             );
-            let appended = layer.on_history_record(&boundary.to_record(), None, None);
+            let appended = layer.on_history_record(&boundary.to_record(), None, None, false);
             assert!(
                 layer
-                    .on_history_record(&boundary.to_record(), None, None)
+                    .on_history_record(&boundary.to_record(), None, None, false)
                     .is_empty()
             );
             match &appended[..] {
@@ -1635,7 +1635,7 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
     work1.seq = 10;
     assert!(
         layer
-            .on_history_record(&work1.to_record(), None, None)
+            .on_history_record(&work1.to_record(), None, None, false)
             .is_empty()
     );
 
@@ -1648,7 +1648,7 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
     ended.seq = 11;
     assert!(
         layer
-            .on_history_record(&ended.to_record(), None, None)
+            .on_history_record(&ended.to_record(), None, None, false)
             .is_empty()
     );
 
@@ -1665,7 +1665,7 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
     work2.seq = 12;
     assert!(
         layer
-            .on_history_record(&work2.to_record(), None, None)
+            .on_history_record(&work2.to_record(), None, None, false)
             .is_empty()
     );
 
@@ -1678,7 +1678,7 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
         resources,
     )?;
     boundary.seq = 15;
-    let seal2 = layer.on_history_record(&boundary.to_record(), None, None);
+    let seal2 = layer.on_history_record(&boundary.to_record(), None, None, false);
     assert_eq!(seal2.len(), 1);
     match &seal2[0] {
         ConversationEvent::Timeline(TimelinePatch::Append { items }) => {
@@ -3632,7 +3632,7 @@ async fn timeline_delivers_connection_boundaries_as_separate_ordered_facts() -> 
         }),
     )?;
     r2.seq = store.accept_batch(&[r2.clone()]).await?[0];
-    let out = layer.on_history_record(&r2.to_record(), None, None);
+    let out = layer.on_history_record(&r2.to_record(), None, None, false);
     assert_eq!(out.len(), 1);
     let expected_id = format!("msg:{}", r2.seq);
     assert!(matches!(
@@ -3681,8 +3681,8 @@ async fn timeline_delivers_connection_boundaries_as_separate_ordered_facts() -> 
     let seqs = store.accept_batch(&[d3.clone(), r3_other.clone()]).await?;
     d3.seq = seqs[0];
     r3_other.seq = seqs[1];
-    let ev_d3 = layer.on_history_record(&d3.to_record(), None, None);
-    let ev_r3 = layer.on_history_record(&r3_other.to_record(), None, None);
+    let ev_d3 = layer.on_history_record(&d3.to_record(), None, None, false);
+    let ev_r3 = layer.on_history_record(&r3_other.to_record(), None, None, false);
     assert!(matches!(
         ev_d3.as_slice(),
         [ConversationEvent::Timeline(TimelinePatch::Append { items })]

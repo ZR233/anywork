@@ -1,3 +1,4 @@
+import 'package:anywork/src/presentation/providers/typed_observation.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
 
@@ -12,6 +13,7 @@ import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
 import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
 import 'package:anywork/src/features/status/status_view.dart';
+import 'package:anywork/src/features/status/started_items_panel.dart';
 import 'package:anywork/src/infrastructure/demo/statistics/demo_agent_statistics_port.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -112,15 +114,6 @@ void main() {
       await tester.tap(find.text('SSH · gpu-box').last);
       await tester.pumpAndSettle();
 
-      await pumpClientFuture(
-        tester,
-        graph.client.directoryCommands.readMcpCatalog(
-          const SshMcpScope(sshAlias: 'gpu-box'),
-        ),
-        'read ssh mcp catalog',
-      );
-      await tester.pumpAndSettle();
-
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-create-document')),
       );
@@ -148,9 +141,10 @@ void main() {
         find.byKey(const ValueKey<String>('mcp-disable-remote_pg')),
       );
       await tester.pumpAndSettle();
-      final sshSnapshot = graph.client
-          .mcpCatalog(const SshMcpScope(sshAlias: 'gpu-box'))
-          .state
+      final sshSnapshot = container
+          .read(
+            observe<McpCatalogSnapshot>(const SshMcpScope(sshAlias: 'gpu-box')),
+          )
           .value!;
       final disabledEntry = sshSnapshot.entries.firstWhere(
         (entry) => entry.id == 'remote_pg',
@@ -165,9 +159,10 @@ void main() {
         find.byKey(const ValueKey<String>('mcp-delete-remote_pg')),
       );
       await tester.pumpAndSettle();
-      final afterDelete = graph.client
-          .mcpCatalog(const SshMcpScope(sshAlias: 'gpu-box'))
-          .state
+      final afterDelete = container
+          .read(
+            observe<McpCatalogSnapshot>(const SshMcpScope(sshAlias: 'gpu-box')),
+          )
           .value!;
       expect(
         afterDelete.entries.any((entry) => entry.id == 'remote_pg'),
@@ -276,7 +271,7 @@ void main() {
           ],
         ),
       );
-      final otherLspLease = graph.client.channels.observeThreadLsp(
+      final otherLspLease = graph.client.observe<ThreadLspStateSnapshot>(
         'thread-other',
       );
       addTearDown(
@@ -288,13 +283,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        graph.client
-            .existingThreadLsp('thread-other')
-            ?.state
-            .value
-            ?.servers
-            .single
-            .state,
+        otherLspLease.current.value?.servers.single.state,
         isA<LspUnavailableState>(),
       );
       expect(
@@ -399,17 +388,10 @@ void main() {
         tester,
         () =>
             transport.threadLspMainBaselineCount > mainBaselinesBeforeReopen &&
-            graph.client
-                    .existingThreadLsp('thread-main')
-                    ?.state
-                    .value
-                    ?.revision ==
-                2 &&
-            container
-                .read(startedItemsViewModelProvider('thread-main'))
-                .requireValue
-                .lsp
-                .any((server) => server.id == 'dart'),
+            find
+                .byKey(StudioDriverKeys.statusLspServer('dart'))
+                .evaluate()
+                .isNotEmpty,
         'new thread LSP baseline accepted after popover reopen',
       );
 
@@ -652,9 +634,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        container
-            .read(startedItemsViewModelProvider('thread-main'))
-            .requireValue
+        tester
+            .widget<StartedItemsPanel>(find.byType(StartedItemsPanel))
+            .state
             .errors['lsp:dart'],
         isNull,
       );
@@ -668,9 +650,9 @@ void main() {
       await tester.tap(find.byKey(StudioDriverKeys.lspResetServer('dart')));
       await tester.pump();
       expect(
-        container
-            .read(startedItemsViewModelProvider('thread-main'))
-            .requireValue
+        tester
+            .widget<StartedItemsPanel>(find.byType(StartedItemsPanel))
+            .state
             .pending,
         contains('lsp:dart'),
       );
@@ -697,9 +679,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        container
-            .read(startedItemsViewModelProvider('thread-main'))
-            .requireValue
+        tester
+            .widget<StartedItemsPanel>(find.byType(StartedItemsPanel))
+            .state
             .errors['lsp:dart'],
         contains('LSP reconnect rejected'),
       );
@@ -736,9 +718,9 @@ void main() {
         ),
       ]);
       expect(
-        container
-            .read(startedItemsViewModelProvider('thread-main'))
-            .requireValue
+        tester
+            .widget<StartedItemsPanel>(find.byType(StartedItemsPanel))
+            .state
             .errors,
         isEmpty,
       );

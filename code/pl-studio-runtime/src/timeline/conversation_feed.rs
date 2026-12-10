@@ -525,9 +525,11 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
                 Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
                 _ => None,
             };
+            let recovery_covered =
+                super::timeline_layer::covers_model_recovery(&reader, &record).await?;
             if !emit_events(
                 inner,
-                timeline.on_history_record(&record, input_id, Some(member_id)),
+                timeline.on_history_record(&record, input_id, Some(member_id), recovery_covered),
             )
             .await
             {

@@ -53,15 +53,17 @@ fn capture(work: &PublicationWork, operation: impl FnOnce() -> Result<()>) -> Re
 
 #[tokio::test]
 async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
-    let root = row("a", "p1", 1);
+    let a_id = pl_protocol::SessionId::new("a:1/范围")?;
+    let b_id = pl_protocol::SessionId::new("b")?;
+    let root = row(a_id.as_str(), "p1", 1);
     let mut child = row("child", "p1", 2);
     child.session_id.clone_from(&root.session_id);
     child.parent_agent_id = Some(root.agent_id.clone());
-    let (_temp, events) = fixture(vec![root, child, row("b", "p1", 3)], vec![]).await?;
-    let mut a = events.subscribe_session_agents("a".into());
-    let mut b = events.subscribe_session_agents("b".into());
+    let (_temp, events) = fixture(vec![root, child, row(b_id.as_str(), "p1", 3)], vec![]).await?;
+    let mut a = events.subscribe_session_agents(&a_id);
+    let mut b = events.subscribe_session_agents(&b_id);
     let initial = events
-        .read_session_agents("a", None)
+        .read_session_agents(&a_id, None)
         .expect("session baseline");
     assert_eq!(initial.directory.state.value().unwrap().agents.len(), 2);
     let token = events.begin_native_observation("child").unwrap();
@@ -70,10 +72,14 @@ async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
     assert!(b.changed().now_or_never().is_none());
 
     let updated = events
-        .read_session_agents("a", Some(initial.directory.state.revision()))
+        .read_session_agents(&a_id, Some(initial.directory.state.revision()))
         .expect("a newer session cut");
     let members = &updated.directory.state.value().unwrap().agents;
-    assert!(members.iter().all(|agent| agent.session_id == "a"));
+    assert!(
+        members
+            .iter()
+            .all(|agent| agent.session_id == a_id.as_str())
+    );
     assert_eq!(
         members
             .iter()
@@ -85,7 +91,7 @@ async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
     );
     assert!(
         events
-            .read_session_agents("a", Some(updated.directory.state.revision()))
+            .read_session_agents(&a_id, Some(updated.directory.state.revision()))
             .is_none()
     );
     events.writer.shutdown().await?;

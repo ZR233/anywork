@@ -345,43 +345,56 @@ abstract final class TimelinePreviewFixtures {
     outcome: 'completed',
     occurredAtMs: 1735689602000,
   );
-  static final mediaTool = WorkGroupToolCall(
-    id: 'preview-media-tool',
-    seq: 1,
-    callId: 'preview-media-call',
-    toolName: 'view_image',
-    presentationContract: 'builtin.view_image@1',
-    status: 'succeeded',
-    summary: '合成媒体读取',
-    startedAtMs: 1735689600000,
-    finishedAtMs: 1735689602000,
-    payloadJson: _payload(
-      'tool',
-      {
-        'invocation': {
-          'toolCallId': 'preview-media-call',
-          'name': 'view_image',
-          'presentationContract': 'builtin.view_image@1',
-        },
-        'state': {
-          'kind': 'succeeded',
-          'completedAt': 1735689602,
-          'output': {
-            'attachments': [
-              _imageMetadata('preview-tool-image-1'),
-              _imageMetadata('preview-tool-image-2'),
-              _imageMetadata('preview-tool-image-3'),
-            ],
+  static final mediaTool = _readImageTool(
+    'media',
+    1,
+    'synthetic-landscape-triptych.png',
+    ['preview-tool-image-1', 'preview-tool-image-2', 'preview-tool-image-3'],
+  );
+
+  static WorkGroupToolCall _readImageTool(
+    String id,
+    int seq,
+    String path,
+    List<String> attachments,
+  ) {
+    final callId = 'preview-$id-call';
+    return WorkGroupToolCall(
+      id: 'preview-$id-tool',
+      seq: seq,
+      callId: callId,
+      toolName: 'view_image',
+      presentationContract: 'builtin.view_image@1',
+      status: 'succeeded',
+      summary: '合成媒体读取',
+      startedAtMs: 1735689600000,
+      finishedAtMs: 1735689602000,
+      payloadJson: _payload(
+        'tool',
+        {
+          'invocation': {
+            'toolCallId': callId,
+            'name': 'view_image',
+            'presentationContract': 'builtin.view_image@1',
+          },
+          'state': {
+            'kind': 'succeeded',
+            'completedAt': 1735689602,
+            'output': {'attachments': attachments.map(_imageMetadata).toList()},
           },
         },
-      },
-      bodies: [
-        body('tool.arguments', '{"path":"synthetic-landscape-triptych.png"}'),
-        body('tool.result', '同一个工具成员返回三张合成图片与这段文字；图片和结果不另拆工作组。'),
-      ],
-      sealedAt: 1735689602,
-    ),
-  );
+        bodies: [
+          body('tool.arguments', jsonEncode({'path': path})),
+          body('tool.result', '不应出现在成功读图卡里的结果文字。'),
+        ],
+        fields: {
+          'toolData': {'modelWidth': imageWidth, 'modelHeight': imageHeight},
+        },
+        sealedAt: 1735689602,
+      ),
+    );
+  }
+
   static final failedImageTool = WorkGroupToolCall(
     id: 'preview-failed-image-tool',
     seq: 2,
@@ -410,40 +423,19 @@ abstract final class TimelinePreviewFixtures {
       sealedAt: 1735689604,
     ),
   );
-  static final resourceErrorTool = WorkGroupToolCall(
-    id: 'preview-resource-error-tool',
-    seq: 3,
-    callId: 'preview-resource-error-call',
-    toolName: 'view_image',
-    presentationContract: 'builtin.view_image@1',
-    status: 'succeeded',
-    summary: '合成媒体读取',
-    startedAtMs: 1735689604000,
-    finishedAtMs: 1735689606000,
-    payloadJson: _payload(
-      'tool',
-      {
-        'invocation': {
-          'toolCallId': 'preview-resource-error-call',
-          'name': 'view_image',
-          'presentationContract': 'builtin.view_image@1',
-        },
-        'state': {
-          'kind': 'succeeded',
-          'completedAt': 1735689606,
-          'output': {
-            'attachments': [_imageMetadata('preview-resource-error-image')],
-          },
-        },
-      },
-      bodies: [
-        body('tool.arguments', '{"path":"synthetic-resource-error.png"}'),
-        body('tool.result', '工具业务已成功；下方媒体资源错误不改变本成员的 completed 终态。'),
-      ],
-      sealedAt: 1735689606,
-    ),
+  static final resourceErrorTool = _readImageTool(
+    'resource-error',
+    3,
+    'synthetic-resource-error.png',
+    ['preview-resource-error-image'],
   );
-  static final mediaGroup = runEntry('preview-media-group', 3, count: 3);
+  static final missingImageTool = _readImageTool(
+    'missing-image',
+    4,
+    'synthetic-missing.png',
+    [],
+  );
+  static final mediaGroup = runEntry('preview-media-group', 4, count: 4);
 
   static TimelineWorkGroup runEntry(
     String id,

@@ -1447,6 +1447,31 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
             first_child_turn.len() == 1,
             "child Round 1 did not complete as one scripted Turn: {first_child_turn:?}"
         );
+        // The child's History can commit before its terminal report reaches the parent.
+        // Admit the next user input only after the exact report is already in the inbox;
+        // otherwise it can arrive between the send command and its tool output.
+        let persistence = env
+            .runtime
+            .open_persistence_queue_observation(Default::default());
+        let report_source = format!("studio.child:{child_id}");
+        let first_turn_id = first_child_turn[0].id.as_str();
+        let report_saved = tokio::time::timeout(support::integration_test_deadline()?, async {
+            loop {
+                let saved = support::saved(&env.home, &root.thread.id).await?;
+                if saved.current.state.inbox.iter().any(|row| {
+                    row.sequence > saved.current.state.consumed_messages
+                        && row.message.source_id == report_source
+                        && serde_json::from_str::<serde_json::Value>(row.message.payload.content())
+                            .is_ok_and(|report| report["turnId"] == first_turn_id)
+                }) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                ensure!(persistence.next().await?.is_some(), "persistence observation ended");
+            }
+        })
+        .await;
+        persistence.close().await?;
+        report_saved.context("first child report did not reach the saved parent inbox")??;
         ensure!(
             env.root_provider.recorded().len() == root_requests_before_child_completion,
             "child report restarted the ended parent before a user follow-up"
@@ -1578,22 +1603,22 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
     env.finish(result).await
 }
 
-fn dirty_close_reply(
+fn blocked_close_reply(
     call: &str,
     child_id: &str,
     evaluation: Option<&serde_json::Value>,
 ) -> pl_provider_fixture::Reply {
-    let (probe, payload, assert_receipt) = match evaluation {
+    let (payload, probe, assert_failure) = match evaluation {
         Some(evaluation) => (
+            serde_json::json!({"target": child_id, "evaluation": evaluation}),
             r#"local missing, why = pcall(tools.close_agent, {target=args.target, force=true})
 assert(not missing and why.code == "missing_evaluation" and why.path == "evaluation")"#,
-            serde_json::json!({"target": child_id, "evaluation": evaluation}),
-            r#"assert(err.output.evaluation.write == "created")"#,
+            r#"assert(not err.output and string.find(err.message, "child HEAD is not contained", 1, true), json.encode(err))"#,
         ),
         None => (
-            "",
             serde_json::json!({"target": child_id, "skipEvaluation": true}),
             "",
+            r#"assert(err.output and err.output.agents[1].executionClosed, json.encode(err))"#,
         ),
     };
     support::tool_reply(
@@ -1604,17 +1629,17 @@ assert(not missing and why.code == "missing_evaluation" and why.path == "evaluat
 local args = json.decode({})
 {probe}
 local ok, err = pcall(tools.close_agent, args)
-assert(not ok and err.output)
-{assert_receipt}
-return err.output"#,
+assert(not ok, "close unexpectedly succeeded")
+{assert_failure}
+return args.target"#,
             pl_provider_fixture::lua_string(&payload.to_string()),
         )}),
     )
 }
 
 #[tokio::test]
-async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_worktree_and_keeps_history()
--> Result<()> {
+async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_close() -> Result<()>
+{
     let spawned = ReplyStage::new();
     let child_done = ReplyStage::new();
     let report_followup = ReplyStage::new();
@@ -1719,13 +1744,18 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             "instructionFollowing": 5,
             "comment": "The child delivered the expected result."
         });
-        std::fs::write(child_path.join("untracked-dirty.txt"), "dirty change\n")?;
+        std::fs::write(child_path.join("child-delivery.txt"), "deliver exact commit\n")?;
+        git(&child_path, &["add", "child-delivery.txt"])?;
+        git(&child_path, &["commit", "-m", "child delivery"])?;
+        let delivered = git(&child_path, &["rev-parse", "HEAD"])?;
+        // The Project checkout is not the root's assigned delivery checkout.
+        git(&env.repo, &["merge", "--ff-only", &delivered])?;
         let close_step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             prompt_step(
                 "close-non-force",
                 close_step,
-                dirty_close_reply("close-call-1", &child_id, Some(&evaluation)),
+                blocked_close_reply("close-call-1", &child_id, Some(&evaluation)),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -1746,60 +1776,30 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             "dirty close follow-up did not complete the expected parent Turn sequence: {parent_turns:?}"
         );
 
-        let non_force_thread = env.runtime.read_thread(&child_id).await?;
         ensure!(
-            non_force_thread.status == pl_studio_runtime::ThreadStatus::CloseFailed,
-            "expected CloseFailed after dirty close, got {:?}",
-            non_force_thread.status
-        );
-        let observation = env.runtime.open_agent_directory_observation(Default::default());
-        let dir_after_fail = observation
-            .next()
-            .await?
-            .context("agent directory baseline")?
-            .value
-            .state
-            .value()
-            .cloned()
-            .context("agent directory value")?;
-        observation.close().await?;
-        let child_dir_fail = dir_after_fail
-            .agents
-            .iter()
-            .find(|entry| entry.agent_id == child_id)
-            .context("child entry in directory")?;
-        ensure!(
-            matches!(
-                &child_dir_fail.activity,
-                pl_studio_runtime::StudioAgentActivity::Native {
-                    state: pl_studio_runtime::AgentState::CloseFailed(_),
-                    execution: None,
-                    can_stop: false,
-                    ..
-                }
-            ),
-            "unexpected CloseFailed directory entry: {:?}",
-            child_dir_fail.activity
+            env.runtime.read_thread(&child_id).await?.status == pl_studio_runtime::ThreadStatus::Idle,
+            "admission refusal must leave the child idle, with no close intent"
         );
         ensure!(
-            env.runtime
-                .recovery_issues()
-                .iter()
+            !env.runtime.recovery_issues().iter()
                 .any(|issue| issue.id == format!("agent-close:{child_id}")),
-            "CloseFailed must publish live agent-close recovery issue"
+            "admission refusal created a close recovery issue"
         );
         ensure!(child_path.exists());
 
+        let root_checkout = env.repo.join(".anywork/worktrees").join(&root.thread.id).join("session");
+        ensure!(git(&root_checkout, &["rev-parse", "HEAD"])? != delivered);
+        git(&root_checkout, &["merge", "--ff-only", &delivered])?;
         env.root_provider.extend_script(vec![
             prompt_step(
-                "close-force",
+                "close-after-delivery",
                 close_step + 2,
                 support::tool_reply(
                     "run_code",
                     "close-call-2",
                     serde_json::json!({"input": format!(
-                        r#"local closed = tools.close_agent{{target={}, force=true, evaluation=json.decode({})}}
-assert(closed.evaluation.write == "unchanged" and closed.evaluation.evaluation.revision == 1)
+                        r#"local closed = tools.close_agent{{target={}, evaluation=json.decode({})}}
+assert(closed.evaluation.write == "created" and closed.evaluation.evaluation.revision == 1)
 return closed"#,
                         pl_provider_fixture::lua_string(&child_id),
                         pl_provider_fixture::lua_string(&evaluation.to_string()),
@@ -1814,12 +1814,12 @@ return closed"#,
                 support::text_reply("force-done", "force-done"),
             ),
         ]);
-        support::submit(&env, &root.thread.id, "close-force").await?;
+        support::submit(&env, &root.thread.id, "close-after-delivery").await?;
 
         let closed_thread = env.runtime.read_thread(&child_id).await?;
         ensure!(
             closed_thread.status == pl_studio_runtime::ThreadStatus::Closed,
-            "expected Closed after force retry, got {:?}",
+            "expected Closed after exact delivery, got {:?}",
             closed_thread.status
         );
         let observation = env.runtime.open_agent_directory_observation(Default::default());
@@ -1974,13 +1974,13 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             env.root_provider.recorded().len() == 5,
             "expected the two initial requests, follow-up tool cycle, and child report"
         );
-        std::fs::write(child_path.join("cold-dirty.txt"), "remove before restart\n")?;
+        git(&env.repo, &["worktree", "lock", child_path.to_str().context("checkout path")?])?;
         let close_step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             prompt_step(
                 "cold-close-attempt",
                 close_step,
-                dirty_close_reply("cold-close-call-1", &child_id, None),
+                blocked_close_reply("cold-close-call-1", &child_id, None),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -2007,7 +2007,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
         ensure!(child_path.exists());
 
         env.runtime.shutdown_runtime().await?;
-        std::fs::remove_file(child_path.join("cold-dirty.txt"))?;
+        git(&env.repo, &["worktree", "unlock", child_path.to_str().context("checkout path")?])?;
         env.runtime = Box::pin(pl_studio_runtime::StudioRuntime::initialize(
             Environment::options(&env.home),
         ))

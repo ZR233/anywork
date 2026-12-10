@@ -10,6 +10,7 @@ mod usage;
 pub(in crate::studio) use identity::resolve_physical_workspace;
 pub(crate) use identity::{WorkspaceEndpoint, WorkspaceIdentity};
 pub(crate) use usage::WeakWorkspaceUsageLease;
+pub(in crate::studio) use usage::WorkspaceCloseSeal;
 pub use usage::WorkspaceUsageLease;
 
 mod migration;

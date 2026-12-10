@@ -100,8 +100,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text(status), findsOneWidget);
-        expect(find.text(message), findsOneWidget);
-        await tester.tap(find.text('Technical details'));
+        expect(find.text(message), findsNothing);
+        await tester.tap(find.text(status));
         await tester.pumpAndSettle();
         for (final detail in [code, errorType, requestId, stage, '503']) {
           expect(find.text(detail), findsOneWidget);
@@ -109,7 +109,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byType(TimelineModelRecoveryStatus),
-            matching: find.text(message),
+            matching: find.text(message, findRichText: true),
           ),
           findsOneWidget,
         );
@@ -183,15 +183,24 @@ void main() {
 
     expect(find.byType(TimelineModelRecoveryStatus), findsNWidgets(3));
     expect(find.text('Waiting to retry the model request'), findsOneWidget);
-    expect(find.text('Temporary rate limit'), findsOneWidget);
-    expect(find.text('Retry 1 of 2'), findsNWidgets(2));
-    expect(find.text('Scheduled wait: 45 s'), findsOneWidget);
+    expect(find.text('Temporary rate limit'), findsNothing);
+    expect(find.text('Retry 1 of 2'), findsNothing);
+    expect(find.text('45 s'), findsOneWidget);
     expect(find.text('Repairing the model request'), findsOneWidget);
-    expect(find.text('Refresh attachments'), findsOneWidget);
-    expect(find.text('Retry 2 of 2'), findsOneWidget);
+    expect(find.text('Refresh attachments'), findsNothing);
+    expect(find.text('Retry 2 of 2'), findsNothing);
     expect(find.text(legacyBody), findsOneWidget);
     expect(find.text('Unknown recovery phase body'), findsOneWidget);
     expect(find.text('Automatic recovery was cancelled.'), findsOneWidget);
+    expect(find.text(cancelledBody), findsNothing);
+    await tester.tap(find.text('Waiting to retry the model request'));
+    await tester.pumpAndSettle();
+    expect(find.text('Temporary rate limit'), findsOneWidget);
+    expect(find.text('Retry 1 of 2'), findsOneWidget);
+    await tester.tap(find.text('Waiting to retry the model request'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic recovery was cancelled.'));
+    await tester.pumpAndSettle();
     expect(find.text(cancelledBody), findsOneWidget);
   });
 

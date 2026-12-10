@@ -229,6 +229,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         protocol::TimelineItem::ConnectionNotice {
             id,
             seq,
+            previous_boundary_seq,
             turn_id,
             entity_id,
             scope,
@@ -248,6 +249,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::ConnectionNotice {
             id,
             seq,
+            previous_boundary_seq,
             turn_id,
             entity_id,
             scope,

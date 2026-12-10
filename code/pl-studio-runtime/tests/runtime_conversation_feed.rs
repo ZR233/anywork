@@ -411,6 +411,34 @@ async fn closing_and_reopening_a_feed_preserves_the_streaming_turn() -> Result<(
         })?
 }
 
+fn assert_reconnect_presentation(items: &[TimelineItem]) -> Result<()> {
+    ensure!(
+        items.iter().any(|item| matches!(
+            item,
+            TimelineItem::ConnectionNotice { state, reason_kind: Some(reason), .. }
+                if state == "reconnected" && reason == "connectionLimitReached"
+        )),
+        "timeline lost the recovered connection"
+    );
+    ensure!(
+        items
+            .iter()
+            .any(|item| matches!(item, TimelineItem::WorkGroup { .. })),
+        "timeline lost the work group"
+    );
+    ensure!(
+        !items.iter().any(|item| matches!(
+            item,
+            TimelineItem::AssistantText {
+                model_recovery: Some(_),
+                ..
+            }
+        )),
+        "the connection and model recovery rows duplicate each other"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_current() -> Result<()> {
     let barrier_reached = CancellationToken::new();
@@ -507,8 +535,6 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
             .capture()
             .await
             .context("live History could not capture a read cut")?;
-        feed.close().await;
-
         release.cancel();
         let terminal = support::completed_prompt(&env.runtime, id, "reconnect").await?;
         ensure!(
@@ -516,6 +542,40 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
             "websocket reconnect did not complete: {terminal:?}"
         );
         ensure!(terminal.id == live.active_turn.context("live Turn")?.id);
+        let mut updated_timeline = Vec::new();
+        let deadline = support::integration_test_deadline()?;
+        tokio::time::timeout(deadline, async {
+            loop {
+                match feed
+                    .next_event()
+                    .await
+                    .context("reconnect Feed ended early")?
+                {
+                    ConversationEvent::Timeline(TimelinePatch::Append { items }) => {
+                        let finished = items.iter().any(|item| {
+                            matches!(
+                                item,
+                                TimelineItem::AssistantText {
+                                    is_final_turn_delivery: true,
+                                    ..
+                                }
+                            )
+                        });
+                        updated_timeline.extend(items);
+                        if finished {
+                            return Ok::<_, anyhow::Error>(());
+                        }
+                    }
+                    ConversationEvent::ResyncRequired { reason } => anyhow::bail!("{reason}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .context("reconnect Feed did not deliver its final output")??;
+        assert_reconnect_presentation(&updated_timeline)?;
+        feed.close().await;
+
         let published = public_history(&env.runtime, id, &history).await?;
         let conn_events = connection_boundaries(&history).await?;
         ensure!(
@@ -592,15 +652,12 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
                 && matches!(paused.live_status_snapshot().phase, LiveStatusPhase::Idle),
             "paused ConversationFeed replayed execution"
         );
-        if let Some(ConversationEvent::Timeline(TimelinePatch::Reset { items, .. })) =
+        let Some(ConversationEvent::Timeline(TimelinePatch::Reset { items, .. })) =
             paused.next_event().await
-        {
-            ensure!(
-                items
-                    .iter()
-                    .any(|item| matches!(item, TimelineItem::AssistantText { .. }))
-            );
-        }
+        else {
+            anyhow::bail!("paused reconnect Feed did not deliver its initial timeline");
+        };
+        assert_reconnect_presentation(&items)?;
         let restored_history = env
             .runtime
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)

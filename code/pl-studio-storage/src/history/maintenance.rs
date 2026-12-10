@@ -24,6 +24,11 @@ pub async fn file_options(
     schema::file_options(path, read_only, create).await
 }
 
+/// Tests whether the existing database has no application objects to maintain.
+pub async fn is_empty(db: &impl ConnectionTrait) -> Result<bool> {
+    schema::is_empty(db).await
+}
+
 pub async fn require_current(
     db: &sea_orm::DatabaseConnection,
     thread_id: &str,

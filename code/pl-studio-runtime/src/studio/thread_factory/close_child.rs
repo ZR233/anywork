@@ -10,7 +10,7 @@ use crate::Thread;
 use crate::studio::{
     agent_close::state_error,
     store::agent_close::{AgentCloseRecord, OwnedWorktreeBinding},
-    worktree::workspace_preparation,
+    worktree::{workspace_preparation, worktree_lease::WorkspaceCloseSeal},
 };
 use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::{Context, Result, ensure};
@@ -51,6 +51,77 @@ impl ChildCloseIdentity {
             root_id: member.root_thread_id.clone(),
             workspace_id: member.session.workspace_id.clone(),
         })
+    }
+}
+
+/// The exact binding that was qualified under the reversible close admission.
+pub(crate) struct PreparedChildClose {
+    identity: ChildCloseIdentity,
+    action: CloseAction,
+}
+
+enum CloseAction {
+    Resume,
+    New {
+        worktree: Option<Box<OwnedWorktreeBinding>>,
+        seal: Option<WorkspaceCloseSeal>,
+    },
+}
+
+impl PreparedChildClose {
+    pub(crate) fn has_new_worktree(&self) -> bool {
+        matches!(
+            &self.action,
+            CloseAction::New {
+                worktree: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(crate) async fn admit(
+        &mut self,
+        factory: &StudioThreadFactory,
+        closing: &std::collections::BTreeSet<String>,
+        force: bool,
+        mut ensure_idle: impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        if let CloseAction::New {
+            worktree: Some(binding),
+            seal,
+        } = &mut self.action
+        {
+            let admission = factory.admit_owned_worktree_close(binding, closing).await?;
+            ensure_idle(&binding.lease.owner_thread_id)?;
+            for borrower in admission.borrowers()? {
+                ensure_idle(&borrower)?;
+            }
+            factory.check_owned_worktree_close(binding, force).await?;
+            *seal = Some(admission);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn persist(
+        self,
+        factory: &StudioThreadFactory,
+        force: bool,
+    ) -> Result<AgentCloseRecord> {
+        let coordinator = factory.child_close(&self.identity);
+        match self.action {
+            CloseAction::Resume => coordinator
+                .resume(force)
+                .await?
+                .context("saved close intent disappeared"),
+            CloseAction::New {
+                worktree,
+                seal: _seal,
+            } => {
+                coordinator
+                    .create(worktree.map(|binding| *binding), force)
+                    .await
+            }
+        }
     }
 }
 
@@ -181,21 +252,22 @@ impl ChildCloseCoordinator<'_> {
             worktree_cleanup: AgentWorktreeCleanup::Pending,
             error: None,
         };
-        // The product transaction is the permanent execution seal. A readback error is not rollback.
-        let saved = self.factory.services.store.save_agent_close(&record).await;
-        if let Some(binding) = &record.worktree {
-            if let Some(frozen) = self
+        if let Some(binding) = &record.worktree
+            && let Some(frozen) = self
                 .factory
                 .services
                 .store
                 .workspace_identity(&record.agent_id)
                 .await?
-            {
-                ensure!(
-                    frozen == binding.identity,
-                    "closed child physical identity changed"
-                );
-            }
+        {
+            ensure!(
+                frozen == binding.identity,
+                "closed child physical identity changed"
+            );
+        }
+        // The product transaction is the permanent execution seal. A readback error is not rollback.
+        let saved = self.factory.services.store.save_agent_close(&record).await;
+        if let Some(binding) = &record.worktree {
             match self
                 .factory
                 .services
@@ -277,21 +349,29 @@ impl ChildCloseCoordinator<'_> {
 
 impl StudioThreadFactory {
     /// Native: the caller holds the root/tree coordinator. No model or execution workspace is restored.
-    pub(crate) async fn begin_child_close(
+    pub(crate) async fn prepare_native_child_close(
         &self,
         thread: &Thread,
         snapshot: Option<&any_agent::thread::ThreadSnapshot>,
-        force: bool,
-    ) -> Result<AgentCloseRecord> {
+    ) -> Result<PreparedChildClose> {
         self.validate_child_close_association(thread).await?;
         ensure!(
             !self.services.store.has_legacy_retirement(&thread.id),
             "old unpublished retirement facts require explicit recovery; original data preserved"
         );
         let identity = ChildCloseIdentity::native(thread)?;
-        let coordinator = self.child_close(&identity);
-        if let Some(record) = coordinator.resume(force).await? {
-            return Ok(record);
+        if snapshot.is_none() {
+            let record = self
+                .services
+                .store
+                .agent_close(&identity.agent_id)
+                .await?
+                .context("saved close intent disappeared")?;
+            self.child_close(&identity).validate_saved(&record)?;
+            return Ok(PreparedChildClose {
+                identity,
+                action: CloseAction::Resume,
+            });
         }
         let snapshot = snapshot.context("explicit close needs the original saved assignment")?;
         self.validate_child_close(thread, snapshot)?;
@@ -310,32 +390,51 @@ impl StudioThreadFactory {
                 physical.matches_root(&assignment.root),
                 "owned worktree assignment changed"
             );
-            Some(OwnedWorktreeBinding {
+            Some(Box::new(OwnedWorktreeBinding {
                 lease,
                 identity: physical,
-            })
+            }))
         } else {
             None
         };
-        coordinator.create(worktree, force).await
+        Ok(PreparedChildClose {
+            identity,
+            action: CloseAction::New {
+                worktree,
+                seal: None,
+            },
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn begin_child_close(
+        &self,
+        thread: &Thread,
+        snapshot: Option<&any_agent::thread::ThreadSnapshot>,
+        force: bool,
+    ) -> Result<AgentCloseRecord> {
+        self.prepare_native_child_close(thread, snapshot)
+            .await?
+            .persist(self, force)
+            .await
     }
 
     /// ACP children use the existing workspace and final-worktree owners, not Native Threads.
-    pub(crate) async fn begin_acp_child_close(
-        &self,
-        id: &str,
-        force: bool,
-    ) -> Result<AgentCloseResult> {
+    pub(crate) async fn prepare_acp_child_close(&self, id: &str) -> Result<PreparedChildClose> {
         let member = self.directory_member(id)?;
         let identity = ChildCloseIdentity::acp(&member)?;
-        let coordinator = self.child_close(&identity);
-        if let Some(record) = coordinator.resume(force).await? {
-            return Ok(record.result());
+        if let Some(record) = self.services.store.agent_close(id).await? {
+            self.child_close(&identity).validate_saved(&record)?;
+            return Ok(PreparedChildClose {
+                identity,
+                action: CloseAction::Resume,
+            });
         }
         let worktree = if let Some(lease) = self.services.worktrees.get(id) {
             ensure!(
                 lease.owner_kind
                     == crate::studio::worktree::worktree_lease::WorktreeLeaseOwnerKind::Child
+                    && lease.owner_thread_id == id
                     && lease.root_thread_id == member.root_thread_id
                     && lease.workspace_id == member.session.workspace_id,
                 "ACP child does not own this worktree"
@@ -347,14 +446,29 @@ impl StudioThreadFactory {
                     && physical.matches_root(&lease.path),
                 "ACP execution workspace changed"
             );
-            Some(OwnedWorktreeBinding {
+            Some(Box::new(OwnedWorktreeBinding {
                 lease,
                 identity: physical,
-            })
+            }))
         } else {
             None
         };
-        Ok(coordinator.create(worktree, force).await?.result())
+        Ok(PreparedChildClose {
+            identity,
+            action: CloseAction::New {
+                worktree,
+                seal: None,
+            },
+        })
+    }
+
+    pub(crate) async fn resume_acp_child_close(&self, id: &str) -> Result<()> {
+        let identity = ChildCloseIdentity::acp(&self.directory_member(id)?)?;
+        self.child_close(&identity)
+            .resume(false)
+            .await?
+            .context("saved ACP close intent disappeared")?;
+        Ok(())
     }
 
     /// Native: called only after actual Turn/tool/process/observer/writer/report ACK completion.
@@ -366,15 +480,30 @@ impl StudioThreadFactory {
             .map(|_| ())
     }
 
-    /// ACP: the original result-delivery join may need the Native parent's inbox gate, so the
-    /// caller drops its root permit first and this join removes the owned worktree afterwards.
+    pub(crate) async fn finish_acp_child_execution(&self, id: &str) -> Result<()> {
+        let identity = ChildCloseIdentity::acp(&self.directory_member(id)?)?;
+        self.child_close(&identity)
+            .mark_execution_closed()
+            .await
+            .map(|_| ())
+    }
+
     pub(crate) async fn finish_acp_child_close(
         &self,
         id: &str,
     ) -> Result<(AgentCloseResult, Option<crate::StateError>)> {
-        let member = self.directory_member(id)?;
-        let identity = ChildCloseIdentity::acp(&member)?;
-        let mut record = self.child_close(&identity).mark_execution_closed().await?;
+        let identity = ChildCloseIdentity::acp(&self.directory_member(id)?)?;
+        let mut record = self
+            .services
+            .store
+            .agent_close(id)
+            .await?
+            .context("close intent is missing")?;
+        self.child_close(&identity).validate_saved(&record)?;
+        ensure!(
+            record.execution_closed,
+            "child execution/save owners have not finished"
+        );
         match self.cleanup_one_owned_worktree(&mut record).await {
             Ok(()) => {
                 self.services

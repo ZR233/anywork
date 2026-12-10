@@ -54,6 +54,35 @@ pub async fn inspect_history(
     thread_id: &str,
     session_dir: &Path,
 ) -> Result<HistoryMaintenance> {
+    inspect_saved_history(path, thread_id, session_dir, false).await
+}
+
+/// Runs under the isolated session lane, before it opens the History writer.
+/// An empty database can be initialized by the writer; it cannot bypass a pending report.
+pub async fn prepare_isolated_history(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
+    let maintenance = inspect_saved_history(path, thread_id, session_dir, true).await?;
+    #[cfg(not(feature = "history-migration"))]
+    maintenance.require_no_maintenance()?;
+    #[cfg(feature = "history-migration")]
+    if matches!(
+        maintenance,
+        HistoryMaintenance::Upgrade { .. } | HistoryMaintenance::PendingReport
+    ) {
+        upgrade_history(path, thread_id, session_dir).await?;
+    }
+    Ok(())
+}
+
+async fn inspect_saved_history(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+    allow_empty: bool,
+) -> Result<HistoryMaintenance> {
     if !path.try_exists()? {
         if has_pending_history_report(session_dir)? {
             let action = if cfg!(feature = "history-migration") {
@@ -68,6 +97,15 @@ pub async fn inspect_history(
         return Ok(HistoryMaintenance::Missing);
     }
     let read = schema::connect(path, true, false).await?;
+    if allow_empty && pl_studio_storage::history::maintenance::is_empty(&read).await? {
+        read.close().await?;
+        if has_pending_history_report(session_dir)? {
+            return Err(HistoryError::Integrity(
+                "history database is empty with an unfinished migration report; inspect the preserved backup and migration report before retrying session maintenance".into(),
+            ));
+        }
+        return Ok(HistoryMaintenance::Missing);
+    }
     let result = match classify_source(&read).await? {
         SourceFormat::Schema27 => {
             #[cfg(feature = "history-migration")]

@@ -157,9 +157,6 @@ StudioBootstrap _bootstrap(_AcpTransport transport) => StudioBootstrap(
         ),
     ],
   ),
-  mcpCatalog: const McpCatalogSnapshot(revision: 1),
-  lspState: LspStateSnapshot(revision: 1),
-  skillsByProject: const {},
   threadModeCatalog: const ThreadModeCatalogView(),
   updaterState: UpdaterStateSnapshot(
     activity: DisabledUpdaterActivity(

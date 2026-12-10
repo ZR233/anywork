@@ -94,6 +94,8 @@ CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史�
 
 登记、发布准入和关闭在同一受保护边界裁决；没有订阅者时发布不创建登记。订阅不强持总线或发送端，也不复制接收身份。最后一个接收者离开后回收对应代次，旧代次不能删除重建后的登记。显式关闭先封闭准入，尚未接纳的旧缓冲不再交付；已交付的值仍归调用者持有。受管观察须唤醒并汇合已准入读取，实际释放自己持有的接收端。发布成功只表示接纳，不证明消费者已经处理。
 
+普通最新值观察的版本与快照取自同一个权威切面。同一 `ownerEpoch` 内修订号只向前，可以跳号；相同修订号不再交付。发现回退时，Rust 读取门控返回 `Protocol` 错误且保留上一接纳水位，SDK 跨桥接纳边界同样拒绝回退。新所有者的基线使用新代次，不能以旧代次内版本倒退表示重置。拥有独立语义的目录、会话与统计协议仍按各自契约处理。
+
 普通观察的跨桥接口由 `code/anywork/rust/src/api/studio/observation/` 显式手写 `BridgeObservationRequest`／`BridgeObservationValue`／`BridgeObservationFrame` 与单一入口 `open_observation` + `BridgeObservationHandle`（`&self` 异步 `next`／`close`，复用 `ManagedResource`／`ScopeHandle`），不设同步跨桥关闭入口，也不维护自定义扫描/代码生成器，直接经官方 FRB 2.13（`cargo xtask generate-gui`）生成 Dart 绑定。Dart 侧通过 `ObservationClient` 同步封闭本地需求与代次，并立即启动唯一的原生异步关闭，等待原生关闭与旧读取真实退出；失败保留原句柄和错误，只重试该资源，不并行打开替代句柄，也不关闭业务所有者。会话费用观察改为基于调用账本的 `ledger_revision` 快照，不再返回旧 write-behind 切点字段。上文 `ConversationFeed` 及统计 feed 继续遵守各自协议。
 
 | 领域 | 生产者与权威切面 | 现有消费 |

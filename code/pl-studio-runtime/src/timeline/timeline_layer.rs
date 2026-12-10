@@ -166,6 +166,7 @@ impl TimelineDataLayer {
         record: &HistoryEventRecord,
         input_id: Option<&str>,
         member_id: Option<String>,
+        recovery_covered: bool,
     ) -> Vec<ConversationEvent> {
         if record.seq <= self.cut_seq {
             return Vec::new();
@@ -186,7 +187,16 @@ impl TimelineDataLayer {
                 if let Some(group) = self.seal_pending(record.seq) {
                     appended.push(group);
                 }
-                let item = decode_boundary_item(record);
+                if recovery_covered {
+                    self.last_boundary_seq = Some(record.seq);
+                    if !appended.is_empty() {
+                        out.push(ConversationEvent::Timeline(TimelinePatch::Append {
+                            items: appended,
+                        }));
+                    }
+                    return out;
+                }
+                let item = boundary_item(record, self.last_boundary_seq);
                 let item_id = item.id().to_owned();
                 appended.push(item);
                 self.last_boundary_seq = Some(record.seq);
@@ -211,6 +221,66 @@ impl TimelineDataLayer {
         let after_seq = self.last_boundary_seq;
         std::mem::take(&mut self.pending_work).seal(after_seq, Some(before_boundary_seq))
     }
+}
+
+/// Product presentation only: the original retry row remains a History fact and
+/// retains its grouping boundary. Require an earlier, confirmed model reconnect
+/// from the same run, turn, attempt and retry; a failure category alone is not proof.
+pub(super) async fn covers_model_recovery(
+    reader: &HistoryReader,
+    record: &HistoryEventRecord,
+) -> Result<bool> {
+    use crate::history::{EVENT_SCHEMA, decode_event_envelope};
+
+    use any_agent::model::ModelRecoveryPhase;
+
+    if record.kind != HistoryEventKind::TextCompleted || record.payload_schema != EVENT_SCHEMA {
+        return Ok(false);
+    }
+    let (Some(run), Some(turn), Some(entity)) =
+        (&record.run_id, &record.turn_id, &record.entity_id)
+    else {
+        return Ok(false);
+    };
+    let Some(notice) = decode_event_envelope(record)
+        .ok()
+        .and_then(|envelope| envelope.meta.model_recovery)
+    else {
+        return Ok(false);
+    };
+    if notice.failure_kind != Some(pl_protocol::ProviderFailureKind::Transport)
+        || !matches!(
+            notice.phase,
+            ModelRecoveryPhase::Recovered | ModelRecoveryPhase::Retrying
+        )
+    {
+        return Ok(false);
+    }
+    // Model recovery text has a canonical response identity even when the
+    // original text row has no attempt_id column. Don't guess from its neighbors.
+    let Some(attempt) =
+        crate::studio::thread_projection::order::recovery_attempt_id(entity, notice.retry_count)
+    else {
+        return Ok(false);
+    };
+    if record.attempt_id.as_deref().is_some_and(|id| id != attempt) {
+        return Ok(false);
+    }
+    Ok(reader
+        .has_model_reconnect(run, turn, attempt, record.seq, notice.retry_count)
+        .await?)
+}
+
+fn boundary_item(record: &HistoryEventRecord, previous_boundary_seq: Option<u64>) -> TimelineItem {
+    let mut item = decode_boundary_item(record);
+    if let TimelineItem::ConnectionNotice {
+        previous_boundary_seq: previous,
+        ..
+    } = &mut item
+    {
+        *previous = previous_boundary_seq;
+    }
+    item
 }
 
 async fn materialize_page_items(
@@ -239,8 +309,12 @@ async fn materialize_page_items(
         }
     }
 
+    let mut previous_boundary_seq = None;
     for (idx, entry) in entries.iter().enumerate() {
-        items.push(decode_boundary_item(&entry.event));
+        if !covers_model_recovery(reader, &entry.event).await? {
+            items.push(boundary_item(&entry.event, previous_boundary_seq));
+        }
+        previous_boundary_seq = Some(entry.event.seq);
         if entry.has_folded_after {
             let after = Some(entry.event.seq);
             let before = entries

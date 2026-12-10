@@ -276,6 +276,11 @@ pub(super) fn attach(
             move |handle, host, payload, context| {
                 let resources = resources.clone();
                 Box::pin(async move {
+                    let operation_permit = if matches!(operation, Operation::Run) {
+                        host.admit_acp_program(&context).await?
+                    } else {
+                        None
+                    };
                     let prompt_id = if matches!(operation, Operation::Run) {
                         host.acp_host_run()
                             .await?
@@ -293,6 +298,7 @@ pub(super) fn attach(
                             },
                         )
                         .await;
+                    drop(operation_permit);
                     Ok(BindingReply::Tool(
                         project_result(result, resources.as_ref(), cancellation).await,
                     ))

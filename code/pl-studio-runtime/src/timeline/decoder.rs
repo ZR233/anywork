@@ -122,6 +122,7 @@ pub(crate) fn decode_boundary_content(
         return TimelineItem::ConnectionNotice {
             id,
             seq: record.seq,
+            previous_boundary_seq: None,
             turn_id,
             entity_id,
             scope,

@@ -27,8 +27,8 @@ TimelineConnectionNotice? _incidentFact(TimelineItem? item, String state) =>
 
 /// 判断按序相邻的 `previous` → `next` 是否构成同一次故障的断连与恢复。
 ///
-/// 只比较窗口内真实相邻的两行；任何未加载的边界都由调用方不传参表达，因此不会
-/// 跨未加载分页配对。序号顺序与展示顺序一致，方向相反的事实不配对。
+/// 两行须在当前窗口内相邻，且恢复事实的上一真实边界必须是断连事实。
+/// 因此不会跨分页接缝或被隐藏的恢复提示边界配对。
 TimelineConnectionIncident? pairTimelineConnection(
   TimelineItem? previous,
   TimelineItem? next,
@@ -37,7 +37,10 @@ TimelineConnectionIncident? pairTimelineConnection(
   final reconnected = _incidentFact(next, 'reconnected');
   if (disconnected == null || reconnected == null) return null;
   if (disconnected.entityId != reconnected.entityId) return null;
-  if (disconnected.seq >= reconnected.seq) return null;
+  if (disconnected.seq >= reconnected.seq ||
+      disconnected.seq != reconnected.previousBoundarySeq) {
+    return null;
+  }
   return TimelineConnectionIncident(
     disconnected: disconnected,
     reconnected: reconnected,

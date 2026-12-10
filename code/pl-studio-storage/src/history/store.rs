@@ -126,23 +126,11 @@ impl HistoryStore {
         let lease = WriterLease::acquire(path)?;
         let existed = path.try_exists()?;
         let writer = schema::connect(path, false, !existed).await?;
-        if !existed {
-            if let Err(error) = schema::initialize(&writer, thread_id).await {
-                let _ = writer.close().await;
-                return Err(error);
-            }
-        } else {
-            let empty_db = writer
-                .query_one_raw(db::statement(
-                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
-                    vec![],
-                ))
-                .await?
-                .is_none();
-            if empty_db && let Err(error) = schema::initialize(&writer, thread_id).await {
-                let _ = writer.close().await;
-                return Err(error);
-            }
+        if (!existed || schema::is_empty(&writer).await?)
+            && let Err(error) = schema::initialize(&writer, thread_id).await
+        {
+            let _ = writer.close().await;
+            return Err(error);
         }
         let (database_id, head) = match schema::require_current(&writer, thread_id).await {
             Ok(identity) => identity,

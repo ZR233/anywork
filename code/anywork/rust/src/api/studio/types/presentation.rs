@@ -162,6 +162,7 @@ pub enum BridgeTimelineItem {
     ConnectionNotice {
         id: String,
         seq: u64,
+        previous_boundary_seq: Option<u64>,
         turn_id: Option<String>,
         entity_id: Option<String>,
         scope: String,

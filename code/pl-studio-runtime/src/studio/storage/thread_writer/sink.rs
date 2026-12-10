@@ -30,15 +30,7 @@ pub(super) enum Step {
 
 pub(super) struct DesktopHistory {
     pub(super) store: StudioStore,
-    /// 生产路径不再从这里取统计身份（原生 sink 由唯一统计服务按目录身份绑定）；测试与基准
-    /// 仍通过它拿到 Thread 身份来重放投影。
-    #[cfg_attr(
-        not(any(test, feature = "benchmarks")),
-        expect(
-            dead_code,
-            reason = "only test and benchmark projections address the Thread identity here"
-        )
-    )]
+    /// Source thread association used for Native terminal delivery and projection replay.
     pub(super) thread: crate::Thread,
     pub(super) conversation: Arc<crate::studio::conversation_store::ConversationStore>,
     owner: usize,

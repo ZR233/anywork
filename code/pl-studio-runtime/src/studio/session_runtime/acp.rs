@@ -6,6 +6,61 @@ use crate::studio::runtime::acp_business::AcpResources;
 
 use super::{Reservation, SessionRuntime, ThreadAssemblyError};
 
+fn report_ref_prefix(agent_id: &str) -> String {
+    format!("studio.acp.{}:{agent_id}:", agent_id.len())
+}
+
+fn completion_report_ref(agent_id: &str, generation: &str, sequence: u64) -> String {
+    format!("{}{generation}:{sequence}", report_ref_prefix(agent_id))
+}
+
+/// An ACP session may only know its latest completion. Do not activate it, replay a
+/// prompt, or substitute a more recent result when that exact fact is unavailable.
+pub(super) async fn read_resident_report(
+    owner: &SessionRuntime,
+    target: &crate::AgentThreadIdentity,
+    report_ref: &str,
+) -> anyhow::Result<Option<pl_acp::session::Completed>> {
+    use anyhow::Context as _;
+
+    let prefix = report_ref_prefix(target.agent_id.as_str());
+    let (generation, sequence) = report_ref
+        .strip_prefix(&prefix)
+        .and_then(|tail| tail.rsplit_once(':'))
+        .context("reportRef does not identify an ACP completion for the authorized target")?;
+    let generation_id =
+        uuid::Uuid::parse_str(generation).context("invalid ACP report generation")?;
+    let sequence = sequence
+        .parse::<u64>()
+        .context("invalid ACP completion sequence")?;
+    anyhow::ensure!(
+        sequence > 0
+            && completion_report_ref(
+                target.agent_id.as_str(),
+                &generation_id.to_string(),
+                sequence
+            ) == report_ref,
+        "reportRef is not canonical for the authorized target"
+    );
+
+    let Some(resources) = owner
+        .resident_acp(target.thread_id.as_str())?
+        .filter(|resources| resources.generation == generation)
+    else {
+        return Ok(None);
+    };
+    let Ok(session) = resources.session() else {
+        return Ok(None);
+    };
+    match session.snapshot().await {
+        Ok(snapshot) => Ok(snapshot
+            .last_completed
+            .filter(|completed| completed.completion_sequence == sequence)),
+        Err(pl_acp::session::Error::Closed) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub(crate) struct AcpPreparation {
     owner: SessionRuntime,
     _reservation: Reservation,
@@ -372,16 +427,14 @@ impl SessionRuntime {
                     Ok(response) => serde_json::to_value(response)?,
                     Err(error) => serde_json::json!({"error": error}),
                 };
-                let report_ref = format!(
-                    "studio.acp.{}:{}:{generation}:{}",
-                    child.agent_id.as_str().len(),
-                    child.agent_id,
-                    completed.completion_sequence
+                let report_ref = completion_report_ref(
+                    child.agent_id.as_str(), &generation, completed.completion_sequence,
                 );
                 let payload_text = serde_json::to_string(&serde_json::json!({
                     "agentId": child.agent_id, "backend": "acp", "generation": generation,
                     "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
                     "completionSequence": completed.completion_sequence,
+                    "runRef": super::run_ref::acp(&generation, completed.run.instance, completed.run.sequence),
                     "result": result, "summary": completed.summary, "truncated": completed.truncated,
                 }))?;
                 let context_text = acp_child_report_context(
@@ -530,7 +583,7 @@ fn acp_child_report_context(
         ""
     };
     format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{}\n\n{}",
+        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
         header.child_id,
         header.run_instance,
         header.run_sequence,
@@ -540,6 +593,7 @@ fn acp_child_report_context(
         header.status,
         content_state,
         truncated_suffix,
+        super::run_ref::acp(header.generation, header.run_instance, header.run_sequence),
         body
     )
 }

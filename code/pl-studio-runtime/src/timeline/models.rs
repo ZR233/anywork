@@ -194,6 +194,8 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_boundary_seq: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entity_id: Option<String>,

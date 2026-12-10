@@ -16,7 +16,7 @@ use super::{
     classify_source, has_pending_history_report, schema, statement,
 };
 #[cfg(test)]
-use super::{HistoryMaintenance, inspect_history, table_exists};
+use super::{HistoryMaintenance, inspect_history};
 use pl_studio_storage::history::maintenance::WriterLease;
 
 fn number(value: u64) -> Result<i64> {
@@ -584,6 +584,21 @@ mod tests {
         };
         assert!(max.is_none_or(|max| bytes.len() <= max));
         Ok(Some(bytes))
+    }
+
+    #[tokio::test]
+    async fn isolated_admission_leaves_uninitialized_history_to_the_writer() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite");
+        File::create(&path)?;
+
+        super::super::prepare_isolated_history(&path, "isolated", directory.path()).await?;
+        let store =
+            pl_studio_storage::history::HistoryStore::open(&path, "isolated", Default::default())
+                .await?;
+        assert_eq!(store.durable_head(), 0);
+        store.close().await?;
+        Ok(())
     }
 
     #[tokio::test]

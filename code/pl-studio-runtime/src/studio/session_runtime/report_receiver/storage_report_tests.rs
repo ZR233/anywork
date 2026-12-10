@@ -11,6 +11,9 @@ use crate::thread_assembler::close_storage::{
 };
 use crate::thread_assembler::observation::ParentReportAcknowledgement;
 
+#[path = "pending_replay_tests.rs"]
+mod pending_replay_tests;
+
 #[derive(Debug)]
 struct PausedAttachment {
     epoch: any_agent::thread::current::RuntimeEpoch,
@@ -59,6 +62,8 @@ fn frozen_report_body(child: &crate::Thread, sequence: u64, evidence: &str) -> R
     Ok(serde_json::to_string(&serde_json::json!({
         "childId": child.id,
         "commitSequence": sequence,
+        "turnId": turn.turn_id,
+        "inputId": turn.input_id,
         "turn": turn,
         "message": evidence,
         "messages": [],

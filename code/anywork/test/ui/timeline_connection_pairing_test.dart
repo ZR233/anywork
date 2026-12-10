@@ -18,11 +18,13 @@ TimelineConnectionNotice _notice({
   required int seq,
   required String state,
   String entityId = 'conn:model:run1:att1:1',
+  int? previousBoundarySeq,
   int? durationMs,
   int? occurredAtMs,
 }) => TimelineConnectionNotice(
   id: 'msg:$seq',
   seq: seq,
+  previousBoundarySeq: previousBoundarySeq ?? seq - 1,
   entityId: entityId,
   scope: 'model',
   state: state,
@@ -88,6 +90,49 @@ List<String> _ids(TimelineDisplayLease lease) => [
 ];
 
 void main() {
+  testWidgets('an undisplayed boundary prevents cold and live pairing', (
+    tester,
+  ) async {
+    final (:graph, :feed) = await _openTimeline(tester, 'hidden-boundary');
+    final lease = graph.timeline.lease(_threadId)!;
+    final disconnect = _notice(seq: 1, state: 'disconnected');
+    final reconnect = _notice(
+      seq: 3,
+      state: 'reconnected',
+      previousBoundarySeq: 2,
+    );
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineReset(
+        items: [disconnect, reconnect],
+        hasMoreOlder: false,
+        revision: 10,
+      ),
+      () => lease.controller.messages.length == 2,
+      'cold reset across hidden boundary',
+    );
+    expect(_ids(lease), ['msg:1', 'msg:3']);
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineReset(items: [disconnect], hasMoreOlder: false, revision: 11),
+      () => lease.controller.messages.length == 1,
+      'reset before live append',
+    );
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineAppend(items: [reconnect]),
+      () => lease.controller.messages.length == 2,
+      'live append across hidden boundary',
+    );
+    expect(_ids(lease), ['msg:1', 'msg:3']);
+  });
+
   testWidgets('a live reconnect folds onto the displayed disconnect row', (
     tester,
   ) async {
@@ -266,11 +311,12 @@ void main() {
         appliedSets,
         reason: 'pairing never reloads the window',
       );
-      expect(
-        _ids(lease),
-        ['msg:1', 'msg:2', 'msg:3', 'msg:4'],
-        reason: 'the seam pair keeps both rows and their stable ids',
-      );
+      expect(_ids(lease), [
+        'msg:1',
+        'msg:2',
+        'msg:3',
+        'msg:4',
+      ], reason: 'the seam pair keeps both rows and their stable ids');
       for (final message in lease.controller.messages) {
         expect(timelineConnectionIncidentOf(message), isNull);
       }
@@ -363,9 +409,7 @@ void main() {
       graph,
       feed,
       TimelineAppend(
-        items: [
-          _notice(seq: 3, state: 'reconnected', durationMs: 2200),
-        ],
+        items: [_notice(seq: 3, state: 'reconnected', durationMs: 2200)],
       ),
       () => lease.hasNewOutput,
       'append paused',
@@ -432,9 +476,7 @@ void main() {
       graph,
       feed,
       TimelineAppend(
-        items: [
-          _notice(seq: 200, state: 'reconnected', durationMs: 2200),
-        ],
+        items: [_notice(seq: 200, state: 'reconnected', durationMs: 2200)],
       ),
       () => true,
       'recovery dropped',

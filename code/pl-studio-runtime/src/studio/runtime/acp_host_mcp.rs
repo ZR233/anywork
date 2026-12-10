@@ -645,9 +645,9 @@ impl HostMcp {
         instructions.push_str(
             "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance; use `anywork_wait` (and its returned cursor) to observe both \
+             confirms acceptance and returns the accepted `runRef`; use `anywork_wait` (and its returned cursor) to observe both \
              Program completion and direct child agent completion, failure, or interaction reports, \
-             and use `list_agents` or `get_agent_detail` to inspect agent state. In Lua, check \
+             match terminal reports by their run references; use `read_agent_session` with `target` and `reportRef` for exact evidence, or `list_agents` / `get_agent_detail` to inspect agent state. In Lua, check \
              optional result fields before use; absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {

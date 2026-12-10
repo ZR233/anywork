@@ -733,9 +733,14 @@ List<({String label, String value, bool monospace})> _buildDetailRows(
 }
 
 class TimelineModelRecoveryStatus extends StatelessWidget {
-  const TimelineModelRecoveryStatus({super.key, required this.notice});
+  const TimelineModelRecoveryStatus({
+    super.key,
+    required this.notice,
+    this.diagnostic,
+  });
 
   final StudioModelRecoveryNotice notice;
+  final Widget? diagnostic;
 
   @override
   Widget build(BuildContext context) {
@@ -760,64 +765,46 @@ class TimelineModelRecoveryStatus extends StatelessWidget {
         l10n.timelineRecoveryWaitMillis(millis.toString()),
       _ => null,
     };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TimelineActivityRow(
-          label: label,
-          icon: Icons.refresh_rounded,
-          expandable: false,
-        ),
-        Padding(
-          padding: const EdgeInsetsDirectional.only(
-            start: TimelineActivityRow.contentIndent,
-            bottom: 4,
+    final isIssue = switch (notice.phase) {
+      StudioModelRecoveryPhase.exhausted ||
+      StudioModelRecoveryPhase.failed => true,
+      _ => false,
+    };
+    final details = <Widget>[
+      Wrap(
+        spacing: 10,
+        runSpacing: 4,
+        children: [
+          if (notice.failureKind case final kind? when kind != 'unknown')
+            Text(localizedProviderFailureKind(context, kind)),
+          if (action != null) Text(action),
+          Text(
+            l10n.timelineRecoveryAttempt(notice.retryCount, notice.maxRetries),
           ),
-          child: DefaultTextStyle.merge(
-            style: context.text.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 4,
-              children: [
-                if (notice.failureKind case final kind? when kind != 'unknown')
-                  Text(localizedProviderFailureKind(context, kind)),
-                if (action != null) Text(action),
-                Text(
-                  l10n.timelineRecoveryAttempt(
-                    notice.retryCount,
-                    notice.maxRetries,
-                  ),
-                ),
-                if (wait != null)
-                  Text(l10n.timelineRecoveryScheduledWait(wait)),
-              ],
-            ),
+        ],
+      ),
+      if (diagnostic != null) diagnostic!,
+      if (notice.failure case final failure?) ...[
+        if (diagnostic == null && failure.message.isNotEmpty)
+          SelectableText(failure.message),
+        _DetailKeyValueList(
+          rows: _buildDetailRows(
+            context,
+            failure: TimelineFailureDetails.fromView(failure),
           ),
         ),
-        if (notice.failure case final failure?)
-          TimelineActivityDisclosure(
-            titleBuilder: (_, expanded) => TimelineActivityRow(
-              label: l10n.timelineOutcomeTechnicalDetails,
-              icon: Icons.tune_rounded,
-              expanded: expanded,
-            ),
-            children: [
-              if (failure.message.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(failure.message),
-                ),
-              _DetailKeyValueList(
-                rows: _buildDetailRows(
-                  context,
-                  failure: TimelineFailureDetails.fromView(failure),
-                ),
-              ),
-            ],
-          ),
       ],
+    ];
+    return TimelineActivityDisclosure(
+      titleBuilder: (_, expanded) => TimelineActivityRow(
+        label: label,
+        icon: Icons.refresh_rounded,
+        expanded: expanded,
+        isIssue: isIssue,
+        meta: wait,
+        essentialMeta: wait,
+      ),
+      children: details,
     );
   }
 }

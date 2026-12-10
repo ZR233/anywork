@@ -24283,6 +24283,7 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
             5 => {
                 let mut var_id = <String>::sse_decode(deserializer);
                 let mut var_seq = <u64>::sse_decode(deserializer);
+                let mut var_previousBoundarySeq = <Option<u64>>::sse_decode(deserializer);
                 let mut var_turnId = <Option<String>>::sse_decode(deserializer);
                 let mut var_entityId = <Option<String>>::sse_decode(deserializer);
                 let mut var_scope = <String>::sse_decode(deserializer);
@@ -24301,7 +24302,7 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 >>::sse_decode(deserializer);
                 let mut var_durationMs = <Option<u64>>::sse_decode(deserializer);
                 let mut var_occurredAtMs = <Option<i64>>::sse_decode(deserializer);
-                return crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice{id: var_id, seq: var_seq, turn_id: var_turnId, entity_id: var_entityId, scope: var_scope, state: var_state, transport: var_transport, fallback_transport: var_fallbackTransport, target: var_target, code: var_code, attempt: var_attempt, max_attempts: var_maxAttempts, recoverable: var_recoverable, reason_kind: var_reasonKind, reason: var_reason, reason_ref: var_reasonRef, duration_ms: var_durationMs, occurred_at_ms: var_occurredAtMs};
+                return crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice{id: var_id, seq: var_seq, previous_boundary_seq: var_previousBoundarySeq, turn_id: var_turnId, entity_id: var_entityId, scope: var_scope, state: var_state, transport: var_transport, fallback_transport: var_fallbackTransport, target: var_target, code: var_code, attempt: var_attempt, max_attempts: var_maxAttempts, recoverable: var_recoverable, reason_kind: var_reasonKind, reason: var_reason, reason_ref: var_reasonRef, duration_ms: var_durationMs, occurred_at_ms: var_occurredAtMs};
             }
             6 => {
                 let mut var_id = <String>::sse_decode(deserializer);
@@ -49686,6 +49687,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
             crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice {
                 id,
                 seq,
+                previous_boundary_seq,
                 turn_id,
                 entity_id,
                 scope,
@@ -49706,6 +49708,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 5.into_dart(),
                 id.into_into_dart().into_dart(),
                 seq.into_into_dart().into_dart(),
+                previous_boundary_seq.into_into_dart().into_dart(),
                 turn_id.into_into_dart().into_dart(),
                 entity_id.into_into_dart().into_dart(),
                 scope.into_into_dart().into_dart(),
@@ -64860,6 +64863,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
             crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice {
                 id,
                 seq,
+                previous_boundary_seq,
                 turn_id,
                 entity_id,
                 scope,
@@ -64880,6 +64884,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 <i32>::sse_encode(5, serializer);
                 <String>::sse_encode(id, serializer);
                 <u64>::sse_encode(seq, serializer);
+                <Option<u64>>::sse_encode(previous_boundary_seq, serializer);
                 <Option<String>>::sse_encode(turn_id, serializer);
                 <Option<String>>::sse_encode(entity_id, serializer);
                 <String>::sse_encode(scope, serializer);

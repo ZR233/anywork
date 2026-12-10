@@ -874,6 +874,23 @@ impl HistoryReader {
         .await
     }
 
+    /// Finds an earlier confirmed reconnect for this exact run, turn, attempt and retry.
+    pub async fn has_model_reconnect(
+        &self,
+        run: &str,
+        turn: &str,
+        attempt: &str,
+        before: u64,
+        retry: u32,
+    ) -> Result<bool> {
+        let (run, turn, attempt) = (run.to_owned(), turn.to_owned(), attempt.to_owned());
+        self.run(move |reader| async move {
+            db::has_model_reconnect(&reader.store.reader, &run, &turn, &attempt, before, retry)
+                .await
+        })
+        .await
+    }
+
     pub async fn committed_events_after(
         &self,
         after: u64,
@@ -1011,6 +1028,22 @@ impl HistoryReader {
             }
             snapshot.tx.commit().await?;
             Ok((ceiling, entries, has_more))
+        })
+        .await
+    }
+
+    pub async fn unsettled_source_events(
+        &self,
+        source: HistorySource,
+        kind: String,
+        settled_prefix: String,
+    ) -> Result<Vec<HistoryEventRecord>> {
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            let events =
+                db::unsettled_source_events(&snapshot.tx, &source, &kind, &settled_prefix).await?;
+            snapshot.tx.commit().await?;
+            Ok(events)
         })
         .await
     }

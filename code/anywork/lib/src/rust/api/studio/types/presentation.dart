@@ -519,6 +519,7 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.connectionNotice({
     required String id,
     required BigInt seq,
+    BigInt? previousBoundarySeq,
     String? turnId,
     String? entityId,
     required String scope,
