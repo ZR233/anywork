@@ -586,63 +586,62 @@ mod tests {
         assert_eq!(loaded.summary.name, "selected");
         Ok(())
     }
-}
 
-#[cfg(test)]
-#[tokio::test]
-async fn document_parity_across_trusted_filesystem_and_executor_readers() -> Result<()> {
-    use super::ExecutorSkillProvider;
+    #[tokio::test]
+    async fn document_parity_across_trusted_filesystem_and_executor_readers() -> Result<()> {
+        use crate::skill::ExecutorSkillProvider;
 
-    let workspace = tempfile::tempdir()?;
-    let config = crate::skill::SkillsConfig::default();
-    let root = workspace.path().join(&config.project_dir);
-    let name = "shared-document";
-    let directory = root.join(name);
-    std::fs::create_dir_all(&directory)?;
-    let content = concat!(
-        "---\nname: shared-document\ndescription: Fixture description\n",
-        "disable-model-invocation: true\n---\n\n   Fixture body.\n"
-    );
-    std::fs::write(directory.join("SKILL.md"), content)?;
-    let trusted = crate::skill::read_raw_document_at(&root, name)?;
-    crate::skill::validate_builtin_skill_tree(&root)?;
+        let workspace = tempfile::tempdir()?;
+        let config = crate::skill::SkillsConfig::default();
+        let root = workspace.path().join(&config.project_dir);
+        let name = "shared-document";
+        let directory = root.join(name);
+        std::fs::create_dir_all(&directory)?;
+        let content = concat!(
+            "---\nname: shared-document\ndescription: Fixture description\n",
+            "disable-model-invocation: true\n---\n\n   Fixture body.\n"
+        );
+        std::fs::write(directory.join("SKILL.md"), content)?;
+        let trusted = crate::skill::read_raw_document_at(&root, name)?;
+        crate::skill::validate_builtin_skill_tree(&root)?;
 
-    let local = FileSystemSkillProvider::from_directories(
-        "parity-local",
-        vec![SkillDirectorySource::new(&root, SkillSourceKind::External)],
-    )?;
-    let files = std::sync::Arc::new(crate::workspace_file::ExecutorWorkspaceFileBackend::new(
-        pl_remote_helper::Executor::local()?,
-        workspace.path().to_str().unwrap(),
-    )?);
-    let executor = ExecutorSkillProvider::new(files)?;
-    for (provider, source) in [
-        (&local as &dyn SkillProvider, SkillSourceKind::External),
-        (&executor, SkillSourceKind::Project),
-    ] {
-        let cancellation = CancellationToken::new();
-        let observation = provider
-            .list(SkillProviderRequest {
-                workspace_root: workspace.path().to_path_buf(),
-                config: config.clone(),
-                system_dir: None,
-                cancellation: cancellation.clone(),
-            })
-            .await?;
-        assert!(observation.complete && observation.warnings.is_empty());
-        let [candidate] = observation.candidates.as_slice() else {
-            panic!("expected one document, found {:?}", observation.candidates);
-        };
-        let loaded = provider.load(candidate, cancellation).await?;
-        assert_eq!(candidate.revision, trusted.revision);
-        assert_eq!(loaded.revision, trusted.revision);
-        assert_eq!(loaded.summary.name, trusted.metadata.name);
-        assert_eq!(loaded.summary.description, trusted.metadata.description);
-        assert_eq!(loaded.summary.source, source);
-        assert!(!loaded.summary.invocation.model_invocable);
-        assert_eq!(loaded.content, trusted.raw_content);
-        let decoded = decode_document(loaded.content, Some(name), DocumentPolicy::Skill)?;
-        assert_eq!(decoded.body, trusted.body);
+        let local = FileSystemSkillProvider::from_directories(
+            "parity-local",
+            vec![SkillDirectorySource::new(&root, SkillSourceKind::External)],
+        )?;
+        let files = Arc::new(crate::workspace_file::ExecutorWorkspaceFileBackend::new(
+            pl_remote_helper::Executor::local()?,
+            workspace.path().to_str().unwrap(),
+        )?);
+        let executor = ExecutorSkillProvider::new(files)?;
+        for (provider, source) in [
+            (&local as &dyn SkillProvider, SkillSourceKind::External),
+            (&executor, SkillSourceKind::Project),
+        ] {
+            let cancellation = CancellationToken::new();
+            let observation = provider
+                .list(SkillProviderRequest {
+                    workspace_root: workspace.path().to_path_buf(),
+                    config: config.clone(),
+                    system_dir: None,
+                    cancellation: cancellation.clone(),
+                })
+                .await?;
+            assert!(observation.complete && observation.warnings.is_empty());
+            let [candidate] = observation.candidates.as_slice() else {
+                panic!("expected one document, found {:?}", observation.candidates);
+            };
+            let loaded = provider.load(candidate, cancellation).await?;
+            assert_eq!(candidate.revision, trusted.revision);
+            assert_eq!(loaded.revision, trusted.revision);
+            assert_eq!(loaded.summary.name, trusted.metadata.name);
+            assert_eq!(loaded.summary.description, trusted.metadata.description);
+            assert_eq!(loaded.summary.source, source);
+            assert!(!loaded.summary.invocation.model_invocable);
+            assert_eq!(loaded.content, trusted.raw_content);
+            let decoded = decode_document(loaded.content, Some(name), DocumentPolicy::Skill)?;
+            assert_eq!(decoded.body, trusted.body);
+        }
+        Ok(())
     }
-    Ok(())
 }
