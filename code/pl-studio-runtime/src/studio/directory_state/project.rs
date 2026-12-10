@@ -22,8 +22,7 @@ pub(super) fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceR
     !matches!(
         (parts.next(), parts.next(), parts.next()),
         (Some(bot), Some(workspace), None)
-            if workspace == "workspace" && bot.to_str().is_some_and(|id|
-                crate::connectors::manager::validate_bot_id(id).is_ok())
+            if workspace == "workspace" && bot.to_str().is_some_and(pl_studio_protocol::is_bot_id)
     )
 }
 

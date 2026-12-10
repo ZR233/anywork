@@ -234,12 +234,7 @@ impl BotConfigFile {
 }
 
 pub fn validate_bot_id(bot_id: &str) -> Result<(), FeishuError> {
-    if bot_id.len() < 8
-        || bot_id.len() > 80
-        || !bot_id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    {
+    if !pl_studio_protocol::is_bot_id(bot_id) {
         return Err(FeishuError::new(
             FeishuErrorKind::Rejected,
             "invalid bot id",

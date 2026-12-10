@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod config;
 pub mod current;
 pub mod history;
+mod legacy_bot_ownership;
 pub use pl_studio_storage::records;
 pub mod resource;
 pub mod session_layout;

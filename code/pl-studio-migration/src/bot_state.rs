@@ -92,16 +92,11 @@ pub fn load_ledger(
         let db = Database::connect(options).await.map_err(storage)?;
         let schema = sea_orm_migration::SchemaManager::new(&db);
         let mut thread_ids = BTreeSet::new();
-        if schema.has_table("thread_bindings").await.map_err(storage)? {
-            for row in db
-                .query_all_raw(sql(
-                    "SELECT thread_id FROM thread_bindings WHERE thread_id<>''",
-                ))
-                .await
-                .map_err(storage)?
-            {
-                thread_ids.insert(stored_text(&row, "thread_id")?);
-            }
+        for row in crate::legacy_bot_ownership::thread_bindings(&db)
+            .await
+            .map_err(storage)?
+        {
+            thread_ids.insert(stored_text(&row, "thread_id")?);
         }
         let sends = schema.has_table("send_operations").await.map_err(storage)?;
         let send_has_segments = sends
