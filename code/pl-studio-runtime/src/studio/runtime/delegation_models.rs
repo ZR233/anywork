@@ -406,6 +406,10 @@ mod projection {
             .get_delegation_models(request(Some(4)))
             .await
             .unwrap();
+        let max_page = models
+            .get_delegation_models(request(Some(u32::MAX)))
+            .await
+            .unwrap();
 
         // Omitting the page and asking for page 1 read the same newest ten evaluations.
         let window: Vec<String> = (11..21)
@@ -430,9 +434,12 @@ mod projection {
         // A page past the end is a legal empty read, not a failure.
         assert!(agent_ids(found(&past_end, 0)).is_empty());
         assert!(!found(&past_end, 0).has_more_evaluations);
+        // The largest legal page binds the largest offset without overflowing it.
+        assert!(agent_ids(found(&max_page, 0)).is_empty());
+        assert!(!found(&max_page, 0).has_more_evaluations);
 
         // The rating summary always describes the newest ten, independent of the requested page.
-        for details in [&latest, &first, &second, &third, &past_end] {
+        for details in [&latest, &first, &second, &third, &past_end, &max_page] {
             let summary = &found(details, 0).evaluations;
             assert_eq!(
                 (
@@ -450,6 +457,7 @@ mod projection {
 
         // Confirmed supplier/model grouping still isolates the same model on another service.
         assert_eq!(agent_ids(found(&first, 1)), ["other-eval"]);
+        assert!(!found(&first, 1).has_more_evaluations);
         assert!(agent_ids(found(&second, 1)).is_empty());
         assert_eq!(found(&latest, 1).evaluations.rated_samples, 1);
 

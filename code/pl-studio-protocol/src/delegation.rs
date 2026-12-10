@@ -109,12 +109,27 @@ pub struct GetDelegationModelsRequest {
     #[schemars(length(min = 1, max = DELEGATION_MODEL_DETAILS_MAX))]
     #[serde(deserialize_with = "deserialize_details_models")]
     pub models: Vec<GetDelegationModelRequest>,
-    /// 整批共用的从 1 开始的评价页码；省略与 `1` 都读取最新一页。
+    /// 整批共用的从 1 开始的评价页码；省略字段读取最新一页。
     ///
-    /// 类型本身拒绝零页和负数，每页最多 [`AGENT_EVALUATION_WINDOW`] 条。页码只改变
-    /// `recentEvaluations`，评分摘要始终按最新窗口计算。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// 字段一旦出现就必须是正整数：显式 `null`、零、负数与非整数同样被拒绝，`null` 不被
+    /// 当作省略。每页最多 [`AGENT_EVALUATION_WINDOW`] 条。页码只改变 `recentEvaluations`，
+    /// 评分摘要始终按最新窗口计算。
+    // 省略由 `default` 表达，字段因此不必填；`schema` 只声明正整数最小值，不接受 null。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_evaluation_page"
+    )]
+    #[schemars(with = "NonZeroU32")]
     pub evaluation_page: Option<NonZeroU32>,
+}
+
+/// 只在字段出现时反序列化页码，使缺字段走默认值而 `null` 与非法值明确失败。
+fn deserialize_evaluation_page<'de, D>(deserializer: D) -> Result<Option<NonZeroU32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    NonZeroU32::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_details_models<'de, D>(
@@ -206,7 +221,7 @@ mod details_validation {
     }
 
     #[test]
-    fn evaluation_page_is_optional_positive_and_rejects_other_values() {
+    fn omitted_evaluation_page_defaults_and_null_is_rejected() {
         let decode = |input: serde_json::Value| {
             pl_agent_tool::typed::decode_json::<GetDelegationModelsRequest>(&input.to_string())
         };
@@ -218,11 +233,8 @@ mod details_validation {
                 .map(|page| page.get())
         };
 
+        // Only an absent field means the default first page; the field itself stays positive.
         assert_eq!(page(serde_json::json!({"models": models()})), None);
-        assert_eq!(
-            page(serde_json::json!({"models": models(), "evaluationPage": null})),
-            None
-        );
         assert_eq!(
             page(serde_json::json!({"models": models(), "evaluationPage": 1})),
             Some(1)
@@ -232,6 +244,7 @@ mod details_validation {
             Some(20)
         );
         for invalid in [
+            serde_json::json!(null),
             serde_json::json!(0),
             serde_json::json!(-1),
             serde_json::json!(1.5),
@@ -257,6 +270,11 @@ mod details_validation {
         assert_eq!(
             schema["properties"]["models"]["maxItems"],
             DELEGATION_MODEL_DETAILS_MAX
+        );
+        // The published schema allows integers only, at least 1, and never null.
+        assert_eq!(
+            schema["properties"]["evaluationPage"]["type"],
+            serde_json::json!("integer")
         );
         assert_eq!(schema["properties"]["evaluationPage"]["minimum"], 1);
         assert!(
