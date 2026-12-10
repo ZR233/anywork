@@ -414,6 +414,23 @@ impl CurrentWriter {
     pub(crate) fn is_joined(&self) -> bool {
         self.shared.read(|s| s.joined)
     }
+
+    /// The receipt of this writer's final save for `epoch`. `close` only reports that the worker
+    /// stopped: an owner that never admitted a source, or whose final save failed, ends without
+    /// such a receipt, and another epoch's receipt never acknowledges this one.
+    pub(crate) fn closed_receipt(&self, epoch: RuntimeEpoch) -> Option<CurrentSaveReceipt> {
+        self.shared.read(|state| {
+            if state.view.lifecycle != CurrentLifecycle::Closed {
+                return None;
+            }
+            state
+                .view
+                .receipt
+                .as_ref()
+                .filter(|receipt| receipt.runtime_epoch == epoch)
+                .cloned()
+        })
+    }
     pub(crate) fn health(&self) -> CurrentHealth {
         self.shared.changed.borrow().health()
     }

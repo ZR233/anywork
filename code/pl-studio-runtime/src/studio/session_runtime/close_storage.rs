@@ -568,10 +568,10 @@ impl SessionRuntime {
             }
             match storage {
                 Some(CloseStorage::Execution { completion, .. }) => {
-                    if purpose == ClosePurpose::Delete && !completion.is_submitted() {
-                        // Deletion never starts the Preserve owner's unsubmitted request.
-                        // Nothing reached the Core, so no admission result exists to await;
-                        // the deletion join below still settles this binding.
+                    if !completion.is_submitted() {
+                        // Nobody may start a request its registrant never handed to the Core:
+                        // deletion must not begin a Preserve attachment, and retirement must not
+                        // make up one. The join retracts its obligation from the actual facts.
                         return Ok(());
                     }
                     if let Err(source) = completion.join().await
@@ -586,8 +586,8 @@ impl SessionRuntime {
                         });
                     }
                     // Preserve: the owner has joined its request. Its error alone proves nothing
-                    // about admission, so the join decides from the Core's actual History sink
-                    // and registered Current writer whether to retract or settle.
+                    // about admission, so the join decides from the registered Current writer's
+                    // own state and receipt whether to retract, settle or keep the obligation.
                     return Ok(());
                 }
                 None => {
@@ -879,59 +879,74 @@ impl SessionRuntime {
             }
             _ => None,
         };
-        // The private checkpoint's owner joins its own request first. The actual attach installs
-        // the Core's History sink before the Current registration and may register a writer
-        // before that writer refuses the epoch, so the request's error alone proves neither that
-        // nothing was admitted nor that the settlement below can be skipped.
+        let binding = self.close_storage_binding(id)?;
         let mut checkpoint = None;
         if let Some((services, token, completion)) = &original {
-            let _ = completion.join().await;
+            // Only a request that was handed to the Core has a real result. An unsubmitted one
+            // is left alone: retirement must not make up the attachment its owner never started.
+            if completion.is_submitted() {
+                // The actual attach installs the Core's History sink before the Current
+                // registration and may register a writer before that writer refuses the epoch,
+                // so the result alone proves neither admission nor the absence of a settlement.
+                let _ = completion.join().await;
+            }
             let thread = self
                 .observed_thread(id)
                 .ok_or(ThreadAssemblyError::Closed)?;
             if thread.snapshot().lifecycle != ThreadLifecycle::Closed {
                 return Err(ThreadAssemblyError::Preparing(id.into()));
             }
-            let binding = self.close_storage_binding(id)?;
+            let through = thread.snapshot().commit_sequence;
+            let epoch = thread.runtime_epoch();
             // The obligation belongs to the Current writer this Core registered. Registration
             // precedes the writer's own admission and stays with this owner until the close
-            // below, so its absence proves that nothing owes the checkpoint: the same request
-            // retracts the obligation and writes no receipt. A registered writer keeps its real
-            // close result; the History sink is drained by this join either way.
-            let registered = match &binding {
+            // below: no registration proves that nothing ever owed the checkpoint, and a
+            // registration that never admitted a source can owe no save either. Neither is
+            // evidence of a save; only the writer's own final receipt is, checked below.
+            let writer = match &binding {
                 Some(binding) => {
                     binding
                         .conversation
-                        .has_registered_current_writer(thread.runtime_epoch())
+                        .registered_current_writer_for(epoch)
                         .await
                 }
-                None => false,
+                None => None,
             };
-            if !registered {
-                services
-                    .store
-                    .revoke_preparation_save(id, token)
-                    .await
-                    .map_err(preparation_storage_error)?;
-            } else {
-                let through = thread.snapshot().commit_sequence;
+            let never_admitted = writer
+                .as_ref()
+                .is_some_and(|writer| writer.snapshot().runtime_epoch.is_none());
+            if writer.is_some() {
                 services
                     .store
                     .target_preparation_save(id, token, through)
                     .await
                     .map_err(preparation_storage_error)?;
-                checkpoint = Some((services.clone(), token.clone(), through));
             }
+            checkpoint = Some(PrivateCheckpoint {
+                services: services.clone(),
+                token: token.clone(),
+                through,
+                epoch,
+                writer,
+                never_admitted,
+            });
         }
-        if let Some(binding) = self.close_storage_binding(id)? {
+        if let Some(binding) = binding {
             let thread = self
                 .observed_thread(id)
                 .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-            binding
+            let closed = binding
                 .conversation
                 .close_current(&thread, ClosePurpose::Preserve)
-                .await
-                .map_err(preparation_storage_error)?;
+                .await;
+            if let Err(error) = closed
+                && !checkpoint
+                    .as_ref()
+                    .is_some_and(|checkpoint| checkpoint.never_admitted)
+            {
+                // An admitted writer that could not finish its final save keeps the obligation.
+                return Err(preparation_storage_error(error));
+            }
             // Closing the producer can admit its final History facts after Current has saved.
             // Drain this History owner's actual handoff; a Current receipt or Core revision is
             // neither evidence that these facts are durable nor a reason to stop its worker.
@@ -947,12 +962,39 @@ impl SessionRuntime {
                 }
             })?;
         }
-        if let Some((services, token, through)) = &checkpoint {
-            services
-                .store
-                .confirm_preparation_save(id, token, *through)
-                .await
-                .map_err(preparation_storage_error)?;
+        if let Some(checkpoint) = &checkpoint {
+            let services = &checkpoint.services;
+            let token = &checkpoint.token;
+            if checkpoint.writer.is_none() || checkpoint.never_admitted {
+                // Nothing owed the checkpoint: no producer was registered for this Core, or the
+                // registered writer never admitted a source and was closed without a receipt.
+                // The same request retracts its obligation; no closed receipt is written.
+                services
+                    .store
+                    .revoke_preparation_save(id, token)
+                    .await
+                    .map_err(preparation_storage_error)?;
+            } else if checkpoint
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.closed_receipt(checkpoint.epoch).is_some())
+            {
+                services
+                    .store
+                    .confirm_preparation_save(id, token, checkpoint.through)
+                    .await
+                    .map_err(preparation_storage_error)?;
+            } else {
+                // A stopped writer is not a save ACK. Only its own final receipt for this epoch
+                // confirms the closed Core's save; without it the obligation stays Required.
+                return Err(ThreadAssemblyError::Resource {
+                    operation: "confirm original Current save receipt",
+                    source: anyhow::Error::msg(
+                        "closed Current writer published no final receipt for its epoch",
+                    )
+                    .into_boxed_dyn_error(),
+                });
+            }
         }
         if let Some(CloseStorage::Execution { joined, .. }) = self
             .0
@@ -984,6 +1026,20 @@ pub(crate) async fn wait_with_confirmed_current<T>(
             }),
         None => Ok(operation.await),
     }
+}
+
+/// The private checkpoint one closed Core still owes, with the writer it registered.
+struct PrivateCheckpoint {
+    services: Arc<super::owner::StudioSessionOwner>,
+    token: String,
+    /// The closed Core's last commit sequence. It labels the obligation and its receipt; it is
+    /// never itself evidence that anything was saved.
+    through: u64,
+    epoch: any_agent::thread::current::RuntimeEpoch,
+    /// The Current writer this Core registered, whether or not it admitted its source.
+    writer: Option<Arc<crate::agent_host::current_writer::CurrentWriter>>,
+    /// The registered writer never admitted a source, so it can owe no save.
+    never_admitted: bool,
 }
 
 fn preparation_storage_error(source: anyhow::Error) -> ThreadAssemblyError {
