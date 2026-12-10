@@ -305,6 +305,7 @@ final class TimelineWorkGroup extends TimelineItem {
   final int lastSeq;
   final int? afterBoundarySeq;
   final int? beforeBoundarySeq;
+
   /// Timestamps of the first and last work facts in commit order, not tool lifetimes.
   final int? firstEventAtMs;
   final int? lastEventAtMs;
