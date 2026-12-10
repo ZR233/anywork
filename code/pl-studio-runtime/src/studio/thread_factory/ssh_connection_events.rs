@@ -159,7 +159,7 @@ async fn append_ssh_event(
     );
     event.occurred_at = Some(recorded_at);
     if let Err(error) =
-        crate::studio::runtime::chat_item::build_connection_event(&mut event, entity_id, data)
+        pl_studio_session::chat_item::build_connection_event(&mut event, entity_id, data)
     {
         tracing::warn!(
             target: "conversation_work",

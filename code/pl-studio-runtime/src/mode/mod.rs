@@ -23,7 +23,7 @@ pub use registration::{
 pub use types::*;
 
 pub(crate) use snapshot::{
-    SavedThreadMode, decode_mode_snapshot, decode_saved_mode, encode_mode_snapshot,
+    SavedThreadMode, SavedThreadModeExt, decode_mode_snapshot, encode_mode_snapshot,
     migrate_mode_snapshot, presentation_mode, saved_registered_mode,
     workflow_binding_from_snapshot,
 };

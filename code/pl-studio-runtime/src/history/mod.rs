@@ -1,15 +1,12 @@
 //! Runtime assembly for current History.
 
 pub use pl_studio_storage::history::types::*;
-pub(crate) use pl_studio_storage::history::{
-    BusinessFactEnvelope, RunHistoryLease, capture_lifecycle, public_event,
-};
 pub use pl_studio_storage::history::{
     EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope, HistoryReader, HistoryStore,
     HistoryStoreShare, decode_event_envelope,
 };
+pub(crate) use pl_studio_storage::history::{RunHistoryLease, capture_lifecycle};
 
-pub(crate) mod work_projection;
 #[cfg(test)]
 pub(crate) use pl_studio_storage::history::event;
 #[cfg(test)]

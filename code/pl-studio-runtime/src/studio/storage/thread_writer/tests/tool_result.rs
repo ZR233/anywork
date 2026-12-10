@@ -475,7 +475,6 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     use crate::history::{
         HistoryDemand, HistoryEventKind, HistoryEventsQuery, HistoryLimits, HistoryStore,
     };
-    use crate::studio::thread_projection::order::{tool_background_started_id, tool_id};
     use any_agent::{
         context::{AgentMessageKind, ContextRecord},
         thread::{
@@ -487,6 +486,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             task::{LifetimeOwner, TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
         },
     };
+    use pl_studio_session::thread_projection::order::{tool_background_started_id, tool_id};
 
     let id = "cold-process-archive-repair";
     let mut fixture = Fixture::new(id).await?;

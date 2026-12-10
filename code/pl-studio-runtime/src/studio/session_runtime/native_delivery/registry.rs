@@ -6,6 +6,7 @@ use super::worker::{Progress, WorkerState, await_history_durable, run};
 use crate::studio::{StudioDirectoryState, StudioStore};
 use any_agent::thread::{AgentHost, ThreadLifecycle, ThreadSnapshot};
 use anyhow::{Context, Result, bail};
+use pl_studio_session::timeline::MetaEventBus;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, watch};
@@ -221,8 +222,8 @@ impl ConversationSource {
     pub(in crate::studio) async fn ready_bus(
         &self,
         id: &str,
-        bus: &mut watch::Receiver<Option<crate::timeline::MetaEventBus>>,
-    ) -> Result<Option<crate::timeline::MetaEventBus>> {
+        bus: &mut watch::Receiver<Option<MetaEventBus>>,
+    ) -> Result<Option<MetaEventBus>> {
         let owner = self.owner()?;
         let mut display_requested = None;
         loop {
@@ -352,7 +353,7 @@ impl ThreadObservations {
     }
 
     /// The live `MetaEventBus` of one observed Thread, if its projection owner was installed.
-    pub(in crate::studio) fn meta_bus(&self, id: &str) -> Option<crate::timeline::MetaEventBus> {
+    pub(in crate::studio) fn meta_bus(&self, id: &str) -> Option<MetaEventBus> {
         self.0
             .live
             .lock()

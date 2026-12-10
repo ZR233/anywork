@@ -37,7 +37,6 @@ mod task_registry;
 mod bots_api;
 #[cfg(feature = "bot")]
 pub(crate) use bots_api::ConnectorTurnResources;
-pub(crate) mod chat_item;
 mod chatgpt_auth;
 mod command_receipts;
 mod conversation_feed_api;

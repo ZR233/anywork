@@ -6,7 +6,6 @@ use super::{
         ReviewForwardReason, review_feedback_message,
     },
     pending_delivery::PendingNativeDelivery,
-    review_delivery::ReviewDeliveryException,
 };
 use crate::studio::HistoryChannel;
 use any_agent::thread::{ThreadSnapshot, TurnRecord};
@@ -660,7 +659,7 @@ impl SessionRuntime {
                 ),
                 reason: ReviewForwardReason::RecoveryRequiresScheduling,
             };
-            let fact = ReviewDeliveryException::from_forward(
+            let fact = super::review_delivery::from_forward(
                 &request.reviewer.id,
                 &request.turn.turn_id,
                 request.turn.input_id.as_deref(),
@@ -898,7 +897,7 @@ impl SessionRuntime {
                         }
                         _ => None,
                     };
-                    let fact = match ReviewDeliveryException::from_forward(
+                    let fact = match super::review_delivery::from_forward(
                         &reviewer.id,
                         &turn.turn_id,
                         turn.input_id.as_deref(),

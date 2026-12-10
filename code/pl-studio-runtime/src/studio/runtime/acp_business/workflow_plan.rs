@@ -1,4 +1,5 @@
 //! Per-agent ACP Workflow and Plan ownership, atomic persistence, and state push.
+use crate::mode::SavedThreadModeExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -17,13 +18,13 @@ use crate::plan_tool::AgentSessionPlanRuntimeSnapshot;
 use crate::protocol::{
     AcpLatestTurnHostState, AcpPendingInteraction, AcpWorkflowStateSnapshot, AgentModeSummary,
 };
-use crate::studio::thread_projection::workflow_graph_from_saved_mode;
 use crate::workflow_tool::machine::{
     RestartInput, TransitionInput, WorkflowMachine, WorkflowOperation,
 };
 use crate::workflow_tool::{
     WorkflowSessionState, archive_workflow_for_mode_change, reconcile_workflow_for_turn,
 };
+use pl_studio_session::thread_projection::workflow_graph_from_saved_mode;
 
 mod interaction;
 mod persistence;
@@ -232,7 +233,7 @@ impl AcpWorkflowPlanOwner {
         let catalog = thread_modes.snapshot();
         if let Some(auto) = catalog.mode(&ThreadModeId::auto()) {
             return Ok(
-                crate::studio::thread_projection::workflow_graph_from_definition(
+                pl_studio_session::thread_projection::workflow_graph_from_definition(
                     &auto.definition(),
                     false,
                 ),

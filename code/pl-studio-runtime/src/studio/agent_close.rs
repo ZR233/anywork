@@ -1,9 +1,7 @@
 //! Durable, monotonic child execution closure; owner shutdown alone never writes this record.
-use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 
-pub(crate) const EXTENSION: &str = "studio.agent-close";
-const FORMAT: &str = "pl.studio.agent-close";
+pub(crate) use pl_studio_session::agent_close::{EXTENSION, encode, is_explicitly_closed};
 
 pub(crate) fn state_error(error: &anyhow::Error) -> crate::StateError {
     // The original typed transport error remains the internal cause. Serializing its entire
@@ -26,32 +24,6 @@ pub(crate) fn state_error(error: &anyhow::Error) -> crate::StateError {
 }
 
 pub(crate) use pl_studio_session::native_report::terminal_report_id;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExplicitClose {}
-
-/// Missing records, including old Closed checkpoints, carry no provable explicit-close intent.
-/// Unknown formats and malformed records are errors, never an inferred open or closed state.
-pub(crate) fn is_explicitly_closed(snapshot: &ThreadSnapshot) -> Result<bool> {
-    let Some(record) = snapshot.extensions.get(EXTENSION) else {
-        return Ok(false);
-    };
-    ensure!(
-        record.payload.format() == FORMAT && record.payload.version() == 1,
-        "unsupported explicit child close encoding"
-    );
-    serde_json::from_str::<ExplicitClose>(record.payload.content())?;
-    Ok(true)
-}
-
-pub(crate) fn encode() -> Result<OpaquePayload> {
-    Ok(OpaquePayload::new(
-        FORMAT,
-        1,
-        serde_json::to_string(&ExplicitClose {})?,
-    )?)
-}
 
 /// The Session has sealed the child's admission. Pause the existing queue before saving
 /// the durable close marker, leaving already admitted execution to the normal close path.

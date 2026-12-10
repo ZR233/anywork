@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{AttachmentPresentationStorage, AttachmentStorage, ThreadAttachment};
+use crate::AttachmentStorage;
 use anyhow::{Context, Result, bail};
 use image::GenericImageView;
 
@@ -309,42 +309,4 @@ fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn attachment_content_ref(
-    record: &AttachmentRecord,
-) -> Option<pl_studio_storage::resource_store::ResourceReference> {
-    let (id, bytes, media_type) = match &record.storage {
-        AttachmentStorage::Snapshot {
-            resource_id,
-            byte_size,
-        } => (resource_id, *byte_size, &record.media_type),
-        AttachmentStorage::Location {
-            preview: Some(preview),
-            ..
-        } => (&preview.resource_id, preview.byte_size, &preview.media_type),
-        AttachmentStorage::Location { preview: None, .. } => return None,
-    };
-    pl_studio_storage::resource_store::ResourceReference::new(id.clone(), bytes, media_type.clone())
-        .ok()
-}
-
-pub(crate) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {
-    ThreadAttachment {
-        id: record.id.clone(),
-        resource_ref: attachment_content_ref(record),
-        modality: record.modality.into(),
-        media_type: record.media_type.clone(),
-        filename: record.filename.clone(),
-        width: record.width,
-        height: record.height,
-        byte_size: record.storage.byte_size(),
-        storage: match &record.storage {
-            AttachmentStorage::Snapshot { .. } => AttachmentPresentationStorage::Snapshot,
-            AttachmentStorage::Location {
-                domain, preview, ..
-            } => AttachmentPresentationStorage::Location {
-                domain: *domain,
-                has_preview: preview.is_some(),
-            },
-        },
-    }
-}
+use pl_studio_session::thread_projection::attachments::attachment_content_ref;

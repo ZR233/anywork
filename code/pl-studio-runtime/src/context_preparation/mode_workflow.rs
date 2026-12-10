@@ -1,4 +1,5 @@
 //! Freezes mode and workflow inputs together for one turn.
+use crate::mode::SavedThreadModeExt;
 use any_agent::thread::{
     context_preparation::ContextPreparationRequest, extensions::ExtensionMutation,
 };

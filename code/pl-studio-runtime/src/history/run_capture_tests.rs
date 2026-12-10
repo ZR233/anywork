@@ -48,7 +48,7 @@ async fn capture_only_grants_resources_in_canonical_slots_at_the_fixed_cut() -> 
             original_kind: ChatAtomKind::Text,
             tool_name: None,
         });
-        crate::studio::runtime::chat_item::prepare_product_history(
+        pl_studio_session::chat_item::prepare_product_history(
             &mut event,
             EventPayloadEnvelope {
                 contract: EVENT_SCHEMA.into(),

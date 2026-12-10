@@ -1,5 +1,4 @@
 use super::*;
-use crate::studio::thread_projection::PreparedEffect;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
@@ -8,6 +7,7 @@ use any_agent::{
         input::{InputChange, InputRecord, InputState, ThreadInput},
     },
 };
+use pl_studio_session::thread_projection::PreparedEffect;
 use pl_studio_storage::thread_writer::PreparedHistoryFacts;
 use std::time::Duration;
 
@@ -205,7 +205,7 @@ pub(crate) fn spawn_live_projection_for_thread(
 fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::JoinHandle<()> {
     let channel = store.thread_persistence().history_channel(&thread.id);
     tokio::spawn(async move {
-        let mut projection = crate::studio::thread_projection::LiveProjection::new();
+        let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
         projection
             .bind_execution(
                 channel.order_index(),
@@ -272,13 +272,13 @@ pub(super) async fn live_projection(
     store: &StudioStore,
     thread: &crate::Thread,
     sink: &ThreadStorageSink,
-) -> Result<crate::studio::thread_projection::LiveProjection> {
+) -> Result<pl_studio_session::thread_projection::LiveProjection> {
     let current = saved_current(store, thread).await?;
     let epoch = match current {
         Some(current) => current.saved_runtime_epoch,
         None => RuntimeEpoch::new(),
     };
-    let mut projection = crate::studio::thread_projection::LiveProjection::new();
+    let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
         sink.channel().order_index(),
         epoch,
@@ -357,7 +357,7 @@ pub(in crate::studio) async fn stage_terminal_report(
         output_claim: None,
     });
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
-    let mut projection = crate::studio::thread_projection::LiveProjection::new();
+    let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
         sink.channel().order_index(),
         RuntimeEpoch::new(),
@@ -414,7 +414,7 @@ pub(super) struct Fixture {
     pub(super) store: StudioStore,
     pub(super) sink: ThreadStorageSink,
     pub(super) thread: crate::Thread,
-    pub(super) projection: crate::studio::thread_projection::LiveProjection,
+    pub(super) projection: pl_studio_session::thread_projection::LiveProjection,
 }
 
 impl Fixture {

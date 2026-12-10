@@ -1,13 +1,44 @@
-//! 会话身份与代次的领域边界。
+//! 会话身份、代次与 Native 对话投影的领域边界。
 //!
 //! 应用只持有唯一的 [`SessionTable`]；每个代次实现 [`SessionGeneration`]，表只负责代次
 //! 生命周期、计划登记与「先检查、后提交」的安装顺序，不运行任何回调，也不持有成员资源。
 //! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`MemberIndex`]）、成员操作门
 //! （[`OperationGates`]）与激活准入状态机（[`ActivationCoordinator`]）也只保存状态，不运行、
-//! 不取消、不解释业务结果。
+//! 不取消、不解释业务结果。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
+//! 时间线从同一事件契约交付冷读和增量，资源授权由装配方负责。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
+#[cfg(test)]
+extern crate self as pl_studio_session;
+
+pub mod agent_close;
 mod assembly_contract;
+pub mod chat;
+pub mod chat_item;
+pub mod interaction_router;
+pub mod mode;
+pub mod permission_projection;
+pub mod plan_confirmation;
+pub mod plan_projection;
+pub mod review_delivery;
+pub mod thread_projection;
+pub mod timeline;
+pub mod workflow_projection;
+
+use any_agent::model::ToolExecutionMetadata;
+use pl_model::completion::{AttachmentModality, MessagePresentation};
+use pl_model::runtime::ModelRecoveryStopReason;
+use pl_protocol::{ProviderFailureKind, PureError};
+use pl_studio_protocol::ThreadModeId;
+use pl_studio_protocol::prelude as protocol;
+use pl_studio_protocol::prelude::*;
+use pl_studio_storage::history;
+use pl_tool::request_user_input::{
+    AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion, UserQuestionOption,
+};
+use pl_tool::skill::{SkillActivationCause, SkillActivationResourceBase};
+use pl_tool::todo::TodoListSnapshot;
+use thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
 pub mod command_receipts;
 pub mod composer_staging;
 pub mod execution_commit;
@@ -15,8 +46,8 @@ pub mod generation;
 pub mod history_query;
 pub mod interaction_command;
 pub mod interaction_key;
-pub mod media_host;
 pub mod interaction_projection;
+pub mod media_host;
 pub mod native_report;
 pub mod shutdown;
 pub mod user_input;

@@ -1,11 +1,11 @@
 //! Adapter from a prepared Native projection to the Session report owner.
 
 use crate::Thread;
-use crate::studio::thread_projection::TurnResult;
 use any_agent::thread::{ThreadSnapshot, TurnRecord, inbox::ThreadMessage};
 use anyhow::Result;
 pub(super) use pl_studio_session::native_report::native_terminal_settlement;
 use pl_studio_session::native_report::{FrozenReviewBinding, NativeTurnReport, freeze_terminal};
+use pl_studio_session::thread_projection::{TurnResult, order::message_id};
 
 #[cfg(test)]
 use any_agent::{
@@ -52,7 +52,7 @@ pub(super) fn terminal_message(
                     .and_then(|item| item.review_target.as_ref()),
             },
         },
-        |id| message_ids.contains(crate::studio::thread_projection::order::message_id(id).as_str()),
+        |id| message_ids.contains(message_id(id).as_str()),
         || result.commentary(),
     )
 }

@@ -12,6 +12,7 @@ use any_agent::thread::{
     ToolCleanupFailure,
 };
 use anyhow::{Context, Result};
+use pl_studio_session::{thread_projection::status, timeline::MetaEventBus};
 use pl_studio_statistics::AgentStatisticsSnapshot;
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
@@ -89,7 +90,7 @@ pub(super) struct WorkerState {
     /// Explicit reconciliation is observation only, even when it catches a newly committed Turn.
     pub(super) reconciliation_through: Arc<std::sync::atomic::AtomicU64>,
     pub(super) observed_before_execution: bool,
-    pub(super) bus: std::sync::Mutex<Option<crate::timeline::MetaEventBus>>,
+    pub(super) bus: std::sync::Mutex<Option<MetaEventBus>>,
 }
 fn product_revision(
     snapshot: &ThreadSnapshot,
@@ -284,8 +285,7 @@ pub(super) async fn run(
                                 (&worker.services.run_export, &worker.live)
                                 && let Some(history) = &live.export_history
                             {
-                                let status_value =
-                                    crate::studio::thread_projection::status(&current);
+                                let status_value = status(&current);
                                 let status = serde_json::to_value(status_value)
                                     .ok()
                                     .and_then(|value| value.as_str().map(str::to_owned));
@@ -718,7 +718,7 @@ impl ProjectionWorker {
         // The directory DTO is re-read for a product refresh, because a concurrent title, mode or
         // archive operation owns those fields and a preview-only pass must not pay for the lookup.
         let mut product = product_association(services, id).await?;
-        product.status = crate::studio::thread_projection::status(snapshot);
+        product.status = status(snapshot);
         product.updated_at = product.updated_at.max(newest_commit_at);
         // The directory summary is derived from the same reliable owner as the terminal report: the
         // in-memory projection; unobserved old Turns do not trigger a History read.

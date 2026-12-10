@@ -50,7 +50,7 @@ impl SessionReadOwner {
             }
             Err(error) => return Err(public_error(error)),
         };
-        let resolved = crate::timeline::TimelineDataLayer::resolve_resource(
+        let resolved = crate::timeline::resolve_resource(
             &self.store,
             &self.sessions,
             reader.as_ref(),
@@ -124,7 +124,7 @@ impl SessionReadOwner {
                 }
             }
         };
-        let feed = ConversationFeed::open(
+        let feed = crate::timeline::open_conversation_feed(
             self.store.clone(),
             thread_id,
             reader,
@@ -197,11 +197,11 @@ impl SessionReadOwner {
             let mut paused = current.state.to_paused_snapshot();
             paused.continuation = current.recovery_continuation();
             crate::studio::producer_migration::prepare_plan_current(&mut paused.extensions)?;
-            meta.usage = crate::studio::thread_projection::conversation_usage(
+            meta.usage = pl_studio_session::thread_projection::conversation_usage(
                 &committed_usage,
                 &paused.usage_summary,
             );
-            let runtime = crate::studio::thread_projection::project_runtime(
+            let runtime = pl_studio_session::thread_projection::project_runtime(
                 &thread.id,
                 &paused,
                 thread.updated_at,
@@ -216,14 +216,14 @@ impl SessionReadOwner {
                 );
             }
             let interactions =
-                crate::studio::thread_projection::project_interactions(&thread.id, &paused)?;
+                pl_studio_session::thread_projection::project_interactions(&thread.id, &paused)?;
             let pending_interaction_count = u32::try_from(interactions.len()).unwrap_or(u32::MAX);
             let plan = runtime.plan.clone();
             let context_metrics = Some(runtime.usage.clone());
             meta.owner_epoch = current.saved_runtime_epoch.to_string();
             meta.revision = paused.commit_sequence;
-            meta.status = crate::studio::thread_projection::status(&paused);
-            meta.mode = crate::studio::thread_projection::saved_mode(&paused)
+            meta.status = pl_studio_session::thread_projection::status(&paused);
+            meta.mode = pl_studio_session::thread_projection::saved_mode(&paused)
                 .ok()
                 .flatten()
                 .or_else(|| thread.mode.clone());

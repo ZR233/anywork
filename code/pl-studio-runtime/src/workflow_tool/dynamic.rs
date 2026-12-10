@@ -24,16 +24,10 @@ use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
 use pl_tool::binding::{BindingError, prepare_registration};
 
-/// Product-owned extension namespace; it is not a core schema or a database table.
-pub const WORKFLOW_EXTENSION: &str = "studio.workflow";
-const FORMAT: &str = "pl.studio.workflow";
-
 #[derive(Debug, thiserror::Error)]
 enum WorkflowPayloadError {
     #[error("workflow state is not initialized")]
     Missing,
-    #[error("unsupported workflow payload {format} version {version}")]
-    Unsupported { format: String, version: u32 },
     #[error("workflow graph differs from the saved run; an explicit product upgrade is required")]
     GraphMismatch,
 }
@@ -52,21 +46,8 @@ pub fn encode_workflow_state(state: &WorkflowSessionState) -> Result<OpaquePaylo
     .map_err(ToolError::new)
 }
 
-/// Decodes an explicitly supported product format; unknown versions are never defaulted.
-///
-/// # Errors
-/// Rejects unknown formats, invalid state JSON and excessive state size.
-pub fn decode_workflow_state(payload: &OpaquePayload) -> Result<WorkflowSessionState, ToolError> {
-    if payload.format() != FORMAT || payload.version() != 1 {
-        return Err(ToolError::new(WorkflowPayloadError::Unsupported {
-            format: payload.format().into(),
-            version: payload.version(),
-        }));
-    }
-    let state = serde_json::from_str(payload.content()).map_err(ToolError::new)?;
-    validate_session_state_size(&state).map_err(ToolError::new)?;
-    Ok(state)
-}
+use pl_studio_session::workflow_projection::FORMAT;
+pub use pl_studio_session::workflow_projection::{WORKFLOW_EXTENSION, decode_workflow_state};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum WorkflowOperationKind {

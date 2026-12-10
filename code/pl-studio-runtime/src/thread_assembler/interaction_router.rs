@@ -4,46 +4,9 @@ use crate::{
     ChildInteractionSummary, InteractionRequest, InteractionResolution, InteractionStatus,
 };
 
-#[derive(Debug, thiserror::Error)]
-pub enum StudioInteractionError {
-    #[error(transparent)]
-    Key(#[from] super::InteractionKeyError),
-    #[error(transparent)]
-    Permission(#[from] super::PermissionProjectionError),
-    #[error(transparent)]
-    Plan(#[from] super::PlanInteractionError),
-    #[error(transparent)]
-    User(#[from] super::UserInteractionError),
-    #[error("interaction identity is missing, ambiguous or incompatible with the response")]
-    Identity,
-}
-
-/// Projects one interaction from live or cold replay facts without activating execution.
-///
-/// # Errors
-/// Rejects ambiguous identities and unsupported producer payload formats.
-pub fn project_thread_interaction(
-    thread_id: &str,
-    local_id: &str,
-    snapshot: &any_agent::thread::ThreadSnapshot,
-) -> Result<Option<InteractionRequest>, StudioInteractionError> {
-    match (
-        snapshot.permissions.get(local_id),
-        snapshot.interactions.get(local_id),
-    ) {
-        (Some(_), Some(_)) => Err(StudioInteractionError::Identity),
-        (Some(permission), None) => Ok(Some(super::project_execution_permission(
-            thread_id, permission,
-        )?)),
-        (None, Some(record)) => match record.request.payload.format() {
-            crate::plan_tool::PLAN_CONFIRMATION_FORMAT => {
-                Ok(Some(super::project_plan_confirmation(thread_id, record)?))
-            }
-            _ => Ok(Some(super::project_user_input(thread_id, record)?)),
-        },
-        (None, None) => Ok(None),
-    }
-}
+pub use pl_studio_session::interaction_router::{
+    StudioInteractionError, project_thread_interaction,
+};
 
 /// Projects the pending user-input and tool-approval interactions visible to a direct parent.
 ///

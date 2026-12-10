@@ -1,7 +1,7 @@
 //! Admission to a member remains serialized by the generation owner.
 use super::SessionRuntime;
 use crate::{InteractionRequest, ResolveUserInput};
-pub use pl_studio_session::user_input::{UserInteractionError, project_user_input};
+use pl_studio_session::user_input::UserInteractionError;
 
 impl SessionRuntime {
     pub async fn resolve_user_input(
