@@ -37,7 +37,7 @@ impl SessionRuntime {
                 }) {
                     return Ok(false);
                 }
-                if state.activation.creating.contains_key(id)
+                if state.activation.is_creating(id)
                     || state.members.entries.get(id).is_some_and(|entry| {
                         entry.native().is_ok_and(|native| {
                             entry.identity.parent_agent_id.is_some()
@@ -51,19 +51,16 @@ impl SessionRuntime {
                         .any(|entry| state.members.membership_parent(entry) == Some(id))
                     || state
                         .activation
-                        .creating
-                        .values()
-                        .any(|entry| entry.parent_id.as_deref() == Some(id))
+                        .preparations()
+                        .any(|(_, entry)| entry.parent_id.as_deref() == Some(id))
                     || state
                         .activation
-                        .preparing_children
-                        .values()
-                        .any(|entry| entry.parent == id)
+                        .preparing_children()
+                        .any(|(_, entry)| entry.parent == id)
                     || state
                         .activation
-                        .unpublished_children
-                        .values()
-                        .any(|entry| entry.parent == id)
+                        .unpublished_children()
+                        .any(|(_, entry)| entry.parent == id)
                 {
                     return Ok(false);
                 }
@@ -203,11 +200,7 @@ impl SessionRuntime {
                         for member in members {
                             let id = &member.thread_id;
                             if state.members.entries.contains_key(id)
-                                || state.activation.creating.contains_key(id)
-                                || state.activation.preparing_children.contains_key(id)
-                                || state.activation.unpublished_children.contains_key(id)
-                                || state.activation.failed_preparations.contains_key(id)
-                                || state.activation.pending_activation.contains_key(id)
+                                || state.activation.is_admitted(id)
                             {
                                 return Err(ThreadAssemblyError::Preparing(id.clone()));
                             }
@@ -345,7 +338,7 @@ impl SessionRuntime {
         id: &str,
     ) -> Result<Option<(Arc<()>, AgentHost)>, ThreadAssemblyError> {
         let mut state = self.0.state();
-        if let Some(preparation) = state.activation.creating.get(id) {
+        if let Some(preparation) = state.activation.preparation(id) {
             preparation.cancellation.cancel();
         }
         if let Some(entry) = state.members.entries.get(id)
@@ -353,7 +346,7 @@ impl SessionRuntime {
         {
             acp.cancel();
         }
-        if state.activation.preparing_children.contains_key(id) {
+        if state.activation.is_preparing_child(id) {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         Self::close_entry(&mut state, id)
@@ -367,16 +360,14 @@ impl SessionRuntime {
     ) -> Result<Option<(Arc<()>, AgentHost)>, ThreadAssemblyError> {
         if state
             .activation
-            .creating
-            .get(id)
+            .preparation(id)
             .is_some_and(|preparation| preparation.settlement.is_none())
         {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         if let Some((child, _)) = state
             .activation
-            .unpublished_children
-            .iter()
+            .unpublished_children()
             .find(|(_, child)| child.parent == id)
         {
             return Err(ThreadAssemblyError::Preparing(child.clone()));
@@ -391,8 +382,7 @@ impl SessionRuntime {
         }
         if let Some((child, _)) = state
             .activation
-            .creating
-            .iter()
+            .preparations()
             .find(|(_, preparation)| preparation.parent_id.as_deref() == Some(id))
         {
             return Err(ThreadAssemblyError::Preparing(child.clone()));
@@ -424,10 +414,9 @@ impl SessionRuntime {
                 }
                 state
                     .activation
-                    .preparing_children
-                    .values()
-                    .filter(|child| child.parent == id)
-                    .map(|child| child.cancellation.clone())
+                    .preparing_children()
+                    .filter(|(_, child)| child.parent == id)
+                    .map(|(_, child)| child.cancellation.clone())
                     .collect::<Vec<_>>()
             };
             if preparing.is_empty() {
@@ -442,8 +431,7 @@ impl SessionRuntime {
             let state = self.0.state();
             if let Some((child, _)) = state
                 .activation
-                .preparing_children
-                .iter()
+                .preparing_children()
                 .find(|(_, preparing)| preparing.parent == id)
             {
                 return Err(ThreadAssemblyError::Preparing(child.clone()));
@@ -717,23 +705,21 @@ impl SessionRuntime {
         let (preparing, executing, resources) = {
             let mut state = self.0.state();
             state.close.closing = true;
-            for preparation in state.activation.creating.values() {
+            for (_, preparation) in state.activation.preparations() {
                 preparation.resources.cancel();
             }
-            for failed in state.activation.failed_preparations.values() {
+            for (_, failed) in state.activation.failures() {
                 failed.resources.cancel();
             }
             let preparing = state
                 .activation
-                .preparing_children
-                .values()
-                .map(|child| child.cancellation.clone())
+                .preparing_children()
+                .map(|(_, child)| child.cancellation.clone())
                 .chain(
                     state
                         .activation
-                        .creating
-                        .values()
-                        .map(|preparation| preparation.cancellation.clone()),
+                        .preparations()
+                        .map(|(_, preparation)| preparation.cancellation.clone()),
                 )
                 .collect::<Vec<_>>();
             for entry in state.members.entries.values() {
@@ -764,23 +750,20 @@ impl SessionRuntime {
                 .chain(
                     state
                         .activation
-                        .creating
-                        .values()
-                        .filter_map(|preparation| preparation.resources.native().cloned()),
+                        .preparations()
+                        .filter_map(|(_, preparation)| preparation.resources.native().cloned()),
                 )
                 .chain(
                     state
                         .activation
-                        .unpublished_children
-                        .values()
-                        .map(|child| child.workspace.native_resources()),
+                        .unpublished_children()
+                        .map(|(_, child)| child.workspace.native_resources()),
                 )
                 .chain(
                     state
                         .activation
-                        .failed_preparations
-                        .values()
-                        .filter_map(|failed| failed.resources.native().cloned()),
+                        .failures()
+                        .filter_map(|(_, failed)| failed.resources.native().cloned()),
                 )
                 .collect::<Vec<_>>();
             (preparing, executing, resources)
@@ -832,9 +815,8 @@ impl SessionRuntime {
             .0
             .state()
             .activation
-            .failed_preparations
-            .keys()
-            .cloned()
+            .failures()
+            .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         let outcomes = futures::future::join_all(failed.into_iter().map(|id| async move {
             let result = self.close_failed_preparation(&id, AcpCloseWait::Join).await;
@@ -888,7 +870,7 @@ impl SessionRuntime {
             }
         }
         let mut orphan_unpublished = Vec::new();
-        for (id, child) in state.activation.unpublished_children.iter() {
+        for (id, child) in state.activation.unpublished_children() {
             if covered.contains(id) {
                 continue;
             }
@@ -976,8 +958,7 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let drained = {
                 let state = self.0.state();
-                state.activation.creating.is_empty()
-                    && state.activation.preparing_children.is_empty()
+                !state.activation.has_live_preparations()
             };
             if drained {
                 break;
@@ -1016,7 +997,7 @@ impl SessionRuntime {
                         }
                     }
                 }
-                for (child, unpublished) in state.activation.unpublished_children.iter() {
+                for (child, unpublished) in state.activation.unpublished_children() {
                     if unpublished.parent == id {
                         child_unpublished.push(child.clone());
                     }
@@ -1088,18 +1069,16 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let blocked = {
                 let state = self.0.state();
-                state.activation.creating.contains_key(id)
-                    || state.activation.preparing_children.contains_key(id)
+                state.activation.is_creating(id)
+                    || state.activation.is_preparing_child(id)
                     || state
                         .activation
-                        .creating
-                        .values()
-                        .any(|preparation| preparation.parent_id.as_deref() == Some(id))
+                        .preparations()
+                        .any(|(_, preparation)| preparation.parent_id.as_deref() == Some(id))
                     || state
                         .activation
-                        .preparing_children
-                        .values()
-                        .any(|child| child.parent == id)
+                        .preparing_children()
+                        .any(|(_, child)| child.parent == id)
             };
             if !blocked {
                 break;

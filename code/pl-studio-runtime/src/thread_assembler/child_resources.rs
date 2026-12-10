@@ -85,9 +85,7 @@ impl WorkspacePreparationOwner {
         if state.close.closing
             || state.close.sealed_agents.contains_key(id)
             || admission.cancellation.is_cancelled()
-            || !(state.activation.creating.contains_key(id)
-                || state.activation.preparing_children.contains_key(id)
-                || state.activation.unpublished_children.contains_key(id))
+            || !state.activation.is_held(id)
         {
             return Err(ThreadAssemblyError::Closed.into());
         }
@@ -177,13 +175,12 @@ impl super::SessionRuntime {
             || state.close.sealed_agents.contains_key(id)
             || state
                 .activation
-                .preparing_children
-                .get(id)
+                .preparing_child(id)
                 .is_some_and(|child| child.cancellation.is_cancelled())
         {
             return Err(ThreadAssemblyError::Closed);
         }
-        if !state.activation.unpublished_children.contains_key(id) {
+        if !state.activation.is_unpublished_child(id) {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
         let entry = state
@@ -195,7 +192,7 @@ impl super::SessionRuntime {
             return Err(ThreadAssemblyError::Closed);
         }
         entry.native_mut()?.ready = true;
-        let unpublished = state.activation.unpublished_children.remove(id);
+        let unpublished = state.activation.take_unpublished_child(id);
         if let Some(services) = &state.agent_services {
             services.factory.publish_native_tool_admission(id);
         }
@@ -209,13 +206,7 @@ impl super::SessionRuntime {
     /// # Errors
     /// Returns the retained Thread close or product resource cleanup error.
     pub async fn discard_unpublished_child(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        if self
-            .0
-            .state()
-            .activation
-            .preparing_children
-            .contains_key(id)
-        {
+        if self.0.state().activation.is_preparing_child(id) {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         self.discard_child_resources(id).await
@@ -225,14 +216,7 @@ impl super::SessionRuntime {
         &self,
         id: &str,
     ) -> Result<(), ThreadAssemblyError> {
-        let pending = {
-            self.0
-                .state()
-                .activation
-                .unpublished_children
-                .get(id)
-                .cloned()
-        };
+        let pending = self.0.state().activation.unpublished_child(id).cloned();
         let Some(pending) = pending else {
             return Ok(());
         };
@@ -259,13 +243,7 @@ impl super::SessionRuntime {
         id: &str,
         pending: UnpublishedChild,
     ) -> Result<(), ThreadAssemblyError> {
-        if !self
-            .0
-            .state()
-            .activation
-            .unpublished_children
-            .contains_key(id)
-        {
+        if !self.0.state().activation.is_unpublished_child(id) {
             return Ok(());
         }
         let purpose = if self.review_dispatcher().is_deleting(id) {
@@ -393,7 +371,7 @@ impl super::SessionRuntime {
                 .await
                 .map_err(retirement_error)?;
         }
-        let removed = { self.0.state().activation.unpublished_children.remove(id) };
+        let removed = { self.0.state().activation.take_unpublished_child(id) };
         drop(removed);
         Ok(())
     }

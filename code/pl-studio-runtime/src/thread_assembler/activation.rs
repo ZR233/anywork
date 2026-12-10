@@ -1,32 +1,29 @@
 //! Owned, coalesced preparation before publishing a root or restored Thread.
 use super::*;
 
-#[derive(Debug, Default)]
-pub(crate) struct ActivationCoordinator {
-    pub(crate) creating: BTreeMap<String, Preparation>,
-    pub(crate) preparing_children: BTreeMap<String, children::PreparingChild>,
-    pub(crate) unpublished_children: BTreeMap<String, child_resources::UnpublishedChild>,
-    pub(crate) pending_activation: BTreeMap<String, crate::thread_assembler::ThreadActivation>,
-    pub(crate) failed_preparations: BTreeMap<String, Arc<FailedPreparation>>,
-}
+/// 本代次的激活准入状态机：阶段与转换由 `pl-studio-session` 持有，载荷都在 runtime。
+pub(crate) type ActivationCoordinator = pl_studio_session::ActivationCoordinator<
+    Preparation,
+    children::PreparingChild,
+    child_resources::UnpublishedChild,
+    ThreadActivation,
+    FailedPreparation,
+>;
 
-impl ActivationCoordinator {
-    pub(crate) fn release_reservation(&mut self, id: &str, registered_owner: bool) {
-        if let Some(preparation) = self.creating.remove(id)
-            && (preparation.settlement.is_some()
-                || (!registered_owner && preparation.resources.has_obligations()))
-        {
-            self.failed_preparations.insert(
-                id.to_owned(),
-                Arc::new(FailedPreparation {
-                    resources: preparation.resources,
-                    identity: preparation.identity,
-                    settlement: preparation.settlement,
-                    gate: Default::default(),
-                }),
-            );
+impl pl_studio_session::PreparationAdmission for Preparation {
+    type Failed = FailedPreparation;
+
+    fn retains_obligations(&self, registered_owner: bool) -> bool {
+        self.settlement.is_some() || (!registered_owner && self.resources.has_obligations())
+    }
+
+    fn into_failed(self) -> FailedPreparation {
+        FailedPreparation {
+            resources: self.resources,
+            identity: self.identity,
+            settlement: self.settlement,
+            gate: Default::default(),
         }
-        self.pending_activation.remove(id);
     }
 }
 
@@ -160,12 +157,12 @@ impl SessionRuntime {
                         return Ok(entry.native()?.thread.clone());
                     }
                     if entry.native()?.purpose != super::EntryPurpose::ReportReceiver
-                        && !state.activation.creating.contains_key(identity.id())
+                        && !state.activation.is_creating(identity.id())
                     {
                         return Err(ThreadAssemblyError::Unpublished(identity.id().to_owned()));
                     }
                 }
-                let preparation = match state.activation.creating.get(identity.id()) {
+                let preparation = match state.activation.preparation(identity.id()) {
                     Some(preparation)
                         if preparation.parent_id.as_deref() == identity.parent_id() =>
                     {
@@ -206,7 +203,7 @@ impl SessionRuntime {
                 Err(ThreadAssemblyError::Identity(_))
                     if {
                         let state = self.0.state();
-                        state.activation.creating.contains_key(identity.id())
+                        state.activation.is_creating(identity.id())
                             || state.members.entries.contains_key(identity.id())
                     } =>
                 {
@@ -219,8 +216,7 @@ impl SessionRuntime {
                 let mut state = self.0.state();
                 let preparation = state
                     .activation
-                    .creating
-                    .get_mut(identity.id())
+                    .preparation_mut(identity.id())
                     .ok_or(ThreadAssemblyError::Closed)?;
                 preparation.result = Some(result.clone());
                 preparation.cancellation.clone()
@@ -252,8 +248,7 @@ impl SessionRuntime {
                         .0
                         .state()
                         .activation
-                        .creating
-                        .get(identity.id())
+                        .preparation(identity.id())
                         .ok_or(ThreadAssemblyError::Closed)?
                         .resources
                         .require_native()?
@@ -301,15 +296,9 @@ impl SessionRuntime {
                         .0
                         .state()
                         .activation
-                        .pending_activation
-                        .insert(identity.id().to_owned(), identity.clone());
+                        .begin_publication(identity.id(), identity.clone());
                     let assembled = owner.assemble_reserved(spec, &reservation).await;
-                    owner
-                        .0
-                        .state()
-                        .activation
-                        .pending_activation
-                        .remove(identity.id());
+                    owner.0.state().activation.end_publication(identity.id());
                     assembled
                 })
                 .catch_unwind()
@@ -320,8 +309,7 @@ impl SessionRuntime {
                         let mut state = owner.0.state();
                         let preparation = state
                             .activation
-                            .creating
-                            .get_mut(identity.id())
+                            .preparation_mut(identity.id())
                             .expect("settlement retains its original preparation");
                         preparation.settlement = Some(workspace_owner.clone());
                         preparation.cancellation.clone()
@@ -339,8 +327,7 @@ impl SessionRuntime {
                                 .0
                                 .state()
                                 .activation
-                                .creating
-                                .get_mut(identity.id())
+                                .preparation_mut(identity.id())
                                 .expect("settlement retains its original preparation")
                                 .settlement = None;
                         }

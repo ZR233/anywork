@@ -355,8 +355,7 @@ fn push_preparing_row(
             .or_else(|| {
                 state
                     .activation
-                    .pending_activation
-                    .get(id)
+                    .pending_activation(id)
                     .map(|activation| activation.agent.clone())
             })
             .or_else(|| {
@@ -624,7 +623,12 @@ impl StudioAgentHost {
             .begin_child_preparation(&caller, &reservation.id)
             .await
             .map_err(ControlError::service)?;
-        let workspace_owner = owner.0.state().activation.unpublished_children[&reservation.id]
+        let workspace_owner = owner
+            .0
+            .state()
+            .activation
+            .unpublished_child(&reservation.id)
+            .expect("a child reservation holds unpublished resources")
             .workspace
             .clone();
         let child_request = super::ChildThreadRequest {
@@ -884,8 +888,7 @@ impl StudioAgentHost {
                 .0
                 .state()
                 .activation
-                .unpublished_children
-                .get(&reservation.id)
+                .unpublished_child(&reservation.id)
                 .ok_or_else(|| ControlError::Missing(reservation.id.clone()))?
                 .workspace
                 .clone()
@@ -1326,10 +1329,10 @@ impl AgentControlHost for StudioAgentHost {
             // activations that already hold tree capacity but are not published yet. They carry
             // no Thread snapshot, so only identity and the explicit preparing fact are projected.
             let mut rows = std::collections::BTreeMap::new();
-            for (id, child) in &state.activation.unpublished_children {
+            for (id, child) in state.activation.unpublished_children() {
                 push_preparing_row(&state, root, &mut rows, id, Some(child.parent.as_str()))?;
             }
-            for (id, preparation) in &state.activation.creating {
+            for (id, preparation) in state.activation.preparations() {
                 push_preparing_row(
                     &state,
                     root,

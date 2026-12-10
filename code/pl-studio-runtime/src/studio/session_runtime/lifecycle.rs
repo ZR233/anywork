@@ -123,12 +123,7 @@ impl SessionRuntime {
             self.join_close_storage_for_purpose(id, purpose).await?;
         }
         self.close_published_resources(id, incarnation).await?;
-        let retired = !self
-            .0
-            .state()
-            .activation
-            .unpublished_children
-            .contains_key(id);
+        let retired = !self.0.state().activation.is_unpublished_child(id);
         self.confirm_preparation_close_for_purpose(id, retired, purpose)
             .await?;
         if resources.has_obligations() {

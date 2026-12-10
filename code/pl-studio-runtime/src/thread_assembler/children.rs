@@ -186,11 +186,7 @@ pub(crate) struct ChildReservation {
 
 impl Drop for ChildReservation {
     fn drop(&mut self) {
-        self.registry
-            .state()
-            .activation
-            .preparing_children
-            .remove(&self.id);
+        self.registry.state().activation.take_child(&self.id);
         self.registry.changed.notify_waiters();
     }
 }
@@ -259,8 +255,7 @@ impl super::SessionRuntime {
         occupied.extend(
             state
                 .activation
-                .creating
-                .iter()
+                .preparations()
                 .filter(|(_, preparation)| {
                     preparation.parent_id.as_deref() == Some(caller.as_str())
                 })
@@ -269,16 +264,14 @@ impl super::SessionRuntime {
         occupied.extend(
             state
                 .activation
-                .preparing_children
-                .iter()
+                .preparing_children()
                 .filter(|(_, preparing)| preparing.parent == caller)
                 .map(|(id, _)| id.as_str()),
         );
         occupied.extend(
             state
                 .activation
-                .unpublished_children
-                .iter()
+                .unpublished_children()
                 .filter(|(_, child)| child.parent == caller)
                 .map(|(id, _)| id.as_str()),
         );
@@ -290,8 +283,8 @@ impl super::SessionRuntime {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let workspace = super::WorkspacePreparationOwner::default();
         workspace.bind_admission(self, &id, &cancellation)?;
-        state.activation.unpublished_children.insert(
-            id.clone(),
+        state.activation.hold_unpublished_child(
+            &id,
             UnpublishedChild {
                 retirement: Default::default(),
                 workspace,
@@ -301,8 +294,8 @@ impl super::SessionRuntime {
                 cleanup: Arc::new(CleanupGate::default()),
             },
         );
-        state.activation.preparing_children.insert(
-            id.clone(),
+        state.activation.admit_child(
+            &id,
             PreparingChild {
                 parent: caller.clone(),
                 cancellation: cancellation.clone(),
