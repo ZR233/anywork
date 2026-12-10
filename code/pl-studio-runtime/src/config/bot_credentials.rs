@@ -5,6 +5,14 @@ pub(super) mod test_support;
 mod tests {
     use super::*;
     use crate::config::credential::MemoryCredentialStore;
+    use pl_studio_config::bot_credentials::{
+        BotCredentialCapability, BotCredentialRef, BotProtectedPayload, BotSecretVersion,
+    };
+    use pl_studio_protocol::BotCredentialAvailability;
+
+    fn encode_bot_payload(payload: &BotProtectedPayload) -> String {
+        serde_json::to_string(payload).unwrap()
+    }
 
     #[test]
     fn inspect_none_ref_does_not_revive_legacy_system_value() {
@@ -13,7 +21,7 @@ mod tests {
             .persist_bot_protected(
                 "bot-a",
                 &encode_bot_payload(&BotProtectedPayload {
-                    schema_version: BOT_PAYLOAD_SCHEMA,
+                    schema_version: BotProtectedPayload::default().schema_version,
                     versions: vec![BotSecretVersion {
                         id: "v1".into(),
                         bot_id: "bot-a".into(),
@@ -36,7 +44,7 @@ mod tests {
     fn stored_requires_system_payload_and_matching_version() {
         let store = MemoryCredentialStore::default();
         let payload = BotProtectedPayload {
-            schema_version: BOT_PAYLOAD_SCHEMA,
+            schema_version: BotProtectedPayload::default().schema_version,
             versions: vec![BotSecretVersion {
                 id: "v1".into(),
                 bot_id: "bot-a".into(),
@@ -62,7 +70,7 @@ mod tests {
             .persist_bot_protected(
                 "bot-a",
                 &encode_bot_payload(&BotProtectedPayload {
-                    schema_version: BOT_PAYLOAD_SCHEMA,
+                    schema_version: BotProtectedPayload::default().schema_version,
                     versions: vec![BotSecretVersion {
                         id: "sys".into(),
                         bot_id: "bot-a".into(),
@@ -77,7 +85,7 @@ mod tests {
             .lease_bot_protected(
                 "bot-a",
                 &encode_bot_payload(&BotProtectedPayload {
-                    schema_version: BOT_PAYLOAD_SCHEMA,
+                    schema_version: BotProtectedPayload::default().schema_version,
                     versions: vec![BotSecretVersion {
                         id: "lease".into(),
                         bot_id: "bot-a".into(),
@@ -106,7 +114,7 @@ mod tests {
             .persist_system(
                 "bot-a",
                 &BotProtectedPayload {
-                    schema_version: BOT_PAYLOAD_SCHEMA,
+                    schema_version: BotProtectedPayload::default().schema_version,
                     versions: vec![BotSecretVersion {
                         id: "v1".into(),
                         bot_id: "bot-a".into(),

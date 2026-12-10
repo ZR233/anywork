@@ -3,11 +3,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::config::credential::{BotProtectedCredentialStore, MemoryCredentialStore};
-
-use super::{
-    BotCredentialCapability, BotCredentialIoError, BotCredentialIoKind, BotProtectedPersist,
-    BotProtectedRead,
+use pl_studio_config::bot_credentials::BotCredentialCapability;
+use pl_studio_config::credential::{
+    BotCredentialIoError, BotCredentialIoKind, BotProtectedCredentialStore, BotProtectedPersist,
+    BotProtectedRead, MemoryCredentialStore,
 };
 
 #[derive(Default)]

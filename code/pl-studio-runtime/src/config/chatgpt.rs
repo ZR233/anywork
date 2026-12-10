@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ConfigPaths, ConfigStore};
+    use std::sync::Arc;
 
     #[test]
     fn chatgpt_protected_store_lock_identity_is_shared_across_configuration_homes() {

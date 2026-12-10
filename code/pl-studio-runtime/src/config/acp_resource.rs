@@ -14,7 +14,10 @@ pub(crate) fn scan(paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AcpLaunch, ConfigRuntime, ConfigRuntimeError, ConfigStore};
+    use crate::config::{
+        AcpLaunch, AcpServiceDefinition, ConfigRuntime, ConfigRuntimeError, ConfigStore,
+    };
+    use pl_studio_config::acp::validate_acp_account_id;
     use std::{collections::BTreeMap, fs};
 
     fn command(id: &str) -> AcpServiceDefinition {
@@ -318,13 +321,13 @@ mod tests {
             assert!(readded.acp.definitions["a"].connection_revision > old_a_connection);
             assert_eq!(readded.acp.definitions["b"], b_entry, "{external_change}");
             assert_eq!(readded.acp.diagnostics, original.diagnostics);
+            let reloaded = runtime.reload_acp_definitions().unwrap().acp;
+            assert!(reloaded.diagnostics.is_empty());
+            assert!(reloaded.definitions.contains_key("repair-later"));
             let repaired = runtime
                 .save_acp_definition(
                     &command("repair-later"),
-                    Some(document_revision(
-                        "acp/repair-later.toml",
-                        &fs::read(&diagnostic_path).unwrap(),
-                    )),
+                    Some(reloaded.definitions["repair-later"].document_revision),
                 )
                 .unwrap();
             assert_eq!(repaired.acp.definitions["b"], b_entry, "{external_change}");
