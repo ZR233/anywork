@@ -81,7 +81,7 @@ flowchart LR
   end
 ```
 
-- **无需修改 Rust 与 SQLite Schema**：`pl-studio-runtime` 在 [calls/summary.rs](../../code/pl-studio-runtime/src/studio/storage/calls/summary.rs) 中已实现 `CostScope::Session` + `CostGroupBy::Agent` 预汇总查询，以及按 `model / account / purpose / utcDay` 与任意 UTC 时间窗查询。
+- **无需修改 Rust 与 SQLite Schema**：`pl-studio-runtime` 在 [calls/summary.rs](../../code/pl-studio-statistics/src/ledger/calls/summary.rs) 中已实现 `CostScope::Session` + `CostGroupBy::Agent` 预汇总查询，以及按 `model / account / purpose / utcDay` 与任意 UTC 时间窗查询。
 - **Dart 侧结构化键补齐**：当前 `CostLedgerGroup` 仅把 `BridgeCostGroupKey_Agent` 格式化为拼接字符串，需在 [cost_ledger.dart](../../code/anywork/lib/src/domain/models/cost_ledger.dart) 为 `CostLedgerGroup` 补充 `AgentKey? agent` 字段并在 FRB 契约映射中直传，以便与 `HeaderView.agents`（`StudioAgentView`）精确匹配主/子智能体身份。
 
 ---

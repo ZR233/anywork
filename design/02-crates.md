@@ -8,12 +8,16 @@
 pl-studio-bridge / pl-studio-cli → pl-studio-runtime
 pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-config / pl-studio-connectors / pl-studio-migration
 pl-studio-migration → pl-studio-config / pl-studio-connectors / pl-studio-protocol / pl-studio-storage / any-agent / pl-model / pl-tool / sea-orm
-pl-studio-config → pl-studio-protocol / pl-model
+pl-studio-config → pl-studio-protocol / any-agent / pl-model / pl-tool
 pl-studio-runtime / pl-studio-bridge / pl-studio-cli / pl-studio-acceptance → pl-studio-storage
-pl-studio-storage → pl-studio-protocol / any-agent / pl-tool / pl-remote-helper / sea-orm / sea-orm-migration
+pl-studio-storage → pl-studio-config / pl-studio-protocol / pl-studio-db-support / any-agent / pl-tool / pl-remote-helper / sea-orm / sea-orm-migration
 pl-studio-cli → pl-studio-run-export → pl-studio-protocol
 pl-studio-run-export → any-agent / pl-model / pl-studio-update / pl-tool
-pl-studio-connectors → pl-studio-protocol / any-agent / pl-model
+pl-studio-connectors → pl-studio-config / pl-studio-protocol / pl-studio-storage / any-agent / pl-model / pl-tool
+pl-studio-runtime → pl-studio-session
+pl-studio-session → pl-studio-config / pl-studio-protocol / pl-studio-storage / any-agent / pl-agent-tool / pl-tool
+pl-studio-statistics（ledger）→ pl-studio-db-support / pl-bus / any-agent / pl-model / pl-model-wire / pl-tool / sea-orm / sea-orm-migration
+pl-studio-db-support → sea-orm / tokio
 pl-acp-install → pl-studio-protocol / pl-studio-update / pl-acp / pl-lifecycle / any-agent / pl-tool
 pl-studio-protocol → any-agent / pl-acp / pl-model / pl-model-auth / pl-protocol / pl-studio-statistics / pl-studio-update / pl-tool / pl-tool-plan
 pl-studio-runtime → any-agent / pl-model / pl-acp / pl-tool / pl-protocol
@@ -91,13 +95,16 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-remote-helper` | 统一执行机器、受管进程、目标文件（含私有 staging 顺序分片写、检查点与同卷排他发布原语）与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread、凭据、业务授权或可脱离宿主自行运行的业务任务（仅允许目标端文件传输事务元数据） |
 | `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
-| `pl-studio-statistics` | 来源无关的统计合同与纯计算：Agent 身份（`AgentKey`、`AgentExecutionKey`）、显式枚举的输入事实（`StatisticsInput`）、归一化终态、按 Agent 的绝对快照与 keyset 历史分页合同，以及 Live 差分速率、加权性能、累计用量与费用的纯 reducer；另含全局模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期。同时承接与来源无关的双维费用纯归约器（`CostReducer`、`CostQuery`、`CostProjection`、`CostSummary`，独立维护 `Standard` 与 `Actual` 两个正交维度、多币种精确 `Decimal` 分组、覆盖率与 ACP 防重归属）。不依赖 Studio runtime、模型、工具或数据库，不执行 IO、不拥有任务，也不直接读取调用库。Runtime 唯一统计服务负责身份绑定、持久化、查询与发布 |
+| `pl-studio-statistics` | 基础接口拥有来源无关的统计事实、身份、观察快照与历史分页合同，以及双维费用、用量与性能的纯归约；不编译数据库。`ledger` 特性拥有 `CallsStore`、`StatisticsService`、写入队列、执行归属、同事务的账本/累计、补证、删除和统计订阅。不依赖 Runtime、Session、Storage 或具体旧格式迁移 crate；产品目录查找由组装层注入。 |
 | `pl-studio-protocol` | Studio 传输无关产品协议与纯状态 DTO（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`、`StudioError`、`ThreadModeId`、Workflow/Plan/RuntimeSnapshot/Skills/Updater/Workspaces DTO 等）；不依赖运行时存储、数据库或网络连接器，均不反向依赖 `pl-studio-runtime` |
 | `pl-acp-install` | 受管 Antigravity/ACP 服务端发现、准入锁、安装校验与离线准备实现，通过 `AcpInstallHost` 特征与宿主解耦，不反向依赖 `pl-studio-runtime` |
-| `pl-studio-connectors` | 渠道输出契约（`ChannelOutputBinding`）、平台适配器端口（`PlatformConnector`/`InboundHost`/`PlatformConversation`）、发送限流原语及飞书协议与长连接驱动，不持有 `ConnectorManager` 或数据库，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-connectors` | 拥有 `ConnectorManager`、Bot 现役配置、注册凭据与连接代次、配对和入站准入、唯一会话 lane、发送回执及飞书协议。Runtime 装配历史兼容入口与会话/工具资源能力；连接器不反向依赖 Runtime 或 `pl-studio-migration`。 |
+| `pl-studio-config` | 拥有 `ConfigStore`、`ConfigRuntime`、期望配置和版本、模型目录、Profile/MCP/账号配置及凭据读写。领域只发布快照和作用域 revision；启动维护、实际 Agent/模式注册表及 GUI 观察适配由相应 owner 提供，不反向依赖 Runtime。 |
+| `pl-studio-db-support` | 多个 SQLite 文件家族共用的路径打开选项与错误分类；不执行产品事务，不持有业务状态或写入者。 |
+| `pl-studio-session` | 唯一会话表、代次与成员原语，以及已迁入的成员问答、父唤醒、可靠提交状态和装配错误。具体执行装配的最终归属见 §2.1；不依赖 Runtime、连接器或 exporter。 |
 | `pl-studio-storage` | 现行 History 的追加、确认、固定切点读取与写入租约，及会话资源的原件存储；不依赖 Runtime 或 Session |
 | `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；`current.json` 旧 schema 1–3 的显式转换；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
-| `pl-studio-runtime` | Studio 运行时编排核心：配置存储与凭据、History 维护准入与恢复编排、调用统计与产品库持久化（`calls.sqlite` / `studio.sqlite`）、产品事件总线与目录投影、统计服务、项目/预设/模式运行时状态机、连接器管理器与原生统一会话装配（见 [14](./14-runtime-host.md)）。公共签名引用的下层类型（含 `pl-studio-protocol` 与 `pl-acp-install`/`pl-studio-connectors`/`pl-studio-migration` 契约）按需由本 crate 重导出，供上层适配器直接使用。 |
+| `pl-studio-runtime` | 实例准入、跨领域组装、恢复和关闭编排、产品目录与观察接线（见 [14](./14-runtime-host.md)）。配置、统计、机器人从各自 owner 取事实；Runtime 仍承载具体会话/执行装配及产品存储接线，目标职责见 §2.1。上层协议转换留给 FRB、CLI 等实际消费者。 |
 | `pl-studio-bridge` | Studio 运行时的 FRB 桌面桥接适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |
 | `pl-xtask` | 轻量工程命令编排（含 `test-project` 桌面/原生套件）；仅在执行验收命令时按需通过子进程调用独立验收工具，自身不链接 Studio 运行时、模型层或数据库 |
