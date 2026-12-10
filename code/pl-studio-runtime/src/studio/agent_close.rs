@@ -34,9 +34,13 @@ pub(crate) fn terminal_report_id(
     epoch: RuntimeEpoch,
     terminal_sequence: NonZeroU64,
 ) -> String {
+    let generation = epoch.to_string();
+    let pair = crate::studio::ids::GenerationSequence::new(&generation, terminal_sequence)
+        .expect("RuntimeEpoch is a canonical generation token");
     format!(
-        "studio.child.v2.{}:{child_id}:{epoch}:{terminal_sequence}",
+        "studio.child.v2.{}:{child_id}:{}",
         child_id.len(),
+        pair.encode(),
     )
 }
 
@@ -60,21 +64,27 @@ pub(crate) fn terminal_report_matches(
     struct Identity {
         child_id: String,
         commit_sequence: u64,
-        #[serde(default)]
-        runtime_epoch: Option<RuntimeEpoch>,
     }
 
     let Some(sequence) = NonZeroU64::new(terminal_sequence) else {
         return false;
     };
-    let Ok(identity) = serde_json::from_str::<Identity>(message.payload.content()) else {
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(message.payload.content()) else {
+        return false;
+    };
+    let Ok(identity) = serde_json::from_value::<Identity>(payload.clone()) else {
         return false;
     };
     if identity.child_id != child_id || identity.commit_sequence != terminal_sequence {
         return false;
     }
-    let expected = match identity.runtime_epoch {
-        Some(epoch) => terminal_report_id(child_id, epoch, sequence),
+    let expected = match payload.get("runtimeEpoch") {
+        Some(value) => {
+            let Ok(epoch) = serde_json::from_value::<RuntimeEpoch>(value.clone()) else {
+                return false;
+            };
+            terminal_report_id(child_id, epoch, sequence)
+        }
         None => legacy_terminal_report_id(child_id, sequence),
     };
     message.id == expected
@@ -95,11 +105,26 @@ pub(crate) fn terminal_report_sequence(child_id: &str, report_ref: &str) -> Opti
         return None;
     }
     let rest = rest.get(child_id.len()..)?.strip_prefix(':')?;
-    let (epoch, sequence) = rest.split_once(':')?;
-    let epoch = epoch.parse::<RuntimeEpoch>().ok()?;
-    let sequence = sequence.parse::<u64>().ok()?;
-    let nonzero = NonZeroU64::new(sequence)?;
-    (terminal_report_id(child_id, epoch, nonzero) == report_ref).then_some(sequence)
+    let pair = crate::studio::ids::GenerationSequence::parse(rest)?;
+    let epoch = pair.generation().parse::<RuntimeEpoch>().ok()?;
+    (terminal_report_id(child_id, epoch, pair.sequence()) == report_ref)
+        .then_some(pair.sequence().get())
+}
+
+/// Generation included by newly written Native report payloads; absent only in legacy reports.
+pub(crate) fn terminal_report_run_id(
+    message: &any_agent::thread::inbox::ThreadMessage,
+) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        runtime_epoch: Option<RuntimeEpoch>,
+    }
+
+    serde_json::from_str::<Payload>(message.payload.content())
+        .ok()?
+        .runtime_epoch
+        .map(|epoch| epoch.to_string())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -219,6 +244,20 @@ mod identity_tests {
         changed.payload =
             OpaquePayload::new("pl.studio.turn-report", 3, payload.to_string()).unwrap();
         assert!(!terminal_report_matches(&changed, "legacy-child", 3));
+
+        let mut null_generation = legacy;
+        let payload = serde_json::json!({
+            "childId": "legacy-child",
+            "commitSequence": 3,
+            "runtimeEpoch": null,
+        });
+        null_generation.payload =
+            OpaquePayload::new("pl.studio.turn-report", 3, payload.to_string()).unwrap();
+        assert!(!terminal_report_matches(
+            &null_generation,
+            "legacy-child",
+            3
+        ));
     }
 }
 

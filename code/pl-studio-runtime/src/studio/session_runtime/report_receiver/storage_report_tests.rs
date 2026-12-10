@@ -4,7 +4,9 @@ use any_agent::thread::{AgentHost, ThreadError};
 use anyhow::Context as _;
 // Recovery starts with a genuinely cold parent, not a pre-added executable fixture Entry.
 
-use crate::test_support::storage::{close_factory, save_terminal_report};
+use crate::test_support::storage::{
+    close_factory, save_terminal_report, save_terminal_report_with_run_id,
+};
 use crate::thread_assembler::EntryPurpose;
 use crate::thread_assembler::close_storage::{
     CloseStorage, NativeStorageAttachment, StorageAttachment,
@@ -1000,4 +1002,150 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
     assert!(fixture.owner.close_session().await.is_empty());
     fixture.stop_writers().await?;
     resources.shutdown().await
+}
+
+#[tokio::test]
+async fn same_terminal_sequence_in_two_epochs_persists_and_exact_reads_both_reports() -> Result<()>
+{
+    use std::num::NonZeroU64;
+
+    let temp = tempfile::tempdir()?;
+    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+    let parent = Fixture::protocol("parent", None);
+    let child = Fixture::protocol("child", Some("parent"));
+    save_cold_thread(&store, &parent).await?;
+    save_cold_thread(&store, &child).await?;
+
+    let sequence = NonZeroU64::new(1).unwrap();
+    let first_epoch = any_agent::thread::current::RuntimeEpoch::new();
+    let second_epoch = any_agent::thread::current::RuntimeEpoch::new();
+    let mut references = Vec::new();
+    for (epoch, body) in [
+        (first_epoch, "first generation complete report body"),
+        (
+            second_epoch,
+            "second generation distinct complete report body",
+        ),
+    ] {
+        let report_ref = crate::studio::agent_close::terminal_report_id(&child.id, epoch, sequence);
+        let payload = serde_json::json!({
+            "childId": child.id,
+            "commitSequence": sequence.get(),
+            "runtimeEpoch": epoch.to_string(),
+        });
+        let message = any_agent::thread::inbox::ThreadMessage {
+            kind: AgentMessageKind::Report,
+            id: report_ref.clone(),
+            source_id: format!("studio.child:{}", child.id),
+            payload: OpaquePayload::new("pl.studio.turn-report", 3, payload.to_string())?,
+            context: vec![ContextContent::Text {
+                text: format!(
+                    "[child_report] childId={} status=completed\nreportRef={report_ref}\n\n{body}",
+                    child.id
+                )
+                .into(),
+            }],
+        };
+        save_terminal_report_with_run_id(&store, &child, message, epoch).await?;
+        references.push((report_ref, body));
+    }
+
+    assert_ne!(references[0].0, references[1].0);
+    let obligations =
+        crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child).await?;
+    let obligation_ids = serde_json::to_value(obligations)?;
+    assert!(obligation_ids.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["message"]["id"] == references[0].0)
+            && items
+                .iter()
+                .any(|item| item["message"]["id"] == references[1].0)
+    }));
+    for (report_ref, body) in &references {
+        let report = crate::studio::session_runtime::owner::query::read_native_report(
+            &store, &child.id, report_ref, 0, 32_768,
+        )
+        .await?;
+        let report = serde_json::to_value(report)?;
+        assert_eq!(report["reportRef"], *report_ref);
+        assert_eq!(report["content"], *body);
+    }
+
+    let payload_epoch = any_agent::thread::current::RuntimeEpoch::new();
+    let row_epoch = any_agent::thread::current::RuntimeEpoch::new();
+    let wrong_run_ref =
+        crate::studio::agent_close::terminal_report_id(&child.id, payload_epoch, sequence);
+    let wrong_run_message = any_agent::thread::inbox::ThreadMessage {
+        kind: AgentMessageKind::Report,
+        id: wrong_run_ref.clone(),
+        source_id: format!("studio.child:{}", child.id),
+        payload: OpaquePayload::new(
+            "pl.studio.turn-report",
+            3,
+            serde_json::json!({
+                "childId": child.id,
+                "commitSequence": sequence.get(),
+                "runtimeEpoch": payload_epoch.to_string(),
+            })
+            .to_string(),
+        )?,
+        context: vec![ContextContent::Text {
+            text: format!("[child_report] childId={}\n\nwrong run row", child.id).into(),
+        }],
+    };
+    save_terminal_report_with_run_id(&store, &child, wrong_run_message, row_epoch).await?;
+    assert!(
+        crate::studio::session_runtime::owner::query::read_native_report(
+            &store,
+            &child.id,
+            &wrong_run_ref,
+            0,
+            32_768,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child)
+            .await
+            .is_err(),
+        "source obligation recovery must reject a History run from another epoch"
+    );
+
+    let legacy_ref = crate::studio::agent_close::legacy_terminal_report_id(&child.id, sequence);
+    let legacy = any_agent::thread::inbox::ThreadMessage {
+        kind: AgentMessageKind::Report,
+        id: legacy_ref.clone(),
+        source_id: format!("studio.child:{}", child.id),
+        payload: OpaquePayload::new(
+            "pl.studio.turn-report",
+            3,
+            serde_json::json!({
+                "childId": child.id,
+                "commitSequence": sequence.get(),
+            })
+            .to_string(),
+        )?,
+        context: vec![ContextContent::Text {
+            text: format!("[child_report] childId={}\n\nlegacy body", child.id).into(),
+        }],
+    };
+    save_terminal_report_with_run_id(
+        &store,
+        &child,
+        legacy,
+        any_agent::thread::current::RuntimeEpoch::new(),
+    )
+    .await?;
+    let report = crate::studio::session_runtime::owner::query::read_native_report(
+        &store,
+        &child.id,
+        &legacy_ref,
+        0,
+        32_768,
+    )
+    .await?;
+    assert_eq!(serde_json::to_value(report)?["content"], "legacy body");
+    Ok(())
 }

@@ -184,6 +184,7 @@ async fn freeze_batch(
                     effect.prepared.parent_finish.clone(),
                     &inner.resources,
                     recorded_at,
+                    effect.prepared.run_id,
                 )
                 .await?,
             ]));

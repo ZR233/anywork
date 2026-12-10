@@ -55,6 +55,7 @@ pub(crate) async fn obligation_event(
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
     resources: &FileResourceStore,
     recorded_at: i64,
+    run_id: any_agent::thread::current::RuntimeEpoch,
 ) -> Result<HistoryEvent> {
     let pending = PendingNativeDelivery::from_terminal_message(original.clone(), false)?;
     let PendingNativeDeliverySource::Terminal { child_id, .. } = pending.source() else {
@@ -79,6 +80,7 @@ pub(crate) async fn obligation_event(
         HistoryTimelineRole::Hidden,
         recorded_at,
     );
+    event.run_id = Some(run_id.to_string());
     event.message_id = Some(original.id.clone());
     event.source = Some(crate::studio::history_delivery::source(child_id, KIND));
     event.payload_schema = "pl.studio.native-terminal-obligation/1".into();
@@ -152,6 +154,10 @@ async fn read_frozen(
             && event.event_id == obligation_id(&frozen.message_id)
             && event.message_id.as_deref() == Some(frozen.message_id.as_str())
             && event.source == Some(crate::studio::history_delivery::source(child, KIND))
+            && crate::studio::agent_close::terminal_report_run_id(&message).is_none_or(|run_id| {
+                original_event.run_id.as_deref() == Some(run_id.as_str())
+                    && event.run_id.as_deref() == Some(run_id.as_str())
+            })
             && matches!(pending.source(), PendingNativeDeliverySource::Terminal {child_id, ..} if child_id == child),
         "Native terminal obligation identity conflict"
     );

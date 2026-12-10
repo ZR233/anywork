@@ -130,8 +130,6 @@ pub(crate) struct ReviewDispatch {
 struct OriginalReport {
     child_id: String,
     commit_sequence: u64,
-    #[serde(default)]
-    runtime_epoch: Option<any_agent::thread::current::RuntimeEpoch>,
     turn: TurnRecord,
     turn_id: String,
     input_id: Option<String>,
@@ -159,8 +157,7 @@ fn original_report(
             message,
             &original.child_id,
             original.commit_sequence,
-        ) && original.runtime_epoch.is_some() == message.id.starts_with("studio.child.v2.")
-            && message.source_id == format!("studio.child:{}", original.child_id)
+        ) && message.source_id == format!("studio.child:{}", original.child_id)
             && original.turn.turn_id == original.turn_id
             && original.turn.input_id == original.input_id,
         TerminalIntegrityError("original review terminal identity mismatch")

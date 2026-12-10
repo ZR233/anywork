@@ -521,7 +521,7 @@ impl StudioSessionOwner {
     }
 }
 
-async fn read_native_report(
+pub(in crate::studio::session_runtime) async fn read_native_report(
     store: &crate::studio::StudioStore,
     thread_id: &str,
     report_ref: &str,
@@ -591,6 +591,12 @@ async fn read_native_report(
         crate::studio::agent_close::terminal_report_matches(&message, thread_id, terminal),
         "frozen report payload does not authenticate the requested reportRef"
     );
+    if let Some(run_id) = crate::studio::agent_close::terminal_report_run_id(&message) {
+        anyhow::ensure!(
+            event.run_id.as_deref() == Some(run_id.as_str()),
+            "frozen History report run does not match the reportRef generation"
+        );
+    }
     let context = message
         .context
         .iter()
