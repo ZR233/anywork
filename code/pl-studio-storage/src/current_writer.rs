@@ -452,6 +452,16 @@ impl CurrentWriter {
         self.shared.changed.borrow().health()
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn subscribe_for_test(&self) -> watch::Receiver<CurrentSaveState> {
+        self.shared.changed.subscribe()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn observer_cancel_for_test(&self) -> Option<CancellationToken> {
+        self.shared.read(|state| state.observer.clone())
+    }
+
     pub fn snapshot(&self) -> CurrentSaveState {
         self.shared.read(|s| s.view.clone())
     }
@@ -1168,3 +1178,6 @@ fn utc_millis() -> i64 {
         Err(error) => -i64::try_from(error.duration().as_millis()).unwrap_or(i64::MAX),
     }
 }
+
+#[cfg(test)]
+mod tests;
