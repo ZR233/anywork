@@ -936,3 +936,20 @@ async fn project_entry(
 
     entry
 }
+
+#[cfg(test)]
+mod report_slice_tests {
+    use super::utf8_slice;
+
+    #[test]
+    fn report_body_slices_preserve_utf8_and_reject_non_boundary_offsets() {
+        let text = "A中🙂Z";
+        assert_eq!(utf8_slice(text, 0, 4).unwrap(), "A中");
+        assert_eq!(utf8_slice(text, 4, 4).unwrap(), "🙂");
+        assert_eq!(utf8_slice(text, 8, 1).unwrap(), "Z");
+        assert!(utf8_slice(text, 2, 4).is_err());
+        assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
+        assert!(utf8_slice(text, 10, 1).is_err());
+        assert!(utf8_slice("中", 0, 1).is_err());
+    }
+}

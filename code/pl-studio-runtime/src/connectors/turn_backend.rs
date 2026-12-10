@@ -410,7 +410,7 @@ mod tests {
         let history_path = directory.join("history.sqlite");
         seed_schema27_run(&history_path, id).await?;
 
-        let file = CurrentFile::new(directory.clone(), id.into());
+        let file = crate::agent_host::current_file::current_file(directory.clone(), id.into());
         let mut current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
         current.snapshot_revision = 7;
         file.save(current).await?;

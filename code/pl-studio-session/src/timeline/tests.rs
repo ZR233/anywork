@@ -1,5 +1,5 @@
 use super::work_projection::{work_member_detail, work_member_page};
-use any_agent::thread::{CoreEvent, CoreLiveEvent};
+use any_agent::thread::CoreLiveEvent;
 use anyhow::{Context, Result};
 use tokio::time::Duration;
 
@@ -7,10 +7,8 @@ use crate::history::{
     EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryEntityState, HistoryEvent,
     HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore, HistoryTimelineRole,
 };
-use crate::{ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome, ThreadTextChannel};
-use pl_studio_storage::resource_store::{
-    FileResourceStore, ResourceReference, ResourceWindow, spill_oversized_json_leaves,
-};
+use crate::{ChatDeliveryKind, ChatTerminalOutcome, ThreadTextChannel};
+use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference, ResourceWindow};
 use serde_json::{Value, json};
 
 use super::conversation_feed::SessionMetaLayer;

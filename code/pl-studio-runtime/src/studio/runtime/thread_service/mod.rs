@@ -90,7 +90,7 @@ mod delete_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod process_close_tests;
 #[cfg(test)]
-pub(super) mod test_support;
+pub(in crate::studio) mod test_support;
 
 impl super::SessionCommandOwner {
     pub(in crate::studio::runtime) async fn thread_lifecycle_admission(

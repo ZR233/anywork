@@ -1,6 +1,7 @@
 use super::*;
 use crate::studio::runtime::StudioRuntime;
 use crate::studio::runtime::thread_service::test_support::{configure, options};
+use any_agent::thread::ThreadLifecycle;
 use futures::poll;
 use pl_studio_session::thread_projection::LiveProjection;
 use std::sync::atomic::{AtomicBool, Ordering};

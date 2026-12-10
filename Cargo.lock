@@ -4752,6 +4752,7 @@ dependencies = [
  "pl-bus",
  "pl-lifecycle",
  "pl-model",
+ "pl-model-auth",
  "pl-protocol",
  "pl-studio-config",
  "pl-studio-migration",

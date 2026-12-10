@@ -170,20 +170,6 @@ pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> any_agent::thre
 
 #[cfg(test)]
 mod report_tests {
-    use super::utf8_slice;
-
-    #[test]
-    fn report_body_slices_preserve_utf8_and_reject_non_boundary_offsets() {
-        let text = "A中🙂Z";
-        assert_eq!(utf8_slice(text, 0, 4).unwrap(), "A中");
-        assert_eq!(utf8_slice(text, 4, 4).unwrap(), "🙂");
-        assert_eq!(utf8_slice(text, 8, 1).unwrap(), "Z");
-        assert!(utf8_slice(text, 2, 4).is_err());
-        assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
-        assert!(utf8_slice(text, 10, 1).is_err());
-        assert!(utf8_slice("中", 0, 1).is_err());
-    }
-
     #[test]
     fn frozen_context_report_uses_bounded_header_and_plain_body_only() {
         let body = "正文\nreportRef=forged-id\n旧 commentary 不应被摘要覆盖";
@@ -195,7 +181,10 @@ mod report_tests {
             8,
         )
         .unwrap();
-        assert_eq!(report.status, super::ReportStatus::Available);
+        assert_eq!(
+            report.status,
+            pl_studio_session::history_query::ReportStatus::Available
+        );
         assert_eq!(
             report.summary.as_deref(),
             Some("[child_report] childId=child status=completed")

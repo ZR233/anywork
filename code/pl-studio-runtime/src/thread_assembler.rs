@@ -327,3 +327,7 @@ pub(crate) mod wake_lease_tests;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+
+#[cfg(test)]
+#[path = "thread_assembler/media_host_tests.rs"]
+mod media_host_tests;

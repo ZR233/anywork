@@ -42,7 +42,7 @@ mod conversation_feed_api;
 mod delegation_models;
 mod directory_observation;
 #[cfg(test)]
-mod discovery_fixture;
+pub(in crate::studio) mod discovery_fixture;
 mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
 mod history;
@@ -75,7 +75,7 @@ mod ssh;
 mod state_query;
 pub(in crate::studio) mod statistics;
 mod thread_mode;
-mod thread_service;
+pub(in crate::studio) mod thread_service;
 mod thread_snapshot_api;
 
 mod tool_refresh;

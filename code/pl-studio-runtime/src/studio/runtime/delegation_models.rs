@@ -127,7 +127,7 @@ mod projection {
             crate::config::test_config_environment(),
         ))
         .expect("projection config initializes");
-        use super::statistics;
+        use crate::studio::runtime::statistics;
         use crate::studio::storage::calls::CallsStore;
         let store = StudioStore::open_memory().await?;
         let events = StudioDirectoryState::new(

@@ -160,7 +160,7 @@ mod tests {
         let markdown =
             "# 分析结果\n\n- 关键文件：`src/lib.rs`\n- 结论：**完成**\n\n```rust\nfn ok() {}\n```";
         let mut result = TurnResult::default();
-        result.observe(&crate::ExecutionItem::new(
+        result.observe_for_test(&crate::ExecutionItem::new(
             "item-1".into(),
             crate::ItemStamp {
                 thread_id: "child-1".into(),
@@ -256,7 +256,7 @@ mod tests {
             },
         );
         let mut result = TurnResult::default();
-        result.observe(&crate::ExecutionItem::new(
+        result.observe_for_test(&crate::ExecutionItem::new(
             "c1".into(),
             crate::ItemStamp {
                 thread_id: "child-a1".into(),
@@ -273,7 +273,7 @@ mod tests {
                 crate::ThreadContentLifecycle::completed(1),
             )),
         ));
-        result.observe(&crate::ExecutionItem::new(
+        result.observe_for_test(&crate::ExecutionItem::new(
             "tool:call-7".into(),
             crate::ItemStamp {
                 thread_id: "child-a1".into(),
