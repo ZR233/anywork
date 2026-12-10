@@ -12,8 +12,7 @@ pub(crate) fn resolve_saved(
     config: &crate::StudioConfig,
 ) -> Result<ResolvedModelRoute> {
     if let Some((profile, _)) = super::model_route::saved_profile(snapshot)? {
-        require_enabled(config, &super::model_route::profile_route(&profile)?)?;
-        return Ok(super::delegation::resolve_child_route(config, &profile)?);
+        return resolve_saved_child(snapshot, config, &profile);
     }
     let selector = super::model_route::saved(snapshot)?
         .context("Thread has no frozen model route")?
@@ -34,6 +33,26 @@ fn require_enabled(
         return Err(super::delegation::disabled_selection_error(disabled).into());
     }
     Ok(())
+}
+
+/// Both an already-resident child and a reconstructed child must agree with
+/// the identity that will receive its next final evaluation.
+pub(super) fn resolve_saved_child(
+    snapshot: &ThreadSnapshot,
+    config: &crate::StudioConfig,
+    profile: &crate::AgentProfileSnapshot,
+) -> Result<ResolvedModelRoute> {
+    use super::evaluation_identity::EvaluationGroup;
+
+    require_enabled(config, &super::model_route::profile_route(profile)?)?;
+    let route = super::delegation::resolve_child_route(config, profile)?;
+    if let Some(frozen) = EvaluationGroup::saved(snapshot)? {
+        anyhow::ensure!(
+            EvaluationGroup::for_route(config, &route)?.as_ref() == Some(&frozen),
+            "current child model binding does not match its frozen evaluation identity"
+        );
+    }
+    Ok(route)
 }
 
 fn validate_media<'a>(
@@ -160,6 +179,7 @@ pub(crate) fn bundle_base(
             "studio.mode",
             super::model_route::MODEL_ROUTE_EXTENSION,
             super::model_route::AGENT_PROFILE_EXTENSION,
+            super::evaluation_identity::EXTENSION,
             super::workspace_receipt::EXTENSION,
             super::delegation::EXTENSION,
         ],

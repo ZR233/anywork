@@ -167,6 +167,33 @@ impl super::agents::StudioAgentHost {
         let path = services
             .authorize(self.identity.thread_id.as_str(), &resolved_thread)
             .await?;
+        if input.evaluation_only {
+            validate_evaluation_input(&input)?;
+            let caller = self.identity.thread_id.as_str();
+            anyhow::ensure!(
+                matches!(target_binding, crate::AgentBinding::Native(_))
+                    && services.direct_child(caller, &resolved_thread)?,
+                "evaluationOnly target must be the caller's direct Native child"
+            );
+            let read = async {
+                services
+                    .recovery
+                    .ensure_thread_read_access(&services.record(&resolved_thread).await?)?;
+                services
+                    .store
+                    .saved_child_evaluation(caller, &resolved_thread)
+                    .await
+            };
+            let evaluation = tokio::select! {
+                biased;
+                _ = context.cancellation.cancelled() => anyhow::bail!("evaluation query cancelled"),
+                result = read => result?,
+            };
+            return Ok(SessionQueryResult::Evaluation(SessionEvaluation {
+                agent_id: target.agent_id,
+                evaluation,
+            }));
+        }
         if matches!(target_binding, crate::AgentBinding::Acp(_)) {
             let (reference, offset, max_bytes) = query::validate_report_input(&input)?;
             let completed = tokio::select! {
@@ -838,11 +865,36 @@ mod tests {
     async fn read_agent_session_preserves_cold_empty_errors_permissions_and_cursor_binding()
     -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
+        let db_path = dir.path().join("data/studio.sqlite");
+        let seed = StudioStore::prepare_database(&db_path).await?;
+        // Build the actual schema-27 evaluation table in an isolated product database;
+        // reopening below runs the current, named migration before the host tool reads it.
+        {
+            use sea_orm::ConnectionTrait;
+            seed.database()
+                .execute_unprepared(
+                    "DROP TABLE agent_evaluations; DROP TABLE agent_evaluation_watermarks;
+                 DROP TABLE agent_evaluation_retention; DROP TABLE seaql_migrations;",
+                )
+                .await?;
+            seed.database()
+                .execute_unprepared(include_str!("../store/agent_evaluations.sql"))
+                .await?;
+            seed.database().execute_unprepared(
+                "INSERT INTO agent_evaluations
+                 (agent_id,parent_agent_id,account_id,model_id,profile_id,mode,preference,turn_id,revision,task_category,outcome,comment,created_at,updated_at)
+                 VALUES ('cold','root','reused-account','old-model','executor','profile','balanced','old-turn',7,'coding','notRated','Original migrated comment.',1,2),
+                   ('grandchild','cold','reused-account','old-model','executor','profile','balanced','old-turn',3,'coding','notRated','Private rating.',1,2);
+                 PRAGMA user_version=27;",
+            ).await?;
+        }
+        seed.close().await?;
+        let store = StudioStore::open(&db_path).await?;
         for (id, parent) in [
             ("root", None),
             ("cold", Some("root")),
             ("sibling", Some("root")),
+            ("grandchild", Some("cold")),
         ] {
             persist_test_thread(&store, &record(id, parent, dir.path())).await?;
         }
@@ -863,6 +915,49 @@ mod tests {
         owner.install_explicit_activation(activation);
         owner.assemble(spec).await?;
         let tool = session_tool_for(&owner, "root")?;
+        let evaluation = |target: &str| serde_json::json!({"target":target, "evaluationOnly":true});
+        let saved = call_raw(&tool, "root", evaluation("cold"), CancellationToken::new()).await?;
+        let saved = saved.data().context("exact saved evaluation")?;
+        assert_eq!(saved["agentId"], "cold");
+        assert_eq!(saved["evaluation"]["revision"], 7);
+        assert_eq!(saved["evaluation"]["comment"], "Original migrated comment.");
+        assert_eq!(saved["evaluation"]["turnId"], "old-turn");
+        assert_eq!(saved["evaluation"]["model"]["accountId"], "reused-account");
+        assert!(owner.thread("cold").is_none());
+        let empty = call_raw(
+            &tool,
+            "root",
+            evaluation("sibling"),
+            CancellationToken::new(),
+        )
+        .await?;
+        assert!(empty.data().context("empty evaluation")?["evaluation"].is_null());
+        let unauthorized = call_raw(
+            &tool,
+            "root",
+            evaluation("grandchild"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err(
+            "ordinary descendant read access must not disclose another parent's evaluation",
+        );
+        assert!(
+            anyhow::Error::new(unauthorized)
+                .chain()
+                .any(|reason| reason.to_string().contains("direct Native child"))
+        );
+        assert!(owner.thread("grandchild").is_none());
+        assert!(
+            call_raw(
+                &tool,
+                "root",
+                serde_json::json!({"evaluationOnly":true}),
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
         let page = query_page(&tool, "root", serde_json::json!({"target":"cold"})).await?;
         assert_eq!(
             (page.history_through_seq, page.items.len(), page.has_more),

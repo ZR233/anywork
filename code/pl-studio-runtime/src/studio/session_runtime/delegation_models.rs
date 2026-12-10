@@ -177,10 +177,14 @@ impl DelegationModels {
         if let Some(guide) = &mut guide {
             guide.sources.truncate(6);
         }
-        let recent_evaluations = self
-            .store
-            .recent_agent_evaluations(&key.account_id, &key.model_id)
-            .await?;
+        let recent_evaluations =
+            match crate::studio::evaluation_identity::EvaluationGroup::for_binding(
+                account,
+                &entry.model,
+            )? {
+                Some(group) => self.store.recent_agent_evaluations(&group).await?,
+                None => Vec::new(),
+            };
         let evaluations =
             crate::studio::store::agent_evaluations::summarize_window(&recent_evaluations)?;
         let official_usd_price =
