@@ -7,6 +7,7 @@
 //! never claims to use the newest role, and old bot sessions are not given the new channel
 //! guidance. Missing or conflicting identities fail without rewriting the checkpoint.
 
+#[cfg(feature = "current-migration")]
 use any_agent::context::OpaquePayload;
 use any_agent::thread::ThreadSnapshot;
 use anyhow::{Context, Result, bail};
@@ -176,6 +177,7 @@ pub(crate) fn discard_frozen_remote_project_documents(state: &mut ThreadSnapshot
 /// This is the only place where Mode recovery reads a payload predating the current structure;
 /// the ordinary decoders reject obsolete versions. A payload without a Mode source returns
 /// `None`, and the caller decides whether that Mode can be recovered at all.
+#[cfg(feature = "current-migration")]
 pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(String, String)>> {
     if payload.format() != SNAPSHOT_FORMAT {
         bail!(
@@ -185,19 +187,16 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
     }
     let snapshot = match payload.version() {
         SNAPSHOT_VERSION => super::decode_snapshot(payload)?,
-        #[cfg(feature = "current-migration")]
         PLATFORM_SNAPSHOT_VERSION => {
             let snapshot = old::decode_platform(payload.content())?;
             snapshot::validate(&snapshot)?;
             snapshot
         }
-        #[cfg(feature = "current-migration")]
         PREVIOUS_SNAPSHOT_VERSION => {
             let snapshot = decode_previous(payload)?;
             snapshot::validate_v2(&snapshot)?;
             snapshot
         }
-        #[cfg(feature = "current-migration")]
         LEGACY_SNAPSHOT_VERSION => {
             let legacy = old::decode_legacy(payload.content())?;
             return Ok(legacy

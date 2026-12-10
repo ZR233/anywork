@@ -1,6 +1,7 @@
 //! Self-contained execution snapshots. Execution recovery requires a full definition; passive reads preserve old run facts.
 use super::{RegisteredThreadMode, ThreadModeManager};
 use crate::PureError;
+#[cfg(feature = "current-migration")]
 use crate::instruction::INSTRUCTIONS_EXTENSION;
 use crate::mode::{MODE_EXTENSION, ThreadModeDefinition, ThreadModeId};
 use crate::workflow_tool::{WorkflowBinding, WorkflowRuntimeSnapshot, WorkflowSessionState};
@@ -140,7 +141,26 @@ pub(crate) fn migrate_mode_snapshot(
         decode_mode_snapshot(&record.payload)?.registered()?;
         return Ok(());
     }
-    let id: ThreadModeId = serde_json::from_str(record.payload.content())?;
+    #[cfg(not(feature = "current-migration"))]
+    {
+        let _ = modes;
+        Err(PureError::ConfigError(
+            "saved Mode version 1 requires maintenance with a migration-enabled build; checkpoint and history preserved".into(),
+        ))
+    }
+    #[cfg(feature = "current-migration")]
+    {
+        let id = pl_studio_migration::instruction::decode_legacy_mode_id(record.payload.content())?;
+        upgrade_mode_snapshot(state, modes, id)
+    }
+}
+
+#[cfg(feature = "current-migration")]
+fn upgrade_mode_snapshot(
+    state: &mut ThreadSnapshot,
+    modes: &ThreadModeManager,
+    id: ThreadModeId,
+) -> Result<(), PureError> {
     let catalog = modes.snapshot();
     let registered = catalog.mode(&id)
         .or_else(|| {

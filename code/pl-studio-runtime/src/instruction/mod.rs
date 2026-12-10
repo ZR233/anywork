@@ -13,9 +13,9 @@ mod types;
 
 pub use assembler::InstructionAssembler;
 pub(crate) use assembler::{render_default_base, trim_agent_skill_guidance};
-pub(crate) use migration::{
-    discard_frozen_remote_project_documents, migrate_saved_representation, saved_mode_instruction,
-};
+#[cfg(feature = "current-migration")]
+pub(crate) use migration::saved_mode_instruction;
+pub(crate) use migration::{discard_frozen_remote_project_documents, migrate_saved_representation};
 pub(crate) use snapshot::{decode_snapshot, encode_snapshot};
 pub(crate) use types::current_instruction_context;
 pub use types::{

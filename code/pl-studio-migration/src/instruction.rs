@@ -20,6 +20,13 @@ pub fn decode_platform<T: DeserializeOwned>(content: &str) -> Result<T> {
     serde_json::from_str(content).context("decode version-3 instruction snapshot")
 }
 
+/// Version-1 Mode recovery persisted an ID only, not the frozen definition.
+pub fn decode_legacy_mode_id(
+    content: &str,
+) -> serde_json::Result<pl_studio_protocol::ThreadModeId> {
+    serde_json::from_str(content)
+}
+
 /// Version 1 shape; only this migration boundary reads it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
