@@ -653,11 +653,13 @@ impl AcpBusinessOwner {
             owner,
             identity,
             resources,
-            &self.config,
-            &self.store,
             cwd,
             delegation,
-            self.factory.instructions(),
+            crate::studio::runtime::acp_host_mcp::HostMcpServices {
+                config: &self.config,
+                store: &self.store,
+                instructions: self.factory.instructions(),
+            },
         )
         .await
         .map_err(|error| projection::preparation(&error.to_string()))?;

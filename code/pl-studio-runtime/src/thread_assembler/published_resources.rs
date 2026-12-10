@@ -141,17 +141,13 @@ impl SessionRuntime {
             let private_ids = ids
                 .iter()
                 .filter(|id| {
-                    state
-                        .activation
-                        .preparation(*id)
-                        .is_some_and(|preparation| {
-                            matches!(
-                                preparation.resources,
-                                crate::session::PreparedResources::Native(_)
-                            )
-                        })
-                        || state.activation.is_preparing_child(*id)
-                        || state.is_unpublished_child(*id)
+                    state.activation.preparation(id).is_some_and(|preparation| {
+                        matches!(
+                            preparation.resources,
+                            crate::session::PreparedResources::Native(_)
+                        )
+                    }) || state.activation.is_preparing_child(id)
+                        || state.is_unpublished_child(id)
                 })
                 .cloned()
                 .collect();

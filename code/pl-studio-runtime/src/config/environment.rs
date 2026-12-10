@@ -70,7 +70,7 @@ fn child_agent(definition: &BuiltinAgentDefinition) -> BuiltinChildAgent {
         description: definition.description.clone(),
         when_to_use: definition.when_to_use.clone(),
         system_instructions: definition.instructions.clone(),
-        workspace_mode: definition.workspace_mode.clone(),
+        workspace_mode: definition.workspace_mode,
     }
 }
 

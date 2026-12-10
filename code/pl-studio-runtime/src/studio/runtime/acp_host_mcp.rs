@@ -58,17 +58,26 @@ pub(crate) struct HostMcpLaunch {
     pub(crate) catalog: Arc<InstructionCatalog>,
 }
 
+pub(crate) struct HostMcpServices<'a> {
+    pub(crate) config: &'a ConfigRuntime,
+    pub(crate) store: &'a crate::studio::StudioStore,
+    pub(crate) instructions: &'a Arc<InstructionCatalog>,
+}
+
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
     identity: &crate::AgentThreadIdentity,
     resources: &Arc<AcpResources>,
-    config: &ConfigRuntime,
-    store: &crate::studio::StudioStore,
     cwd: &str,
     selection: crate::DelegationSettings,
-    instruction_catalog: &Arc<InstructionCatalog>,
+    services: HostMcpServices<'_>,
 ) -> Result<PrepareOpen> {
-    let catalog = Arc::clone(instruction_catalog);
+    let HostMcpServices {
+        config,
+        store,
+        instructions: catalog,
+    } = services;
+    let catalog = Arc::clone(catalog);
     let snapshot = config.read()?;
     let profiles = config.agent_profiles_snapshot()?;
     let host = owner.acp_agent_host(identity, resources, &profiles, selection)?;
