@@ -7,10 +7,14 @@ use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, RecordedRequest, Reply, ReplyStage, Step,
     observed_tool_output, responses_tool_calls,
 };
-use pl_studio_runtime::{ConfigPaths, ConfigStore, StudioConfig};
+use pl_studio_runtime::{ConfigPaths, StudioConfig};
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[path = "support/config.rs"]
+mod support_config;
+use support_config::config_store;
 
 const MODEL: &str = "vendor/cli-fixture";
 const PROMPT: &str = "CLI synthetic task";
@@ -116,9 +120,8 @@ async fn direct_connection_ignores_missing_and_broken_user_configuration_and_exp
             // A later desktop/runtime must be able to read this history and select a saved
             // account even though the direct account itself was deliberately never saved.
             let replacement = Environment::new(&server.base_url())?;
-            let config =
-                ConfigStore::new(ConfigPaths::from_config_dir(&replacement.home)).load()?;
-            ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+            let config = config_store(ConfigPaths::from_config_dir(&replacement.home))?.load()?;
+            config_store(ConfigPaths::from_config_dir(&home))?.save(&config)?;
             let result: pl_studio_run_export::ResultV4 =
                 serde_json::from_slice(&std::fs::read(export.join("result.json"))?)?;
             let id = result.root_thread_id.context("exported root Thread")?;
@@ -362,7 +365,7 @@ impl Environment {
         config.skills.auto_learn = false;
         config.skills.system.enabled = false;
         configure(&mut config)?;
-        ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+        config_store(ConfigPaths::from_config_dir(&home))?.save(&config)?;
         std::fs::write(temporary.path().join("prompt.txt"), PROMPT)?;
         Ok(Self {
             temporary,
@@ -805,7 +808,7 @@ async fn selected_route_uses_environment_credentials_and_rejects_missing_authent
     )])
     .await?;
     let environment = Environment::new(&server.base_url())?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
+    let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let mut config = store.load()?;
     let mut model = ModelDefinition::compatible(MODEL);
     model
@@ -902,7 +905,7 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
             }
             Ok(())
         })?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
+    let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let canonical = std::fs::read_to_string(store.paths().config_file())?;
 
     let root = environment.temporary.path();
@@ -1022,7 +1025,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
     )
     .await?;
     let environment = Environment::new(&format!("{}/openai-second", server.base_url()))?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
+    let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let mut config = store.load()?;
     let discovery_id = AccountId::new(format!("cli-discovery-{}", uuid::Uuid::new_v4()))?;
     let mut discovery = AccountConfig::from_explicit_models(
@@ -1289,7 +1292,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
     let environment = Environment::new(&root.base_url())?;
     let paths = ConfigPaths::from_config_dir(&environment.home);
-    let store = ConfigStore::new(paths.clone());
+    let store = config_store(paths.clone())?;
     let mut config = store.load()?;
     {
         let fixture_account = config
@@ -1666,11 +1669,15 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             EventBodyV4::ThreadSealed { .. } => sealed_threads += 1,
             EventBodyV4::RunSealed {
                 reconciled,
+                reconcile_error,
                 trace_complete,
                 members,
                 ..
             } => {
-                assert!(*reconciled);
+                assert!(
+                    *reconciled,
+                    "ledger reconciliation failed: {reconcile_error:?}"
+                );
                 assert!(*trace_complete);
                 assert!(members.len() >= 2);
                 seen_run_sealed = true;

@@ -747,6 +747,10 @@ fn history_demand() -> HistoryDemand {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/config.rs"]
+mod support_config;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use pl_model::{
@@ -795,10 +799,8 @@ mod tests {
             }
             config.runtime.tool_capabilities.mcp = false;
             config.skills.auto_learn = false;
-            pl_studio_runtime::ConfigStore::new(pl_studio_runtime::ConfigPaths::from_config_dir(
-                &home,
-            ))
-            .save(&config)?;
+            support_config::config_store(pl_studio_runtime::ConfigPaths::from_config_dir(&home))?
+                .save(&config)?;
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let sender = std::sync::Mutex::new(Some(sender));
             let observer = std::sync::Arc::new(move |stage| {
