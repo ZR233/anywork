@@ -6,7 +6,7 @@ use super::*;
 async fn studio_receipt_keeps_answers_for_the_original_owner() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let modes = crate::mode::ThreadModeManager::default();
-    crate::studio::thread::register_builtins(&modes)?;
+    crate::studio::thread::register_builtins(&modes, &crate::config::test_instructions())?;
     let owner = AcpWorkflowPlanOwner::load_or_init(
         "fixture-thread".into(),
         true,
@@ -88,7 +88,7 @@ async fn studio_receipt_keeps_answers_for_the_original_owner() -> Result<()> {
 
 async fn load_root(dir: &Path, thread_id: &str) -> Result<std::sync::Arc<AcpWorkflowPlanOwner>> {
     let modes = crate::mode::ThreadModeManager::default();
-    crate::studio::thread::register_builtins(&modes)?;
+    crate::studio::thread::register_builtins(&modes, &crate::config::test_instructions())?;
     AcpWorkflowPlanOwner::load_or_init(thread_id.into(), true, dir.into(), modes, None).await
 }
 
@@ -132,7 +132,7 @@ async fn legacy_acp_plan_keeps_document_and_revision_without_materializing_a_car
     tokio::fs::write(&path, &bytes).await?;
 
     let modes = crate::mode::ThreadModeManager::default();
-    crate::studio::thread::register_builtins(&modes)?;
+    crate::studio::thread::register_builtins(&modes, &crate::config::test_instructions())?;
     let owner = AcpWorkflowPlanOwner::load_or_init(
         "legacy-thread".into(),
         true,

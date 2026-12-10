@@ -18,6 +18,8 @@ pub struct ContextPreparationRequest {
     pub committed_context: ContextSnapshot,
     /// Latest facts at admission, including facts installed with the current runtime binding.
     pub current_facts: Arc<[RuntimeFact]>,
+    runtime_binding: Option<RuntimeBinding>,
+    tool_ids: Vec<String>,
     pub extensions: Arc<BTreeMap<String, ExtensionRecord>>,
     pub extension_sequence: u64,
     pub previous_usage: Option<PreviousContextUsage>,
@@ -25,6 +27,18 @@ pub struct ContextPreparationRequest {
 }
 
 impl ContextPreparationRequest {
+    /// Reads the host binding installed alongside this request's tool plan.
+    pub fn runtime_binding<T: std::any::Any>(&self) -> Option<&T> {
+        self.runtime_binding.as_ref().and_then(RuntimeBinding::get)
+    }
+
+    /// Whether the captured plan exposes the tool directly or through a Program.
+    pub fn has_tool(&self, id: &str) -> bool {
+        self.tool_ids
+            .binary_search_by(|candidate| candidate.as_str().cmp(id))
+            .is_ok()
+    }
+
     /// Reports that context preparation has entered active context compaction.
     ///
     /// Success means the original owner retains the reliable start obligation before publishing
@@ -238,6 +252,8 @@ impl Owner {
             },
             committed_context: self.state.context.clone(),
             current_facts: self.state.runtime_facts.clone(),
+            runtime_binding: self.runtime_binding.clone(),
+            tool_ids: plan.model_tool_ids(),
             extensions: Arc::new(self.state.extensions.clone()),
             extension_sequence: expected_extension_sequence,
             // Validation needs the final tool plan, including host exclusions. The model checks

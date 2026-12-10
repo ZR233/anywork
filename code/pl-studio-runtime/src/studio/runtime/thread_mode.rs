@@ -57,8 +57,15 @@ impl StudioRuntime {
         };
         let state = thread.snapshot();
         let changed_at = crate::studio::unix_seconds();
-        let application =
-            prepare_mode_application(thread_id, &state, &mode, &config, model, changed_at)?;
+        let application = prepare_mode_application(
+            thread_id,
+            &state,
+            &mode,
+            &config,
+            model,
+            changed_at,
+            self.instructions(),
+        )?;
         let prepared = PreparedModeInstallation {
             application,
             settings_revision,
@@ -122,6 +129,7 @@ impl StudioRuntime {
             &candidate,
             self.store.location_resolver(thread_id),
             &self.thread_modes,
+            self.thread_factory.instructions().clone(),
         )?;
         if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());
@@ -223,6 +231,7 @@ fn prepare_mode_application(
     config: &crate::StudioConfig,
     model: crate::config::ModelRouteConfig,
     now: i64,
+    catalog: &crate::instruction::InstructionCatalog,
 ) -> Result<PreparedModeApplication> {
     let mode_id = &mode.descriptor().id;
     let saved_route = crate::studio::model_route::saved(state)?;
@@ -245,11 +254,14 @@ fn prepare_mode_application(
         .context("Thread has no saved instruction sources")?;
     // 模式切换只更新 Mode 自己拥有的来源；Agent 定义身份与角色正文保持不变。
     let mut instructions = crate::instruction::decode_snapshot(&previous.payload)?;
+    let previous_metadata = instructions.base_meta.clone();
     let mode_changed =
         instructions.set_mode_instruction(&mode.descriptor().display_name, mode.prompt())?;
     let base_changed = instructions.rebind_model_base(
+        catalog,
         &route.model.base.model_messages.instructions_template,
         route.model.extra.binding.transport.protocol,
+        previous_metadata.delegation_available,
     );
     let prompt_changed = mode_changed | base_changed;
     let complete = instructions.trusted_text();
@@ -365,7 +377,7 @@ fn prepare_mode_application(
             payload: route_payload.clone(),
         },
     ];
-    if !instruction_unchanged {
+    if !instruction_unchanged || previous_metadata != instructions.base_meta {
         mutations.push(ExtensionMutation::Put {
             id: INSTRUCTIONS_EXTENSION.into(),
             expected_revision: Some(previous.revision),

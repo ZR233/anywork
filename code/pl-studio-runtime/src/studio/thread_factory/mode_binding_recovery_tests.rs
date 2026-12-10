@@ -56,7 +56,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     }
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     let options = || StudioRuntimeOptions {

@@ -855,7 +855,8 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
         let current = runtime.config_runtime.read()?;
         runtime.config_runtime.update(current.revision, |config| {
             let mut config = config.clone();
-            config.disabled_system_agents = crate::config::system_profile_ids()?;
+            config.disabled_system_agents =
+                crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())?;
             Ok(config)
         })?;
         let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
@@ -1352,7 +1353,18 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
         .as_u64()
         .context("durable terminal sequence")?;
     assert_eq!(body["commitSequence"], terminal_sequence);
-    assert_eq!(event["messageId"], crate::studio::agent_close::terminal_report_id(identity.thread_id.as_str(), terminal_sequence));
+    let epoch: any_agent::thread::current::RuntimeEpoch = body["runtimeEpoch"]
+        .as_str()
+        .context("frozen terminal runtime epoch")?
+        .parse()?;
+    assert_eq!(
+        event["messageId"],
+        crate::studio::agent_close::terminal_report_id(
+            identity.thread_id.as_str(),
+            epoch,
+            terminal_sequence.try_into()?,
+        )
+    );
     assert_eq!(event["sourceId"], format!("studio.child:{}", identity.thread_id));
     let child = owner.observed_thread(identity.thread_id.as_str()).context("Native child owner")?;
     assert!(child.snapshot().execution.is_none());
@@ -1522,7 +1534,18 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         .as_u64()
         .context("durable terminal sequence")?;
     assert_eq!(body["commitSequence"], terminal_sequence);
-    assert_eq!(event["messageId"], crate::studio::agent_close::terminal_report_id(identity.thread_id.as_str(), terminal_sequence));
+    let epoch: any_agent::thread::current::RuntimeEpoch = body["runtimeEpoch"]
+        .as_str()
+        .context("frozen terminal runtime epoch")?
+        .parse()?;
+    assert_eq!(
+        event["messageId"],
+        crate::studio::agent_close::terminal_report_id(
+            identity.thread_id.as_str(),
+            epoch,
+            terminal_sequence.try_into()?,
+        )
+    );
     assert_eq!(event["sourceId"], format!("studio.child:{}", identity.thread_id));
     let child = owner.observed_thread(identity.thread_id.as_str()).context("Native child owner")?;
     assert!(child.snapshot().execution.is_none());

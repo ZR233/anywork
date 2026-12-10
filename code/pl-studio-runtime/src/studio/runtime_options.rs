@@ -7,6 +7,7 @@ use crate::worker_assets::RemoteHelperSource;
 use crate::{StudioError, StudioResult};
 
 use super::paths::StudioPaths;
+use crate::builtin_resources::BuiltinResourcePolicy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioHostKind {
@@ -59,6 +60,8 @@ pub struct StudioRuntimeOptions {
     pub skill_search: pl_tool::skill::SkillSearchOptions,
     pub helper_source: RemoteHelperSource,
     pub host_mcp_source: HostMcpSource,
+    /// How this startup treats the product-owned builtin resource directory.
+    pub builtin_resources: BuiltinResourcePolicy,
     /// Optional host-selected SSH configuration; explicit handles also reach OpenSSH via `-F`.
     pub ssh_config: Option<crate::SshConfigFile>,
     /// Optional bounded run export handle attached before runtime assembly.
@@ -75,6 +78,7 @@ impl StudioRuntimeOptions {
             skill_search: Default::default(),
             helper_source: RemoteHelperSource::External,
             host_mcp_source: HostMcpSource::External,
+            builtin_resources: BuiltinResourcePolicy::default(),
             ssh_config: None,
             run_export: None,
         }
@@ -130,6 +134,7 @@ pub(super) struct ResolvedRuntimeOptions {
     pub skill_search: pl_tool::skill::SkillSearchOptions,
     pub helper_source: RemoteHelperSource,
     pub host_mcp_source: HostMcpSource,
+    pub builtin_resources: BuiltinResourcePolicy,
     pub ssh_config: Option<crate::SshConfigFile>,
     pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
@@ -152,6 +157,7 @@ impl StudioRuntimeOptions {
             skill_search: self.skill_search,
             helper_source: self.helper_source,
             host_mcp_source: self.host_mcp_source,
+            builtin_resources: self.builtin_resources,
             ssh_config: self.ssh_config,
             run_export: self.run_export,
         })

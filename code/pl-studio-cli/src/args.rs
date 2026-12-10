@@ -2,8 +2,8 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use pl_studio_runtime::mode::ThreadModeId;
 use pl_studio_runtime::{
-    NewThreadModelRoute, SkillSearchOptions, StudioConfigurationSource, StudioRuntime,
-    StudioRuntimeOptions,
+    BuiltinResourcePolicy, NewThreadModelRoute, SkillSearchOptions, StudioConfigurationSource,
+    StudioRuntime, StudioRuntimeOptions,
 };
 use std::{
     num::NonZeroU32,
@@ -35,6 +35,9 @@ pub struct HostArgs {
     /// 已存在的任务目录，允许非 Git 目录；默认当前目录。
     #[arg(long, value_name = "PATH", default_value = ".")]
     pub cwd: PathBuf,
+    /// 保留已发布的内置资源目录，不重新发布也不修复；缺失或无效时启动失败。
+    #[arg(long)]
+    pub keep_builtin_resources: bool,
 }
 
 impl HostArgs {
@@ -46,6 +49,11 @@ impl HostArgs {
             .transpose()?;
         let mut options = StudioRuntimeOptions::cli(explicit);
         options.studio_home = Some(options.resolved_home()?);
+        options.builtin_resources = if self.keep_builtin_resources {
+            BuiltinResourcePolicy::Preserve
+        } else {
+            BuiltinResourcePolicy::Refresh
+        };
         let cwd = pl_tool::workspace::resolve_absolute_path(startup_cwd, &self.cwd)?;
         ensure!(
             std::fs::metadata(&cwd)

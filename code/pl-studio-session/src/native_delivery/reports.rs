@@ -4,7 +4,7 @@ use crate::Thread;
 pub(super) use crate::native_report::native_terminal_settlement;
 use crate::native_report::{FrozenReviewBinding, NativeTurnReport, freeze_terminal};
 use crate::thread_projection::{TurnResult, order::message_id};
-use any_agent::thread::{ThreadSnapshot, TurnRecord, inbox::ThreadMessage};
+use any_agent::thread::{ThreadSnapshot, TurnRecord, current::RuntimeEpoch, inbox::ThreadMessage};
 use anyhow::Result;
 
 #[cfg(test)]
@@ -21,6 +21,7 @@ pub(super) fn terminal_message(
     thread: &Thread,
     snapshot: &ThreadSnapshot,
     turn: &TurnRecord,
+    run_id: RuntimeEpoch,
     sequence: u64,
     result: &TurnResult,
 ) -> Result<ThreadMessage> {
@@ -36,6 +37,7 @@ pub(super) fn terminal_message(
             parent_id: thread.parent_thread_id.as_deref(),
             snapshot,
             turn,
+            run_id,
             sequence,
             final_text: final_text.as_deref(),
             last_tool: result.last_tool(),
@@ -176,7 +178,7 @@ mod tests {
             )),
         ));
 
-        let msg = terminal_message(&thread, &snapshot, &turn, 9, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 9, &result)?;
         assert_eq!(msg.payload.format(), "pl.studio.turn-report");
         assert_eq!(msg.payload.version(), 3);
         let payload_json: serde_json::Value = serde_json::from_str(msg.payload.content())?;
@@ -297,7 +299,7 @@ mod tests {
                 )),
             )),
         ));
-        let msg = terminal_message(&thread, &snapshot, &turn, 3, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 3, &result)?;
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };
@@ -398,7 +400,7 @@ mod tests {
             }),
             feedback_message: None,
         });
-        let msg = terminal_message(&thread, &snapshot, &turn, 5, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 5, &result)?;
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };

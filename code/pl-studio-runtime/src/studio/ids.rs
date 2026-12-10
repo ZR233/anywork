@@ -1,4 +1,4 @@
-pub use pl_studio_protocol::new_id;
+pub use pl_studio_protocol::{GenerationSequence, new_id};
 
 pub(in crate::studio) fn new_root_identity() -> anyhow::Result<crate::AgentThreadIdentity> {
     Ok(crate::AgentThreadIdentity {

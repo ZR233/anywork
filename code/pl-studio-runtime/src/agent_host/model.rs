@@ -9,6 +9,7 @@ pub(crate) fn configured_model(
     config: &crate::StudioConfig,
     modes: Option<crate::mode::ThreadModeManager>,
     locations: Option<std::sync::Arc<dyn pl_model::files::LocationResolver>>,
+    instructions: std::sync::Arc<crate::instruction::InstructionCatalog>,
 ) -> Result<RuntimeModel> {
     // The key has the existing model-binding identity domain. It never enters model context/logs.
     let mut identity = serde_json::json!({
@@ -35,6 +36,7 @@ pub(crate) fn configured_model(
             config.runtime.openai_compaction_mode,
             modes,
             &config.models,
+            instructions,
         )),
     ))
 }

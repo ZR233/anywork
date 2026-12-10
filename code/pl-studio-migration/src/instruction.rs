@@ -20,6 +20,15 @@ pub fn decode_platform<T: DeserializeOwned>(content: &str) -> Result<T> {
     serde_json::from_str(content).context("decode version-3 instruction snapshot")
 }
 
+pub fn decode_metadata_less<A, S, B>(content: &str) -> Result<MetadataLessSnapshot<A, S, B>>
+where
+    A: DeserializeOwned,
+    S: DeserializeOwned,
+    B: DeserializeOwned,
+{
+    serde_json::from_str(content).context("decode metadata-less instruction snapshot")
+}
+
 /// Version-1 Mode recovery persisted an ID only, not the frozen definition.
 pub fn decode_legacy_mode_id(
     content: &str,
@@ -59,6 +68,20 @@ pub struct PreviousAgentDefinitionIdentity<S, O> {
     pub scope: S,
     pub revision: String,
     pub origin: O,
+}
+
+/// Versions 3 and 4 share the frozen Agent shape, but have no base metadata.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(bound(deserialize = "A: Deserialize<'de>, S: Deserialize<'de>, B: Deserialize<'de>"))]
+pub struct MetadataLessSnapshot<A, S, B> {
+    pub agent: A,
+    pub agent_shape: S,
+    pub base: B,
+    #[serde(default)]
+    pub developer: Vec<B>,
+    #[serde(default)]
+    pub user: Vec<B>,
 }
 
 #[derive(Debug, Deserialize)]

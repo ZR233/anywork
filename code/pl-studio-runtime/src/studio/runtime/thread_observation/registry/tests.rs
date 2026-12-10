@@ -38,7 +38,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
     let config = discovery_fixture::configuration(&endpoint)?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
@@ -177,7 +177,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
     let config = discovery_fixture::configuration(&endpoint)?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
@@ -321,7 +321,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
     let config = discovery_fixture::configuration(&endpoint)?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;

@@ -19,6 +19,7 @@ mod resources;
 pub(super) fn resume_for_startup(
     paths: &ConfigPaths,
     credentials: &dyn CredentialStore,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> anyhow::Result<()> {
     let journal_path = operation_dir(paths).join(JOURNAL_FILE_NAME);
     let bytes = match fs::read(&journal_path) {
@@ -35,7 +36,7 @@ pub(super) fn resume_for_startup(
         header.version == resources::VERSION,
         "unsupported configuration migration journal version"
     );
-    resources::resume(paths, credentials, &bytes)?;
+    resources::resume(paths, credentials, &bytes, agents)?;
     Ok(())
 }
 
@@ -44,8 +45,9 @@ pub(super) fn prepare_for_startup(
     credentials: &dyn CredentialStore,
     original: Option<&[u8]>,
     write: ResourceWriter<'_>,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> anyhow::Result<StudioConfig> {
-    resources::prepare(paths, credentials, original, write)
+    resources::prepare(paths, credentials, original, write, agents)
 }
 
 use pl_studio_config::store::{
@@ -85,7 +87,10 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
 }
 
 /// 迁移 journal 中用户 Profile 资源的唯一合法形状：`agents/<profile_id>.toml`。
-fn validate_profile_resource_path(relative_path: &str) -> Result<()> {
+fn validate_profile_resource_path(
+    relative_path: &str,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
+) -> Result<()> {
     let rejected = || {
         PureError::ConfigError(format!(
             "Studio config migration resource `{relative_path}` is not a user Agent Profile; existing files preserved"
@@ -100,7 +105,7 @@ fn validate_profile_resource_path(relative_path: &str) -> Result<()> {
     if profile_id.is_empty() || profile_id.contains('/') || profile_id.contains('\\') {
         return Err(rejected());
     }
-    validate_user_agent_profile_id(profile_id).map_err(|_| rejected())?;
+    validate_user_agent_profile_id(profile_id, agents).map_err(|_| rejected())?;
     Ok(())
 }
 
@@ -143,7 +148,8 @@ mod tests {
         let paths = ConfigPaths::from_config_dir(directory.path());
         fs::create_dir_all(paths.config_dir()).unwrap();
         fs::write(paths.config_file(), config).unwrap();
-        let store = crate::config::ConfigStore::new(paths, crate::config::config_environment());
+        let store =
+            crate::config::ConfigStore::new(paths, crate::config::test_config_environment());
         (directory, store)
     }
 

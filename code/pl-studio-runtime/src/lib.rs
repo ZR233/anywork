@@ -21,6 +21,7 @@ mod account_usage;
 pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
+pub mod builtin_resources;
 #[doc(hidden)] // Shared with the crate's timeline integration tests.
 pub mod chat;
 pub mod composer;
@@ -36,7 +37,18 @@ mod instruction;
 pub(crate) use pl_studio_protocol::prelude as protocol;
 mod repo_source_evidence;
 mod studio;
+pub use agent::catalog::{AgentCatalogError, BuiltinAgentCatalog, BuiltinAgentDefinition};
+pub use agent::definition::{
+    AgentDefinitionIdentity, AgentDefinitionOrigin, AgentDefinitionScope, AgentRootEntry,
+    AgentUsageBinding,
+};
+pub use builtin_resources::{BuiltinResourceError, BuiltinResourcePolicy, BuiltinResources};
+pub use instruction::{
+    AcpHostToolSlot, BackendKind, BuiltinRoleKey, ExplicitBaseOverride, InstructionCapabilities,
+    InstructionCatalog, InstructionDocument, RoleGuidanceSlot, StandalonePurpose,
+};
 pub use studio::HostAttachmentAuthorization;
+pub use studio::StudioPaths;
 pub use studio::accounts;
 #[cfg(feature = "benchmarks")]
 #[doc(hidden)]

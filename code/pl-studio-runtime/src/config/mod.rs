@@ -19,12 +19,14 @@ pub(crate) mod observation;
 #[cfg(feature = "config-document-migration")]
 mod schema_migration;
 
+pub use environment::BuiltinAgentIds;
 pub use environment::config_environment;
 pub(crate) use environment::thread_mode_registry;
 pub use pl_studio_config::agent_profile::{
     AgentProfileCatalog, AgentProfileDiagnostic, UserAgentProfile, resolve_profile_route,
 };
 pub(crate) use pl_studio_config::mcp_resource;
+pub use pl_studio_config::ports::AgentDefinitionCatalog;
 
 /// 原子创建或保存单个用户 Agent 文件；系统 Profile ID 永远不可写。
 ///
@@ -35,14 +37,10 @@ pub fn save_user_agent_profile(
     profile: &UserAgentProfile,
     config: &StudioConfig,
     acp: &AcpDefinitionsSnapshot,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> pl_protocol::Result<bool> {
     pl_studio_config::agent_profile::save_user_agent_profile(
-        paths,
-        profile_id,
-        profile,
-        config,
-        acp,
-        &environment::BuiltinAgentCatalog,
+        paths, profile_id, profile, config, acp, agents,
     )
 }
 
@@ -50,43 +48,35 @@ pub fn save_user_agent_profile(
 pub(crate) fn effective_system_profile_route(
     config: &StudioConfig,
     profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> pl_protocol::Result<ModelRouteConfig> {
-    pl_studio_config::agent_profile::effective_system_profile_route(
-        config,
-        profile_id,
-        &environment::BuiltinAgentCatalog,
-    )
+    pl_studio_config::agent_profile::effective_system_profile_route(config, profile_id, agents)
 }
 
 /// 内置子 Agent 的系统 Profile。
 pub(crate) fn system_agent_profile(
     config: &StudioConfig,
     profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> pl_protocol::Result<pl_studio_protocol::prelude::AgentProfile> {
-    pl_studio_config::agent_profile::system_agent_profile(
-        config,
-        profile_id,
-        &environment::BuiltinAgentCatalog,
-    )
+    pl_studio_config::agent_profile::system_agent_profile(config, profile_id, agents)
 }
 
 /// 全部内置子 Agent 的系统 Profile。
 pub(crate) fn system_agent_profiles(
     config: &StudioConfig,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> pl_protocol::Result<Vec<pl_studio_protocol::prelude::AgentProfile>> {
-    pl_studio_config::agent_profile::system_agent_profiles(
-        config,
-        &environment::BuiltinAgentCatalog,
-    )
+    pl_studio_config::agent_profile::system_agent_profiles(config, agents)
 }
 
 /// 用户 Profile 标识不得占用内置或根 Agent 标识。
 #[cfg(feature = "config-document-migration")]
-pub(crate) fn validate_user_agent_profile_id(profile_id: &str) -> pl_protocol::Result<()> {
-    pl_studio_config::agent_profile::validate_user_agent_profile_id(
-        profile_id,
-        &environment::BuiltinAgentCatalog,
-    )
+pub(crate) fn validate_user_agent_profile_id(
+    profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
+) -> pl_protocol::Result<()> {
+    pl_studio_config::agent_profile::validate_user_agent_profile_id(profile_id, agents)
 }
 pub use pl_studio_config::mcp::{
     build_builtin_effective_config, builtin_mcp_server_ids, is_builtin_mcp_server_id,
@@ -138,11 +128,51 @@ pub(crate) use pl_studio_config::desired::{ROOT_AGENT_ROUTE_KEY, root_agent_rout
 pub use pl_tool::search::{WebSearchLocation, WebSearchMode};
 
 /// 内置系统 Profile 标识集合；保留 ID 判定与内置 Agent 目录同源。
-pub fn system_profile_ids() -> pl_protocol::Result<std::collections::BTreeSet<String>> {
-    crate::agent::catalog::child_ids()
+pub fn system_profile_ids(
+    agents: &dyn AgentDefinitionCatalog,
+) -> pl_protocol::Result<std::collections::BTreeSet<String>> {
+    pl_studio_config::agent_profile::system_profile_ids(agents)
 }
 
 /// 标识是否为内置系统 Profile。
-pub(crate) fn is_system_profile_id(profile_id: &str) -> pl_protocol::Result<bool> {
-    Ok(system_profile_ids()?.contains(profile_id))
+pub(crate) fn is_system_profile_id(
+    profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
+) -> pl_protocol::Result<bool> {
+    pl_studio_config::agent_profile::is_system_profile_id(profile_id, agents)
+}
+
+/// 测试专用：直接读取随 crate 发布的指令资源目录，构造真实 `InstructionCatalog`。
+///
+/// 它读取的是与产品相同的磁盘资产，不提供任何编译期正文后备。
+#[cfg(test)]
+pub(crate) fn test_instructions() -> std::sync::Arc<crate::instruction::InstructionCatalog> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/instructions");
+    std::sync::Arc::new(
+        crate::instruction::InstructionCatalog::load_from_dir(&directory)
+            .expect("bundled instruction assets must load"),
+    )
+}
+
+/// 测试专用：由真实指令资源构建内置 Agent 声明目录。
+#[cfg(test)]
+pub(crate) fn test_builtin_agents() -> std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog> {
+    std::sync::Arc::new(
+        crate::agent::catalog::BuiltinAgentCatalog::from_instructions(test_instructions())
+            .expect("bundled Agent declarations must validate"),
+    )
+}
+
+/// 测试专用：由真实内置 Agent 目录构建标准配置域环境。
+#[cfg(test)]
+pub(crate) fn test_config_environment() -> ConfigEnvironment {
+    config_environment(test_builtin_agents())
+}
+
+/// 测试专用：实例级 Thread Mode 注册表端口。
+#[cfg(test)]
+pub(crate) fn test_thread_mode_registry(
+    manager: crate::mode::ThreadModeManager,
+) -> std::sync::Arc<dyn pl_studio_config::ports::ThreadModeRegistry> {
+    thread_mode_registry(manager, test_instructions())
 }

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub const FACT_FORMAT: &str = "pl.studio.review-delivery-fact";
 pub const MESSAGE_FORMAT: &str = "pl.studio.review-delivery-exception";
+pub const LEGACY_MESSAGE_VERSION: u32 = 1;
+pub const MESSAGE_VERSION: u32 = 2;
 pub const EXTENSION_PREFIX: &str = "studio.review-delivery:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -19,6 +21,10 @@ pub struct ReviewDeliveryException {
     pub terminal_sequence: u64,
     pub target_agent_id: String,
     pub feedback_message_id: String,
+    /// Exact source terminal report whose native History obligation this exception settles.
+    /// Absent only on the legacy v1 exception wire payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_report_id: Option<String>,
     pub observation: DeliveryObservation,
     pub outcome: DeliveryExceptionOutcome,
 }
@@ -93,7 +99,15 @@ impl ReviewDeliveryException {
                 id: self.message_id(),
                 kind: AgentMessageKind::Report,
                 source_id: format!("studio.review:{}", self.reviewer_id),
-                payload: OpaquePayload::new(MESSAGE_FORMAT, 1, content.clone())?,
+                payload: OpaquePayload::new(
+                    MESSAGE_FORMAT,
+                    if self.original_report_id.is_some() {
+                        MESSAGE_VERSION
+                    } else {
+                        LEGACY_MESSAGE_VERSION
+                    },
+                    content.clone(),
+                )?,
                 context: vec![ContextContent::Text {
                     text: content.into(),
                 }],
@@ -126,7 +140,11 @@ impl ReviewDeliveryFactExt for ReviewDeliveryFact {
         );
         let fact: Self = serde_json::from_str(payload.content())?;
         ensure!(
-            fact.message.payload.format() == MESSAGE_FORMAT && fact.message.payload.version() == 1,
+            fact.message.payload.format() == MESSAGE_FORMAT
+                && matches!(
+                    fact.message.payload.version(),
+                    LEGACY_MESSAGE_VERSION | MESSAGE_VERSION
+                ),
             "unsupported review delivery exception"
         );
         let exception: ReviewDeliveryException =
@@ -134,6 +152,14 @@ impl ReviewDeliveryFactExt for ReviewDeliveryFact {
         ensure!(
             exception.message_id() == fact.message.id
                 && exception.terminal_sequence == fact.terminal_sequence
+                && ((fact.message.payload.version() == LEGACY_MESSAGE_VERSION
+                    && exception.original_report_id.is_none())
+                    || (fact.message.payload.version() == MESSAGE_VERSION
+                        && exception.original_report_id.is_some()))
+                && exception
+                    .original_report_id
+                    .as_ref()
+                    .is_none_or(|id| !id.is_empty())
                 && exception.terminal_sequence > 0
                 && !exception.reviewer_id.is_empty()
                 && !exception.turn_id.is_empty()

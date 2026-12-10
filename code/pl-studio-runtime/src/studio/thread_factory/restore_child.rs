@@ -98,8 +98,16 @@ impl StudioThreadFactory {
         })?;
         // Instruction migration only rewrites the frozen extension payload. Keep the complete
         // current state intact instead of round-tripping it through a legacy checkpoint.
-        crate::instruction::migrate_saved_representation(&mut restored, &saved_identity)
-            .map_err(|error| resource_error("migrate saved child instructions", error))?;
+        //
+        // 新建 child 的装配固定不注入委派能力；恢复必须沿用同一判定，否则后续 base rebind 会把
+        // 委派正文注入一个从未拥有它的 child base。
+        let child_delegation_available = false;
+        crate::instruction::migrate_saved_representation(
+            &mut restored,
+            &saved_identity,
+            child_delegation_available,
+        )
+        .map_err(|error| resource_error("migrate saved child instructions", error))?;
         if project.ssh_alias.is_some() {
             crate::instruction::discard_frozen_remote_project_documents(&mut restored)
                 .map_err(|error| resource_error("migrate remote project instructions", error))?;

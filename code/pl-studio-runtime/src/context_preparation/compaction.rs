@@ -1,5 +1,6 @@
 //! Model-bound context preparation and compaction admission.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use any_agent::{
     model::{ModelError, ModelFailureKind, ToolCallMode},
@@ -18,6 +19,8 @@ use pl_model::{
     },
 };
 
+use crate::instruction::{InstructionCatalog, StandalonePurpose};
+
 use super::facts::{append_preview_facts, current_facts};
 use super::instructions::{InstructionBinding, instruction_binding, restore_current_instructions};
 use super::mode_workflow::{ModePreparation, freeze_mode_for_turn, prepare_workflow};
@@ -25,13 +28,16 @@ use super::mode_workflow::{ModePreparation, freeze_mode_for_turn, prepare_workfl
 pub(crate) const LATEST_RECEIPT: &str = "studio.compaction.latest";
 
 /// Selects the product summary policy without changing provider capabilities.
-fn policy(mode: OpenAiCompactionMode) -> ThreadCompactionOptions {
+fn policy(
+    mode: OpenAiCompactionMode,
+    instructions: &InstructionCatalog,
+) -> ThreadCompactionOptions {
     ThreadCompactionOptions {
         strategy: match mode {
             OpenAiCompactionMode::Local => ThreadCompactionStrategy::TextSummary,
             OpenAiCompactionMode::RemoteV2 => ThreadCompactionStrategy::PreferNative,
         },
-        instructions: include_str!("../prompts/compact.md").into(),
+        instructions: instructions.standalone(StandalonePurpose::Compaction),
         requirement: "请根据以上完整上下文生成压缩摘要。".into(),
         summary_prefix: "以下是此前对话的压缩摘要。".into(),
         max_output_tokens: None,
@@ -51,6 +57,7 @@ pub(crate) fn preparer(
     mode: OpenAiCompactionMode,
     modes: Option<crate::mode::ThreadModeManager>,
     models: &pl_model::config::AgentModelConfig,
+    instructions: Arc<InstructionCatalog>,
 ) -> ContextPreparer {
     let instruction_binding = instruction_binding(route, &model);
     ContextPreparer::new(StudioCompaction {
@@ -61,7 +68,8 @@ pub(crate) fn preparer(
             .as_ref()
             .map(|effort| effort.as_str().to_owned()),
         context_window: route.context.context_window,
-        options: policy(mode),
+        options: policy(mode, &instructions),
+        instructions,
         base_instructions: route
             .model
             .base
@@ -83,6 +91,7 @@ struct StudioCompaction {
     reasoning_effort: Option<String>,
     context_window: Option<u64>,
     options: ThreadCompactionOptions,
+    instructions: Arc<InstructionCatalog>,
     base_instructions: String,
     wire_api: pl_model::protocol::WireApi,
     instruction_binding: InstructionBinding,
@@ -144,6 +153,7 @@ impl StudioCompaction {
         let mut source_context = request.committed_context.clone();
         let mut instruction_repair = restore_current_instructions(
             &mut request,
+            &self.instructions,
             &self.base_instructions,
             self.wire_api,
             &self.instruction_binding,
@@ -308,6 +318,7 @@ impl StudioCompaction {
                     request.model.context.records = result.replacement.records.clone().into();
                     match restore_current_instructions(
                         &mut request,
+                        &self.instructions,
                         &self.base_instructions,
                         self.wire_api,
                         &self.instruction_binding,

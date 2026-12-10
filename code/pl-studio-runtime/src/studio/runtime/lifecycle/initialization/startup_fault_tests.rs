@@ -213,7 +213,7 @@ async fn recover_defaults(
     assert!(runtime.store.catalog().sessions().is_empty());
     let config = crate::config::ConfigStore::new(
         crate::config::ConfigPaths::from_config_dir(home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .load()?;
     assert_eq!(
@@ -326,7 +326,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     }
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
@@ -896,8 +896,10 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         .await??,
     );
     calls.close().await?;
-    let store =
-        crate::config::ConfigStore::new(paths.config_paths(), crate::config::config_environment());
+    let store = crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    );
     // seed() used today's startup to establish the cold directory. Schema 18
     // predates the separate MCP documents that this fresh startup created.
     // Remove only this TempDir's byte-verified defaults, never unknown documents.
@@ -986,8 +988,11 @@ async fn retired_configuration_schema_is_archived_without_import() -> Result<()>
     let paths = seed(home).await?;
     let mut config = crate::StudioConfig::default_config()?;
     config.instructions.user = "retired schema must not be imported".into();
-    crate::config::ConfigStore::new(paths.config_paths(), crate::config::config_environment())
-        .save(&config)?;
+    crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     let config_paths = paths.config_paths();
     let path = config_paths.config_file();
     let mut value: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
@@ -996,9 +1001,11 @@ async fn retired_configuration_schema_is_archived_without_import() -> Result<()>
     std::fs::write(path, &original)?;
 
     let archived = recover_defaults(home, path, original.as_bytes()).await?;
-    let reopened =
-        crate::config::ConfigStore::new(paths.config_paths(), crate::config::config_environment())
-            .load()?;
+    let reopened = crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    )
+    .load()?;
     assert_ne!(
         reopened.instructions.user,
         "retired schema must not be imported"
@@ -1029,8 +1036,11 @@ async fn conflicting_model_id_migration_preserves_original_through_startup() -> 
     {
         additional_models.push(pl_model::model::ModelDefinition::compatible("current-id").into());
     }
-    crate::config::ConfigStore::new(paths.config_paths(), crate::config::config_environment())
-        .save(&config)?;
+    crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     let path = home.join("config.toml");
     let mut value: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
     value["schema_version"] = 21.into();

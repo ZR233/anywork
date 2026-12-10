@@ -32,6 +32,7 @@ pub(crate) mod transfer;
 pub use directory_state::StudioDirectoryState;
 pub(crate) use ids::{new_id, unix_seconds};
 pub use instance::{StudioInstance, StudioInstanceLease};
+pub use paths::StudioPaths;
 pub use pl_studio_protocol::persistence_types::*;
 pub use records::{
     AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot, ThreadRecord, ThreadVisibility,

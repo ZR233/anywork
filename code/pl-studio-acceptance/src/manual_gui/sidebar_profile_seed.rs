@@ -20,7 +20,9 @@ const SESSIONS_PER_RUNTIME: usize = 250;
 fn config(home: &Path) -> Result<ConfigStore> {
     let store = ConfigStore::new(
         ConfigPaths::from_config_dir(home),
-        pl_studio_runtime::config::config_environment(),
+        pl_studio_runtime::config::config_environment(std::sync::Arc::new(
+            pl_studio_runtime::config::BuiltinAgentIds,
+        )),
     );
     let mut config = store.load_or_default()?;
     let account = AccountId::new(ACCOUNT)?;

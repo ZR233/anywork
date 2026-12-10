@@ -20,7 +20,8 @@ pub(super) struct RuntimeAssemblyParts {
     pub(super) config_runtime: ConfigRuntime,
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
     pub(super) thread_modes: crate::mode::ThreadModeManager,
-    pub(super) system_skills_dir: std::path::PathBuf,
+    pub(super) builtin: std::sync::Arc<crate::builtin_resources::BuiltinResources>,
+    pub(super) builtin_agents: std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     pub(super) helper_source: crate::worker_assets::RemoteHelperSource,
     pub(super) host_mcp_source: crate::host_mcp_assets::HostMcpSource,
     pub(super) ssh_config: Option<crate::SshConfigFile>,
@@ -38,7 +39,8 @@ impl StudioRuntime {
             store,
             config_runtime,
             thread_modes,
-            system_skills_dir,
+            builtin,
+            builtin_agents,
             helper_source,
             host_mcp_source,
             ssh_config,
@@ -94,8 +96,13 @@ impl StudioRuntime {
         // publishes user Mode documents through the registry port.
         let mcp_connector = McpConnector::default().with_executor(local_executor.clone());
         let lsp = pl_lsp::runtime::LspRuntimeRegistry::new();
-        let skills =
-            SkillCatalogRuntime::new(system_skills_dir, local_executor.clone(), skill_search);
+        // Discovery reads the published builtin Skills directory; publishing belongs to
+        // `BuiltinResources` and never happens here.
+        let skills = SkillCatalogRuntime::new(
+            builtin.skills_dir().to_path_buf(),
+            local_executor.clone(),
+            skill_search,
+        );
         let recovery = crate::studio::StudioRecoveryRegistry::new();
         let thread_factory = crate::studio::thread_factory::StudioThreadFactory::new(
             crate::studio::thread_factory::StudioThreadServices {
@@ -114,6 +121,8 @@ impl StudioRuntime {
                 bots: bots.clone(),
                 run_export: run_export.clone(),
                 non_interactive,
+                instructions: builtin.instructions().clone(),
+                builtin_agents: builtin_agents.clone(),
             },
         );
         let sessions = crate::session::SessionTable::new();
@@ -224,6 +233,7 @@ impl StudioRuntime {
                 config_runtime.clone(),
                 store.paths().home().to_path_buf(),
                 connector_turn_resources.clone(),
+                builtin.instructions().clone(),
             ),
         );
         let runtime = Self {
@@ -243,6 +253,8 @@ impl StudioRuntime {
             residency,
             shutdown_progress: ShutdownProgressBus::new(),
             config_runtime,
+            builtin_resources: builtin,
+            builtin_agents,
             external_runtimes: StudioExternalRuntimes { lsp, lsp_state },
             agent_facility: StudioAgentFacility {
                 worktrees,

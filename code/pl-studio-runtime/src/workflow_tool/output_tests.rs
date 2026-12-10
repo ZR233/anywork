@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 fn call_context(active: bool) -> CallContext {
     let modes = ThreadModeManager::default();
-    let snapshot = register_builtins(&modes).unwrap();
+    let snapshot = register_builtins(&modes, &crate::config::test_instructions()).unwrap();
     let mode = snapshot.mode(&ThreadModeId::auto()).unwrap();
     let saved_mode = SavedThreadMode::capture(&mode, None);
     let state = WorkflowSessionState {

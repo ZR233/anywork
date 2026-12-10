@@ -1343,6 +1343,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         },
         &config,
         &Default::default(),
+        &pl_studio_runtime::config::BuiltinAgentIds,
     )?;
 
     let collection = environment.temporary.path().join("evaluation-skills");
@@ -1947,5 +1948,145 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
         pl_studio_runtime::StudioShutdownOutcome::Clean
     );
     server2.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn keep_builtin_resources_preserve_uses_disk_edits_and_refresh_restores_builtin() -> Result<()>
+{
+    const SENTINEL: &str = "PRESERVE_DISK_SENTINEL_848";
+    let server = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            0,
+            Reply::Sse(pl_provider_fixture::responses_text(
+                "refresh initial ok",
+                "refresh-1",
+                MODEL,
+            )),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            1,
+            Reply::Sse(pl_provider_fixture::responses_text(
+                "preserve edit ok",
+                "preserve-2",
+                MODEL,
+            )),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            2,
+            Reply::Sse(pl_provider_fixture::responses_text(
+                "refresh restored ok",
+                "refresh-3",
+                MODEL,
+            )),
+        ),
+    ])
+    .await?;
+    let temporary = tempfile::tempdir()?;
+    let home = temporary.path().join("studio-home");
+    let cwd = temporary.path().join("workspace");
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(&cwd)?;
+
+    // 1. Initial normal Refresh run publishes builtin resources to disk.
+    let first = output(&mut direct_command(&home, &cwd, &server.base_url())).await?;
+    ensure!(
+        first.status.success(),
+        "initial refresh exec failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let system_doc = home
+        .join("studio")
+        .join("builtin")
+        .join("instructions")
+        .join("system")
+        .join("SKILL.md");
+    ensure!(
+        system_doc.is_file(),
+        "expected builtin instruction doc at {}",
+        system_doc.display()
+    );
+
+    // 2. Edit the published instruction doc on disk and restart with --keep-builtin-resources.
+    let original_doc = std::fs::read_to_string(&system_doc)?;
+    ensure!(!original_doc.contains(SENTINEL));
+    std::fs::write(&system_doc, format!("{original_doc}\n{SENTINEL}\n"))?;
+
+    let mut preserve_cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
+    preserve_cmd
+        .current_dir(&cwd)
+        .args([
+            "exec",
+            "--no-user-config",
+            "--no-default-user-skills",
+            "--keep-builtin-resources",
+            "--api",
+            "responses",
+            "--model",
+            MODEL,
+            "--base-url",
+            &server.base_url(),
+            "--studio-home",
+        ])
+        .arg(&home)
+        .arg(PROMPT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let second = output(&mut preserve_cmd).await?;
+    ensure!(
+        second.status.success(),
+        "preserve exec failed: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let after_preserve_disk = std::fs::read_to_string(&system_doc)?;
+    ensure!(
+        after_preserve_disk.contains(SENTINEL),
+        "Preserve startup must not overwrite edited builtin instruction doc"
+    );
+
+    // 3. Normal Refresh startup restores the embedded builtin resource and clears disk edits.
+    let third = output(&mut direct_command(&home, &cwd, &server.base_url())).await?;
+    ensure!(
+        third.status.success(),
+        "restoring refresh exec failed: {}",
+        String::from_utf8_lossy(&third.stderr)
+    );
+    let restored_disk = std::fs::read_to_string(&system_doc)?;
+    ensure!(
+        !restored_disk.contains(SENTINEL),
+        "Normal Refresh startup must restore embedded builtin instruction doc"
+    );
+
+    let recorded = server.recorded();
+    ensure!(
+        recorded.len() == 3,
+        "expected 3 outbound requests, got {}",
+        recorded.len()
+    );
+    let req0 = recorded[0].body.to_string();
+    let req1 = recorded[1].body.to_string();
+    let req2 = recorded[2].body.to_string();
+    ensure!(
+        !req0.contains(SENTINEL),
+        "initial refresh request must not contain sentinel"
+    );
+    ensure!(
+        req1.contains(SENTINEL),
+        "Preserve request must carry disk-edited instruction marker without recompiling"
+    );
+    ensure!(
+        !req2.contains(SENTINEL),
+        "post-refresh request must no longer contain disk-edited sentinel"
+    );
+
+    server.finish().await?;
     Ok(())
 }

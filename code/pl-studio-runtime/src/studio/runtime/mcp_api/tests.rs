@@ -226,7 +226,7 @@ impl Environment {
         .await?;
         let store = ConfigStore::new(
             ConfigPaths::from_config_dir(&home),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         );
         let mut config = discovery_fixture::configuration(&provider)
             .context("prepare MCP fixture configuration")?;

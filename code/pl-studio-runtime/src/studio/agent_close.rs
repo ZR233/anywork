@@ -23,7 +23,12 @@ pub(crate) fn state_error(error: &anyhow::Error) -> crate::StateError {
     }
 }
 
-pub(crate) use pl_studio_session::native_report::terminal_report_id;
+// 仅恢复与测试路径按原编码重建报告身份时使用；实时写入走 Session 冻结的 epoch 化身份。
+#[allow(unused_imports)]
+pub(crate) use pl_studio_session::native_report::{
+    legacy_terminal_report_id, terminal_report_id, terminal_report_matches, terminal_report_run_id,
+    terminal_report_sequence,
+};
 
 /// The Session has sealed the child's admission. Pause the existing queue before saving
 /// the durable close marker, leaving already admitted execution to the normal close path.

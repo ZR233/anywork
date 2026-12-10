@@ -28,6 +28,7 @@ pub(crate) struct StudioConnectorTurnBackend {
     config: crate::config::ConfigRuntime,
     home: std::path::PathBuf,
     turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
+    instructions: Arc<crate::instruction::InstructionCatalog>,
 }
 
 impl StudioConnectorTurnBackend {
@@ -35,11 +36,13 @@ impl StudioConnectorTurnBackend {
         config: crate::config::ConfigRuntime,
         home: std::path::PathBuf,
         turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
+        instructions: Arc<crate::instruction::InstructionCatalog>,
     ) -> Self {
         Self {
             config,
             home,
             turn_resources,
+            instructions,
         }
     }
 }
@@ -50,6 +53,7 @@ impl ConnectorTurnBackend for StudioConnectorTurnBackend {
             config: self.config.clone(),
             home: self.home.clone(),
             turn_resources: self.turn_resources.clone(),
+            instructions: self.instructions.clone(),
             session: LaneSession::default(),
         })
     }
@@ -60,6 +64,7 @@ struct StudioConnectorLane {
     config: crate::config::ConfigRuntime,
     home: std::path::PathBuf,
     turn_resources: Arc<crate::studio::runtime::ConnectorTurnResources>,
+    instructions: Arc<crate::instruction::InstructionCatalog>,
     session: LaneSession,
 }
 
@@ -121,7 +126,7 @@ impl StudioConnectorLane {
             .resolve_route(crate::config::root_agent_route_id(), &selector)?;
         validate_credential(&route)?;
         let search = crate::agent_host::tools::web_search(&config, &route)?;
-        let model = configured_model(&route, &config, None, None)?;
+        let model = configured_model(&route, &config, None, None, self.instructions.clone())?;
         let id = bot
             .store
             .runtime_state

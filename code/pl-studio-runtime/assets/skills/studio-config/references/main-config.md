@@ -479,9 +479,14 @@ project instructions, see [other configuration](other-config.md).
 `[instructions]` accepts `base_override`, `developer`, `user` (strings, default
 empty), `project_doc_max_bytes` (default `65536`) and
 `project_doc_fallback_filenames` (string array, default `[]`). `base_override`
-replaces the Native model base instructions. ACP has no Native model template:
-it keeps the shared host guidance and ACP-specific protocol instructions, then
-appends nonempty `base_override`, `developer` and `user` configuration blocks.
+replaces only the replaceable default base guidance slot (`system` or Native
+model template) while always preserving the required host contract
+(`host-contract`), real backend/protocol/channel rules, and active capability
+constraints. It does not replace frozen Agent identities, Mode definitions, or
+tool permissions. ACP has no Native model template: it keeps the required host
+contract and ACP-specific protocol instructions, consumes nonempty
+`base_override` in that replaceable base slot (falling back to built-in
+`system`), and appends nonempty `developer` and `user` configuration blocks.
 Built-in Native and ACP guidance shares role, communication, delegation and
 verification semantics; backend-specific blocks only describe their tool,
 channel and runtime differences. This does not replace the external ACP service's

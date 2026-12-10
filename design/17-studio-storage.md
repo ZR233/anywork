@@ -133,8 +133,12 @@ Studio 数据根目录（默认 `~/.anywork/`）的目录结构如下：
     ├── logs/                       # 进程诊断，与调用 JSONL 不同
     ├── crashes/                    # 崩溃转储
     ├── acp-servers/                # 受管 ACP 服务安装根目录
-    └── skills/.system/             # 构建期预置的系统技能（System Skill）
+    └── builtin/                    # 统一发布的内置资源树（Refresh 完整镜像 / Preserve 调试保留）
+        ├── instructions/           # 产品常驻指令文档与 manifest.toml（独立信任根，非普通 Skill）
+        └── skills/                 # 构建期预置的系统技能（System Skill，与 instructions 同代发布）
 ```
+
+> 旧版 `<studio_home>/studio/skills/.system/` 仅作为历史产品缓存，在 `Refresh` 成功发布新版 `studio/builtin/` 后自动清理；清理严格限定于 `.system` 自身，不触碰父目录 `studio/skills/` 或其中用户兄弟项。`Preserve`（`--keep-builtin-resources`）模式不执行写入或清理。刷新候选、镜像命中和保留模式均校验整棵树的文件类型与路径、普通内置 Skill 主文档以及指令目录和 manifest。候选校验通过后才替换旧一代资源。
 
 权威会话、产品数据库、调用诊断与模型目录缓存统一位于 `data/`；锁、诊断和内置系统技能仍位于 `studio/`。进程锁位置不因数据布局升级改变，以防新旧实例并发操作同一 home。目录不包含数据代际，文件和数据库内部格式仍独立版本化；helper 与 ACP 二进制安装的版本/摘要目录不属于会话布局代际。
 
@@ -310,6 +314,11 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 每个活动 Native 会话由 Current writer 周期捕获完整 Core `ThreadCurrent` 并独立覆盖 `current.json`，同时由独立 History writer 无状态接纳 schema 29 原子事件。Current 保存不等待历史；History 的 pending、flush、压力与失败沿用原 `HistoryChannel` 责任；两者都不读取对方的提交位置。全局调用诊断记录器仍是独立的尽力而为后台任务，其队列积压或写入故障不阻塞会话执行、Current 或 History。历史 pending 按 Write-Ahead 顺序先落盘外置资源再提交 SQLite，失败可显式重试；Current 的 dirty/错误也独立保留，任何一方成功都不能掩盖另一方失败。
 
 问答与计划的源事实是 canonical interaction 和私有可靠回执，不维护平行回答账本。旧 v2 回填步骤只属于冻结迁移输入：能从原工具载荷、身份、ordinal 与时间证明的事实按原语义导入，缺证据不伪造回答。schema 29 运行期为真实业务变化追加不可变原子 History 事件（`anywork.event/3`，单叶 `> 32 KiB` 或事件总长 `> 64 KiB` 的字符串叶子及大工具输出/二进制附件统一以 `ResourceReference` 指向会话 `resources/`），已发布事实不原地修订。敏感值不进入公开快照、复制和详情；计划只保留当时文档与决定，不从最新计划倒推。
+
+Studio 新对象使用带领域前缀的 UUIDv4 标识，既有对象继续使用原 ID。标识不承载排序；
+历史顺序与提交位置由各自的存储水位表达。可重试事实不在重试时生成新 ID：需要使用可重置
+的局部序号时，原生产者将序号与其运行代次一起冻结为事实身份；读写方共用规范编码。相同身份
+携带不同事实仍是完整性错误，不允许覆盖或视作幂等成功。
 
 子会话终态先形成 canonical ParentReport History 事件，再由父 recipient Current 的 `studio.pending-native-delivery:<message-id>` marker 负责精确投递。marker 同一 message ID/digest 幂等；已进入父 inbox 或 consumed identity 的同一消息不重复插入，只按 marker 的 `wake` 资格触发等待者。冷恢复只枚举 Current marker，不因 History 里存在旧报告就再次唤醒或首次发送。
 
@@ -638,7 +647,7 @@ ParentReport、ReviewException 与 ACP result 向 Native recipient 投递前，�
 
 异常事实通过既有不透明应用扩展的比较并交换提交形成真实业务变化，再由原投影 owner 生成 typed `BusinessChanged` History 事件及不可变正文。它不创建新 Turn、不执行模型、不注入模型上下文，也不回写已经接纳的历史终态。无需给原父报告新增后写定稿步骤，不增加数据库、独立投递队列或第二调度器。
 
-异常消息使用与原终态报告不同的稳定身份；同身份同字节复用，异字节冲突拒绝。History 事件保留原来源身份和真实时间，不通过重复写入改造成较晚事实。正文以同一不可变 RAM 材料进入原保存通道并向创建者投递，不等待数据库提交后回读；父级当前 owner 保留的 message identity 用于确认，不能仅凭摘要重造正文。异常通知只包含必要身份与有界诊断，不复制完整审查正文；普通反馈受理成功继续由目标原回执证明，不增加第二份成功报告。
+异常消息使用与原终态报告不同的稳定身份。新格式冻结原报告引用；已有格式只按原持久身份定位。重试匹配已冻结的业务身份后复用原文，不用本次观察或诊断改写；同一持久身份的已存材料不一致时拒绝。History 事件保留原来源身份和真实时间，不通过重复写入改造成较晚事实。正文以同一不可变 RAM 材料进入原保存通道并向创建者投递，不等待数据库提交后回读；父级当前 owner 保留的 message identity 用于确认，不能仅凭摘要重造正文。异常通知只包含必要身份与有界诊断，不复制完整审查正文；普通反馈受理成功继续由目标原回执证明，不增加第二份成功报告。
 
 扩展只作为提交载体，历史事实是不可变原文的持久来源。暂存内容、已准备批次、在途通知与驻留副本均计入现有可靠字节预算；移交与确认后按原生命周期释放，不能把所有历史通知另存在无界可变列表中。异常事实的读取和义务枚举保持有界，不新增模型可调用的查询、确认或停工工具。
 

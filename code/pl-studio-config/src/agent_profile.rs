@@ -505,6 +505,11 @@ pub fn system_agent_profile(
     profile_id: &str,
     agents: &dyn AgentDefinitionCatalog,
 ) -> Result<AgentProfile> {
+    if agents.is_root_definition_id(profile_id) {
+        return Err(PureError::ConfigError(format!(
+            "root Agent `{profile_id}` is not a configurable child Profile"
+        )));
+    }
     let definition = agents
         .child(profile_id)?
         .ok_or_else(|| PureError::ConfigError(format!("unknown bundled Agent `{profile_id}`")))?;
@@ -530,6 +535,11 @@ pub fn effective_system_profile_route(
     agents: &dyn AgentDefinitionCatalog,
 ) -> Result<ModelRouteConfig> {
     if agents.child(profile_id)?.is_none() {
+        if !agents.is_root_definition_id(profile_id) {
+            return Err(PureError::ConfigError(format!(
+                "unknown bundled Agent `{profile_id}`"
+            )));
+        }
         return Err(PureError::ConfigError(format!(
             "root Agent `{profile_id}` has no child model route"
         )));

@@ -141,13 +141,13 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         pl_studio_storage::write_behind::ThreadWriteBehindWriter::new(store.product().clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let thread_modes = crate::mode::ThreadModeManager::default();
-    let mode_registry = crate::config::thread_mode_registry(thread_modes.clone());
+    let mode_registry = crate::config::test_thread_mode_registry(thread_modes.clone());
     let config = crate::config::ConfigRuntime::initialize_current_for_test(
         crate::config::ConfigStore::new(
             crate::config::ConfigPaths::from_config_dir(
                 store.paths().home().join("isolated-test-config"),
             ),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         ),
         mode_registry,
     )?;
@@ -163,6 +163,8 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         recovery: crate::studio::StudioRecoveryRegistry::new(),
         directory_state: events.clone(),
         config_runtime: config.clone(),
+        instructions: crate::config::test_instructions(),
+        builtin_agents: crate::config::test_builtin_agents(),
         mcp_connector: pl_tool::mcp::McpConnector::default(),
         lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry::new(),
         local_executor: pl_remote_helper::Executor::local()?,
@@ -316,12 +318,43 @@ pub(crate) async fn save_terminal_report_with_finish(
     sink.channel().stop_and_join().await
 }
 
+pub(crate) async fn save_terminal_report_with_run_id(
+    store: &StudioStore,
+    thread: &crate::Thread,
+    message: any_agent::thread::inbox::ThreadMessage,
+    run_id: RuntimeEpoch,
+) -> Result<()> {
+    let (sink, terminal, handed) =
+        stage_terminal_report_with_run_id(store, thread, message, None, Some(run_id)).await?;
+    let sequence = terminal.effect.sequence;
+    sink.admit_export(&thread.id, terminal.clone())?;
+    sink.channel().accept_prepared(&terminal, handed)?;
+    sink.channel()
+        .await_handoff_durable(&thread.id, sequence)
+        .await?;
+    sink.channel().stop_and_join().await
+}
+
 /// Freeze a real writer batch without admitting its prepared handoff yet.
 pub(in crate::studio) async fn stage_terminal_report(
     store: &StudioStore,
     thread: &crate::Thread,
     message: any_agent::thread::inbox::ThreadMessage,
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+) -> Result<(
+    ThreadStorageSink,
+    Arc<HistoryExport>,
+    Arc<PreparedHistoryFacts>,
+)> {
+    stage_terminal_report_with_run_id(store, thread, message, finish, None).await
+}
+
+pub(in crate::studio) async fn stage_terminal_report_with_run_id(
+    store: &StudioStore,
+    thread: &crate::Thread,
+    message: any_agent::thread::inbox::ThreadMessage,
+    finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+    run_id: Option<RuntimeEpoch>,
 ) -> Result<(
     ThreadStorageSink,
     Arc<HistoryExport>,
@@ -338,7 +371,9 @@ pub(in crate::studio) async fn stage_terminal_report(
         });
     snapshot.commit_sequence = sequence;
     let turn = TurnRecord {
-        turn_id: "original-terminal-turn".into(),
+        turn_id: run_id
+            .map(|_| format!("terminal-report:{}", message.id))
+            .unwrap_or_else(|| "original-terminal-turn".into()),
         input_id: None,
         state: TurnState::Finished(TurnOutcome::Completed),
         model_steps: 0,
@@ -361,7 +396,7 @@ pub(in crate::studio) async fn stage_terminal_report(
     let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
         sink.channel().order_index(),
-        RuntimeEpoch::new(),
+        run_id.unwrap_or_default(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
     let prepared =

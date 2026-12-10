@@ -21,9 +21,14 @@ use crate::agent::definition::{
 use pl_studio_migration::instruction::{self as old, LegacyBlock, LegacySourceKind};
 
 #[cfg(feature = "current-migration")]
-use super::{AgentInstructionShape, InstructionBlock, InstructionSource, snapshot};
+use super::{
+    AgentInstructionShape, BackendKind, InstructionBaseMetadata, InstructionBlock,
+    InstructionSource, snapshot,
+};
 use super::{InstructionSnapshot, InstructionSourceKind, SNAPSHOT_FORMAT, SNAPSHOT_VERSION};
 
+/// The preceding snapshot schema did not freeze base render inputs separately.
+const BASE_METADATA_LESS_VERSION: u32 = 4;
 /// First generic identity version with a frozen Platform and positional user facts.
 const PLATFORM_SNAPSHOT_VERSION: u32 = 3;
 /// Previous generic identity version; its root Agent block count depended on a hard-coded ID.
@@ -41,6 +46,7 @@ const LEGACY_SNAPSHOT_VERSION: u32 = 1;
 pub(crate) fn migrate_saved_representation(
     state: &mut ThreadSnapshot,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<()> {
     let Some(record) = state.extensions.get_mut(super::INSTRUCTIONS_EXTENSION) else {
         bail!("saved Thread has no instruction snapshot; original checkpoint preserved");
@@ -62,9 +68,14 @@ pub(crate) fn migrate_saved_representation(
     }
     #[cfg(feature = "current-migration")]
     {
-        let snapshot = upgrade_snapshot(&record.payload, identity)?;
+        let version = record.payload.version();
+        let snapshot = upgrade_snapshot(&record.payload, identity, delegation_available)?;
         record.payload = super::encode_snapshot(&snapshot)?;
-        migrate_context_sources(state, &snapshot);
+        if version != BASE_METADATA_LESS_VERSION {
+            // Older payloads used positional instruction facts. Version 4 already uses the
+            // canonical layout; adding base metadata does not change its rendered context.
+            migrate_context_sources(state, &snapshot);
+        }
         Ok(())
     }
 }
@@ -73,7 +84,10 @@ fn unsupported_version(version: u32) -> anyhow::Error {
     #[cfg(not(feature = "current-migration"))]
     if matches!(
         version,
-        LEGACY_SNAPSHOT_VERSION | PREVIOUS_SNAPSHOT_VERSION | PLATFORM_SNAPSHOT_VERSION
+        LEGACY_SNAPSHOT_VERSION
+            | PREVIOUS_SNAPSHOT_VERSION
+            | PLATFORM_SNAPSHOT_VERSION
+            | BASE_METADATA_LESS_VERSION
     ) {
         return anyhow::anyhow!(
             "saved instruction snapshot version {version} requires maintenance with a migration-enabled build; original checkpoint preserved"
@@ -86,39 +100,22 @@ fn unsupported_version(version: u32) -> anyhow::Error {
 fn upgrade_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
-    let mut snapshot = match payload.version() {
-        PLATFORM_SNAPSHOT_VERSION => {
-            let snapshot: InstructionSnapshot = old::decode_platform(payload.content())?;
-            snapshot::validate(&snapshot)?;
+    Ok(match payload.version() {
+        BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
+            let snapshot = decode_metadata_less(payload, delegation_available)?;
             identity.validate(&snapshot.agent)?;
             snapshot
         }
-        PREVIOUS_SNAPSHOT_VERSION => upgrade_previous_snapshot(payload, identity)?,
-        LEGACY_SNAPSHOT_VERSION => upgrade_legacy_snapshot(payload, identity)?,
+        PREVIOUS_SNAPSHOT_VERSION => {
+            upgrade_previous_snapshot(payload, identity, delegation_available)?
+        }
+        LEGACY_SNAPSHOT_VERSION => {
+            upgrade_legacy_snapshot(payload, identity, delegation_available)?
+        }
         version => return Err(unsupported_version(version)),
-    };
-    let interactivity = snapshot.developer.iter().find_map(|block| {
-        (block.source.kind == InstructionSourceKind::Platform)
-            .then(|| {
-                block
-                    .content
-                    .lines()
-                    .find(|line| line.starts_with("Session interactivity:"))
-            })
-            .flatten()
-            .map(str::to_owned)
-    });
-    snapshot
-        .developer
-        .retain(|block| block.source.kind != InstructionSourceKind::Platform);
-    if let Some(text) = interactivity {
-        snapshot.push_developer(
-            InstructionSource::new(InstructionSourceKind::SessionInteractivity, "interactivity"),
-            &text,
-        );
-    }
-    Ok(snapshot)
+    })
 }
 
 /// The current context is a replay input. Historical requests and Core's saved in-flight state
@@ -172,7 +169,7 @@ pub(crate) fn discard_frozen_remote_project_documents(state: &mut ThreadSnapshot
     Ok(())
 }
 
-/// Returns the saved Mode instruction text of a v1, v2 or current snapshot.
+/// Returns the saved Mode instruction text of a v1 through v5 snapshot.
 ///
 /// This is the only place where Mode recovery reads a payload predating the current structure;
 /// the ordinary decoders reject obsolete versions. A payload without a Mode source returns
@@ -187,13 +184,11 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
     }
     let snapshot = match payload.version() {
         SNAPSHOT_VERSION => super::decode_snapshot(payload)?,
-        PLATFORM_SNAPSHOT_VERSION => {
-            let snapshot = old::decode_platform(payload.content())?;
-            snapshot::validate(&snapshot)?;
-            snapshot
+        BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
+            decode_metadata_less(payload, false)?
         }
         PREVIOUS_SNAPSHOT_VERSION => {
-            let snapshot = decode_previous(payload)?;
+            let snapshot = decode_previous(payload, false)?;
             snapshot::validate_v2(&snapshot)?;
             snapshot
         }
@@ -218,6 +213,7 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
 fn upgrade_legacy_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
     let legacy = old::decode_legacy(payload.content())?;
     let role_kind = match identity.scope() {
@@ -259,6 +255,7 @@ fn upgrade_legacy_snapshot(
     let mut snapshot = InstructionSnapshot {
         agent: identity.migrated_identity(),
         agent_shape: AgentInstructionShape::Absent,
+        base_meta: migrated_base_metadata(&base, delegation_available),
         base,
         developer,
         user,
@@ -272,8 +269,9 @@ fn upgrade_legacy_snapshot(
 fn upgrade_previous_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
-    let mut snapshot = decode_previous(payload)?;
+    let mut snapshot = decode_previous(payload, delegation_available)?;
     snapshot::validate_v2(&snapshot)?;
     identity.validate_v2(&snapshot.agent)?;
 
@@ -298,7 +296,10 @@ fn upgrade_previous_snapshot(
 }
 
 #[cfg(feature = "current-migration")]
-fn decode_previous(payload: &OpaquePayload) -> Result<InstructionSnapshot> {
+fn decode_previous(
+    payload: &OpaquePayload,
+    delegation_available: bool,
+) -> Result<InstructionSnapshot> {
     let previous =
         old::decode_previous::<InstructionBlock, AgentDefinitionScope, AgentDefinitionOrigin>(
             payload.content(),
@@ -317,10 +318,57 @@ fn decode_previous(payload: &OpaquePayload) -> Result<InstructionSnapshot> {
             origin: previous.agent.origin,
         },
         agent_shape: AgentInstructionShape::Absent,
+        base_meta: migrated_base_metadata(&previous.base, delegation_available),
         base: previous.base,
         developer: previous.developer,
         user: previous.user,
     })
+}
+
+#[cfg(feature = "current-migration")]
+fn decode_metadata_less(
+    payload: &OpaquePayload,
+    delegation_available: bool,
+) -> Result<InstructionSnapshot> {
+    let saved = old::decode_metadata_less::<
+        AgentDefinitionIdentity,
+        AgentInstructionShape,
+        InstructionBlock,
+    >(payload.content())
+    .with_context(|| format!("decode version-{} instruction snapshot", payload.version()))?;
+    let snapshot = InstructionSnapshot {
+        agent: saved.agent,
+        agent_shape: saved.agent_shape,
+        base_meta: migrated_base_metadata(&saved.base, delegation_available),
+        base: saved.base,
+        developer: saved.developer,
+        user: saved.user,
+    };
+    snapshot::validate(&snapshot)?;
+    Ok(snapshot)
+}
+
+#[cfg(feature = "current-migration")]
+fn migrated_base_metadata(
+    base: &InstructionBlock,
+    delegation_available: bool,
+) -> InstructionBaseMetadata {
+    InstructionBaseMetadata {
+        explicit_override: match base.source.kind {
+            InstructionSourceKind::ConfigBaseOverride if !base.content.trim().is_empty() => {
+                Some(super::ExplicitBaseOverride::Config(base.content.clone()))
+            }
+            InstructionSourceKind::ProfileBaseOverride if !base.content.trim().is_empty() => Some(
+                super::ExplicitBaseOverride::LegacyProfile(base.content.clone()),
+            ),
+            _ => None,
+        },
+        legacy_role_guidance: true,
+        delegation_available,
+        backend: BackendKind::Native,
+        protocol: None,
+        catalog_revision: None,
+    }
 }
 
 #[cfg(feature = "current-migration")]

@@ -18,6 +18,15 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
     ] {
         let fixture = Fixture::new(profile).await?;
         let runtime = &fixture.runtime;
+        let config = runtime.config_runtime.read()?;
+        runtime.config_runtime.update(config.revision, |config| {
+            let mut next = config.clone();
+            next.delegation.mode = crate::DelegationMode::Automatic;
+            next.instructions.developer =
+                "ACP developer fixture without a trailing newline.".into();
+            next.instructions.user = "  \n  ".into();
+            Ok(next)
+        })?;
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
         let target = opened.target.clone();
@@ -261,6 +270,23 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
             sent.host_instructions.merged_text,
             ready.host_instructions.merged_text
         );
+        use crate::instruction::AcpHostToolSlot;
+        let catalog = runtime.instructions();
+        let pieces = [
+            catalog.acp_host_tool(AcpHostToolSlot::RunCode),
+            catalog.acp_host_tool(AcpHostToolSlot::PlanRead),
+            catalog.acp_host_tool(AcpHostToolSlot::PlanInteraction),
+            catalog.delegation_preference(crate::DelegationPreference::Balanced),
+        ];
+        let instructions = instructions
+            .as_str()
+            .context("actual ACP peer instructions")?;
+        assert!(instructions.ends_with(&format!("\n\n{}", pieces.join("\n\n"))));
+        for piece in pieces {
+            assert_eq!(instructions.matches(piece.as_str()).count(), 1);
+        }
+        assert!(instructions.contains("ACP developer fixture without a trailing newline.\n\n"));
+        assert!(!instructions.contains("\n\n\n"));
         let host_state = sent
             .latest_turn_host_state
             .as_ref()

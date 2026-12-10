@@ -63,7 +63,7 @@ mod turn_failure;
 mod usage_diagnostics;
 
 pub use cost_amount::{LegacyCostAmount, legacy_finite_number};
-pub use identity::new_id;
+pub use identity::{GenerationSequence, new_id};
 pub use persistence_types::{
     BlockedPersistence, DegradedPersistence, FlushingPersistence, PersistenceState,
     PersistenceStateSnapshot, ReadyPersistence, RecoveringPersistence,

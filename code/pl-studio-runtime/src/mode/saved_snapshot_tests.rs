@@ -38,7 +38,8 @@ fn legacy_instructions(
 }
 
 fn legacy_state(manager: &ThreadModeManager) -> Result<ThreadSnapshot> {
-    let mut definition = crate::studio::thread::REGISTRATION.to_registration()?;
+    let instructions = crate::config::test_instructions();
+    let mut definition = crate::studio::thread::builtin_registration(&instructions)?;
     definition.id = crate::mode::ThreadModeId::new("mode.migration")?;
     let source = ThreadModeSource::external(ThreadModeSourceId::new("migration-fixture")?);
     let registry = manager.replace_source(source, [definition])?;
@@ -152,7 +153,10 @@ fn restored_mode_snapshot_keeps_graph_revision_when_a_new_catalog_assigns_a_diff
     let mut saved = crate::mode::decode_mode_snapshot(&state.extensions["studio.mode"].payload)?;
     saved.graph_revision = 42;
     let restored_manager = ThreadModeManager::default();
-    crate::studio::thread::register_builtins(&restored_manager)?;
+    crate::studio::thread::register_builtins(
+        &restored_manager,
+        &crate::config::test_instructions(),
+    )?;
     let mut updated_definition = saved.definition.clone();
     updated_definition.prompt = "updated Prompt after process restart".into();
     let catalog = restored_manager.replace_source(

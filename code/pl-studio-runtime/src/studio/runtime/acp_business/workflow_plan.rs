@@ -995,7 +995,7 @@ mod tests {
 
     async fn started_owner(dir: &Path) -> anyhow::Result<Arc<AcpWorkflowPlanOwner>> {
         let modes = ThreadModeManager::default();
-        register_builtins(&modes)?;
+        register_builtins(&modes, &crate::config::test_instructions())?;
         let owner = AcpWorkflowPlanOwner::load_or_init(
             "thread-persist".into(),
             true,
@@ -1083,7 +1083,13 @@ mod tests {
             .reconcile_run_for_turn()
             .await?
             .context("root host state")?;
-        assert!(again.content.contains(crate::studio::thread::PROMPT));
+        assert!(
+            again.content.contains(
+                &crate::config::test_instructions()
+                    .mode_body("mode.auto")
+                    .unwrap()
+            )
+        );
         assert!(again.content.contains("anywork_workflow_transition"));
         assert!(!updates.has_changed().expect("workflow watch"));
         assert_eq!(std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?, before);

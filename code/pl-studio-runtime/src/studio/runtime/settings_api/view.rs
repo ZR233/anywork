@@ -20,11 +20,12 @@ use pl_tool::search::{WebSearchAvailability, WebSearchDeepSeekOptions};
 pub(crate) fn settings_config_snapshot(
     state: &ConfigRuntimeSnapshot,
     acp_accounts: Vec<crate::AcpAccountSettings>,
+    builtin_agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> Result<SettingsConfigSnapshot> {
     Ok(SettingsConfigSnapshot {
         revision: state.revision,
         updated_at: state.updated_at,
-        settings: settings_view(state, acp_accounts)?,
+        settings: settings_view(state, acp_accounts, builtin_agents)?,
     })
 }
 
@@ -90,6 +91,7 @@ pub(crate) fn model_catalog_state(
 fn settings_view(
     state: &ConfigRuntimeSnapshot,
     acp_accounts: Vec<crate::AcpAccountSettings>,
+    builtin_agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> Result<StudioSettings> {
     let config = state.canonical_config();
     let accounts = config
@@ -112,12 +114,13 @@ fn settings_view(
                 .unwrap_or_default(),
         })
         .collect();
-    let roles = crate::config::system_agent_profiles(config)?
+    let roles = crate::config::system_agent_profiles(config, builtin_agents)?
         .into_iter()
         .map(|profile| {
             let route = crate::config::effective_system_profile_route(
                 config,
                 &profile.definition.definition_id,
+                builtin_agents,
             )?;
             Ok(StudioRoleSettings {
                 key: profile.definition.definition_id,
@@ -399,7 +402,7 @@ mod billing_catalog_tests {
     -> Result<()> {
         let temp = tempfile::tempdir()?;
         let paths = ConfigPaths::from_config_dir(temp.path());
-        let store = ConfigStore::new(paths.clone(), crate::config::config_environment());
+        let store = ConfigStore::new(paths.clone(), crate::config::test_config_environment());
         const EXACT_RATE: &str = "0.1234567890123456789012345678";
         store.save(&StudioConfig::default_config()?)?;
         let config_path = paths.config_file();
@@ -435,7 +438,7 @@ outputPerMtok = 3
         let migrated = store.load_for_startup()?;
         assert_eq!(migrated.schema_version, 36);
         let current = std::fs::read(config_path)?;
-        let reopened = ConfigStore::new(paths.clone(), crate::config::config_environment())
+        let reopened = ConfigStore::new(paths.clone(), crate::config::test_config_environment())
             .load_for_startup()?;
         assert_eq!(std::fs::read(config_path)?, current);
         let account = &reopened.models.accounts[&AccountId::new("deepseek")?];

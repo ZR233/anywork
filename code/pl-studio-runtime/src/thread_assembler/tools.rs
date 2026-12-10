@@ -275,6 +275,10 @@ impl StudioThreadTools {
         self
     }
 
+    pub(crate) fn has_tool(&self, name: &str) -> bool {
+        self.registrations.iter().any(|tool| tool.tool_id() == name)
+    }
+
     pub(crate) fn into_registrations(self) -> Vec<Registration> {
         self.registrations
     }

@@ -43,6 +43,7 @@ impl NativeHistoryProjection for NativeProjection {
         finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
         resources: &'a FileResourceStore,
         recorded_at: i64,
+        run_id: any_agent::thread::current::RuntimeEpoch,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Option<HistoryEvent>>> + Send + 'a>> {
         Box::pin(async move {
             let native_recipient = self.parent_thread_id.as_deref().is_some_and(|parent| {
@@ -59,6 +60,7 @@ impl NativeHistoryProjection for NativeProjection {
                 finish,
                 resources,
                 recorded_at,
+                run_id,
             )
             .await
             .map(Some)
