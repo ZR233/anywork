@@ -66,13 +66,11 @@ pub use tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
 pub use crate::studio::WorkspaceUsageLease;
 use any_agent::{
     context::ResourceAccess,
-    thread::{
-        AgentHost, ContextCapacity, ThreadError, ThreadLifecycle,
-        current::{CurrentError, ThreadCurrent},
-    },
+    thread::{AgentHost, ContextCapacity, ThreadError, ThreadLifecycle, current::ThreadCurrent},
     tool::opaque::Registration,
 };
 use pl_model::config::ResolvedModelRoute;
+pub use pl_studio_session::{ThreadAssemblyError, ThreadPreparationGuard};
 
 /// Already resolved product inputs. Tool instances are transferred once, never cloned.
 pub struct StudioThreadSpec {
@@ -126,24 +124,6 @@ impl StudioThreadSpec {
     }
 }
 
-/// Synchronous ownership transfer for preparation that has not entered the owner registry.
-pub struct ThreadPreparationGuard(Option<Box<dyn FnOnce() + Send + Sync>>);
-impl ThreadPreparationGuard {
-    pub(crate) fn new(cleanup: impl FnOnce() + Send + Sync + 'static) -> Self {
-        Self(Some(Box::new(cleanup)))
-    }
-    fn disarm(mut self) {
-        self.0.take();
-    }
-}
-impl Drop for ThreadPreparationGuard {
-    fn drop(&mut self) {
-        if let Some(cleanup) = self.0.take() {
-            cleanup();
-        }
-    }
-}
-
 impl std::fmt::Debug for StudioThreadSpec {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -162,97 +142,6 @@ impl std::fmt::Debug for StudioThreadSpec {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ThreadAssemblyError {
-    #[error("Agent backend {backend:?} is not supported by the Native runtime")]
-    UnsupportedBackend { backend: crate::AgentBackendKind },
-    #[error("Thread activation failed")]
-    ActivationFailed(#[source] Arc<ThreadAssemblyError>),
-    #[error("Thread resource preparation panicked")]
-    ActivationPanicked,
-    #[error("Thread {0} has unpublished resources requiring cleanup")]
-    Unpublished(String),
-    #[error(transparent)]
-    AcpClose(crate::StudioError),
-    #[error("Studio resource operation failed: {operation}")]
-    Resource {
-        operation: &'static str,
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
-    /// Only child workspace preparation exposes its existing safe operational diagnostic.
-    /// Other resource boundaries deliberately keep their original redacted Display behavior.
-    #[error("prepare child workspace failed: {source}")]
-    ChildWorkspacePreparation {
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
-    #[error("only a root Thread may create child agents")]
-    ChildDepth,
-    #[error(
-        "agent tree capacity of {0} reached (root, open and preparing children included); use close_agent only for agents whose delivery, review and revisions are all finished; idle agents awaiting integration must remain open"
-    )]
-    ChildCapacity(usize),
-    #[error("Profile {0} does not accept a directory write scope")]
-    WorkspaceScope(String),
-    #[error("Profile {0} does not accept a review target")]
-    ReviewTargetScope(String),
-    #[error("review Profile {0} requires a review target agentId")]
-    ReviewTargetMissing(String),
-    #[error("review target {0} is not a reviewable child workspace")]
-    ReviewTargetInvalid(String),
-    #[error("child configuration resolution failed")]
-    Configuration(#[from] crate::config::ConfigRuntimeError),
-    #[error("child preparation worker failed")]
-    PreparationWorker(#[from] tokio::task::JoinError),
-    #[error("tool catalog registration failed")]
-    Registry(#[from] any_agent::tool::opaque::RegistryError),
-    #[error(transparent)]
-    Definition(#[from] pl_agent_tool::DefinitionError),
-    #[error(transparent)]
-    ToolBinding(#[from] pl_tool::binding::BindingError),
-    #[error("Thread assembly is closed")]
-    Closed,
-    #[error("initial context cannot replace restored Thread history during assembly")]
-    InitialContextOnRecovery,
-    #[error("Thread identity is already owned or has an invalid parent: {0}")]
-    Identity(String),
-    #[error("Thread tool binding was invalidated: {0}")]
-    InvalidatedBinding(String),
-    #[error("message identity {0} conflicts with an accepted delivery")]
-    MessageConflict(String),
-    #[error("Thread {thread_id} workspace is unavailable: {reason}")]
-    Workspace { thread_id: String, reason: String },
-    #[error("Thread is still being assembled: {0}")]
-    Preparing(String),
-    #[error("Thread {0} workspace close disposition is already frozen")]
-    CloseDisposition(String),
-    #[error("Thread close is waiting for descendant {0}")]
-    Descendant(String),
-    #[error("Thread subtree close failed for {id}")]
-    SubtreeClose {
-        id: String,
-        #[source]
-        first: Box<ThreadAssemblyError>,
-        others: Vec<(String, ThreadAssemblyError)>,
-    },
-    #[error("model binding construction failed")]
-    Binding(#[from] pl_model::PureError),
-    #[error("model session construction failed")]
-    Model(#[from] any_agent::model::ModelError),
-    #[error("Thread setup or close failed")]
-    Thread(#[from] ThreadError),
-    #[error("Thread current setup failed")]
-    Current(#[from] CurrentError),
-    #[error("Thread {id} setup failed ({setup}); cleanup also failed ({cleanup})")]
-    Cleanup {
-        id: String,
-        #[source]
-        setup: Box<ThreadAssemblyError>,
-        cleanup: Box<ThreadAssemblyError>,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryPurpose {
     Execution,
@@ -261,20 +150,6 @@ pub(crate) enum EntryPurpose {
 }
 
 use crate::session::AgentInstance;
-
-impl ThreadAssemblyError {
-    pub(crate) fn acp_close_error(&self) -> Option<&crate::StudioError> {
-        match self {
-            Self::AcpClose(error) => Some(error),
-            Self::ActivationFailed(error) => error.acp_close_error(),
-            Self::Cleanup { cleanup, .. } => cleanup.acp_close_error(),
-            Self::SubtreeClose { first, others, .. } => first
-                .acp_close_error()
-                .or_else(|| others.iter().find_map(|(_, error)| error.acp_close_error())),
-            _ => None,
-        }
-    }
-}
 
 type ActivationOutcome = Result<AgentHost, Arc<ThreadAssemblyError>>;
 #[derive(Debug)]

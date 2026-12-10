@@ -13,7 +13,9 @@ any-agent = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 futures = { workspace = true }
+pl-agent-tool = { workspace = true }
 pl-protocol = { workspace = true }
+pl-studio-config = { workspace = true }
 pl-studio-protocol = { workspace = true }
 pl-studio-storage = { workspace = true }
 pl-tool = { workspace = true }
