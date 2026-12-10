@@ -10,6 +10,7 @@ pub mod current_document;
 pub mod desired;
 pub mod document_wire;
 pub mod fs_util;
+pub mod model_catalog;
 pub mod toml_schema;
 
 pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";

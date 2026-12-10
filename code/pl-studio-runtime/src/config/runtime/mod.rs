@@ -405,7 +405,7 @@ impl ConfigRuntime {
             .map_err(|error| ConfigRuntimeError::BundledAgentCatalog(anyhow::Error::new(error)))?;
         let desired = load(&store)?;
         let user_profiles = super::AgentProfileCatalog::load_validated(store.paths())?;
-        let observations = model_catalog::reconcile(store.paths(), &desired, &BTreeMap::new(), 1)?;
+        let observations = reconcile_model_catalog(store.paths(), &desired, &BTreeMap::new(), 1)?;
         let config = effective_runtime_config(&desired, &observations)?;
         config.validate_declarations(crate::config::system_profile_ids)?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
@@ -792,7 +792,7 @@ impl ConfigRuntime {
         for account in next_config.models.accounts.values_mut() {
             account.clear_model_catalog_overlay();
         }
-        let next_observations = model_catalog::reconcile(
+        let next_observations = reconcile_model_catalog(
             self.store.paths(),
             &next_config,
             &before.observations,
@@ -825,7 +825,7 @@ impl ConfigRuntime {
         let before = self.snapshot_for_commit()?;
         ensure_revision(expected_revision, before.snapshot.revision)?;
         let desired = self.store.load_current_for_initialization()?;
-        let next_observations = model_catalog::reconcile(
+        let next_observations = reconcile_model_catalog(
             self.store.paths(),
             &desired,
             &before.observations,
@@ -1101,11 +1101,29 @@ fn statuses(
 /// 构造执行路径与 settings 视图使用的 effective 配置。
 ///
 /// 只应用目录 overlay 与产品固定策略；`canonical_config`/desired 仍是持久化事实源。
+fn reconcile_model_catalog(
+    paths: &super::ConfigPaths,
+    desired: &StudioConfig,
+    previous: &BTreeMap<AccountId, model_catalog::Observation>,
+    generation: u64,
+) -> Result<BTreeMap<AccountId, model_catalog::Observation>> {
+    let directory = paths
+        .reads_user_configuration()
+        .then(|| paths.model_catalogs_dir());
+    pl_studio_config::model_catalog::reconcile(
+        directory.as_deref(),
+        desired,
+        previous,
+        generation,
+        super::document_migration::migrate_cached_model,
+    )
+}
+
 fn effective_runtime_config(
     desired: &StudioConfig,
     observations: &BTreeMap<AccountId, Observation>,
 ) -> Result<StudioConfig> {
-    let mut config = model_catalog::effective(desired, observations)?;
+    let mut config = pl_studio_config::model_catalog::effective(desired, observations)?;
     config.runtime.enforce_fixed_permission_mode();
     Ok(config)
 }

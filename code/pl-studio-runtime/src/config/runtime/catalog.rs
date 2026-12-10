@@ -131,7 +131,7 @@ impl ConfigRuntime {
         let query = match pl_model::protocol::discovery::ModelCatalogQuery::for_account(account) {
             Ok(query) => query,
             Err(error) => {
-                let error = model_catalog::query_error(error)?;
+                let error = pl_studio_config::model_catalog::query_error(error)?;
                 if let Some(observation) = state.observations.get_mut(&account_id) {
                     observation.status.error = Some(error);
                     observation.status.checked_at = Some(unix_seconds());
@@ -221,7 +221,10 @@ impl ConfigRuntime {
                     .map(pl_model::model::ModelObservation::latest_order)
                     .max()
                     .unwrap_or(0);
-                match model_catalog::next_observation_order(self.store.paths(), minimum) {
+                match pl_studio_config::model_catalog::next_observation_order(
+                    &self.store.paths().model_catalogs_dir(),
+                    minimum,
+                ) {
                     Ok(order) => {
                         for model in &mut models {
                             if let Some(observation) = &mut model.observation {
@@ -234,6 +237,7 @@ impl ConfigRuntime {
                             etag,
                             models,
                             unix_seconds(),
+                            unix_seconds(),
                         ))
                     }
                     Err(_) => Err(StudioModelCatalogError::CacheWrite),
@@ -244,11 +248,11 @@ impl ConfigRuntime {
                     return Ok(());
                 }
                 match &old.cache {
-                    Some(cache) => Ok(cache.not_modified(etag)),
+                    Some(cache) => Ok(cache.not_modified(etag, unix_seconds())),
                     None => Err(StudioModelCatalogError::UnexpectedNotModified),
                 }
             }
-            Err(error) => Err(model_catalog::query_error(error)?),
+            Err(error) => Err(pl_studio_config::model_catalog::query_error(error)?),
         };
         let mut next_observations = state.observations.clone();
         let desired = state.desired.clone();
@@ -270,7 +274,11 @@ impl ConfigRuntime {
                         .validate_declarations(crate::config::system_profile_ids)
                         .map_err(|_| StudioModelCatalogError::Protocol)?;
                     cache
-                        .persist(self.store.paths(), &probe.account, probe.query.identity())
+                        .persist(
+                            &self.store.paths().model_catalogs_dir(),
+                            &probe.account,
+                            probe.query.identity(),
+                        )
                         .map_err(|_| StudioModelCatalogError::CacheWrite)?;
                     Ok(effective)
                 })();
