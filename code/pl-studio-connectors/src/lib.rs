@@ -4,6 +4,7 @@
     clippy::module_name_repetitions
 )]
 
+pub mod bot_config;
 pub mod bot_store;
 pub mod channel_output;
 pub mod connection_owner;

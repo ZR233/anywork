@@ -4537,6 +4537,7 @@ dependencies = [
  "futures",
  "hex",
  "pl-model",
+ "pl-studio-config",
  "pl-studio-protocol",
  "pl-studio-storage",
  "pl-tool",
@@ -4555,6 +4556,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "version-migrate",
 ]
 
 [[package]]

@@ -1,12 +1,9 @@
-use super::config::{BotConfigFile, BotPlatformConfig};
+use super::config::BotConfigFile;
 use super::owner::{ConnectorManager, ManagedBot, RuntimeInboundHost};
-use crate::connectors::platforms::feishu::connection::FeishuConnector;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::port::InboundHost;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 
 impl ConnectorManager {
     pub(crate) async fn start_connection(
@@ -50,24 +47,15 @@ impl ConnectorManager {
                 None,
             ));
         }
-        let bot_id = config.id;
-        match config.platform {
-            BotPlatformConfig::FeishuChina(config) => {
-                managed
-                    .connection
-                    .start(
-                        FeishuConnector {
-                            bot_id,
-                            http: self.inner.http.clone(),
-                            config,
-                            secret,
-                            token: managed.token.clone(),
-                        },
-                        host,
-                    )
-                    .await
-            }
-        }
+        pl_studio_connectors::connection_owner::start_bot_connection(
+            &managed.connection,
+            config,
+            secret,
+            self.inner.http.clone(),
+            managed.token.clone(),
+            host,
+        )
+        .await
     }
 
     pub(crate) async fn token(
@@ -93,34 +81,6 @@ impl ConnectorManager {
     }
 }
 
-pub(crate) struct WatchSlot {
-    cancel: CancellationToken,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl WatchSlot {
-    pub(super) fn new() -> Self {
-        Self {
-            cancel: CancellationToken::new(),
-            handle: None,
-        }
-    }
-
-    pub(super) async fn join(&mut self) -> Result<(), FeishuError> {
-        self.cancel.cancel();
-        pl_studio_connectors::connection_owner::join_owned_task(&mut self.handle)
-            .await
-            .map_err(|_| {
-                FeishuError::new(
-                    FeishuErrorKind::Unavailable,
-                    "bot connection watch join failed",
-                    true,
-                    None,
-                )
-            })
-    }
-}
-
 impl ConnectorManager {
     pub(crate) async fn spawn_connection_watch(&self, managed: &Arc<ManagedBot>) {
         if self.management_sealed() {
@@ -135,39 +95,15 @@ impl ConnectorManager {
             record.watch.clone()
         };
         let mut guard = slot.lock().await;
-        if self.management_sealed() {
-            return;
-        }
-        if let Err(error) = guard.join().await {
-            tracing::warn!(bot_id, %error, "previous bot connection watch join failed");
-        }
-        if self.management_sealed() {
-            return;
-        }
-        guard.cancel = CancellationToken::new();
-        let cancel = guard.cancel.clone();
-        let mut rx = managed.connection.subscribe();
         let runtime = self.clone();
-        let handle = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    changed = rx.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                        runtime.request_publish();
-                    }
-                }
-            }
-        });
-        if self.management_sealed() {
-            guard.cancel.cancel();
-            guard.handle = Some(handle);
-            let _ = guard.join().await;
-            return;
-        }
-        guard.handle = Some(handle);
+        guard
+            .start(
+                &bot_id,
+                managed.connection.subscribe(),
+                || self.management_sealed(),
+                move || runtime.request_publish(),
+            )
+            .await;
     }
 
     pub(crate) async fn close_connection_watches(&self) -> Result<(), FeishuError> {
