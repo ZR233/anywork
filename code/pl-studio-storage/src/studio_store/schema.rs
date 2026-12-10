@@ -160,9 +160,10 @@ impl<U: LegacyAgentCloseUpgrade> MigrationTrait for RemoveDirectoryMirrors<U> {
         Some(true)
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        if version(manager.get_connection()).await? >= STUDIO_DATABASE_SCHEMA_VERSION {
-            // The current schema was validated before opening the writer. SeaORM may be
-            // enrolling a current file whose migration records are absent, not upgrading v2.
+        if version(manager.get_connection()).await? >= 27 {
+            // This historical step completes at schema 27. Keep its boundary fixed as
+            // later migrations advance the product schema: an unledgered 27 must not
+            // re-drop mirrors that were already retired.
             return Ok(());
         }
         U::upgrade(manager.get_connection())
@@ -450,6 +451,57 @@ mod schema_upgrade_tests {
             assert_eq!(row.try_get_by_index::<String>(2)?, "original hash");
             db.close().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unledgered_schema_27_registers_as_28_without_redropping_mirrors_or_losing_evaluations()
+    -> Result<()> {
+        let db = connect_memory().await?;
+        db.execute_unprepared(include_str!("product_schema.sql"))
+            .await?;
+        db.execute_unprepared(include_str!("agent_evaluations.sql"))
+            .await?;
+        db.execute_unprepared("PRAGMA user_version=27;
+            INSERT INTO agent_evaluations (agent_id,parent_agent_id,account_id,model_id,profile_id,mode,preference,turn_id,revision,task_category,outcome,quality,instruction_following,comment,created_at,updated_at)
+            VALUES ('frozen-agent','parent','retired-account','model','profile','profile','balanced','turn',3,'coding','passed',4,5,'kept rating',10,20);
+            DROP TABLE threads; DROP TABLE projects; DROP TABLE app_settings;")
+            .await?;
+
+        migrate::<NoHistoricalCloseRows>(&db).await?;
+        validate_database::<StudioProductSchema<NoHistoricalCloseRows>>(&db).await?;
+        assert_eq!(database_schema_version(&db).await?, 28);
+        assert!(
+            db.query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='seaql_migrations'",
+            ))
+            .await?
+            .is_some()
+        );
+        for mirror in ["threads", "projects", "app_settings"] {
+            assert!(
+                db.query_one_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+                    [mirror.into()],
+                ))
+                .await?
+                .is_none(),
+                "retired mirror {mirror} was recreated or retained"
+            );
+        }
+        let row = db.query_one_raw(Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT account_id,model_id,revision,comment,evaluation_scope,evaluation_model_id FROM agent_evaluations WHERE agent_id='frozen-agent'",
+        )).await?.context("legacy evaluation survives 27 to 28")?;
+        assert_eq!(row.try_get_by_index::<String>(0)?, "retired-account");
+        assert_eq!(row.try_get_by_index::<String>(1)?, "model");
+        assert_eq!(row.try_get_by_index::<i64>(2)?, 3);
+        assert_eq!(row.try_get_by_index::<String>(3)?, "kept rating");
+        assert_eq!(row.try_get_by_index::<String>(4)?, "legacy:retired-account");
+        assert_eq!(row.try_get_by_index::<String>(5)?, "model");
+        db.close().await?;
         Ok(())
     }
 }

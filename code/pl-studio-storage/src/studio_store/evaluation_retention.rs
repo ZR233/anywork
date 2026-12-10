@@ -256,3 +256,93 @@ impl ClockSample {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio_store::schema::{LegacyAgentCloseUpgrade, migrate};
+    use anyhow::{Result, ensure};
+
+    struct NoLegacyCloseRows;
+    impl LegacyAgentCloseUpgrade for NoLegacyCloseRows {
+        async fn upgrade(db: &impl ConnectionTrait) -> Result<()> {
+            ensure!(
+                db.query_one_raw(Statement::from_string(
+                    DatabaseBackend::Sqlite,
+                    "SELECT 1 FROM studio_objects WHERE object_kind='agentClose'",
+                ))
+                .await?
+                .is_none(),
+                "retention fixture has no legacy AgentClose rows"
+            );
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn real_storage_retention_keeps_latest_thousand_and_watermarks_evicted_rows() -> Result<()>
+    {
+        let db = crate::product_database::connect_memory().await?;
+        migrate::<NoLegacyCloseRows>(&db).await?;
+        db.execute_unprepared(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 1001)
+             INSERT INTO agent_evaluations (
+               agent_id,parent_agent_id,account_id,model_id,profile_id,mode,preference,turn_id,
+               revision,task_category,outcome,quality,instruction_following,comment,created_at,updated_at,evaluation_scope,evaluation_model_id
+             ) SELECT printf('agent-%04d',n),'parent','account','model','profile','profile','balanced',
+               printf('turn-%04d',n),1,'coding','passed',4,5,'preserved rating',n,n,'legacy:account','model'
+               FROM seq;
+             UPDATE agent_evaluation_retention SET pending=1 WHERE singleton=1;",
+        )
+        .await?;
+
+        let retention = EvaluationRetention::default();
+        retention
+            .start_with_clock(&db, || ClockSample {
+                wall_ms: 1_000_000,
+                monotonic: Instant::now(),
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = db
+                    .query_one_raw(Statement::from_string(
+                        DatabaseBackend::Sqlite,
+                        "SELECT pending FROM agent_evaluation_retention WHERE singleton=1",
+                    ))
+                    .await?
+                    .context("retention state exists in product schema")?;
+                if !state.try_get::<bool>("", "pending")? {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+
+        let retained = db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT count(*),min(agent_id),max(agent_id) FROM agent_evaluations",
+            ))
+            .await?
+            .context("retained evaluations")?;
+        assert_eq!(retained.try_get_by_index::<i64>(0)?, 1000);
+        assert_eq!(retained.try_get_by_index::<String>(1)?, "agent-0002");
+        assert_eq!(retained.try_get_by_index::<String>(2)?, "agent-1001");
+        let watermark = db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT parent_agent_id,turn_id,revision FROM agent_evaluation_watermarks WHERE agent_id='agent-0001'",
+            ))
+            .await?
+            .context("evicted evaluation watermark")?;
+        assert_eq!(watermark.try_get_by_index::<String>(0)?, "parent");
+        assert_eq!(watermark.try_get_by_index::<String>(1)?, "turn-0001");
+        assert_eq!(watermark.try_get_by_index::<i64>(2)?, 1);
+        retention.close().await?;
+        db.close().await?;
+        Ok(())
+    }
+}
