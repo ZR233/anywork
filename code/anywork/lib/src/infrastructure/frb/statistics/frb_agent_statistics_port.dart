@@ -75,8 +75,8 @@ final class FrbAgentStatisticsPort implements AgentStatisticsPort {
 
 /// One opened bridge feed; the SDK repository is its only consumer.
 ///
-/// [requestClose] seals local admission synchronously, so [events] ends on its
-/// next wake-up while the bridge producer drains. [close] joins the bridge
+/// [requestClose] seals local admission synchronously, so [events] ends when
+/// its in-flight pull wakes. [close] joins the bridge
 /// close of this exact handle; a failed close keeps the handle for a retry and
 /// never opens a replacement.
 final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
@@ -84,11 +84,22 @@ final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
 
   frb_statistics.BridgeAgentStatisticsFeed? _feed;
   bool _closeRequested = false;
+  bool _eventsStarted = false;
   Future<void>? _closing;
 
   @override
   Stream<AgentStatisticsEvent> events() async* {
     final feed = _requireFeed();
+    if (_eventsStarted) {
+      throw StatisticsFailure.local(
+        category: StatisticsFailureCategory.protocol,
+        code: StudioFailureCode.invalidArgument,
+        message:
+            'Agent statistics feed event stream can only be listened to once',
+        retryable: false,
+      );
+    }
+    _eventsStarted = true;
     while (true) {
       final event = await statisticsBridgeCall(feed.next);
       // A sealed feed never delivers: the repository has retired this
@@ -105,10 +116,6 @@ final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
             agent: agentKeyFromFrb(agent),
             revision: revision.toInt(),
           );
-        case frb_types.BridgeAgentStatisticsFeedEvent_Failure(:final error):
-          throw statisticsFailureFromBridge(error);
-        case frb_types.BridgeAgentStatisticsFeedEvent_Closed():
-          return;
       }
     }
   }

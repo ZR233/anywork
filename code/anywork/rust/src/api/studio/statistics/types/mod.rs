@@ -9,24 +9,8 @@ use agent::{
 use serde::{Deserialize, Serialize};
 
 use crate::api::studio::types::{
-    BridgeError, BridgeFirstOutputSource, BridgeMetricAvailability, BridgeUsageReportStatus,
+    BridgeFirstOutputSource, BridgeMetricAvailability, BridgeUsageReportStatus,
 };
-
-/// One ordered event from the native statistics feed.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
-pub enum BridgeStatisticsFeedEvent {
-    Baseline {
-        publication: BridgeStatisticsFeedHeader,
-    },
-    Data {
-        publication: BridgeStatisticsFeedHeader,
-    },
-    Failure {
-        error: BridgeError,
-    },
-    Closed,
-}
 
 /// Identity and status of one delivered latest-value publication.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

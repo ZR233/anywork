@@ -29,11 +29,21 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
 
   frb_statistics.BridgeStatisticsFeed? _feed;
   bool _closeRequested = false;
+  bool _eventsStarted = false;
   Future<void>? _closing;
 
   @override
   Stream<StatisticsFeedEvent> events() async* {
     final feed = _requireFeed();
+    if (_eventsStarted) {
+      throw StatisticsFailure.local(
+        category: StatisticsFailureCategory.protocol,
+        code: StudioFailureCode.invalidArgument,
+        message: 'Statistics feed event stream can only be listened to once',
+        retryable: false,
+      );
+    }
+    _eventsStarted = true;
     var baseline = true;
     while (true) {
       try {
