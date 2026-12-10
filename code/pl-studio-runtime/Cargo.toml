@@ -9,13 +9,15 @@ doctest = false
 
 [features]
 default = ["full-migration"]
-full-migration = ["config-document-migration", "current-migration", "history-migration"]
+full-migration = ["config-document-migration", "current-migration", "history-migration", "product-state-migration"]
 # Gates decoding of retained Current schema 1-3 documents, not Current admission or resources.
 current-migration = ["pl-studio-migration/current-migration"]
 # Gates old History decoding and journal recovery, not current History or other data domains.
 history-migration = ["pl-studio-migration/history-migration"]
 # Gates startup maintenance of config.toml and Agent Profile TOML, not other storage domains.
 config-document-migration = ["pl-studio-config/config-document-migration", "pl-studio-migration/config-document-migration"]
+# Gates frozen product-record codecs; the current owner still validates every row.
+product-state-migration = ["pl-studio-migration/product-state-migration"]
 live-tests = []
 benchmarks = ["dep:criterion"]
 

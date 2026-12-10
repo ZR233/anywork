@@ -4,6 +4,7 @@
     clippy::module_name_repetitions
 )]
 
+pub mod agent_close;
 pub mod attachment;
 pub mod billing;
 pub mod bot_config;
@@ -20,3 +21,4 @@ pub mod toml_schema;
 pub use pl_studio_storage::toml_store;
 pub mod tool_result;
 pub mod workspaces;
+pub mod worktree_lease;

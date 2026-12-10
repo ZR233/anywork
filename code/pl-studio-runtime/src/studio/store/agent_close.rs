@@ -1,5 +1,6 @@
 //! The explicit execution seal and one original owned-worktree binding, not a history source.
 use pl_tool::collaboration::control::{AgentCloseResult, AgentWorktreeCleanup};
+#[cfg(test)]
 mod migration;
 use super::{
     StudioStore,
@@ -9,9 +10,12 @@ use crate::studio::worktree::worktree_lease::{
     WorkspaceEndpoint, WorkspaceIdentity, WorktreeLease, WorktreeLeaseOwnerKind,
 };
 use anyhow::{Result, ensure};
-pub(super) use migration::upgrade_bindings;
 use sea_orm::TransactionTrait;
 use serde::{Deserialize, Serialize};
+
+pub(super) async fn upgrade_bindings(db: &impl sea_orm::ConnectionTrait) -> Result<()> {
+    pl_studio_migration::agent_close::upgrade_bindings::<AgentCloseRecord>(db).await
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

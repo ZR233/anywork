@@ -13,6 +13,7 @@ pub(crate) use usage::WeakWorkspaceUsageLease;
 pub(in crate::studio) use usage::WorkspaceCloseSeal;
 pub use usage::WorkspaceUsageLease;
 
+#[cfg(test)]
 mod migration;
 
 #[cfg(test)]
@@ -164,7 +165,7 @@ impl PersistedStudioObject for WorktreeLease {
 }
 
 pub(in crate::studio) async fn load_leases(store: &StudioStore) -> Result<Vec<WorktreeLease>> {
-    migration::load(store.database())
+    pl_studio_migration::worktree_lease::load(store.database())
         .await
         .map_err(|error| error.context(WorktreeLeaseMigrationFailed))
 }
