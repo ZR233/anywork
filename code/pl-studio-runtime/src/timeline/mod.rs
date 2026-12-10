@@ -24,5 +24,5 @@ pub use member_decoder::{decode_work_group_member, merge_work_group_member};
 pub use meta_bus::MetaEventBus;
 pub use models::*;
 pub use session_detail::{SessionDetailKind, SessionDetailWindow};
-pub(crate) use timeline_layer::resource_read_error;
 pub use timeline_layer::TimelineDataLayer;
+pub(crate) use timeline_layer::resource_read_error;
