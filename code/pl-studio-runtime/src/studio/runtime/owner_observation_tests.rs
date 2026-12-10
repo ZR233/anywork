@@ -22,7 +22,7 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
     let temp = tempfile::tempdir()?;
     let store = crate::ConfigStore::new(
         crate::ConfigPaths::from_config_dir(temp.path()),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     );
     store.save(&crate::StudioConfig::default_config()?)?;
     let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {

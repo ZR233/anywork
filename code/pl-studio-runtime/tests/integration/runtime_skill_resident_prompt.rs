@@ -320,7 +320,8 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
         env.restart_after_shutdown(|| {
             let mut disabled = original.clone();
             disabled.skills.enabled = false;
-            disabled.disabled_system_agents = system_profile_ids()?;
+            disabled.disabled_system_agents =
+                system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)?;
             disabled
                 .models
                 .accounts

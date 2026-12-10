@@ -163,7 +163,7 @@ impl StudioRuntime {
         ) {
             let paths = resolved.paths.config_paths();
             tokio::task::spawn_blocking(move || {
-                ConfigStore::check_current_startup(paths, crate::config::config_environment())
+                ConfigStore::check_current_startup(paths, crate::config::test_config_environment())
             })
             .await
             .map_err(|error| internal("prepare_configuration", error))?

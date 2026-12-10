@@ -148,7 +148,8 @@ mod tests {
         let paths = ConfigPaths::from_config_dir(directory.path());
         fs::create_dir_all(paths.config_dir()).unwrap();
         fs::write(paths.config_file(), config).unwrap();
-        let store = crate::config::ConfigStore::new(paths, crate::config::config_environment());
+        let store =
+            crate::config::ConfigStore::new(paths, crate::config::test_config_environment());
         (directory, store)
     }
 

@@ -79,7 +79,7 @@ mod tests {
         let home = temp.path().join("home");
         let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
             ConfigPaths::from_config_dir(&home),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         ))
         .unwrap();
         let mut changes = runtime.subscribe_acp_definitions();
@@ -120,7 +120,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
             ConfigPaths::from_config_dir(temp.path()),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         ))
         .unwrap();
         let first = command("stable");
@@ -255,7 +255,7 @@ mod tests {
             fs::write(&diagnostic_path, "invalid TOML [").unwrap();
             let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
                 paths.clone(),
-                crate::config::config_environment(),
+                crate::config::test_config_environment(),
             ))
             .unwrap();
             let original = runtime.read_acp_definitions();

@@ -25,7 +25,7 @@ pub(in crate::studio::runtime) async fn configure(
     )?;
     ConfigStore::new(
         ConfigPaths::from_config_dir(home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     Ok(endpoint)

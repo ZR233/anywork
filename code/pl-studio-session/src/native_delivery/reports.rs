@@ -178,7 +178,7 @@ mod tests {
             )),
         ));
 
-        let msg = terminal_message(&thread, &snapshot, &turn, 9, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 9, &result)?;
         assert_eq!(msg.payload.format(), "pl.studio.turn-report");
         assert_eq!(msg.payload.version(), 3);
         let payload_json: serde_json::Value = serde_json::from_str(msg.payload.content())?;
@@ -299,7 +299,7 @@ mod tests {
                 )),
             )),
         ));
-        let msg = terminal_message(&thread, &snapshot, &turn, 3, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 3, &result)?;
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };
@@ -400,7 +400,7 @@ mod tests {
             }),
             feedback_message: None,
         });
-        let msg = terminal_message(&thread, &snapshot, &turn, 5, &result)?;
+        let msg = terminal_message(&thread, &snapshot, &turn, RuntimeEpoch::new(), 5, &result)?;
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };

@@ -1343,6 +1343,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         },
         &config,
         &Default::default(),
+        &pl_studio_runtime::config::BuiltinAgentIds,
     )?;
 
     let collection = environment.temporary.path().join("evaluation-skills");

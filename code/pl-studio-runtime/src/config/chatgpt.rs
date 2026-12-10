@@ -63,13 +63,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(
             super::super::ConfigPaths::from_config_dir(home.path()),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         );
         let first = store.chatgpt_host_id().unwrap();
         assert!(uuid::Uuid::parse_str(first.strip_prefix("urn:uuid:").unwrap()).is_ok());
         let restarted = ConfigStore::new(
             super::super::ConfigPaths::from_config_dir(home.path()),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         );
         assert_eq!(restarted.chatgpt_host_id().unwrap(), first);
         let file = home.path().join("data/chatgpt-host.toml");

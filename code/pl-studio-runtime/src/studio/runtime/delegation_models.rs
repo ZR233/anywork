@@ -124,7 +124,7 @@ mod projection {
         let config = ConfigRuntime::initialize_current_for_test(ConfigStore::transient(
             paths,
             config,
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         ))
         .expect("projection config initializes");
         use super::statistics;

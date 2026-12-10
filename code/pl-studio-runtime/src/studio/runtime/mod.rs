@@ -843,7 +843,7 @@ pub(crate) mod bot_archive_test_host {
             }
             ConfigStore::new(
                 ConfigPaths::from_config_dir(home),
-                crate::config::config_environment(),
+                crate::config::test_config_environment(),
             )
             .save(&config)?;
             Self::start(home, endpoint).await

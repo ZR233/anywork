@@ -855,7 +855,8 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
         let current = runtime.config_runtime.read()?;
         runtime.config_runtime.update(current.revision, |config| {
             let mut config = config.clone();
-            config.disabled_system_agents = crate::config::system_profile_ids()?;
+            config.disabled_system_agents =
+                crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())?;
             Ok(config)
         })?;
         let profiles = runtime.config_runtime.agent_profiles_snapshot()?;

@@ -364,6 +364,7 @@ impl Environment {
             },
             &config,
             &Default::default(),
+            &pl_studio_runtime::config::BuiltinAgentIds,
         )?;
         let runtime = Box::pin(StudioRuntime::initialize(Self::options(&home))).await?;
         let project = runtime.open_project(&repo).await?;

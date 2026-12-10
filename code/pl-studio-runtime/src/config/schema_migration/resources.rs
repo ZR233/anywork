@@ -601,7 +601,7 @@ workspace_mode = "directory"
         let directory = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(
             ConfigPaths::from_config_dir(directory.path()),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         );
         store
             .save(&StudioConfig::default_config().unwrap())

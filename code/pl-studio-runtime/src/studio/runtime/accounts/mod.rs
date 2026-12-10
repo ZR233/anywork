@@ -180,7 +180,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let store = crate::ConfigStore::new(
             crate::ConfigPaths::from_config_dir(home.path()),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         );
         store.save(&crate::StudioConfig::default_config()?)?;
         let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {

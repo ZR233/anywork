@@ -854,7 +854,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let store = ConfigStore::new(
             ConfigPaths::from_config_dir(home.path()),
-            crate::config::config_environment(),
+            crate::config::test_config_environment(),
         );
         let mut config = StudioConfig::default_config()?;
         config.ui.compact_timeline = true;

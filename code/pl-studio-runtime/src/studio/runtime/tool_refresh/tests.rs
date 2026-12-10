@@ -37,7 +37,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         .clone();
     ConfigStore::new(
         ConfigPaths::from_config_dir(home.path()),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&settings)?;
     let runtime = StudioRuntime::initialize_acp_cli(crate::StudioRuntimeOptions {
@@ -486,7 +486,7 @@ async fn discovery_host(home: &std::path::Path) -> anyhow::Result<(StudioRuntime
     config.skills.enabled = false;
     ConfigStore::new(
         ConfigPaths::from_config_dir(home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&config)?;
     Ok((StudioRuntime::initialize(options(home)).await?, provider))
@@ -609,7 +609,7 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
     let home = root.path().join("home");
     ConfigStore::new(
         ConfigPaths::from_config_dir(&home),
-        crate::config::config_environment(),
+        crate::config::test_config_environment(),
     )
     .save(&settings)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
