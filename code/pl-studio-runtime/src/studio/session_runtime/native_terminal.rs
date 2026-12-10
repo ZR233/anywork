@@ -421,94 +421,111 @@ impl SessionRuntime {
             return Ok(());
         }
         if pending.message().payload.format() == "pl.studio.turn-report" {
-            self.native_terminal_phase(child_id, pending.message(), ACCEPTED, true)
-                .await?;
-        } else if pending.message().payload.format() == super::review_delivery::MESSAGE_FORMAT
-            && matches!(
-                pending.message().payload.version(),
-                super::review_delivery::LEGACY_MESSAGE_VERSION
-                    | super::review_delivery::MESSAGE_VERSION
-            )
-        {
-            let exception: super::review_delivery::ReviewDeliveryException =
-                serde_json::from_str(pending.message().payload.content())?;
-            let message_id = match pending.message().payload.version() {
-                super::review_delivery::MESSAGE_VERSION => exception
-                    .original_report_id
+            return self
+                .native_terminal_phase(child_id, pending.message(), ACCEPTED, true)
+                .await;
+        }
+        self.acknowledge_native_terminal_aux(child_id, pending)
+            .await
+    }
+
+    // Report recovery is a deep close path; keep the exceptional review decoder and its
+    // History reread out of the ordinary acknowledgement frame.
+    fn acknowledge_native_terminal_aux<'a>(
+        &'a self,
+        child_id: &'a str,
+        pending: &'a PendingNativeDelivery,
+    ) -> impl std::future::Future<Output = Result<()>> + Send + 'a {
+        Box::pin(async move {
+            if pending.message().payload.format() == super::review_delivery::MESSAGE_FORMAT
+                && matches!(
+                    pending.message().payload.version(),
+                    super::review_delivery::LEGACY_MESSAGE_VERSION
+                        | super::review_delivery::MESSAGE_VERSION
+                )
+            {
+                let exception: super::review_delivery::ReviewDeliveryException =
+                    serde_json::from_str(pending.message().payload.content())?;
+                let message_id = match pending.message().payload.version() {
+                    super::review_delivery::MESSAGE_VERSION => exception
+                        .original_report_id
+                        .clone()
+                        .context("versioned review exception has no frozen source report ID")?,
+                    super::review_delivery::LEGACY_MESSAGE_VERSION => {
+                        ensure!(
+                            exception.original_report_id.is_none(),
+                            "legacy review exception unexpectedly carries a source report ID"
+                        );
+                        crate::studio::agent_close::legacy_terminal_report_id(
+                            child_id,
+                            std::num::NonZeroU64::new(exception.terminal_sequence)
+                                .context("legacy review exception has a zero terminal sequence")?,
+                        )
+                    }
+                    _ => unreachable!("review exception version was checked above"),
+                };
+                let services = self
+                    .0
+                    .state()
+                    .agent_services
                     .clone()
-                    .context("versioned review exception has no frozen source report ID")?,
-                super::review_delivery::LEGACY_MESSAGE_VERSION => {
-                    ensure!(
-                        exception.original_report_id.is_none(),
-                        "legacy review exception unexpectedly carries a source report ID"
-                    );
-                    crate::studio::agent_close::legacy_terminal_report_id(
-                        child_id,
-                        std::num::NonZeroU64::new(exception.terminal_sequence)
-                            .context("legacy review exception has a zero terminal sequence")?,
-                    )
-                }
-                _ => unreachable!("review exception version was checked above"),
-            };
-            let services = self
-                .0
-                .state()
-                .agent_services
-                .clone()
-                .context("terminal services unavailable")?;
-            let history = services.store.history(child_id).await?;
-            let event = event_optional(&history, obligation_id(&message_id))
-                .await?
-                .context("review exception source obligation is missing")?;
-            let resources = FileResourceStore::new(services.store.session_resources_dir(child_id)?);
-            let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
-            let report: TerminalReportIdentity =
-                serde_json::from_str(frozen.message.payload.content())?;
-            ensure!(
-                frozen.message.id == message_id
-                    && frozen.message.payload.format() == "pl.studio.turn-report"
-                    && frozen.message.payload.version() == 3
-                    && (pending.message().payload.version()
-                        != super::review_delivery::LEGACY_MESSAGE_VERSION
-                        || frozen.message.id
-                            == crate::studio::agent_close::legacy_terminal_report_id(
-                                child_id,
-                                std::num::NonZeroU64::new(exception.terminal_sequence).context(
-                                    "legacy review exception has a zero terminal sequence",
-                                )?,
-                            ))
-                    && crate::studio::agent_close::terminal_report_matches(
-                        &frozen.message,
-                        child_id,
-                        exception.terminal_sequence,
-                    )
-                    && report.child_id == *child_id
-                    && report.commit_sequence == exception.terminal_sequence
-                    && report.turn_id == exception.turn_id
-                    && report.turn.turn_id == exception.turn_id
-                    && report.input_id == exception.input_id
-                    && report.turn.input_id == exception.input_id,
-                "review exception source report identity or turn association conflict"
-            );
-            self.settle_native_terminal(child_id, &frozen.message)
-                .await?;
-        } else {
-            let services = self
-                .0
-                .state()
-                .agent_services
-                .clone()
-                .context("terminal services unavailable")?;
-            let history = services.store.history(child_id).await?;
-            let id = pending.message().id.as_str();
-            if let Some(event) = event_optional(&history, obligation_id(id)).await? {
+                    .context("terminal services unavailable")?;
+                let history = services.store.history(child_id).await?;
+                let event = event_optional(&history, obligation_id(&message_id))
+                    .await?
+                    .context("review exception source obligation is missing")?;
                 let resources =
                     FileResourceStore::new(services.store.session_resources_dir(child_id)?);
                 let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
+                let report: TerminalReportIdentity =
+                    serde_json::from_str(frozen.message.payload.content())?;
+                ensure!(
+                    frozen.message.id == message_id
+                        && frozen.message.payload.format() == "pl.studio.turn-report"
+                        && frozen.message.payload.version() == 3
+                        && (pending.message().payload.version()
+                            != super::review_delivery::LEGACY_MESSAGE_VERSION
+                            || frozen.message.id
+                                == crate::studio::agent_close::legacy_terminal_report_id(
+                                    child_id,
+                                    std::num::NonZeroU64::new(exception.terminal_sequence)
+                                        .context(
+                                            "legacy review exception has a zero terminal sequence",
+                                        )?,
+                                ))
+                        && crate::studio::agent_close::terminal_report_matches(
+                            &frozen.message,
+                            child_id,
+                            exception.terminal_sequence,
+                        )
+                        && report.child_id == child_id
+                        && report.commit_sequence == exception.terminal_sequence
+                        && report.turn_id == exception.turn_id
+                        && report.turn.turn_id == exception.turn_id
+                        && report.input_id == exception.input_id
+                        && report.turn.input_id == exception.input_id,
+                    "review exception source report identity or turn association conflict"
+                );
                 self.settle_native_terminal(child_id, &frozen.message)
                     .await?;
+            } else {
+                let services = self
+                    .0
+                    .state()
+                    .agent_services
+                    .clone()
+                    .context("terminal services unavailable")?;
+                let history = services.store.history(child_id).await?;
+                let id = pending.message().id.as_str();
+                if let Some(event) = event_optional(&history, obligation_id(id)).await? {
+                    let resources =
+                        FileResourceStore::new(services.store.session_resources_dir(child_id)?);
+                    let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
+                    self.settle_native_terminal(child_id, &frozen.message)
+                        .await?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }

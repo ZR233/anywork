@@ -509,60 +509,85 @@ impl StudioSessionOwner {
         };
         match phase {
             ChildClosePhase::AlreadyExecutionClosed => Ok(()),
-            ChildClosePhase::ResidentOpen(thread) => {
-                owner.attach_close_storage(&record.id).await?;
-                crate::studio::agent_close::commit(&thread).await?;
-                owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
-                let projection = self
-                    .factory
-                    .project_child_close(record, &thread.snapshot())
-                    .await;
-                owner.close_with_permit(&record.id, operation).await?;
-                owner.acknowledge_parent_reports(record).await?;
-                projection?;
-                self.factory.finish_child_execution(record).await
-            }
-            ChildClosePhase::ResidentClosing(thread) => {
-                if crate::studio::agent_close::is_explicitly_closed(&thread.snapshot())? {
-                    owner.attach_close_storage(&record.id).await?;
-                    owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
-                    owner.close_with_permit(&record.id, operation).await?;
-                    owner.acknowledge_parent_reports(record).await?;
-                    self.factory
-                        .project_child_close(record, &thread.snapshot())
-                        .await?;
-                    self.factory.finish_child_execution(record).await
-                } else {
-                    owner.close_with_permit(&record.id, operation).await?;
-                    let operation = owner.agent_operation(&record.id).await;
-                    Box::pin(self.recover_cold_child_close(owner, record, operation)).await
-                }
-            }
-            ChildClosePhase::ResidentClosedWithMarker(thread) => {
-                owner.attach_close_storage(&record.id).await?;
-                owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
-                let projection = self
-                    .factory
-                    .project_child_close(record, &thread.snapshot())
-                    .await;
-                owner.close_with_permit(&record.id, operation).await?;
-                owner.acknowledge_parent_reports(record).await?;
-                projection?;
-                self.factory.finish_child_execution(record).await
-            }
-            ChildClosePhase::ResidentClosedWithoutMarker(thread) => {
-                if owner.close_storage_binding(&record.id)?.is_some() {
-                    owner.close_storage_core(&record.id).await?;
-                }
-                thread.flush().await?;
-                owner.drain_observation(&record.id).await?;
-                owner.join_close_storage(&record.id).await?;
-                Box::pin(self.recover_cold_child_close(owner, record, operation)).await
-            }
             ChildClosePhase::ColdRecovery => {
                 Box::pin(self.recover_cold_child_close(owner, record, operation)).await
             }
+            resident => {
+                self.close_resident_saved_child(owner, record, operation, resident)
+                    .await
+            }
         }
+    }
+
+    // Keep resident attach/flush state off the cold recovery stack. Recovery may append a
+    // pending report to History while holding the original close permit.
+    fn close_resident_saved_child<'a>(
+        &'a self,
+        owner: &'a SessionRuntime,
+        record: &'a crate::Thread,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+        phase: ChildClosePhase,
+    ) -> impl std::future::Future<Output = Result<()>> + Send + 'a {
+        Box::pin(async move {
+            match phase {
+                ChildClosePhase::ResidentOpen(thread) => {
+                    owner.attach_close_storage(&record.id).await?;
+                    crate::studio::agent_close::commit(&thread).await?;
+                    owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
+                    let projection = self
+                        .factory
+                        .project_child_close(record, &thread.snapshot())
+                        .await;
+                    owner.close_with_permit(&record.id, operation).await?;
+                    owner.acknowledge_parent_reports(record).await?;
+                    projection?;
+                    self.factory.finish_child_execution(record).await
+                }
+                ChildClosePhase::ResidentClosing(thread) => {
+                    if crate::studio::agent_close::is_explicitly_closed(&thread.snapshot())? {
+                        owner.attach_close_storage(&record.id).await?;
+                        owner.freeze_agent_close_disposition(
+                            &record.id,
+                            WorkspaceRelease::Preserve,
+                        )?;
+                        owner.close_with_permit(&record.id, operation).await?;
+                        owner.acknowledge_parent_reports(record).await?;
+                        self.factory
+                            .project_child_close(record, &thread.snapshot())
+                            .await?;
+                        self.factory.finish_child_execution(record).await
+                    } else {
+                        owner.close_with_permit(&record.id, operation).await?;
+                        let operation = owner.agent_operation(&record.id).await;
+                        Box::pin(self.recover_cold_child_close(owner, record, operation)).await
+                    }
+                }
+                ChildClosePhase::ResidentClosedWithMarker(thread) => {
+                    owner.attach_close_storage(&record.id).await?;
+                    owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
+                    let projection = self
+                        .factory
+                        .project_child_close(record, &thread.snapshot())
+                        .await;
+                    owner.close_with_permit(&record.id, operation).await?;
+                    owner.acknowledge_parent_reports(record).await?;
+                    projection?;
+                    self.factory.finish_child_execution(record).await
+                }
+                ChildClosePhase::ResidentClosedWithoutMarker(thread) => {
+                    if owner.close_storage_binding(&record.id)?.is_some() {
+                        owner.close_storage_core(&record.id).await?;
+                    }
+                    thread.flush().await?;
+                    owner.drain_observation(&record.id).await?;
+                    owner.join_close_storage(&record.id).await?;
+                    Box::pin(self.recover_cold_child_close(owner, record, operation)).await
+                }
+                ChildClosePhase::AlreadyExecutionClosed | ChildClosePhase::ColdRecovery => {
+                    unreachable!("resident close only accepts a resident phase");
+                }
+            }
+        })
     }
 
     /// The caller holds this identity's operation permit. A normal activation can reserve before
