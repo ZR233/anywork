@@ -29,7 +29,7 @@ const MATERIAL: &[u8] = b"complete retained attachment";
 #[tokio::test]
 #[cfg(feature = "current-migration")]
 async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
-    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use crate::studio::storage::coordinator::new_storage_coordinator;
     use any_agent::context::{ResourceReader, content_hash};
 
     let directory = tempfile::tempdir()?;
@@ -56,7 +56,7 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     let original = serde_json::to_vec_pretty(&document)?;
     std::fs::write(root.join(CURRENT_FILE_NAME), &original)?;
 
-    ThreadPersistenceCoordinator::default()
+    new_storage_coordinator()
         .upgrade_current_for_recovery(THREAD, root.to_owned())
         .await?;
     let current = file(root)
@@ -92,7 +92,7 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
 #[cfg(not(feature = "current-migration"))]
 #[tokio::test]
 async fn refuses_current_v3_resource_and_preserves_originals() -> Result<()> {
-    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use crate::studio::storage::coordinator::new_storage_coordinator;
     use any_agent::context::content_hash;
 
     let directory = tempfile::tempdir()?;
@@ -119,7 +119,7 @@ async fn refuses_current_v3_resource_and_preserves_originals() -> Result<()> {
     let original = serde_json::to_vec_pretty(&document)?;
     std::fs::write(root.join(CURRENT_FILE_NAME), &original)?;
 
-    let error = ThreadPersistenceCoordinator::default()
+    let error = new_storage_coordinator()
         .upgrade_current_for_recovery(THREAD, root.to_owned())
         .await
         .expect_err("a build without current-migration cannot upgrade a legacy Current");
@@ -204,12 +204,12 @@ async fn tool_result_current_verifies_command_detail_resources_without_model_res
 #[tokio::test]
 #[cfg(feature = "current-migration")]
 async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources() -> Result<()> {
-    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use crate::studio::storage::coordinator::new_storage_coordinator;
     use serde_json::json;
 
     let directory = tempfile::tempdir()?;
     let root = directory.path();
-    let coordinator = ThreadPersistenceCoordinator::default();
+    let coordinator = new_storage_coordinator();
     let store = FileResourceStore::new(root.join("resources"));
     let resource = store
         .retain_bytes(Arc::from(MATERIAL), "application/octet-stream")
@@ -575,7 +575,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
 #[tokio::test(start_paused = true)]
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     use crate::agent_host::current_writer::CurrentSource;
-    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::state_store};
+    use crate::studio::storage::{coordinator::new_storage_coordinator, state::state_store};
     use any_agent::context::ResourceReader as _;
     use std::sync::Mutex;
     let directory = tempfile::tempdir()?;
@@ -616,7 +616,7 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     );
     let mut store = state_store(directory.path().into(), THREAD);
     store
-        .attach_current(ThreadPersistenceCoordinator::default(), None, epoch, source)
+        .attach_current(new_storage_coordinator(), None, epoch, source)
         .await?;
     let receipt = store.flush_current(epoch).await?;
     let path = directory.path().join(CURRENT_FILE_NAME);

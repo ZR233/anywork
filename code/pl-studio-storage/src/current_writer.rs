@@ -169,6 +169,11 @@ pub struct CurrentSaveState {
 pub type CurrentHealth = (u64, Option<i64>, Option<CurrentFailure>);
 
 impl CurrentSaveState {
+    #[cfg(feature = "test-support")]
+    pub fn is_replacement_unconfirmed_for_test(&self) -> bool {
+        self.replacement_unconfirmed
+    }
+
     pub fn health(&self) -> CurrentHealth {
         (
             self.failure_revision,

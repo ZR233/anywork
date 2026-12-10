@@ -8,7 +8,7 @@ mod process_observation_tests;
 mod tests {
     use super::*;
     use crate::agent_host::current_file::CURRENT_FILE_NAME;
-    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::state_store};
+    use crate::studio::storage::{coordinator::new_storage_coordinator, state::state_store};
     use any_agent::{
         context::{ContextContent, OpaquePayload},
         model::{
@@ -39,7 +39,7 @@ mod tests {
             None,
         )?;
         let epoch = core.runtime_epoch();
-        let coordinator = ThreadPersistenceCoordinator::default();
+        let coordinator = new_storage_coordinator();
         let mut store = state_store(directory.path().into(), "current-test");
         store
             .attach_current(
@@ -202,7 +202,7 @@ mod tests {
             ))
             .await?;
         let epoch = handle.runtime_epoch();
-        let coordinator = ThreadPersistenceCoordinator::default();
+        let coordinator = new_storage_coordinator();
         let mut store = state_store(directory.path().into(), "current-test");
         store
             .attach_current(
@@ -345,7 +345,7 @@ mod tests {
     async fn real_core_observer_replacement_joins_old_subscription_and_close_rejects_new_admission()
     -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let coordinator = ThreadPersistenceCoordinator::default();
+        let coordinator = new_storage_coordinator();
         let old = AgentHost::restore_current(
             ThreadCurrent::new("current-test".into(), RuntimeEpoch::new()),
             None,

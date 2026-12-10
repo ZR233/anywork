@@ -243,7 +243,7 @@ async fn legacy_toml_checkpoint_requires_an_earlier_version() -> anyhow::Result<
         root,
         "thread",
         #[cfg(feature = "history-migration")]
-        &super::ThreadPersistenceCoordinator::default(),
+        &super::new_storage_coordinator(),
     )
     .await
     .unwrap_err();

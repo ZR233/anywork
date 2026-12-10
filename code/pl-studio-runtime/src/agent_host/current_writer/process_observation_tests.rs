@@ -552,7 +552,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 // completes its scheduled retry. The Core transaction remains writer-owned.
                 writer
                     .subscribe_for_test()
-                    .wait_for(|state| !state.replacement_unconfirmed)
+                    .wait_for(|state| !state.is_replacement_unconfirmed_for_test())
                     .await?;
                 Ok::<_, anyhow::Error>(())
             })
