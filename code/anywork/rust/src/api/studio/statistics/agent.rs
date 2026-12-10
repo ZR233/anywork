@@ -288,7 +288,9 @@ impl BridgeAgentStatisticsFeed {
                         Ok(None) => None,
                         Err(error) => {
                             let event = BridgeAgentStatisticsFeedEvent::Failure {
-                                error: BridgeError::from(anyhow::Error::new(error)),
+                                error: BridgeError::from(pl_studio_runtime::StudioError::from(
+                                    error,
+                                )),
                             };
                             if !send_or_cancel(&cancellation, &sender, event).await
                                 && !cancellation.is_cancelled()

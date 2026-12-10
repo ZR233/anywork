@@ -94,8 +94,7 @@ pub fn has_environment_error(error: &anyhow::Error, storage_migration: bool) -> 
             .downcast_ref::<std::io::Error>()
             .is_some_and(|error| error.kind() != std::io::ErrorKind::InvalidData)
             || cause.downcast_ref::<DbErr>().is_some_and(|error| {
-                !sqlite_data_error(error)
-                    && !(storage_migration && sqlite_constraint_error(error))
+                !sqlite_data_error(error) && !(storage_migration && sqlite_constraint_error(error))
             })
     })
 }
