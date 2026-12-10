@@ -1,6 +1,7 @@
-//! Current persisted Studio configuration contracts. No Runtime or maintenance IO.
+//! Current persisted Studio configuration contracts. Independent of Studio Runtime and startup maintenance.
 
 pub mod bot_credentials;
+pub mod credential;
 pub mod current_document;
 pub mod desired;
 pub mod document_wire;
