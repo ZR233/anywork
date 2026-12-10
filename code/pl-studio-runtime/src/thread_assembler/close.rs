@@ -656,8 +656,7 @@ impl SessionRuntime {
                     let owner = self.clone();
                     let task = tokio::spawn(async move {
                         let report = Arc::new(
-                            owner
-                                .run_close_algorithm()
+                            pl_studio_session::shutdown::close_generation(&owner)
                                 .await
                                 .into_iter()
                                 .map(|(id, error)| (id, Arc::new(error)))
@@ -777,173 +776,6 @@ impl SessionRuntime {
         for resources in resources {
             resources.cancel_tool_producers();
         }
-    }
-
-    pub(crate) async fn run_close_algorithm(&self) -> Vec<(String, ThreadAssemblyError)> {
-        // 共享准入先封闭，所有准备过程 cancellation 先广播；此处不等待它们排空。
-        self.broadcast_close_cancellation();
-
-        let mut covered: BTreeSet<String> = BTreeSet::new();
-        let mut failures = Vec::new();
-
-        // 第一轮：独立森林/orphan 关闭与「全部已准入 creating/preparing 真实排空」的全局最终 ACK
-        // 并发推进——独立资源先开始自身 close，不被全局 ACK 前置阻塞；全局 ACK 又保证最终成功前
-        // 不存在仍在清理/持有资源的准备 owner。
-        let (roots, orphan_unpublished) = self.select_uncovered_roots(&covered);
-        self.mark_covered(&mut covered, &roots, &orphan_unpublished);
-        let (first_failures, ()) = futures::join!(
-            self.close_independent_batch(roots, orphan_unpublished),
-            self.await_all_preparations_drained(),
-        );
-        failures.extend(first_failures);
-
-        // 迟到 owner：准备排空后才可见、第一轮快照未覆盖的 entries/unpublished（例如 closing 前
-        // 已准入、快照之后才插入 entry、setup 失败后 cleanup 也失败而保留 owner），用同一局部化
-        // 方式收尾。此刻不会再有新的 assembly / child preparation，集合只会收缩，循环终止。
-        loop {
-            let (roots, orphan_unpublished) = self.select_uncovered_roots(&covered);
-            if roots.is_empty() && orphan_unpublished.is_empty() {
-                break;
-            }
-            self.mark_covered(&mut covered, &roots, &orphan_unpublished);
-            let batch_failures = self
-                .close_independent_batch(roots, orphan_unpublished)
-                .await;
-            failures.extend(batch_failures);
-        }
-        let failed = self
-            .0
-            .state()
-            .activation
-            .failures()
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        let outcomes = futures::future::join_all(failed.into_iter().map(|id| async move {
-            let result = self.close_failed_preparation(&id, AcpCloseWait::Join).await;
-            (id, result)
-        }))
-        .await;
-        for (id, result) in outcomes {
-            if let Err(error) = result {
-                failures.push((id, error));
-            }
-        }
-        // Closing a core can still publish its final normal finish. Keep the retained operation
-        // owner open until every such producer has registered and its source owner has drained.
-        if failures.is_empty()
-            && let Err(source) = self.close_agent_operations().await
-        {
-            failures.push((
-                "agent-operations".into(),
-                ThreadAssemblyError::Resource {
-                    operation: "join collaboration operations",
-                    source: source.into(),
-                },
-            ));
-        }
-        failures
-    }
-
-    /// 选取当前尚未负责（`covered` 之外）的独立森林根与 orphan unpublished 子资源。
-    ///
-    /// 根 = 父 entry 不在册，或父 entry 已在 `covered`（其自身 close 不会再等待该子项）。orphan =
-    /// 父 entry 不在册，或父 entry 已在 `covered`。这样迟到 owner 也有归属、不被漏关。
-    pub(crate) fn select_uncovered_roots(
-        &self,
-        covered: &BTreeSet<String>,
-    ) -> (Vec<String>, Vec<String>) {
-        let state = self.0.state();
-        let mut roots = Vec::new();
-        for (id, entry) in state.members.entries.iter() {
-            if covered.contains(id) {
-                continue;
-            }
-            let parent = state.members.membership_parent(entry).map(str::to_owned);
-            let parent_present = parent
-                .as_deref()
-                .is_some_and(|parent| state.members.entries.contains_key(parent));
-            let parent_covered = parent
-                .as_deref()
-                .is_some_and(|parent| covered.contains(parent));
-            if !parent_present || parent_covered {
-                roots.push(id.clone());
-            }
-        }
-        let mut orphan_unpublished = Vec::new();
-        for (id, child) in state.activation.unpublished_children() {
-            if covered.contains(id) {
-                continue;
-            }
-            if !state.members.entries.contains_key(&child.parent) || covered.contains(&child.parent)
-            {
-                orphan_unpublished.push(id.clone());
-            }
-        }
-        (roots, orphan_unpublished)
-    }
-
-    /// 把一批根及其可达子树、以及 orphan 子资源标记为已负责，避免后续批次重复 close。
-    pub(crate) fn mark_covered(
-        &self,
-        covered: &mut BTreeSet<String>,
-        roots: &[String],
-        orphan_unpublished: &[String],
-    ) {
-        let state = self.0.state();
-        let mut stack = roots.to_vec();
-        while let Some(id) = stack.pop() {
-            if !covered.insert(id.clone()) {
-                continue;
-            }
-            for (child, entry) in state.members.entries.iter() {
-                if state.members.membership_parent(entry) == Some(id.as_str()) {
-                    stack.push(child.clone());
-                }
-            }
-        }
-        for id in orphan_unpublished {
-            covered.insert(id.clone());
-        }
-    }
-
-    /// 并发关闭一批独立森林根与 orphan unpublished，返回累计失败（`join_all` 保序，顺序确定）。
-    pub(crate) async fn close_independent_batch(
-        &self,
-        roots: Vec<String>,
-        orphan_unpublished: Vec<String>,
-    ) -> Vec<(String, ThreadAssemblyError)> {
-        let mut root_futures = Vec::with_capacity(roots.len());
-        for root in roots {
-            root_futures.push(self.close_entry_tree_in_scope(
-                root,
-                ClosePurpose::Preserve,
-                None,
-                AcpCloseWait::Join,
-            ));
-        }
-        let mut orphan_futures = Vec::with_capacity(orphan_unpublished.len());
-        for child in orphan_unpublished {
-            orphan_futures.push(async move {
-                // 只有该子资源自身的创建准备排空后才可 discard（`close_thread` 会拒绝 preparing 者）。
-                self.await_own_preparations_drained(&child).await;
-                match self.discard_unpublished_child(&child).await {
-                    Ok(()) => Vec::new(),
-                    Err(error) => vec![(child, error)],
-                }
-            });
-        }
-        let (tree_failures, orphan_failures) = futures::join!(
-            futures::future::join_all(root_futures),
-            futures::future::join_all(orphan_futures),
-        );
-        let mut failures = Vec::new();
-        for group in tree_failures {
-            failures.extend(group);
-        }
-        for group in orphan_failures {
-            failures.extend(group);
-        }
-        failures
     }
 
     /// 全局最终 ACK：等待**全部**已准入的 `creating`/`preparing_children` owner 真实排空。
@@ -1085,5 +917,70 @@ impl SessionRuntime {
             }
             changed.await;
         }
+    }
+}
+
+impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
+    type Error = ThreadAssemblyError;
+
+    fn cancel_admitted(&self) {
+        self.broadcast_close_cancellation();
+    }
+
+    fn uncovered(&self, covered: &BTreeSet<String>) -> pl_studio_session::shutdown::CloseBatch {
+        let state = self.0.state();
+        pl_studio_session::shutdown::select_uncovered(
+            &state.members,
+            state
+                .activation
+                .unpublished_children()
+                .map(|(id, child)| (id, child.parent.as_str())),
+            covered,
+        )
+    }
+
+    fn cover(
+        &self,
+        covered: &mut BTreeSet<String>,
+        batch: &pl_studio_session::shutdown::CloseBatch,
+    ) {
+        let state = self.0.state();
+        batch.mark_covered(&state.members, covered);
+    }
+
+    async fn close_root(&self, id: String) -> Vec<(String, Self::Error)> {
+        self.close_entry_tree_in_scope(id, ClosePurpose::Preserve, None, AcpCloseWait::Join)
+            .await
+    }
+
+    async fn discard_orphan(&self, id: &str) -> Result<(), Self::Error> {
+        self.await_own_preparations_drained(id).await;
+        self.discard_unpublished_child(id).await
+    }
+
+    async fn drain_preparations(&self) {
+        self.await_all_preparations_drained().await;
+    }
+
+    fn failed_preparations(&self) -> Vec<String> {
+        self.0
+            .state()
+            .activation
+            .failures()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn settle_failed_preparation(&self, id: &str) -> Result<(), Self::Error> {
+        self.close_failed_preparation(id, AcpCloseWait::Join).await
+    }
+
+    async fn drain_collaboration(&self) -> Result<(), Self::Error> {
+        self.close_agent_operations()
+            .await
+            .map_err(|source| ThreadAssemblyError::Resource {
+                operation: "join collaboration operations",
+                source: source.into(),
+            })
     }
 }
