@@ -180,15 +180,15 @@ impl SessionRuntime {
             .state()
             .members
             .close_dependencies(root, &targets, members, purpose)?;
-        let mut failures = self
-            .close_entry_tree_in_scope(
-                root.to_owned(),
-                purpose,
-                Some(&dependencies),
-                AcpCloseWait::Bounded,
-            )
-            .await
-            .into_iter();
+        let mut failures = pl_studio_session::shutdown::close_subtree(
+            self,
+            root.to_owned(),
+            purpose,
+            Some(&dependencies),
+            AcpCloseWait::Bounded,
+        )
+        .await
+        .into_iter();
         match failures.next() {
             None => {
                 if purpose == ClosePurpose::Delete {
@@ -799,95 +799,6 @@ impl SessionRuntime {
         }
     }
 
-    /// 递归关闭一个在册 entry 及其整棵依赖子树，只等待自身需要的子资源与准备过程。
-    ///
-    /// 依赖：该 entry 的每个子 entry（`parent_id == id`）、它自己的 unpublished 子资源，以及它
-    /// 自己的 creating/preparing 子过程。它们彼此独立，因此并发收束；全部就绪后才 `close(id)`。
-    /// 只等待自身依赖，绝不等待其他森林/分支。失败累计并保留 owner，返回本子树全部失败（含 id
-    /// 自身）。通过 boxed future 递归，避免 async fn 的无限类型。
-    pub(crate) fn close_entry_tree_in_scope<'a>(
-        &'a self,
-        id: String,
-        purpose: ClosePurpose,
-        dependencies: Option<&'a BTreeMap<String, Vec<String>>>,
-        wait: AcpCloseWait,
-    ) -> futures::future::BoxFuture<'a, Vec<(String, ThreadAssemblyError)>> {
-        Box::pin(async move {
-            let mut failures = Vec::new();
-
-            // 一次持锁快照自身直接子依赖，不跨 await。
-            let (child_entries, child_unpublished) = {
-                let state = self.0.state();
-                let mut child_entries = Vec::new();
-                let mut child_unpublished = Vec::new();
-                if let Some(dependencies) = dependencies {
-                    child_entries.extend(dependencies.get(&id).into_iter().flatten().cloned());
-                } else {
-                    for (child, entry) in state.members.entries.iter() {
-                        if state.members.membership_parent(entry) == Some(id.as_str()) {
-                            child_entries.push(child.clone());
-                        }
-                    }
-                }
-                for (child, unpublished) in state.activation.unpublished_children() {
-                    if unpublished.parent == id {
-                        child_unpublished.push(child.clone());
-                    }
-                }
-                (child_entries, child_unpublished)
-            };
-
-            let mut child_futures: Vec<
-                futures::future::BoxFuture<'a, Vec<(String, ThreadAssemblyError)>>,
-            > = Vec::with_capacity(child_entries.len());
-            for child in child_entries {
-                child_futures.push(self.close_entry_tree_in_scope(
-                    child,
-                    purpose,
-                    dependencies,
-                    wait,
-                ));
-            }
-            let mut unpublished_futures = Vec::with_capacity(child_unpublished.len());
-            for child in child_unpublished {
-                unpublished_futures.push(async move {
-                    // 该子资源自身的创建准备排空后才可 discard（`discard_unpublished_child` 会拒绝
-                    // preparing 者）。
-                    self.await_own_preparations_drained(&child).await;
-                    let outcome = self.discard_unpublished_child(&child).await;
-                    (child, outcome)
-                });
-            }
-            // 自身的 creating/preparing 子过程：取消已由 `close_session` 会话内广播，这里只对自身这部分
-            // 有界等待，不等待其他分支。
-            let own_preparations = self.await_own_preparations_drained(&id);
-            let (child_failures, unpublished_outcomes, ()) = futures::join!(
-                futures::future::join_all(child_futures),
-                futures::future::join_all(unpublished_futures),
-                own_preparations,
-            );
-            for group in child_failures {
-                failures.extend(group);
-            }
-            for (child, outcome) in unpublished_outcomes {
-                if let Err(error) = outcome {
-                    failures.push((child, error));
-                }
-            }
-
-            // 依赖就绪后才关闭自身：原 `close` 的真实父子保护与 incarnation/owner 保留规则不变，
-            // 子关闭未确认（失败保留）时 `close` 返回对应错误并被累计，绝不早释放。
-            if let Err(error) = self.close_for_purpose(&id, purpose, wait).await {
-                failures.push((id, error));
-            } else if purpose == ClosePurpose::Delete
-                && let Err(error) = self.close_failed_preparation(&id, wait).await
-            {
-                failures.push((id, error));
-            }
-            failures
-        })
-    }
-
     /// 等待并只等待某个节点的自身依赖型准备过程排空。
     ///
     /// 覆盖两类真实依赖：节点**自身**的创建准备（`creating`/`preparing_children` 含该 id），以及
@@ -948,14 +859,48 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         batch.mark_covered(&state.members, covered);
     }
 
-    async fn close_root(&self, id: String) -> Vec<(String, Self::Error)> {
-        self.close_entry_tree_in_scope(id, ClosePurpose::Preserve, None, AcpCloseWait::Join)
-            .await
+    fn child_dependencies(
+        &self,
+        id: &str,
+        frozen: Option<&[String]>,
+    ) -> (Vec<String>, Vec<String>) {
+        let state = self.0.state();
+        let children = frozen.map_or_else(
+            || {
+                state
+                    .members
+                    .entries
+                    .iter()
+                    .filter(|(_, entry)| state.members.membership_parent(entry) == Some(id))
+                    .map(|(child, _)| child.clone())
+                    .collect()
+            },
+            <[String]>::to_vec,
+        );
+        let unpublished = state
+            .activation
+            .unpublished_children()
+            .filter(|(_, child)| child.parent == id)
+            .map(|(child, _)| child.clone())
+            .collect();
+        (children, unpublished)
     }
 
-    async fn discard_orphan(&self, id: &str) -> Result<(), Self::Error> {
+    async fn drain_member_preparations(&self, id: &str) {
         self.await_own_preparations_drained(id).await;
+    }
+
+    async fn discard_unpublished(&self, id: &str) -> Result<(), Self::Error> {
         self.discard_unpublished_child(id).await
+    }
+
+    async fn close_member(
+        &self,
+        id: &str,
+        purpose: ClosePurpose,
+        wait: AcpCloseWait,
+    ) -> Result<(), Self::Error> {
+        self.close_for_purpose(id, purpose, wait).await
     }
 
     async fn drain_preparations(&self) {
@@ -971,8 +916,12 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
             .collect()
     }
 
-    async fn settle_failed_preparation(&self, id: &str) -> Result<(), Self::Error> {
-        self.close_failed_preparation(id, AcpCloseWait::Join).await
+    async fn settle_failed_preparation(
+        &self,
+        id: &str,
+        wait: AcpCloseWait,
+    ) -> Result<(), Self::Error> {
+        self.close_failed_preparation(id, wait).await
     }
 
     async fn drain_collaboration(&self) -> Result<(), Self::Error> {

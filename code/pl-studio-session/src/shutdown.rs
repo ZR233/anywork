@@ -1,8 +1,21 @@
 //! Close the existing generation's forest and retained preparations before draining collaboration.
 
-use std::{collections::BTreeSet, future::Future};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+};
+
+use futures::future::BoxFuture;
+use pl_studio_storage::ClosePurpose;
 
 use crate::{MemberIdentity, MemberIndex};
+
+/// The caller owns this observation choice; the generation phase cannot change it.
+#[derive(Clone, Copy)]
+pub enum CloseWait {
+    Bounded,
+    Join,
+}
 
 /// The generation's resource operations. Snapshot and coverage updates use its original short
 /// state lock; Native/ACP process and storage joins run outside that lock.
@@ -12,13 +25,25 @@ pub trait ShutdownResources: Sync {
     fn cancel_admitted(&self);
     fn uncovered(&self, covered: &BTreeSet<String>) -> CloseBatch;
     fn cover(&self, covered: &mut BTreeSet<String>, batch: &CloseBatch);
-    fn close_root(&self, id: String) -> impl Future<Output = Vec<(String, Self::Error)>> + Send;
-    fn discard_orphan(&self, id: &str) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    /// Snapshot direct children and unpublished children of one member under the generation lock.
+    /// `frozen` overrides the live member edges for an already authorized deletion scope.
+    fn child_dependencies(&self, id: &str, frozen: Option<&[String]>)
+    -> (Vec<String>, Vec<String>);
+    fn drain_member_preparations(&self, id: &str) -> impl Future<Output = ()> + Send;
+    fn discard_unpublished(&self, id: &str)
+    -> impl Future<Output = Result<(), Self::Error>> + Send;
+    fn close_member(
+        &self,
+        id: &str,
+        purpose: ClosePurpose,
+        wait: CloseWait,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn drain_preparations(&self) -> impl Future<Output = ()> + Send;
     fn failed_preparations(&self) -> Vec<String>;
     fn settle_failed_preparation(
         &self,
         id: &str,
+        wait: CloseWait,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn drain_collaboration(&self) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
@@ -108,7 +133,9 @@ pub async fn close_generation<R: ShutdownResources>(resources: &R) -> Vec<(Strin
 
     let outcomes = futures::future::join_all(resources.failed_preparations().into_iter().map(
         |id| async move {
-            let result = resources.settle_failed_preparation(&id).await;
+            let result = resources
+                .settle_failed_preparation(&id, CloseWait::Join)
+                .await;
             (id, result)
         },
     ))
@@ -132,11 +159,14 @@ async fn close_batch<R: ShutdownResources>(
     resources: &R,
     batch: CloseBatch,
 ) -> Vec<(String, R::Error)> {
-    let roots = batch.roots.into_iter().map(|id| resources.close_root(id));
-    let orphans = batch.orphan_unpublished.into_iter().map(|id| async move {
-        let result = resources.discard_orphan(&id).await;
-        (id, result)
-    });
+    let roots = batch
+        .roots
+        .into_iter()
+        .map(|id| close_subtree(resources, id, ClosePurpose::Preserve, None, CloseWait::Join));
+    let orphans = batch
+        .orphan_unpublished
+        .into_iter()
+        .map(|id| async move { discard_after_preparation(resources, id).await });
     let (tree_failures, orphan_outcomes) = futures::join!(
         futures::future::join_all(roots),
         futures::future::join_all(orphans),
@@ -148,4 +178,54 @@ async fn close_batch<R: ShutdownResources>(
         }
     }
     failures
+}
+
+/// Close a subtree bottom-up. Only the node's own dependencies can delay its close.
+/// An authorized frozen scope replaces live entry edges, but never omits unpublished resources.
+pub fn close_subtree<'a, R: ShutdownResources>(
+    resources: &'a R,
+    id: String,
+    purpose: ClosePurpose,
+    frozen: Option<&'a BTreeMap<String, Vec<String>>>,
+    wait: CloseWait,
+) -> BoxFuture<'a, Vec<(String, R::Error)>> {
+    Box::pin(async move {
+        let member_edges = frozen.map(|edges| edges.get(&id).map_or(&[][..], Vec::as_slice));
+        let (children, unpublished) = resources.child_dependencies(&id, member_edges);
+        let child_futures = children
+            .into_iter()
+            .map(|child| close_subtree(resources, child, purpose, frozen, wait));
+        let unpublished_futures = unpublished
+            .into_iter()
+            .map(|child| discard_after_preparation(resources, child));
+        let (child_failures, discarded, ()) = futures::join!(
+            futures::future::join_all(child_futures),
+            futures::future::join_all(unpublished_futures),
+            resources.drain_member_preparations(&id),
+        );
+        let mut failures = child_failures.into_iter().flatten().collect::<Vec<_>>();
+        failures.extend(
+            discarded
+                .into_iter()
+                .filter_map(|(child, outcome)| outcome.err().map(|error| (child, error))),
+        );
+
+        if let Err(error) = resources.close_member(&id, purpose, wait).await {
+            failures.push((id, error));
+        } else if purpose == ClosePurpose::Delete
+            && let Err(error) = resources.settle_failed_preparation(&id, wait).await
+        {
+            failures.push((id, error));
+        }
+        failures
+    })
+}
+
+async fn discard_after_preparation<R: ShutdownResources>(
+    resources: &R,
+    child: String,
+) -> (String, Result<(), R::Error>) {
+    resources.drain_member_preparations(&child).await;
+    let outcome = resources.discard_unpublished(&child).await;
+    (child, outcome)
 }

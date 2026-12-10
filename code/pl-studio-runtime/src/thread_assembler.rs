@@ -49,12 +49,7 @@ pub(crate) use close_storage::CloseStorage;
 
 pub(crate) use pl_studio_storage::ClosePurpose;
 
-/// The caller owns this observation choice; Session phase cannot change it.
-#[derive(Clone, Copy)]
-pub(crate) enum AcpCloseWait {
-    Bounded,
-    Join,
-}
+pub(crate) use pl_studio_session::shutdown::CloseWait as AcpCloseWait;
 
 pub(crate) mod published_resources;
 pub use children::{ChildThreadRequest, StudioChildFactory};
