@@ -306,20 +306,7 @@ fn cost_gap(costs: &CostSummary) -> bool {
         .any(|coverage| coverage.arithmetic_gap || coverage.record_conflict)
 }
 
-pub(super) use pl_studio_statistics::ledger::projection_revision;
-
-pub(super) async fn advance_projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
-    Ok(db
-        .query_one_raw(statement(
-            "UPDATE calls_meta SET cost_projection_revision=cost_projection_revision+1
-             WHERE id=1 AND cost_projection_revision < 9223372036854775807
-             RETURNING cost_projection_revision",
-            vec![],
-        ))
-        .await?
-        .context("missing or exhausted cost projection revision")?
-        .try_get("", "cost_projection_revision")?)
-}
+pub(super) use pl_studio_statistics::ledger::{advance_projection_revision, projection_revision};
 
 #[cfg(test)]
 mod tests {

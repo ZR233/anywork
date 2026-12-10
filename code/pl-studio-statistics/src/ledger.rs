@@ -5,7 +5,10 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
 
 use crate::{CommittedCosts, CostSummary, SelectedCosts, TerminalObservation};
 
+pub mod identity;
 pub mod performance;
+
+use identity::CallAgentKey;
 
 fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Sqlite, sql, values)
@@ -224,5 +227,96 @@ pub(super) async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64
         ))
         .await?
         .context("missing calls metadata")?
+        .try_get("", "cost_projection_revision")?)
+}
+
+pub async fn read_agent_aggregate(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<(crate::AgentUsageAccumulator, CostSummary, u64, bool)> {
+    let row = db.query_one_raw(statement(
+        "SELECT usage_json,cost_json,committed_revision FROM agent_statistics WHERE session_id=? AND agent_id=?",
+        identity::agent_values(agent),
+    )).await?;
+    let Some(row) = row else {
+        return Ok(Default::default());
+    };
+    let aggregate: GroupedCosts = serde_json::from_str(&row.try_get::<String>("", "cost_json")?)?;
+    Ok((
+        serde_json::from_str(&row.try_get::<String>("", "usage_json")?)?,
+        aggregate.snapshot(),
+        u64::try_from(row.try_get::<i64>("", "committed_revision")?)?,
+        aggregate.overall.has_source_gap(),
+    ))
+}
+
+pub async fn read_session_costs(db: &impl ConnectionTrait, session: &str) -> Result<GroupedCosts> {
+    let row = db
+        .query_one_raw(statement(
+            "SELECT aggregate_json FROM session_cost_rollups WHERE session_id=?",
+            vec![session.into()],
+        ))
+        .await?;
+    row.map(|row| {
+        Ok(serde_json::from_str(
+            &row.try_get::<String>("", "aggregate_json")?,
+        )?)
+    })
+    .transpose()
+    .map(Option::unwrap_or_default)
+}
+
+pub async fn write_agent_costs(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    aggregate: &GroupedCosts,
+    usage: Option<&crate::AgentUsageAccumulator>,
+    revision: i64,
+) -> Result<()> {
+    let mut values = identity::agent_values(agent);
+    values.extend([
+        usage.map(serde_json::to_string).transpose()?.into(),
+        aggregate.encode()?.into(),
+        revision.into(),
+        serde_json::to_string(&crate::AgentUsageAccumulator::default())?.into(),
+    ]);
+    db.execute_raw(statement(
+        "INSERT INTO agent_statistics(session_id,agent_id,usage_json,cost_json,committed_revision)
+         VALUES(?1,?2,COALESCE(?3,?6),?4,?5) ON CONFLICT(session_id,agent_id) DO UPDATE SET
+            usage_json=COALESCE(?3,agent_statistics.usage_json),cost_json=excluded.cost_json,
+            committed_revision=excluded.committed_revision",
+        values,
+    ))
+    .await?;
+    Ok(())
+}
+
+pub async fn write_session_costs(
+    db: &impl ConnectionTrait,
+    session: &str,
+    aggregate: &GroupedCosts,
+    revision: i64,
+) -> Result<()> {
+    db.execute_raw(statement(
+        "INSERT INTO session_cost_rollups(session_id,aggregate_json,committed_revision)
+         VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET
+           aggregate_json=excluded.aggregate_json,
+           committed_revision=excluded.committed_revision",
+        vec![session.into(), aggregate.encode()?.into(), revision.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+pub async fn advance_projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
+    Ok(db
+        .query_one_raw(statement(
+            "UPDATE calls_meta SET cost_projection_revision=cost_projection_revision+1
+             WHERE id=1 AND cost_projection_revision < 9223372036854775807
+             RETURNING cost_projection_revision",
+            vec![],
+        ))
+        .await?
+        .context("missing or exhausted cost projection revision")?
         .try_get("", "cost_projection_revision")?)
 }

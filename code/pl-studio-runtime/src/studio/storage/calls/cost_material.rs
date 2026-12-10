@@ -1,13 +1,15 @@
 //! Compact cost material shared by Agent and Session aggregate rows.
 
 use pl_studio_statistics::{
-    AcpPromptCoverage, AcpPromptMatch, AcpRemoteSession, CostSummary, SelectedCosts,
-    TerminalObservation,
+    AcpPromptCoverage, AcpPromptMatch, AcpRemoteSession, SelectedCosts, TerminalObservation,
 };
 
 use super::*;
 
-pub(super) use pl_studio_statistics::ledger::GroupedCosts;
+pub(super) use pl_studio_statistics::ledger::{
+    GroupedCosts, read_agent_aggregate, write_session_costs,
+};
+use pl_studio_statistics::ledger::{read_session_costs, write_agent_costs};
 
 /// Compact state for one remote. Prompts carry no duplicated report diagnostics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -436,31 +438,6 @@ pub(super) async fn read_agent_costs(
     .map(Option::unwrap_or_default)
 }
 
-pub(super) async fn read_agent_aggregate(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-) -> Result<(
-    pl_studio_statistics::AgentUsageAccumulator,
-    CostSummary,
-    u64,
-    bool,
-)> {
-    let row = db.query_one_raw(statement(
-        "SELECT usage_json,cost_json,committed_revision FROM agent_statistics WHERE session_id=? AND agent_id=?",
-        agent_read::agent_values(agent),
-    )).await?;
-    let Some(row) = row else {
-        return Ok(Default::default());
-    };
-    let aggregate: GroupedCosts = serde_json::from_str(&row.try_get::<String>("", "cost_json")?)?;
-    Ok((
-        serde_json::from_str(&row.try_get::<String>("", "usage_json")?)?,
-        aggregate.snapshot(),
-        u64::try_from(row.try_get::<i64>("", "committed_revision")?)?,
-        aggregate.overall.has_source_gap(),
-    ))
-}
-
 /// Detailed coverage is read only when a caller explicitly requests it.
 pub(super) async fn read_report_details(
     db: &impl ConnectionTrait,
@@ -599,22 +576,6 @@ fn row_remote(row: &sea_orm::QueryResult) -> Result<AcpRemoteSession> {
     })
 }
 
-async fn read_session_costs(db: &impl ConnectionTrait, session: &str) -> Result<GroupedCosts> {
-    let row = db
-        .query_one_raw(statement(
-            "SELECT aggregate_json FROM session_cost_rollups WHERE session_id=?",
-            vec![session.into()],
-        ))
-        .await?;
-    row.map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "aggregate_json")?,
-        )?)
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
-}
-
 /// Seed exact states using the existing committed source-selection reducer during schema upgrade.
 pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
     db.execute_unprepared(
@@ -679,47 +640,5 @@ pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
     for (session, aggregate) in sessions {
         write_session_costs(db, &session, &aggregate, version).await?;
     }
-    Ok(())
-}
-
-async fn write_agent_costs(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-    aggregate: &GroupedCosts,
-    usage: Option<&pl_studio_statistics::AgentUsageAccumulator>,
-    revision: i64,
-) -> Result<()> {
-    let mut values = agent_read::agent_values(agent);
-    values.extend([
-        usage.map(serde_json::to_string).transpose()?.into(),
-        aggregate.encode()?.into(),
-        revision.into(),
-        serde_json::to_string(&pl_studio_statistics::AgentUsageAccumulator::default())?.into(),
-    ]);
-    db.execute_raw(statement(
-        "INSERT INTO agent_statistics(session_id,agent_id,usage_json,cost_json,committed_revision)
-         VALUES(?1,?2,COALESCE(?3,?6),?4,?5) ON CONFLICT(session_id,agent_id) DO UPDATE SET
-            usage_json=COALESCE(?3,agent_statistics.usage_json),cost_json=excluded.cost_json,
-            committed_revision=excluded.committed_revision",
-        values,
-    ))
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn write_session_costs(
-    db: &impl ConnectionTrait,
-    session: &str,
-    aggregate: &GroupedCosts,
-    revision: i64,
-) -> Result<()> {
-    db.execute_raw(statement(
-        "INSERT INTO session_cost_rollups(session_id,aggregate_json,committed_revision)
-         VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET
-           aggregate_json=excluded.aggregate_json,
-           committed_revision=excluded.committed_revision",
-        vec![session.into(), aggregate.encode()?.into(), revision.into()],
-    ))
-    .await?;
     Ok(())
 }

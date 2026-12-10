@@ -682,12 +682,7 @@ fn legacy_after_cursor(cursor: &HistoryCursor) -> (String, Vec<Value>) {
     }
 }
 
-pub(super) fn agent_values(agent: &CallAgentKey) -> Vec<Value> {
-    vec![
-        agent.session_id.clone().into(),
-        agent.agent_id.clone().into(),
-    ]
-}
+pub(super) use pl_studio_statistics::ledger::identity::agent_values;
 
 /// 四张身份表中仍无归属的 thread；启动时由目录 owner 的明确映射回填。
 pub(super) async fn read_unattributed_threads(db: &impl ConnectionTrait) -> Result<Vec<String>> {
