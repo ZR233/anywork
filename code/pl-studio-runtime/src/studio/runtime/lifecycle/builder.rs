@@ -48,7 +48,10 @@ impl StudioRuntime {
         let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
         #[cfg(feature = "bot")]
         let bots = crate::connectors::manager::ConnectorManager::new(
-            store.paths().clone(),
+            pl_studio_connectors::bot_directories::BotDirectories::new(
+                store.paths().home().to_owned(),
+                store.paths().bots_dir(),
+            ),
             config_runtime.clone(),
         )?;
 

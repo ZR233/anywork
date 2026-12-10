@@ -120,11 +120,6 @@ impl StudioPaths {
         self.data_dir.join(BOTS_DIR_NAME)
     }
 
-    /// Stable on-disk directory for one robot.
-    pub fn bot_dir(&self, bot_id: &str) -> PathBuf {
-        self.bots_dir().join(bot_id)
-    }
-
     /// Canonical Workspace roots: `data/workspaces/<workspace-key>/`.
     pub fn workspaces_dir(&self) -> PathBuf {
         self.data_dir.join(WORKSPACES_DIR_NAME)

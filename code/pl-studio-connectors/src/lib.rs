@@ -5,6 +5,7 @@
 )]
 
 pub mod bot_config;
+pub mod bot_directories;
 pub mod bot_store;
 pub mod channel_output;
 pub mod connection_owner;

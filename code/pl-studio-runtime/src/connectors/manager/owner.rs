@@ -19,13 +19,13 @@ use crate::connectors::types::InboundDecision;
 use crate::protocol::{
     BotsCommandReply, CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
 };
-use crate::studio::StudioPaths;
 use crate::studio::runtime::{ConnectorTurnResources, latest_observation::LatestObservation};
 use crate::studio::unix_seconds;
 use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotPairingRequest, BotPlatform, BotSnapshot,
     BotsStateSnapshot,
 };
+use pl_studio_connectors::bot_directories::BotDirectories;
 use pl_studio_connectors::connection_owner::BotConnectionOwner;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -47,7 +47,7 @@ const PAIRING_UNREADABLE: &str =
     "bot pairing requests are unreadable; last published list retained";
 
 pub(crate) struct ConnectorManagerInner {
-    pub(crate) paths: StudioPaths,
+    pub(crate) paths: BotDirectories,
     pub(crate) config: ConfigRuntime,
     pub(super) credentials: crate::config::BotCredentialCapability,
     pub(crate) http: FeishuHttp,
@@ -162,7 +162,7 @@ impl ConnectorManager {
         )
     }
 
-    pub fn new(paths: StudioPaths, config: ConfigRuntime) -> Result<Self, FeishuError> {
+    pub fn new(paths: BotDirectories, config: ConfigRuntime) -> Result<Self, FeishuError> {
         let http = FeishuHttp::new(EndpointPolicy::for_studio(paths.home())?)?;
         Ok(Self {
             inner: Arc::new(ConnectorManagerInner {
