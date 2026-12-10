@@ -260,6 +260,7 @@ where
         backup_legacy_original(&location.path, content.as_bytes())?;
         write(&location.path, &catalog).await?;
     }
+    Ok(catalog)
 }
 
 /// 现行清单经阻塞写入边界原子替换；目录同步失败在替换之后才返回。
