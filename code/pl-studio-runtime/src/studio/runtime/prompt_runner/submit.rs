@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::studio::ThreadRecord;
 
 use super::super::{
-    StudioRuntime, StudioSubmitPromptOptions, StudioSubmitPromptRequest, StudioSubmitPromptResponse,
+    SessionCommandOwner, StudioRuntime, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
+    StudioSubmitPromptResponse,
 };
 use super::{UserThreadAction, ensure_thread_not_archived, ensure_user_root_target};
 
@@ -53,15 +54,9 @@ impl StudioRuntime {
         &self,
         request: StudioSubmitPromptRequest,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, None, None).await
-    }
-
-    pub(crate) async fn submit_prompt_cancellable(
-        &self,
-        request: StudioSubmitPromptRequest,
-        cancel: &CancellationToken,
-    ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, Some(cancel), None).await
+        self.session_commands
+            .submit_owned_prompt(request, None, None)
+            .await
     }
 
     pub(in crate::studio::runtime) async fn submit_native_draft_input(
@@ -69,11 +64,18 @@ impl StudioRuntime {
         request: StudioSubmitPromptRequest,
         start: &Arc<DraftStart>,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, Some(&start.cancellation), Some(start))
+        self.session_commands
+            .submit_owned_prompt(request, Some(&start.cancellation), Some(start))
             .await
     }
 
-    fn submit_owned_prompt<'a>(
+    pub(in crate::studio::runtime) fn ensure_prompt_runtime_ready(&self) -> Result<()> {
+        self.session_commands.ensure_prompt_runtime_ready()
+    }
+}
+
+impl SessionCommandOwner {
+    pub(in crate::studio::runtime) fn submit_owned_prompt<'a>(
         &'a self,
         request: StudioSubmitPromptRequest,
         cancel: Option<&'a CancellationToken>,
@@ -93,7 +95,10 @@ impl StudioRuntime {
             })
             .await?;
             ensure_live(cancel)?;
-            anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
+            anyhow::ensure!(
+                !self.shutdown_latch.is_committed(),
+                "Studio is shutting down"
+            );
             let initial = self.read_owned_thread(&thread_id).await?;
             ensure_user_root_target(&initial, UserThreadAction::Submit)?;
             ensure_thread_not_archived(&initial, UserThreadAction::Submit)?;
@@ -140,7 +145,7 @@ impl StudioRuntime {
                 if let Some(expected) = options.expected_model_route_revision {
                     validate_route_revision(expected, route_revision)?;
                 }
-                let config_revision = self.config_runtime.native_runtime_revision()?;
+                let config_revision = self.reads.config.native_runtime_revision()?;
                 let destination = if input.attachments.is_empty() {
                     None
                 } else {
@@ -198,7 +203,10 @@ impl StudioRuntime {
 
     async fn validate_native_fence(&self, fence: &NativeFence) -> Result<ThreadRecord> {
         self.ensure_prompt_runtime_ready()?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
+        anyhow::ensure!(
+            !self.shutdown_latch.is_committed(),
+            "Studio is shutting down"
+        );
         ensure_live(fence.caller_cancel.as_ref())?;
         ensure_live(Some(&fence.operation_cancel))?;
         let thread_id = &fence.thread_id;
@@ -212,7 +220,7 @@ impl StudioRuntime {
         )?;
         validate_route_revision(
             fence.config_revision,
-            self.config_runtime.native_runtime_revision()?,
+            self.reads.config.native_runtime_revision()?,
         )?;
         Ok(record)
     }
@@ -283,7 +291,10 @@ impl StudioRuntime {
         // The Thread permit orders publication with route edits and owner retirement.
         ensure_live(fence.caller_cancel.as_ref())?;
         ensure_live(Some(&fence.operation_cancel))?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
+        anyhow::ensure!(
+            !self.shutdown_latch.is_committed(),
+            "Studio is shutting down"
+        );
         let publication = match self
             .store
             .record_attachments(thread_id, attachments, authorities)
@@ -345,8 +356,7 @@ impl StudioRuntime {
         if record.last_user_message_at.is_none() {
             self.finish_session_retry_input(thread_id).await;
         }
-        self.agent_facility
-            .directory_state
+        self.directory
             .record_user_message(thread_id, crate::studio::unix_seconds());
         self.residency.touch(thread_id);
         Ok(StudioSubmitPromptResponse {
@@ -444,7 +454,7 @@ fn validate_route_revision(expected: u64, actual: u64) -> Result<()> {
 }
 
 struct NativeChannel<'a> {
-    studio: &'a StudioRuntime,
+    studio: &'a SessionCommandOwner,
 }
 struct NativeIo {
     fence: NativeFence,

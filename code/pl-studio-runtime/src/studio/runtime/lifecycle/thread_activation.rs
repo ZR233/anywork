@@ -8,7 +8,7 @@ impl StudioRuntime {
         &self,
         id: &str,
     ) -> Result<any_agent::thread::AgentHost> {
-        self.session_interactions.ensure_thread_owner(id).await
+        self.session_commands.ensure_thread_owner(id).await
     }
 }
 
@@ -82,9 +82,7 @@ mod future_sizes {
         });
         check(
             "residency enforcement",
-            |runtime: &'static StudioRuntime| {
-                runtime.session_interactions.enforce_residency_limit()
-            },
+            |runtime: &'static StudioRuntime| runtime.session_commands.enforce_residency_limit(),
         );
         // This continuation also contributes to the real default-stack session-tool flow's
         // inline layout. Bound its admission state, not just the activation waiter above.

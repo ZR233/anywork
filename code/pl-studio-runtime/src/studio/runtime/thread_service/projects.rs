@@ -507,6 +507,21 @@ impl StudioRuntime {
         &self,
         workspace_id: &str,
     ) -> Result<()> {
+        self.session_commands
+            .ensure_project_thread_admission_open(workspace_id)
+    }
+
+    fn load_project_archive_scope(&self, workspace_id: &str) -> Result<Vec<DirectoryMember>> {
+        let threads = self.store.directory_members_for_project(workspace_id)?;
+        Ok(threads)
+    }
+}
+
+impl super::super::SessionCommandOwner {
+    pub(in crate::studio::runtime) fn ensure_project_thread_admission_open(
+        &self,
+        workspace_id: &str,
+    ) -> Result<()> {
         self.recovery
             .ensure_project_execution_access(workspace_id)?;
         anyhow::ensure!(
@@ -517,11 +532,6 @@ impl StudioRuntime {
             "selected Project is closed or its archive needs to be retried"
         );
         Ok(())
-    }
-
-    fn load_project_archive_scope(&self, workspace_id: &str) -> Result<Vec<DirectoryMember>> {
-        let threads = self.store.directory_members_for_project(workspace_id)?;
-        Ok(threads)
     }
 }
 

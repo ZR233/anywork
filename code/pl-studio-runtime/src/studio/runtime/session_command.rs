@@ -1,4 +1,4 @@
-//! 跨会话交互决议的窄所有者。
+//! Native／ACP 输入与跨会话交互的命令所有者。
 //!
 //! 交互决议只需要目录、存储、会话表、激活工厂、驻留、恢复与生命周期闩锁；它们都是
 //! Runtime 已经组合的同一批 owner 的句柄。本类型不持有 `StudioRuntime`，也不复制任何
@@ -18,8 +18,9 @@ use crate::studio::{
 use crate::thread_assembler::{ThreadActivation, ThreadAssemblyError};
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 
-/// 决议一条交互所需的 owner 句柄；不包含任何 Runtime 命令面。
-pub(crate) struct SessionInteractionOwner {
+/// Holds the existing admission, staging and storage owners shared by GUI and Bot.
+#[derive(Clone)]
+pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) owner_epoch: String,
     pub(in crate::studio::runtime) sessions: crate::session::SessionTable,
     pub(in crate::studio::runtime) reads: Arc<SessionReadOwner>,
@@ -34,10 +35,15 @@ pub(crate) struct SessionInteractionOwner {
         super::thread_observation::ThreadObservations,
     pub(in crate::studio::runtime) worktrees:
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
+    pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,
+    pub(in crate::studio::runtime) runtime_state: crate::studio::StudioRuntimeState,
+    pub(in crate::studio::runtime) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
+    pub(in crate::studio::runtime) composer_staging: super::composer::AttachmentStaging,
+    pub(in crate::studio::runtime) draft_start: super::session_draft::RunningStarts,
     pub(in crate::studio::runtime) lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-impl SessionInteractionOwner {
+impl SessionCommandOwner {
     /// 已驻留的会话代次；冷会话不会被物化。
     pub(in crate::studio::runtime) fn session_of(
         &self,

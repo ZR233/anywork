@@ -5,13 +5,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{InteractionDecision, InteractionInput, StudioRuntime, question_summary};
+use super::{InteractionDecision, InteractionInput, question_summary};
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID as PLAN_QUESTION, AcpBusinessSnapshot,
     AcpHostInteractionAnswer, AcpPendingInteraction, AcpSessionTarget, AcpSubmitComposerRequest,
     AcpWorkflowStateSnapshot, AgentBackend, ComposerAttachmentSource, InteractionStatus,
     SessionDirectoryRow, ThreadStatus, UserInputAnswer, UserQuestion,
-    studio::runtime::SessionInteractionOwner,
+    studio::runtime::SessionCommandOwner,
     studio::runtime::SessionReadOwner,
     studio::runtime::acp_business::{AcpResources, PermissionDecision},
 };
@@ -314,7 +314,7 @@ pub(super) async fn read_interaction(
 
 pub(super) async fn resolve(
     product: &SessionReadOwner,
-    owner: &SessionInteractionOwner,
+    owner: &SessionCommandOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
     decision: InteractionDecision,
@@ -437,7 +437,7 @@ fn recovery_error(error: anyhow::Error) -> anyhow::Error {
 }
 
 pub(super) async fn send(
-    runtime: &StudioRuntime,
+    commands: &SessionCommandOwner,
     row: &SessionDirectoryRow,
     cancellation: &CancellationToken,
     operation_id: &str,
@@ -445,7 +445,7 @@ pub(super) async fn send(
     attachments: Vec<ComposerAttachmentSource>,
 ) -> Result<bool> {
     ensure!(row.is_root_row(), "messages can only target a root session");
-    let product = runtime.session_reads();
+    let product = &commands.reads;
     let (identity, _, _) = product
         .directory
         .agent_execution_identity(&row.thread_id)
@@ -457,7 +457,7 @@ pub(super) async fn send(
             tokio::select! {
                 biased;
                 () = cancellation.cancelled() => anyhow::bail!("session message cancelled before recovery"),
-                result = runtime.recover_acp_session_for_session_tools(row) =>
+                result = commands.recover_acp_session_for_session_tools(row) =>
                     result.map_err(recovery_error)?,
             }
         }
@@ -479,7 +479,7 @@ pub(super) async fn send(
     );
     // The Composer checks the input fingerprint on replay, and owns cancellation,
     // attachment delivery and atomic replacement against this exact run.
-    runtime
+    commands
         .acp_submit_composer_request(AcpSubmitComposerRequest {
             target,
             operation_id: operation_id.into(),

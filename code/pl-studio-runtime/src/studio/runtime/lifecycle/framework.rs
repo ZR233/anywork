@@ -9,15 +9,14 @@ impl StudioRuntime {
         &self,
         thread: &crate::Thread,
     ) -> Result<()> {
-        self.session_interactions.check_thread_read_access(thread)
+        self.session_commands.check_thread_read_access(thread)
     }
 
     pub(in crate::studio::runtime) fn check_thread_execution_access(
         &self,
         thread: &crate::Thread,
     ) -> Result<()> {
-        self.session_interactions
-            .check_thread_execution_access(thread)
+        self.session_commands.check_thread_execution_access(thread)
     }
 
     pub(in crate::studio::runtime) async fn verify_thread_execution_preparation(

@@ -127,7 +127,7 @@ impl StudioRuntime {
             service_factory,
             statistics.clone(),
             recovery.clone(),
-            acp_business,
+            acp_business.clone(),
         ))?;
         let thread_observations = super::super::thread_observation::ThreadObservations::new(
             super::super::thread_observation::ObservationServices {
@@ -180,7 +180,11 @@ impl StudioRuntime {
         // lifecycle admission handles are created once and shared, never duplicated.
         let residency = ThreadResidency::new();
         let lifecycle_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-        let session_interactions = std::sync::Arc::new(super::super::SessionInteractionOwner {
+        let runtime_state = StudioRuntimeState::new();
+        let shutdown_latch = super::shutdown::ShutdownLatch::default();
+        let composer_staging = super::super::composer::AttachmentStaging::default();
+        let draft_start = super::super::session_draft::RunningStarts::default();
+        let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
             owner_epoch: owner_epoch.clone(),
             sessions: sessions.clone(),
             reads: session_reads.clone(),
@@ -192,9 +196,14 @@ impl StudioRuntime {
             workspace_recovery: workspace_recovery.clone(),
             thread_observations: thread_observations.clone(),
             worktrees: worktrees.clone(),
+            acp_business,
+            runtime_state: runtime_state.clone(),
+            shutdown_latch: shutdown_latch.clone(),
+            composer_staging: composer_staging.clone(),
+            draft_start: draft_start.clone(),
             lifecycle_lock: lifecycle_lock.clone(),
         });
-        let mut runtime = Self {
+        let runtime = Self {
             owner_epoch,
             startup_recovery: None,
             observations,
@@ -217,7 +226,7 @@ impl StudioRuntime {
                 directory_state: directory_state.clone(),
                 run_export,
             },
-            runtime_state: StudioRuntimeState::new(),
+            runtime_state,
             recovery,
             workspace_recovery,
             recovery_task: Default::default(),
@@ -231,30 +240,26 @@ impl StudioRuntime {
             statistics,
             updater,
             activation: Default::default(),
-            composer_staging: Default::default(),
+            composer_staging,
             draft_lock: Default::default(),
-            draft_start: Default::default(),
+            draft_start,
             ssh_manager,
             service_stops: Default::default(),
             thread_lifecycle_task: Default::default(),
             lifecycle_lock,
-            shutdown_latch: Default::default(),
+            shutdown_latch,
             shutdown_run: Default::default(),
             early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
             connector_turn_resources,
             session_reads,
-            session_interactions,
-            bot_host: None,
+            session_commands,
         };
-        let keep = std::sync::Arc::new(runtime.clone());
         runtime.bots.attach_host(
-            std::sync::Arc::downgrade(&keep),
             std::sync::Arc::downgrade(&runtime.session_reads),
-            std::sync::Arc::downgrade(&runtime.session_interactions),
+            std::sync::Arc::downgrade(&runtime.session_commands),
             std::sync::Arc::downgrade(&runtime.connector_turn_resources),
         );
-        runtime.bot_host = Some(keep);
         // Fallible assembly precedes account activation, so a failed startup cannot leave
         // eagerly started ACP processes behind. Installation and the first canonical
         // observation still share the Settings command boundary.

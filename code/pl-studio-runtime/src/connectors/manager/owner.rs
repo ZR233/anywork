@@ -21,8 +21,7 @@ use crate::protocol::{
     BotsCommandReply, CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
 };
 use crate::studio::StudioPaths;
-use crate::studio::StudioRuntime;
-use crate::studio::runtime::SessionInteractionOwner;
+use crate::studio::runtime::SessionCommandOwner;
 use crate::studio::runtime::SessionReadOwner;
 use crate::studio::runtime::{ConnectorTurnResources, latest_observation::LatestObservation};
 use crate::studio::unix_seconds;
@@ -65,12 +64,10 @@ pub(crate) struct ConnectorManagerInner {
 }
 
 struct ConnectorHostBindings {
-    // Still required by the cross-session send command until its own command owner exists.
-    session_tools: Weak<StudioRuntime>,
     // Cross-session reads resolve the narrow owner and never the Runtime.
     session_reads: Weak<SessionReadOwner>,
     // Cross-session interaction decisions resolve the narrow interaction owner.
-    session_interactions: Weak<SessionInteractionOwner>,
+    session_commands: Weak<SessionCommandOwner>,
     turn_resources: Weak<ConnectorTurnResources>,
 }
 
@@ -193,9 +190,8 @@ impl ConnectorManager {
 
     pub(crate) fn attach_host(
         &self,
-        session_tools: Weak<StudioRuntime>,
         session_reads: Weak<SessionReadOwner>,
-        session_interactions: Weak<SessionInteractionOwner>,
+        session_commands: Weak<SessionCommandOwner>,
         turn_resources: Weak<ConnectorTurnResources>,
     ) {
         *self
@@ -203,9 +199,8 @@ impl ConnectorManager {
             .host
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ConnectorHostBindings {
-            session_tools,
             session_reads,
-            session_interactions,
+            session_commands,
             turn_resources,
         });
     }
@@ -694,15 +689,6 @@ impl ConnectorManager {
 }
 
 impl ConnectorManager {
-    pub(crate) fn studio_host(&self) -> Option<Arc<StudioRuntime>> {
-        self.inner
-            .host
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .and_then(|bindings| bindings.session_tools.upgrade())
-    }
-
     pub(crate) fn session_reads(&self) -> Option<Arc<SessionReadOwner>> {
         self.inner
             .host
@@ -712,13 +698,13 @@ impl ConnectorManager {
             .and_then(|bindings| bindings.session_reads.upgrade())
     }
 
-    pub(crate) fn session_interactions(&self) -> Option<Arc<SessionInteractionOwner>> {
+    pub(crate) fn session_commands(&self) -> Option<Arc<SessionCommandOwner>> {
         self.inner
             .host
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .and_then(|bindings| bindings.session_interactions.upgrade())
+            .and_then(|bindings| bindings.session_commands.upgrade())
     }
 
     pub(super) fn turn_resources(&self) -> Option<Arc<ConnectorTurnResources>> {

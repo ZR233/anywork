@@ -245,6 +245,7 @@ impl StudioRuntime {
             Some(saved.saved_runtime_epoch)
         };
         let (record, thread, session, agent_operation) = self
+            .session_commands
             .prepare_prompt_admission(
                 &thread_id,
                 UserThreadAction::Continue,

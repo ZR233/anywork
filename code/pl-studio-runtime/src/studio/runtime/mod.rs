@@ -60,9 +60,9 @@ mod owner_observation_tests;
 mod prompt_runner;
 pub(crate) mod rejected_tools;
 mod residency;
+mod session_command;
 mod session_draft;
 mod session_entry;
-mod session_interaction;
 mod session_read;
 use latest_observation::{LatestObservation, validate_scope};
 pub use session_draft::{
@@ -88,7 +88,7 @@ mod updater;
 
 pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
-pub(crate) use session_interaction::SessionInteractionOwner;
+pub(crate) use session_command::SessionCommandOwner;
 pub(crate) use session_read::SessionReadOwner;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
@@ -292,10 +292,8 @@ pub struct StudioRuntime {
     connector_turn_resources: std::sync::Arc<ConnectorTurnResources>,
     // Cross-session reads take these owner leases; the manager holds them weakly with the host.
     session_reads: std::sync::Arc<SessionReadOwner>,
-    // Cross-session interaction decisions take this narrow owner; the desktop decides through it too.
-    session_interactions: std::sync::Arc<SessionInteractionOwner>,
-    // Only the cross-session tool command path still uses a weak Runtime.
-    bot_host: Option<std::sync::Arc<StudioRuntime>>,
+    // Desktop and Bot share one owner for input and interaction commands.
+    session_commands: std::sync::Arc<SessionCommandOwner>,
 }
 
 #[derive(Clone)]
@@ -330,6 +328,7 @@ struct ProjectActivation {
 impl StudioRuntime {
     /// The narrow cross-session read owner shared with external readers; it exposes none of
     /// this runtime's command surface.
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::studio::runtime) fn session_reads(&self) -> &SessionReadOwner {
         &self.session_reads
     }

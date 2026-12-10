@@ -4,13 +4,13 @@ use anyhow::Result;
 
 use crate::studio::ThreadRecord;
 
-use super::super::StudioRuntime;
+use super::super::{SessionCommandOwner, StudioRuntime};
 use super::{UserThreadAction, ensure_user_root_target};
 use crate::thread_assembler::ThreadAssemblyError;
 
-impl StudioRuntime {
+impl SessionCommandOwner {
     /// Restore the owner without global lifecycle admission, then take its own input permit.
-    pub(super) async fn prepare_prompt_admission(
+    pub(in crate::studio::runtime) async fn prepare_prompt_admission(
         &self,
         id: &str,
         action: UserThreadAction,
@@ -67,16 +67,28 @@ impl StudioRuntime {
         session.ensure_agent_admission_open(id)?;
         Ok(())
     }
+}
+
+impl StudioRuntime {
+    pub(in crate::studio::runtime) fn validate_prompt_owner(
+        &self,
+        id: &str,
+        session: &crate::session::SessionRuntime,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<()> {
+        self.session_commands
+            .validate_prompt_owner(id, session, thread)
+    }
 
     /// The canonical owner record; the narrow interaction owner resolves it from the directory.
     pub(in crate::studio::runtime) async fn read_owned_thread(
         &self,
         thread_id: &str,
     ) -> Result<ThreadRecord> {
-        self.session_interactions.read_owned_thread(thread_id).await
+        self.session_commands.read_owned_thread(thread_id).await
     }
 
     pub(crate) fn find_owned_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
-        self.session_interactions.find_owned_thread(thread_id)
+        self.session_commands.find_owned_thread(thread_id)
     }
 }

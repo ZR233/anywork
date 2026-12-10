@@ -25,9 +25,8 @@ use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use super::SessionInteractionOwner;
+use super::SessionCommandOwner;
 use super::SessionReadOwner;
-use super::StudioRuntime;
 use crate::connectors::manager::ConnectorManager;
 use crate::thread_assembler::ThreadAssemblyError;
 
@@ -175,8 +174,7 @@ impl SessionTool {
     }
 
     /// Reads take only the narrow session read owner and interaction decisions take only the
-    /// narrow interaction owner. Sending still takes the whole runtime until its own command
-    /// owner exists.
+    /// same command owner as Native submissions.
     async fn run_admitted(
         &self,
         bot_id: &str,
@@ -190,17 +188,13 @@ impl SessionTool {
                 .context("Studio session reads are closed")?;
             return self.read(&product, input, &context).await;
         }
-        if matches!(self.operation, Operation::Send) {
-            let runtime = self
-                .bots
-                .studio_host()
-                .context("Studio runtime is closed")?;
-            return self.command(&runtime, bot_id, input, &context).await;
-        }
         let owner = self
             .bots
-            .session_interactions()
+            .session_commands()
             .context("Studio session interactions are closed")?;
+        if matches!(self.operation, Operation::Send) {
+            return self.command(&owner, bot_id, input, &context).await;
+        }
         self.interaction(&owner, input, &context).await
     }
 
@@ -263,14 +257,14 @@ impl SessionTool {
 
     async fn command(
         &self,
-        runtime: &StudioRuntime,
+        owner: &SessionCommandOwner,
         bot_id: &str,
         input: OpaquePayload,
         context: &CallContext,
     ) -> Result<ToolOutput> {
         let args: SendInput =
             pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-        runtime
+        owner
             .send_from_bot(
                 bot_id,
                 &self.source_thread_id,
@@ -285,7 +279,7 @@ impl SessionTool {
     /// reachable from here.
     async fn interaction(
         &self,
-        owner: &SessionInteractionOwner,
+        owner: &SessionCommandOwner,
         input: OpaquePayload,
         context: &CallContext,
     ) -> Result<ToolOutput> {
@@ -678,7 +672,7 @@ struct ResolutionReceipt {
     status: &'static str,
 }
 
-impl StudioRuntime {
+impl SessionCommandOwner {
     async fn send_from_bot(
         &self,
         bot_id: &str,
@@ -722,11 +716,16 @@ impl StudioRuntime {
                 return output(&receipt(true));
             }
         }
-        let directory = acp::directory_row(self.session_reads(), &args.session_id)?;
+        let directory = acp::directory_row(&self.reads, &args.session_id)?;
         let external = directory.as_ref().filter(|row| acp::is_acp(row));
         let archived = match &directory {
             Some(row) => row.archived,
-            None => self.read_thread(&args.session_id).await?.archived,
+            None => {
+                self.reads
+                    .read_protocol_thread(&args.session_id)
+                    .await?
+                    .archived
+            }
         };
         ensure!(!archived, "target session is archived");
         // New arrivals carry their platform filename. Older selections resolve through the
@@ -769,7 +768,7 @@ impl StudioRuntime {
             .await?;
             return output(&receipt(duplicate));
         }
-        self.submit_prompt_cancellable(
+        self.submit_owned_prompt(
             super::super::StudioSubmitPromptRequest {
                 thread_id: args.session_id.clone(),
                 input: crate::StudioPromptInput {
@@ -779,14 +778,15 @@ impl StudioRuntime {
                 },
                 options: Default::default(),
             },
-            &context.cancellation,
+            Some(&context.cancellation),
+            None,
         )
         .await?;
         output(&receipt(false))
     }
 }
 
-impl SessionInteractionOwner {
+impl SessionCommandOwner {
     /// Reads one pending interaction of another session in full, including the plan document
     /// or every question with its options. The interaction must still be pending when read.
     async fn read_interaction_from_bot(

@@ -573,6 +573,104 @@ impl Journal {
     }
 }
 
+impl super::super::SessionCommandOwner {
+    pub(in crate::studio::runtime) fn published_draft_start(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Option<DraftStart>> {
+        let Some((session, _)) = self.directory.directory_facts(thread_id.as_str()) else {
+            return Ok(None);
+        };
+        if session.archived || session.last_user_message_at.is_some() {
+            return Ok(None);
+        }
+        let paths = self.store.paths();
+        let root = paths.session_paths(&session.workspace_id, thread_id.as_str())?;
+        let Some(journal) = read_json::<Journal>(paths, &root.root().join("first-input.json"))?
+        else {
+            return Ok(None);
+        };
+        ensure!(
+            journal.request.thread_id == *thread_id
+                && journal.request.workspace_id == session.workspace_id,
+            "the first input does not belong to this published session"
+        );
+        DraftStart::bind(paths.clone(), journal.request).map(Some)
+    }
+
+    pub(in crate::studio::runtime) fn consume_session_retry_input(
+        &self,
+        thread_id: &ThreadId,
+        expected_operation: Option<&str>,
+    ) -> Result<()> {
+        let Some(start) = self.published_draft_start(thread_id)? else {
+            return Ok(());
+        };
+        let Some(mut journal) = start.journal()? else {
+            return Ok(());
+        };
+        ensure!(
+            expected_operation.is_none_or(|operation| journal.request.operation_id == operation),
+            StudioError::new(
+                StudioErrorCode::StaleRevision,
+                "the original input operation changed",
+                false
+            )
+        );
+        if !journal.retry_input_consumed
+            && matches!(
+                journal.state,
+                DraftStartState::NativeNeedsInput { .. } | DraftStartState::AcpNeedsInput { .. }
+            )
+        {
+            journal.retry_input_consumed = true;
+            write_json(
+                &start.paths,
+                &start.root()?.join("first-input.json"),
+                &journal,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::studio::runtime) async fn finish_session_retry_input(&self, thread_id: &str) {
+        let studio = self.clone();
+        let thread_id = thread_id.to_owned();
+        let result = tokio::task::spawn_blocking(move || -> Result<()> {
+            studio.consume_session_retry_input(&ThreadId::new(thread_id)?, None)
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::warn!("unable to record consumption of a rejected first input");
+        }
+    }
+
+    pub(in crate::studio::runtime) fn ensure_first_input_admission(
+        &self,
+        thread_id: &str,
+        first: Option<&DraftStart>,
+    ) -> Result<()> {
+        let running = self
+            .draft_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ensure!(
+            !running
+                .values()
+                .find(|start| start.request.thread_id.as_str() == thread_id)
+                .is_some_and(|start| {
+                    !first.is_some_and(|first| std::ptr::eq(first, start.as_ref()))
+                }),
+            StudioError::new(
+                StudioErrorCode::Busy,
+                "first input is being submitted",
+                true
+            )
+        );
+        Ok(())
+    }
+}
+
 impl StudioRuntime {
     /// Freeze the exact draft revision before preparing its business workspace.
     /// Any returned worktree lease is durable; the backend's execution owner
@@ -716,7 +814,7 @@ impl StudioRuntime {
     ) -> Result<Option<SessionDraft>> {
         let studio = self.clone();
         tokio::task::spawn_blocking(move || {
-            let Some(start) = studio.published_draft_start(&thread_id)? else {
+            let Some(start) = studio.session_commands.published_draft_start(&thread_id)? else {
                 return Ok(None);
             };
             let Some(journal) = start.journal()? else {
@@ -738,31 +836,6 @@ impl StudioRuntime {
         .await?
     }
 
-    fn published_draft_start(&self, thread_id: &ThreadId) -> Result<Option<DraftStart>> {
-        let Some((session, _)) = self
-            .agent_facility
-            .directory_state
-            .directory_facts(thread_id.as_str())
-        else {
-            return Ok(None);
-        };
-        if session.archived || session.last_user_message_at.is_some() {
-            return Ok(None);
-        }
-        let paths = self.store.paths();
-        let root = paths.session_paths(&session.workspace_id, thread_id.as_str())?;
-        let Some(journal) = read_json::<Journal>(paths, &root.root().join("first-input.json"))?
-        else {
-            return Ok(None);
-        };
-        ensure!(
-            journal.request.thread_id == *thread_id
-                && journal.request.workspace_id == session.workspace_id,
-            "the first input does not belong to this published session"
-        );
-        DraftStart::bind(paths.clone(), journal.request).map(Some)
-    }
-
     pub async fn discard_session_retry_input(
         &self,
         thread_id: ThreadId,
@@ -772,58 +845,13 @@ impl StudioRuntime {
         let studio = self.clone();
         self.run_draft_command(async move {
             tokio::task::spawn_blocking(move || {
-                studio.consume_session_retry_input(&thread_id, Some(&operation_id))
+                studio
+                    .session_commands
+                    .consume_session_retry_input(&thread_id, Some(&operation_id))
             })
             .await?
         })
         .await
-    }
-
-    fn consume_session_retry_input(
-        &self,
-        thread_id: &ThreadId,
-        expected_operation: Option<&str>,
-    ) -> Result<()> {
-        let Some(start) = self.published_draft_start(thread_id)? else {
-            return Ok(());
-        };
-        let Some(mut journal) = start.journal()? else {
-            return Ok(());
-        };
-        ensure!(
-            expected_operation.is_none_or(|operation| journal.request.operation_id == operation),
-            StudioError::new(
-                StudioErrorCode::StaleRevision,
-                "the original input operation changed",
-                false
-            )
-        );
-        if !journal.retry_input_consumed
-            && matches!(
-                journal.state,
-                DraftStartState::NativeNeedsInput { .. } | DraftStartState::AcpNeedsInput { .. }
-            )
-        {
-            journal.retry_input_consumed = true;
-            write_json(
-                &start.paths,
-                &start.root()?.join("first-input.json"),
-                &journal,
-            )?;
-        }
-        Ok(())
-    }
-
-    pub(in crate::studio::runtime) async fn finish_session_retry_input(&self, thread_id: &str) {
-        let studio = self.clone();
-        let thread_id = thread_id.to_owned();
-        let result = tokio::task::spawn_blocking(move || -> Result<()> {
-            studio.consume_session_retry_input(&ThreadId::new(thread_id)?, None)
-        })
-        .await;
-        if !matches!(result, Ok(Ok(()))) {
-            tracing::warn!("unable to record consumption of a rejected first input");
-        }
     }
 
     pub(in crate::studio::runtime) fn ensure_first_input_admission(
@@ -831,24 +859,8 @@ impl StudioRuntime {
         thread_id: &str,
         first: Option<&DraftStart>,
     ) -> Result<()> {
-        let running = self
-            .draft_start
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        ensure!(
-            !running
-                .values()
-                .find(|start| start.request.thread_id.as_str() == thread_id)
-                .is_some_and(|start| {
-                    !first.is_some_and(|first| std::ptr::eq(first, start.as_ref()))
-                }),
-            StudioError::new(
-                StudioErrorCode::Busy,
-                "first input is being submitted",
-                true
-            )
-        );
-        Ok(())
+        self.session_commands
+            .ensure_first_input_admission(thread_id, first)
     }
 
     /// Requests cancellation of the admitted operation. The journal and its
