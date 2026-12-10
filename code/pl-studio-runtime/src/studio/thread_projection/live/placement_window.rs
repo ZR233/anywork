@@ -4,9 +4,9 @@ use super::{
     memory_budget::{RETAINED_ENTRY_OVERHEAD, RetainedBytes},
     preview_cache::PreviewCache,
 };
-use crate::studio::storage::thread_writer::RuntimeOrderIndex;
 use crate::{ExecutionItem, ExecutionShape, ThreadRawItem};
 use any_agent::thread::{ThreadSnapshot, TurnState};
+use pl_studio_storage::history_order::ExecutionOrderIndex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -72,7 +72,7 @@ pub(super) struct PlacementWindow {
     items_bytes: u64,
     facts_bytes: u64,
     revisions_bytes: u64,
-    order_index: Option<Arc<RuntimeOrderIndex>>,
+    order_index: Option<Arc<ExecutionOrderIndex>>,
 }
 
 impl RetainedBytes for PlacementWindow {
@@ -95,7 +95,7 @@ impl Drop for PlacementWindow {
 }
 
 impl PlacementWindow {
-    pub(super) fn bind(&mut self, index: Arc<RuntimeOrderIndex>) {
+    pub(super) fn bind(&mut self, index: Arc<ExecutionOrderIndex>) {
         self.order_index = Some(index);
     }
 
@@ -193,7 +193,25 @@ impl PlacementWindow {
                     .or_else(|| {
                         self.order_index
                             .as_ref()
-                            .and_then(|index| index.pending_placement(&id, thread.id))
+                            .and_then(|index| index.pending_placement(&id))
+                            .map(|stamp| {
+                                ExecutionItem::new(
+                                    id.clone(),
+                                    crate::ItemStamp {
+                                        thread_id: thread.id.into(),
+                                        turn_id: stamp.turn_id.into(),
+                                        ordinal: stamp.ordinal,
+                                        revision: stamp.revision,
+                                        created_at: stamp.created_at,
+                                        updated_at: stamp.updated_at,
+                                    },
+                                    crate::ExecutionShape::Raw(crate::ThreadRawItem::stored(
+                                        Vec::new(),
+                                        "Pending execution body belongs to its prepared batch.",
+                                        stamp.created_at,
+                                    )),
+                                )
+                            })
                     });
                 item.map(|item| (id, item))
             })
@@ -204,7 +222,7 @@ impl PlacementWindow {
     ///
     /// # Errors
     /// Fails when the owner has not bound execution history.
-    pub(super) fn order_index_of(&self) -> Result<Arc<RuntimeOrderIndex>, ProjectionError> {
+    pub(super) fn order_index_of(&self) -> Result<Arc<ExecutionOrderIndex>, ProjectionError> {
         self.order_index
             .clone()
             .ok_or_else(|| ProjectionError::History("execution history is not bound".into()))

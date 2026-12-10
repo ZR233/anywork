@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod current_file;
 pub mod current_writer;
 pub mod history;
+pub mod history_order;
 pub mod product_database;
 pub mod records;
 pub mod resource_store;

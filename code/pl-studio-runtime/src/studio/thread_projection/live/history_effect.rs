@@ -6,16 +6,14 @@ use super::{
     preview_cache::fields_equal,
 };
 use crate::studio::runtime::chat_item::CompletionDraft;
+use crate::studio::runtime::chat_item::{background_started_draft, completion_draft, static_state};
 use crate::studio::thread_projection::observation_parts::{classify, stable_id};
-use crate::studio::{
-    runtime::chat_item::{background_started_draft, completion_draft, static_state},
-    storage::thread_writer::ExecutionMaterialization,
-};
 use crate::{ExecutionItem, ExecutionShape, ThreadContentLifecycle};
 use any_agent::{
     model::ObservedPartIdentity,
     thread::{ThreadEffectBatch, ThreadSnapshot},
 };
+use pl_studio_storage::history_order::ExecutionMaterialization;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ProjectedContent {
@@ -263,7 +261,7 @@ impl LiveProjection {
             backgrounds.push(ExecutionMaterialization {
                 item_id: id,
                 ordinal: None,
-                ..ExecutionMaterialization::from_item(item)
+                ..item.materialization()
             });
         }
         let completion_drafts =
@@ -274,7 +272,7 @@ impl LiveProjection {
             .materialize_execution_batch(
                 items
                     .iter()
-                    .map(ExecutionMaterialization::from_item)
+                    .map(ExecutionItem::materialization)
                     .chain(backgrounds),
                 effect.sequence,
             )

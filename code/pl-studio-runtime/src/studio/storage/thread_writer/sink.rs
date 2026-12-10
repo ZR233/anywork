@@ -1042,8 +1042,9 @@ impl ThreadStorageSink {
             }
             if let Err(error) = self.0.channel.order_index.reserve_boundaries_locked(
                 &mut index,
-                &write.effect,
+                write.effect.sequence,
                 added,
+                || boundary_ids(&write.effect),
             ) {
                 // Roll back only this admission's process claim; notifications follow the locks.
                 self.0
@@ -1310,4 +1311,40 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
             source: error.into_boxed_dyn_error(),
         })
     }
+}
+
+/// Derive the producer-only boundary names in their original admission order.
+pub(super) fn boundary_ids(effect: &any_agent::thread::ThreadEffectBatch) -> Vec<String> {
+    let mut ids = effect
+        .inputs
+        .iter()
+        .filter_map(|change| match change {
+            any_agent::thread::input::InputChange::Accepted(record) => {
+                Some(record.input.id.clone())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if let Some(turn) = &effect.turn
+        && turn.state == any_agent::thread::TurnState::Running
+    {
+        ids.push(crate::studio::thread_projection::order::turn_id(
+            &turn.turn_id,
+        ));
+    }
+    let fresh_background = if matches!(
+        effect.context,
+        Some(any_agent::thread::journal::ContextChange::Append { .. })
+    ) {
+        crate::studio::thread_projection::order::background_receipts(effect)
+            .filter(|(_, receipt)| receipt.is_some())
+            .map(|(task, _)| {
+                crate::studio::thread_projection::order::tool_background_started_id(&task.call_id)
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    } else {
+        Default::default()
+    };
+    ids.extend(fresh_background);
+    ids
 }

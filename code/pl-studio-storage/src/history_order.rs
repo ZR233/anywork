@@ -1,11 +1,21 @@
 //! Execution identity placement and byte-budget ownership for one Thread.
 
-use super::*;
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+pub const MAX_HISTORY_THREAD_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_HISTORY_PROCESS_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Borrowed execution metadata for one effect's single funded index commit.
 /// Unknown placement is assigned only when every identity and stamp can fit.
 #[derive(Clone, Copy)]
-pub(in crate::studio) struct ExecutionMaterialization<'a> {
+pub struct ExecutionMaterialization<'a> {
     pub item_id: &'a str,
     pub ordinal: Option<u64>,
     pub revision: u64,
@@ -15,24 +25,19 @@ pub(in crate::studio) struct ExecutionMaterialization<'a> {
     pub terminal: bool,
 }
 
-impl<'a> ExecutionMaterialization<'a> {
-    pub fn from_item(item: &'a ExecutionItem) -> Self {
-        Self {
-            item_id: &item.id,
-            ordinal: (item.ordinal > 0).then_some(item.ordinal),
-            revision: item.revision,
-            created_at: item.created_at,
-            updated_at: item.updated_at,
-            turn_id: &item.turn_id,
-            terminal: item.is_terminal(),
-        }
-    }
+/// Placement facts already funded by an admitted effect, not yet saved.
+pub struct PendingPlacement {
+    pub ordinal: u64,
+    pub revision: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub turn_id: String,
 }
 
-/// The Runtime-owned execution-order index of one Thread.
+/// The storage execution-order index shared by one Thread’s History writer and its projection.
 ///
 /// Execution ordinals place rows inside the Thread's internal `history_items` execution tables;
-/// they are not completion `append_seq` values and never leave the Runtime. Two consumers share
+/// they are not completion `append_seq` values and never enter the wire protocol. Two consumers share
 /// one namespace: the kernel's synchronous `reserve_observed_item` callback (a provider
 /// presentation identity is reserved before a coalescing preview can discard it, `design/15`
 /// §15.5) and the live projection (an aggregate channel, input, tool or turn identity that first
@@ -41,7 +46,7 @@ impl<'a> ExecutionMaterialization<'a> {
 ///
 /// Its owning HistoryChannel shares this index with its projection and sink. Only active,
 /// referenced or not-yet-saved identities reside here; the scalar ceiling never decreases.
-pub(in crate::studio) struct RuntimeOrderIndex {
+pub struct ExecutionOrderIndex {
     inner: Mutex<OrderIndexState>,
     bytes: AtomicU64,
     /// Authoritative non-index/non-delivery residents, committed under `inner` by the channel.
@@ -52,7 +57,7 @@ pub(in crate::studio) struct RuntimeOrderIndex {
     capacity_changed: Mutex<Option<tokio::sync::watch::Sender<u64>>>,
 }
 
-pub(super) struct OrderIndexState {
+pub struct OrderIndexState {
     ceiling: u64,
     durable: u64,
     assigned: BTreeMap<String, ExecutionIdentity>,
@@ -61,7 +66,7 @@ pub(super) struct OrderIndexState {
     dirty: std::collections::BTreeSet<String>,
     /// An already admitted material owner failed to fund its next step; only an explicit
     /// successful owner measurement/transfer or retry can reopen optional allocations.
-    pub(super) resident_blocked: bool,
+    pub resident_blocked: bool,
 }
 
 #[derive(Clone)]
@@ -86,7 +91,7 @@ struct ExecutionStamp {
 }
 
 impl OrderIndexState {
-    pub(super) fn is_idle(&self) -> bool {
+    pub fn is_idle(&self) -> bool {
         self.by_source.is_empty() && self.pending.is_empty() && self.dirty.is_empty()
     }
 
@@ -155,12 +160,12 @@ impl OrderIndexState {
 
 #[derive(Debug, thiserror::Error)]
 #[error("{scope} execution identity budget is full")]
-pub(super) struct ExecutionIndexBudgetFull {
-    pub(super) scope: &'static str,
+pub struct ExecutionIndexBudgetFull {
+    pub scope: &'static str,
 }
 
 impl ExecutionIdentity {
-    pub(super) fn bytes(&self, id: &str) -> u64 {
+    fn bytes(&self, id: &str) -> u64 {
         (std::mem::size_of::<(String, ExecutionIdentity)>() as u64)
             .saturating_add(64)
             .saturating_add(id.len() as u64)
@@ -189,37 +194,37 @@ fn source_bucket_bytes(source: &str) -> u64 {
         .saturating_add(source.len() as u64)
 }
 
-impl RuntimeOrderIndex {
-    pub(super) fn lock_state(&self) -> std::sync::MutexGuard<'_, OrderIndexState> {
+impl ExecutionOrderIndex {
+    pub fn lock_state(&self) -> std::sync::MutexGuard<'_, OrderIndexState> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn set_other_resident_bytes(&self, _state: &OrderIndexState, bytes: u64) {
+    pub fn set_other_resident_bytes(&self, _state: &OrderIndexState, bytes: u64) {
         self.other_thread_bytes.store(bytes, Ordering::Release);
     }
 
-    pub(super) fn set_capacity_notifier(&self, capacity: Option<tokio::sync::watch::Sender<u64>>) {
+    pub fn set_capacity_notifier(&self, capacity: Option<tokio::sync::watch::Sender<u64>>) {
         *self
             .capacity_changed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = capacity;
     }
 
-    pub(super) fn delivery_counter(&self) -> Arc<AtomicU64> {
+    pub fn delivery_counter(&self) -> Arc<AtomicU64> {
         self.delivery_bytes.clone()
     }
 
-    pub(super) fn ceiling(&self) -> u64 {
+    pub fn ceiling(&self) -> u64 {
         self.lock_state().ceiling
     }
 
-    pub(super) fn new(process_bytes: Arc<AtomicU64>, ceiling: u64) -> Self {
+    pub fn new(process_bytes: Arc<AtomicU64>, ceiling: u64) -> Self {
         Self::with_delivery(process_bytes, ceiling, Arc::new(AtomicU64::new(0)))
     }
 
-    pub(super) fn with_delivery(
+    pub fn with_delivery(
         process_bytes: Arc<AtomicU64>,
         ceiling: u64,
         delivery_bytes: Arc<AtomicU64>,
@@ -242,11 +247,11 @@ impl RuntimeOrderIndex {
         }
     }
 
-    pub(in crate::studio) fn retained_bytes(&self) -> u64 {
+    pub fn retained_bytes(&self) -> u64 {
         self.bytes.load(Ordering::Acquire)
     }
 
-    pub(in crate::studio) fn assigned(&self, item_id: &str) -> Option<u64> {
+    pub fn assigned(&self, item_id: &str) -> Option<u64> {
         self.inner
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -255,15 +260,11 @@ impl RuntimeOrderIndex {
             .map(|entry| entry.ordinal)
     }
 
-    pub(in crate::studio) fn reserve_observed(
-        &self,
-        attempt_id: &str,
-        item_id: &str,
-    ) -> Result<u64> {
+    pub fn reserve_observed(&self, attempt_id: &str, item_id: &str) -> Result<u64> {
         self.allocate(item_id, Some(attempt_id), None)
     }
 
-    pub(super) fn allocate(
+    pub fn allocate(
         &self,
         item_id: &str,
         source: Option<&str>,
@@ -326,7 +327,7 @@ impl RuntimeOrderIndex {
         Ok(order)
     }
 
-    pub(super) fn charge(&self, bytes: u64, blocked: bool) -> Result<()> {
+    pub fn charge(&self, bytes: u64, blocked: bool) -> Result<()> {
         ensure!(
             !blocked || bytes == 0,
             ExecutionIndexBudgetFull { scope: "thread" }
@@ -351,62 +352,20 @@ impl RuntimeOrderIndex {
         Ok(())
     }
 
-    /// Reserve only the explicit execution boundaries, before Core may reserve provider parts.
-    /// This does not project content. The admitted effect owns these charged shells until its
-    /// actual save, even if the projection is still processing an older checkpoint.
-    #[cfg(test)]
-    pub(super) fn reserve_boundaries(
-        &self,
-        effect: &any_agent::thread::ThreadEffectBatch,
-        additional_bytes: u64,
-    ) -> Result<()> {
-        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        self.reserve_boundaries_locked(&mut state, effect, additional_bytes)
-    }
-
-    pub(super) fn reserve_boundaries_locked(
+    /// Reserve only the producer's explicit execution boundaries, before observed parts.
+    /// The admitted effect retains these charged shells until its actual save.
+    pub fn reserve_boundaries_locked(
         &self,
         state: &mut OrderIndexState,
-        effect: &any_agent::thread::ThreadEffectBatch,
+        sequence: u64,
         additional_bytes: u64,
+        boundary_ids: impl FnOnce() -> Vec<String>,
     ) -> Result<()> {
         ensure!(
             !state.resident_blocked,
             ExecutionIndexBudgetFull { scope: "thread" }
         );
-        let mut ids = effect
-            .inputs
-            .iter()
-            .filter_map(|change| match change {
-                any_agent::thread::input::InputChange::Accepted(record) => {
-                    Some(record.input.id.clone())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if let Some(turn) = &effect.turn
-            && turn.state == any_agent::thread::TurnState::Running
-        {
-            ids.push(crate::studio::thread_projection::order::turn_id(
-                &turn.turn_id,
-            ));
-        }
-        let fresh_background = if matches!(
-            effect.context,
-            Some(any_agent::thread::journal::ContextChange::Append { .. })
-        ) {
-            crate::studio::thread_projection::order::background_receipts(effect)
-                .filter(|(_, receipt)| receipt.is_some())
-                .map(|(task, _)| {
-                    crate::studio::thread_projection::order::tool_background_started_id(
-                        &task.call_id,
-                    )
-                })
-                .collect::<std::collections::BTreeSet<_>>()
-        } else {
-            Default::default()
-        };
-        ids.extend(fresh_background.iter().cloned());
+        let ids = boundary_ids();
         let mut staged = BTreeMap::new();
         let mut ceiling = state.ceiling;
         for id in &ids {
@@ -415,7 +374,7 @@ impl RuntimeOrderIndex {
             }
             if let Some(entry) = state.assigned.get(id) {
                 let mut entry = entry.clone();
-                entry.effect = Some(entry.effect.unwrap_or(0).max(effect.sequence));
+                entry.effect = Some(entry.effect.unwrap_or(0).max(sequence));
                 staged.insert(id.clone(), entry);
                 continue;
             }
@@ -427,7 +386,7 @@ impl RuntimeOrderIndex {
                 ordinal: ceiling,
                 source: None,
                 source_ended: false,
-                effect: Some(effect.sequence),
+                effect: Some(sequence),
                 retained: false,
                 terminal: false,
                 sealed: false,
@@ -456,7 +415,7 @@ impl RuntimeOrderIndex {
         Ok(())
     }
 
-    pub(super) fn has_pending(&self) -> bool {
+    pub fn has_pending(&self) -> bool {
         let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         state
             .pending
@@ -466,7 +425,7 @@ impl RuntimeOrderIndex {
 
     /// Assigns placement and funds all stamps in one commit. No body or codec runs
     /// under the index lock; failures leave the entire effect's metadata unchanged.
-    pub(in crate::studio) fn materialize_execution_batch<'a>(
+    pub fn materialize_execution_batch<'a>(
         &self,
         items: impl IntoIterator<Item = ExecutionMaterialization<'a>>,
         effect: u64,
@@ -640,7 +599,7 @@ impl RuntimeOrderIndex {
         Ok(released)
     }
 
-    pub(in crate::studio) fn is_terminal(&self, id: &str) -> bool {
+    pub fn is_terminal(&self, id: &str) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -649,7 +608,7 @@ impl RuntimeOrderIndex {
             .is_some_and(|entry| entry.terminal)
     }
 
-    pub(in crate::studio) fn is_sealed(&self, id: &str) -> bool {
+    pub fn is_sealed(&self, id: &str) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -658,7 +617,7 @@ impl RuntimeOrderIndex {
             .is_some_and(|entry| entry.sealed)
     }
 
-    pub(in crate::studio) fn mark_completion(&self, id: &str, sealed: bool) {
+    pub fn mark_completion(&self, id: &str, sealed: bool) {
         if let Some(entry) = self
             .inner
             .lock()
@@ -670,8 +629,8 @@ impl RuntimeOrderIndex {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn pending(&self, id: &str) -> bool {
+    #[doc(hidden)]
+    pub fn pending(&self, id: &str) -> bool {
         let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         state
             .assigned
@@ -679,38 +638,25 @@ impl RuntimeOrderIndex {
             .is_some_and(|entry| entry.effect.is_some_and(|seq| seq > state.durable))
     }
 
-    pub(in crate::studio) fn pending_placement(
-        &self,
-        id: &str,
-        thread_id: &str,
-    ) -> Option<crate::ExecutionItem> {
+    pub fn pending_placement(&self, id: &str) -> Option<PendingPlacement> {
         let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let entry = state.assigned.get(id)?;
         if !entry.effect.is_some_and(|seq| seq > state.durable) {
             return None;
         }
         let stamp = entry.stamp.as_ref()?;
-        Some(crate::ExecutionItem::new(
-            id.to_owned(),
-            crate::ItemStamp {
-                thread_id: std::borrow::Cow::Owned(thread_id.to_owned()),
-                turn_id: std::borrow::Cow::Owned(stamp.turn_id.clone()),
-                ordinal: entry.ordinal,
-                revision: stamp.revision,
-                created_at: stamp.created_at,
-                updated_at: stamp.updated_at,
-            },
-            crate::ExecutionShape::Raw(crate::ThreadRawItem::stored(
-                Vec::new(),
-                "Pending execution body belongs to its prepared batch.",
-                stamp.created_at,
-            )),
-        ))
+        Some(PendingPlacement {
+            ordinal: entry.ordinal,
+            revision: stamp.revision,
+            created_at: stamp.created_at,
+            updated_at: stamp.updated_at,
+            turn_id: stamp.turn_id.clone(),
+        })
     }
 
     /// A source-only reservation that never materialized can be retired immediately.
     /// Materialized identities additionally require a real writer acknowledgement.
-    pub(in crate::studio) fn finish_source(&self, attempt_id: &str) {
+    pub fn finish_source(&self, attempt_id: &str) {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let Some((source, identities)) = state.by_source.remove_entry(attempt_id) else {
             return;
@@ -733,7 +679,7 @@ impl RuntimeOrderIndex {
         self.notify_capacity();
     }
 
-    pub(in crate::studio) fn retain_reference(&self, id: &str) {
+    pub fn retain_reference(&self, id: &str) {
         if let Some(entry) = self
             .inner
             .lock()
@@ -745,11 +691,7 @@ impl RuntimeOrderIndex {
         }
     }
 
-    pub(in crate::studio) fn retain<V>(
-        &self,
-        identities: &BTreeMap<String, V>,
-        removed: Vec<String>,
-    ) {
+    pub fn retain<V>(&self, identities: &BTreeMap<String, V>, removed: Vec<String>) {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let touched = std::mem::take(&mut state.dirty);
         let dirty_bytes = touched
@@ -772,13 +714,13 @@ impl RuntimeOrderIndex {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn confirm_saved(&self, effect: u64) {
+    #[doc(hidden)]
+    pub fn confirm_saved(&self, effect: u64) {
         let mut state = self.lock_state();
         self.confirm_saved_locked(&mut state, effect);
     }
 
-    pub(super) fn confirm_saved_locked(&self, state: &mut OrderIndexState, effect: u64) {
+    pub fn confirm_saved_locked(&self, state: &mut OrderIndexState, effect: u64) {
         state.durable = state.durable.max(effect);
         let mut confirmed = Vec::new();
         let mut pending_bytes = 0_u64;
@@ -836,7 +778,7 @@ impl RuntimeOrderIndex {
     }
 }
 
-impl Drop for RuntimeOrderIndex {
+impl Drop for ExecutionOrderIndex {
     fn drop(&mut self) {
         self.release_charge(self.bytes.load(Ordering::Acquire));
         self.notify_capacity();

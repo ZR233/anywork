@@ -44,6 +44,20 @@ impl ExecutionItem {
         }
     }
 
+    pub(crate) fn materialization(
+        &self,
+    ) -> pl_studio_storage::history_order::ExecutionMaterialization<'_> {
+        pl_studio_storage::history_order::ExecutionMaterialization {
+            item_id: &self.id,
+            ordinal: (self.ordinal > 0).then_some(self.ordinal),
+            revision: self.revision,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            turn_id: &self.turn_id,
+            terminal: self.is_terminal(),
+        }
+    }
+
     pub fn state(&self) -> &ExecutionShape {
         &self.state
     }

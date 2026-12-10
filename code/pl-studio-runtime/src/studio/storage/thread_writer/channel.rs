@@ -3,8 +3,6 @@
 use super::*;
 
 pub(super) const MAX_HISTORY_BATCHES: usize = 4096;
-pub(super) const MAX_HISTORY_THREAD_BYTES: u64 = 64 * 1024 * 1024;
-pub(super) const MAX_HISTORY_PROCESS_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const NO_PROGRESS_WINDOW: Duration = Duration::from_secs(60);
 /// Conservative retained charge for the bounded age index entry owned by one queued effect.
 pub(super) const PENDING_AGE_METADATA_BYTES: u64 = std::mem::size_of::<(i64, u64)>() as u64 + 64;
@@ -247,7 +245,7 @@ pub(crate) struct HistoryStatus {
 /// What the writer loop has to do next.
 /// Reliable admission state owned by the session manager, not by a writer incarnation.
 pub(crate) struct HistoryChannel {
-    pub(super) order_index: Arc<RuntimeOrderIndex>,
+    pub(super) order_index: Arc<ExecutionOrderIndex>,
     pub(super) progress: Mutex<Progress>,
     pub(super) changed: Arc<tokio::sync::Notify>,
     pub(super) step_lock: tokio::sync::Mutex<()>,
@@ -578,7 +576,7 @@ impl HistoryChannel {
             channel.order_index = self.order_index.clone();
         } else {
             let ceiling = self.order_index.ceiling();
-            channel.order_index = Arc::new(RuntimeOrderIndex::with_delivery(
+            channel.order_index = Arc::new(ExecutionOrderIndex::with_delivery(
                 self.process_bytes.clone(),
                 ceiling,
                 self.delivery_bytes.clone(),
@@ -719,7 +717,7 @@ impl HistoryChannel {
     pub(crate) fn new(process_bytes: Arc<AtomicU64>) -> Self {
         let (status, _) = tokio::sync::watch::channel(HistoryStatus::default());
         let (pressure_changed, _) = tokio::sync::watch::channel(());
-        let order_index = Arc::new(RuntimeOrderIndex::new(process_bytes.clone(), 0));
+        let order_index = Arc::new(ExecutionOrderIndex::new(process_bytes.clone(), 0));
         let delivery_bytes = order_index.delivery_counter();
         Self {
             order_index,
@@ -849,7 +847,7 @@ impl HistoryChannel {
         self.status.subscribe()
     }
 
-    pub(in crate::studio) fn order_index(&self) -> Arc<RuntimeOrderIndex> {
+    pub(in crate::studio) fn order_index(&self) -> Arc<ExecutionOrderIndex> {
         self.order_index.clone()
     }
 

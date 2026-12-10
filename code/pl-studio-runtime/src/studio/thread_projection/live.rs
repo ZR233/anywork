@@ -11,9 +11,9 @@
 
 use super::ProjectionError;
 use crate::studio::runtime::chat_item::CompletionDraft;
-use crate::studio::storage::thread_writer::RuntimeOrderIndex;
 use crate::{ExecutionItem, ExecutionShape};
 use any_agent::thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch};
+use pl_studio_storage::history_order::ExecutionOrderIndex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -134,7 +134,7 @@ impl LiveProjection {
 
     pub(in crate::studio) fn bind_execution(
         &mut self,
-        index: Arc<RuntimeOrderIndex>,
+        index: Arc<ExecutionOrderIndex>,
         run: RuntimeEpoch,
         database_id: String,
     ) -> Result<(), ProjectionError> {

@@ -4,6 +4,7 @@
 //! and candidate across admission, writing, cancellation and retry. The writer appends schema-27
 //! events and bodies; it neither captures, saves nor acknowledges Current.
 
+#[cfg(test)]
 use crate::ExecutionItem;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -39,7 +40,6 @@ pub(crate) mod benchmark;
 use super::calls::observation::Metric as BenchMetric;
 
 mod channel;
-mod order_index;
 mod projection;
 pub(crate) use projection::FileDisplayFact;
 mod sink;
@@ -49,8 +49,14 @@ pub(crate) use channel::{
     HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
     ProjectionTransfer, ReviewDeliveryRetention,
 };
-use order_index::{ExecutionIndexBudgetFull, OrderIndexState};
-pub(in crate::studio) use order_index::{ExecutionMaterialization, RuntimeOrderIndex};
+use pl_studio_storage::history_order::{
+    ExecutionIndexBudgetFull, ExecutionOrderIndex, MAX_HISTORY_PROCESS_BYTES,
+    MAX_HISTORY_THREAD_BYTES, OrderIndexState,
+};
+#[cfg(test)]
+use pl_studio_storage::history_order::{
+    ExecutionMaterialization, ExecutionOrderIndex as RuntimeOrderIndex,
+};
 use sink::*;
 pub(crate) use sink::{ThreadStorageBinding, ThreadStorageSink};
 
