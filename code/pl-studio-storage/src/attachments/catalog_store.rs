@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use pl_studio_config::toml_schema;
 use pl_studio_protocol::StudioAttachmentModality;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OwnedMutexGuard;
 
 use super::catalog::{
@@ -117,7 +117,7 @@ where
 
 impl AttachmentCatalogStore {
     /// 取得该 Thread 清单的读写门；最后一个持有者释放后门被回收。
-    pub async fn lock(&self, thread_id: &str) -> OwnedMutexGuard<()> {
+    async fn lock(&self, thread_id: &str) -> OwnedMutexGuard<()> {
         let gate = {
             let mut locks = self.gates.by_thread.lock().unwrap();
             if let Some(gate) = locks.get(thread_id).and_then(Weak::upgrade) {
@@ -132,8 +132,9 @@ impl AttachmentCatalogStore {
         gate.lock_owned().await
     }
 
-    /// 读取现行清单。文件缺失时返回空清单；旧版在升级边界解码后保留原件，并在同一
-    /// 把门内发布现行格式。完整性失败的错误带文档迁移诊断，阶段为 `validate`。
+    /// 读取现行清单，并持有该 Thread 的读写门直到返回。文件缺失时返回空清单；旧版在
+    /// 升级边界解码后保留原件，并在同一把门内发布现行格式。完整性失败的错误带文档
+    /// 迁移诊断，阶段为 `validate`。
     pub async fn load<A>(
         &self,
         host: &dyn AttachmentCatalogHost,
@@ -141,72 +142,41 @@ impl AttachmentCatalogStore {
         legacy: LegacyUpgrade<'_, A>,
     ) -> Result<AttachmentCatalog<A>>
     where
-        A: AttachmentAuthorization + Clone + Serialize,
+        A: AttachmentAuthorization + Clone + Serialize + DeserializeOwned,
     {
-        let location = host.catalog_location(thread_id)?;
-        safe_path(&location.data_home, &location.path).await?;
-        let content = match tokio::fs::read_to_string(&location.path).await {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(AttachmentCatalog {
-                    schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
-                    thread_id: thread_id.into(),
-                    records: Vec::new(),
-                    host_authorizations: Vec::new(),
-                });
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let upgraded = legacy(&location.path, &content, &location.resources)?;
-        let catalog = match &upgraded {
-            Some(catalog) => catalog.clone(),
-            None => decode(&location.path, &content)?,
-        };
-        validate(host, &location, &catalog).await.map_err(|error| {
-            toml_schema::migration_error(
-                &location.path,
-                ENTITY,
-                Some(catalog.schema_version),
-                ATTACHMENT_CATALOG_SCHEMA_VERSION,
-                "validate",
-                error,
-            )
-        })?;
-        if upgraded.is_some() {
-            backup_legacy_original(&location.path, content.as_bytes())?;
-            write(&location.path, &catalog).await?;
-        }
-        Ok(catalog)
+        let _gate = self.lock(thread_id).await;
+        load_locked(host, thread_id, legacy).await
     }
 
     /// 登记新记录与授权。没有新内容时不取门，直接返回 `None`。
     ///
     /// 发布在同一把门内完成：读取上一版、合并、校验、原子替换。替换失败时重新读取
     /// 以判定已安装内容：仍是上一版则返回写入错误；已是新版则恢复上一版后返回写入
-    /// 错误；两者都无法确认时返回 [`AttachmentPublicationUncertain`]。
-    pub async fn publish<A>(
-        &self,
-        host: &dyn AttachmentCatalogHost,
+    /// 错误；两者都无法确认时返回 [`AttachmentPublicationUncertain`]。回执以同一个
+    /// `'a` 绑定本 store 与宿主：两者必须来自同一个调用方的借用。
+    pub async fn publish<'a, A>(
+        &'a self,
+        host: &'a dyn AttachmentCatalogHost,
         thread_id: &str,
         legacy: LegacyUpgrade<'_, A>,
         records: Vec<AttachmentRecord>,
         authorizations: Vec<A>,
-    ) -> Result<Option<AttachmentPublication<'_, A>>>
+    ) -> Result<Option<AttachmentPublication<'a, A>>>
     where
-        A: AttachmentAuthorization + Clone + PartialEq + Serialize,
+        A: AttachmentAuthorization + Clone + PartialEq + Serialize + DeserializeOwned,
     {
         if records.is_empty() && authorizations.is_empty() {
             return Ok(None);
         }
         let gate = self.lock(thread_id).await;
-        let previous = self.load(host, thread_id, legacy).await?;
+        let previous = load_locked(host, thread_id, legacy).await?;
         let mut catalog = previous.clone();
         catalog.records.extend(records);
         catalog.host_authorizations.extend(authorizations);
         if let Err(write) = self.save(host, &catalog).await {
             // A directory sync error can follow replacement. Resolve the installed contents
             // under this same gate before the caller releases any of the new objects.
-            let recovery = match self.load(host, thread_id, legacy).await {
+            let recovery = match load_locked(host, thread_id, legacy).await {
                 Ok(observed) if observed == previous => return Err(write),
                 Ok(observed) if observed == catalog => match self.save(host, &previous).await {
                     Ok(()) => return Err(write),
@@ -245,6 +215,50 @@ impl AttachmentCatalogStore {
         validate(host, &location, catalog).await?;
         tokio::fs::create_dir_all(&location.root).await?;
         write(&location.path, catalog).await
+    }
+}
+
+/// 不取门的读取：调用者已持有该 Thread 的读写门，发布失败后的复核也在同一把门内。
+async fn load_locked<A>(
+    host: &dyn AttachmentCatalogHost,
+    thread_id: &str,
+    legacy: LegacyUpgrade<'_, A>,
+) -> Result<AttachmentCatalog<A>>
+where
+    A: AttachmentAuthorization + Clone + Serialize + DeserializeOwned,
+{
+    let location = host.catalog_location(thread_id)?;
+    safe_path(&location.data_home, &location.path).await?;
+    let content = match tokio::fs::read_to_string(&location.path).await {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AttachmentCatalog {
+                schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
+                thread_id: thread_id.into(),
+                records: Vec::new(),
+                host_authorizations: Vec::new(),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let upgraded = legacy(&location.path, &content, &location.resources)?;
+    let catalog = match &upgraded {
+        Some(catalog) => catalog.clone(),
+        None => decode(&location.path, &content)?,
+    };
+    validate(host, &location, &catalog).await.map_err(|error| {
+        toml_schema::migration_error(
+            &location.path,
+            ENTITY,
+            Some(catalog.schema_version),
+            ATTACHMENT_CATALOG_SCHEMA_VERSION,
+            "validate",
+            error,
+        )
+    })?;
+    if upgraded.is_some() {
+        backup_legacy_original(&location.path, content.as_bytes())?;
+        write(&location.path, &catalog).await?;
     }
 }
 

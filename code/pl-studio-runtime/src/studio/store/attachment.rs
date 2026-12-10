@@ -52,7 +52,6 @@ impl StudioStore {
     /// Lists attachments with session-relative blob references. Use the materialization methods
     /// to read their bytes; the returned references are independent of the process working directory.
     pub async fn list_thread_attachments(&self, thread_id: &str) -> Result<Vec<AttachmentRecord>> {
-        let _guard = self.attachment_catalogs.lock(thread_id).await;
         Ok(self.load_attachment_catalog(thread_id).await?.records)
     }
 
@@ -62,10 +61,7 @@ impl StudioStore {
         thread_id: &str,
         attachment_id: &str,
     ) -> Result<Option<crate::ThreadAttachmentLocation>> {
-        let catalog = {
-            let _guard = self.attachment_catalogs.lock(thread_id).await;
-            self.load_attachment_catalog(thread_id).await?
-        };
+        let catalog = self.load_attachment_catalog(thread_id).await?;
         let record = catalog
             .records
             .iter()
@@ -119,19 +115,19 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> Result<Vec<crate::HostAttachmentAuthorization>> {
-        let _guard = self.attachment_catalogs.lock(thread_id).await;
         Ok(self
             .load_attachment_catalog(thread_id)
             .await?
             .host_authorizations)
     }
 
-    pub(in crate::studio) async fn record_attachments(
-        &self,
+    /// 发布事务由存储域持门完成；回执以同一个 `'a` 绑定清单 store 与宿主事实。
+    pub(in crate::studio) async fn record_attachments<'a>(
+        &'a self,
         thread_id: &str,
         records: Vec<AttachmentRecord>,
         authorizations: Vec<crate::HostAttachmentAuthorization>,
-    ) -> Result<Option<AttachmentPublication<'_, crate::HostAttachmentAuthorization>>> {
+    ) -> Result<Option<AttachmentPublication<'a, crate::HostAttachmentAuthorization>>> {
         self.attachment_catalogs
             .publish(
                 self,

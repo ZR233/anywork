@@ -3,11 +3,13 @@ use pl_studio_protocol::StudioAttachmentModality;
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
+use crate::records::{AttachmentRecord, AttachmentStorage};
+use pl_studio_storage::attachments::{ENTITY, VERSION_KEY};
+
 #[cfg(test)]
 use super::AttachmentCatalog;
-use crate::records::{AttachmentRecord, AttachmentStorage};
-
-pub use pl_studio_storage::attachments::{ENTITY, VERSION_KEY, decode, decode_v4_table, encode};
+#[cfg(test)]
+use pl_studio_storage::attachments::{decode, encode};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
