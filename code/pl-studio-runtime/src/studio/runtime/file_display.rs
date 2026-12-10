@@ -80,7 +80,8 @@ impl StudioRuntime {
         let Some(encoded) = display_id.strip_prefix(PROGRAM_DISPLAY_PREFIX) else {
             return self
                 .store
-                .load_acp_file_display(thread_id, display_id)
+                .acp_file_displays()
+                .load_receipt(thread_id, display_id)
                 .await;
         };
         ensure!(

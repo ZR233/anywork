@@ -420,7 +420,8 @@ async fn resolve_thread_resource(
         return Ok(Some((resources, reference)));
     }
     Ok(store
-        .find_acp_file_display_resource(thread_id, id)
+        .acp_file_displays()
+        .find_resource(thread_id, id)
         .await?
         .map(|reference| (resources, reference)))
 }
