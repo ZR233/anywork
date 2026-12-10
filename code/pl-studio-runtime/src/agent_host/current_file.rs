@@ -17,8 +17,7 @@ use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
-use crate::studio::storage::saved_tools;
-use pl_studio_migration::tool_result;
+use pl_studio_migration::current as current_migration;
 use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) const CURRENT_FILE_NAME: &str = "current.json";
@@ -44,15 +43,6 @@ pub(crate) async fn read_for_upgrade(
         .ok_or_else(|| anyhow::anyhow!("Thread current is missing"))
 }
 
-fn current_version(bytes: &[u8]) -> Result<u32> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Header {
-        schema_version: u32,
-    }
-    Ok(serde_json::from_slice::<Header>(bytes)?.schema_version)
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum CurrentRead {
     Strict,
@@ -69,45 +59,26 @@ fn decode_current(
         Ok(current) => return Ok(current),
         Err(error) => error,
     };
-    if matches!(mode, CurrentRead::Strict) {
-        // A legacy producer field may fail current decoding before schema validation.
-        // Identify the header for the diagnostic, without interpreting the old state.
-        if let Ok(version @ 1..=3) = current_version(bytes) {
-            return Err(
-                anyhow::Error::new(current_error).context(crate::StudioError::new(
-                    crate::StudioErrorCode::Storage,
-                    format!("Current schema {version} requires explicit maintenance"),
-                    false,
-                )),
-            );
-        }
-        return Err(current_error.into());
-    }
-    // Existing Current normally decodes in one pass. Inspect a legacy header only after the
+    // Existing Current normally decodes in one pass. Inspect the declared header only after the
     // current decoder rejects it, since legacy producer fields may fail before schema validation.
-    let version = current_version(bytes)?;
-    if !matches!(version, 1..=3) {
+    // An unreadable or unknown header stays an error and never becomes a new Current.
+    let Some(version) = current_migration::schema_version(bytes)
+        .ok()
+        .filter(|version| current_migration::is_legacy(*version))
+    else {
         return Err(current_error.into());
+    };
+    if matches!(mode, CurrentRead::Strict) {
+        // Identify the header for the diagnostic, without interpreting the old state.
+        return Err(
+            anyhow::Error::new(current_error).context(crate::StudioError::new(
+                crate::StudioErrorCode::Storage,
+                format!("Current schema {version} requires explicit maintenance"),
+                false,
+            )),
+        );
     }
-    let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
-    pl_studio_migration::resource::rewrite_tree(&mut old, resources)?;
-    if version == 1 {
-        tool_result::upgrade_state(&mut old)?;
-    }
-    if version <= 2 {
-        if let Some(tools) = old.pointer_mut("/state/discoveredTools") {
-            saved_tools::upgrade_catalog(tools)?;
-        }
-        if let Some(tools) = old.pointer_mut("/modelCall/tools") {
-            saved_tools::upgrade_catalog(tools)?;
-        }
-    }
-    old["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
-    let mut current = ThreadCurrent::from_json(&serde_json::to_vec(&old)?, thread_id)?;
-    if version == 1 {
-        tool_result::upgrade_pending_tool_messages(&mut current.state)?;
-    }
-    Ok(current)
+    current_migration::decode_legacy(bytes, thread_id, version, resources)
 }
 
 #[derive(Clone)]
@@ -197,10 +168,11 @@ impl CurrentFile {
         let Some(bytes) = self.read_bytes().await? else {
             return Ok(None);
         };
-        let schema = current_version(&bytes).context("read Current schema for maintenance")?;
+        let schema = current_migration::schema_version(&bytes)
+            .context("read Current schema for maintenance")?;
         match schema {
             CURRENT_SCHEMA_VERSION => Ok(None),
-            1..=3 => Ok(Some(bytes)),
+            version if current_migration::is_legacy(version) => Ok(Some(bytes)),
             other => anyhow::bail!("unsupported current schema {other}"),
         }
     }
@@ -217,7 +189,7 @@ impl CurrentFile {
     pub(crate) fn publish_legacy(&self, current: &ThreadCurrent, original: &[u8]) -> Result<()> {
         let encoded = serde_json::to_vec(current)?;
         let backup_root = self.directory.join("migration-backups");
-        let backup = backup_root.join(match current_version(original)? {
+        let backup = backup_root.join(match current_migration::schema_version(original)? {
             1 => "current-tool-result-v1",
             2 => "current-tool-declaration-v2",
             3 => "current-resource-uuid-v3",

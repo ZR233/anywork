@@ -1,4 +1,4 @@
-//! Published declaration envelope used by Current 1/2 and historical checkpoints.
+//! Published declaration envelope used by Current 1/2.
 
 use any_agent::{
     context::OpaquePayload,
@@ -10,7 +10,7 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct SavedToolDeclaration {
+struct SavedToolDeclaration {
     tool_id: String,
     declaration: OpaquePayload,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,7 +32,7 @@ impl SavedToolDeclaration {
     }
 }
 
-pub(crate) fn upgrade_catalog(catalog: &mut Value) -> Result<()> {
+pub(super) fn upgrade_catalog(catalog: &mut Value) -> Result<()> {
     for tool in catalog
         .as_array_mut()
         .context("invalid saved tool catalog")?
