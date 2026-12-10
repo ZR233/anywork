@@ -474,7 +474,7 @@ impl ConnectorManager {
         let config = bot.config.lock().await.clone();
         let diagnostics = bot.diagnostic.lock().await.clone();
         let mut pairing_fault = None;
-        let pairing = match bot.store.list_pairings().await {
+        let pairing = match bot.store.runtime_state.list_pairings().await {
             Ok(rows) => rows
                 .into_iter()
                 .map(|row| BotPairingRequest {

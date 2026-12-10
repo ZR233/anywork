@@ -1,16 +1,14 @@
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::connectors::state_file::RuntimeStateFile;
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
-use crate::studio::unix_seconds;
 use pl_studio_connectors::send_ledger::{
     LegacySendReceipts, SendLedger, storage_error as storage, stored_text,
 };
+use pl_studio_connectors::state_file::RuntimeStateFile;
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-mod pairing;
 mod schema;
 mod send;
 
@@ -43,7 +41,10 @@ impl LegacyState {
 impl BotStateStore {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            runtime_state: RuntimeStateFile::new(path.with_file_name("state.sqlite")),
+            runtime_state: RuntimeStateFile::new(
+                path.with_file_name("state.sqlite"),
+                pl_studio_migration::bot_state::load_state,
+            ),
             path,
             ledger: tokio::sync::OnceCell::new(),
             legacy: tokio::sync::OnceCell::new(),
@@ -106,17 +107,13 @@ impl BotStateStore {
             .is_some_and(|state| state.thread_ids.contains(id)))
     }
 
+    pub(super) async fn last_activity_at(&self) -> Result<Option<i64>, FeishuError> {
+        let sent = self.ledger().await?.last_updated_at().await?;
+        Ok(sent.max(self.runtime_state.last_observed_at().await?))
+    }
+
     pub(super) async fn has_app_identity(&self) -> Result<bool, FeishuError> {
-        let has_runtime = self
-            .runtime_state
-            .update(|state| {
-                Ok(!state.active_sessions.is_empty()
-                    || !state.observed_directs.is_empty()
-                    || !state.pairing_requests.is_empty())
-            })
-            .await
-            .map_err(storage)?;
-        if has_runtime {
+        if self.runtime_state.has_app_identity().await? {
             return Ok(true);
         }
         if self.ledger().await?.has_records().await? {

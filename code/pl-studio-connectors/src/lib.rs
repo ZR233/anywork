@@ -10,6 +10,7 @@ pub mod port;
 pub mod rate;
 pub mod registration;
 pub mod send_ledger;
+pub mod state_file;
 pub mod types;
 
 pub use rate::{SendPermit, SendRate};

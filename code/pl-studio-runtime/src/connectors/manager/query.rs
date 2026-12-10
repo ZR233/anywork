@@ -18,7 +18,7 @@ impl ConnectorManager {
         let mut parsed = decode_cursor(cursor, bot_id)?;
         let page_size = limit.unwrap_or(20).clamp(1, 50);
         let directs = if parsed.kind == CursorKind::Directs {
-            let rows = managed.store.list_observed_directs().await?;
+            let rows = managed.store.runtime_state.list_observed_directs().await?;
             if rows.is_empty() {
                 parsed = ParsedCursor {
                     kind: CursorKind::Groups,
@@ -248,7 +248,7 @@ impl ConnectorManager {
         config: &BotConfigFile,
         chat_id: &str,
     ) -> Result<ChatAuthorizer, FeishuError> {
-        let directs = managed.store.list_observed_directs().await?;
+        let directs = managed.store.runtime_state.list_observed_directs().await?;
         if directs.iter().any(|row| row.chat_id == chat_id) {
             return Ok(ChatAuthorizer {
                 observed_direct: true,

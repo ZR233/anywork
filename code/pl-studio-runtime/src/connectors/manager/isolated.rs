@@ -65,11 +65,13 @@ impl ConnectorManager {
                     if chat_kind == ChatKind::Direct {
                         managed
                             .store
+                            .runtime_state
                             .observe_direct(&chat_id, Some(&open_id), display_name.as_deref())
                             .await?;
                     }
                     managed
                         .store
+                        .runtime_state
                         .record_pairing(&new_id("pair"), &open_id, display_name.as_deref())
                         .await?;
                     self.request_publish();
@@ -163,29 +165,19 @@ impl ConnectorManager {
         );
         if inbound.kind == ChatKind::Direct {
             bot.store
+                .runtime_state
                 .observe_direct(&inbound.chat, Some(&inbound.sender), None)
                 .await?;
         }
         if inbound.text.trim() == "/new" && inbound.attachments.is_empty() {
             let id = operation(bot_id, &inbound.message, "new");
-            let repeated = bot
-                .store
-                .runtime_state
-                .update(|state| Ok(state.recent_resets.contains(&id)))
-                .await?;
+            let repeated = bot.store.runtime_state.has_reset(&id).await?;
             if !repeated {
                 lane.retire().await?;
                 bot.store
                     .runtime_state
-                    .update(|state| {
-                        state
-                            .active_sessions
-                            .insert(inbound.chat.clone(), new_id("connector-session"));
-                        state.recent_resets.push_back(id.clone());
-                        if state.recent_resets.len() > 128 {
-                            state.recent_resets.pop_front();
-                        }
-                        Ok(())
+                    .reset_session(inbound.chat.clone(), id.clone(), || {
+                        new_id("connector-session")
                     })
                     .await?;
             }
@@ -204,13 +196,7 @@ impl ConnectorManager {
         let id = bot
             .store
             .runtime_state
-            .update(|state| {
-                Ok(state
-                    .active_sessions
-                    .entry(inbound.chat.clone())
-                    .or_insert_with(|| new_id("connector-session"))
-                    .clone())
-            })
+            .active_session(inbound.chat.clone(), || new_id("connector-session"))
             .await?;
         ensure!(
             id.starts_with("connector-session-")

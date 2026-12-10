@@ -857,7 +857,13 @@ impl BotOperationOwner {
         let Some(managed) = self.published().await else {
             return;
         };
-        if managed.store.clear_pairing(open_id).await.is_ok() {
+        if managed
+            .store
+            .runtime_state
+            .clear_pairing(open_id)
+            .await
+            .is_ok()
+        {
             // 该配对行的清理义务已由持久事实证明完成：只移除它对应的诊断，
             // 其它用户仍未完成的清理与连接错误保持可见。
             self.finish_pairing_cleanup(open_id).await;

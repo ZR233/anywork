@@ -4538,6 +4538,7 @@ dependencies = [
  "hex",
  "pl-model",
  "pl-studio-protocol",
+ "pl-tool",
  "prost",
  "reqwest",
  "sea-orm",

@@ -7,6 +7,7 @@
 pub mod attachment;
 pub mod billing;
 pub mod bot_config;
+pub mod bot_state;
 pub mod catalog;
 pub mod config;
 pub mod current;
