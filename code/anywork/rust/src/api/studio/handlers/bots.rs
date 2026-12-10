@@ -18,15 +18,18 @@ use crate::api::studio::types::{
 };
 
 // FRB sees the same signatures in both builds; the disabled branch never opens Studio.
+#[cfg(feature = "bot")]
+macro_rules! bot_command {
+    ($request:ident, $execute:block) => {
+        $execute
+    };
+}
+
+#[cfg(not(feature = "bot"))]
 macro_rules! bot_command {
     ($request:ident, $execute:block) => {{
-        #[cfg(feature = "bot")]
-        $execute
-        #[cfg(not(feature = "bot"))]
-        {
-            let _ = $request;
-            Err(bridge_bot_disabled())
-        }
+        let _ = $request;
+        Err(bridge_bot_disabled())
     }};
 }
 
