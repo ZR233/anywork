@@ -87,7 +87,11 @@ impl PendingNativeDelivery {
                 wake,
             )
         } else if message.payload.format() == super::review_delivery::MESSAGE_FORMAT
-            && message.payload.version() == 1
+            && matches!(
+                message.payload.version(),
+                super::review_delivery::LEGACY_MESSAGE_VERSION
+                    | super::review_delivery::MESSAGE_VERSION
+            )
         {
             let exception: ReviewDeliveryException =
                 serde_json::from_str(message.payload.content())?;
@@ -297,7 +301,11 @@ impl PendingNativeDelivery {
             ) => {
                 ensure!(
                     self.message.payload.format() == super::review_delivery::MESSAGE_FORMAT
-                        && self.message.payload.version() == 1,
+                        && matches!(
+                            self.message.payload.version(),
+                            super::review_delivery::LEGACY_MESSAGE_VERSION
+                                | super::review_delivery::MESSAGE_VERSION
+                        ),
                     "review exception pending payload format mismatch"
                 );
                 let exception: ReviewDeliveryException =
@@ -307,6 +315,15 @@ impl PendingNativeDelivery {
                         && exception.reviewer_id == *child_id
                         && exception.terminal_sequence == *terminal_sequence
                         && *terminal_sequence > 0
+                        && ((self.message.payload.version()
+                            == super::review_delivery::LEGACY_MESSAGE_VERSION
+                            && exception.original_report_id.is_none())
+                            || (self.message.payload.version()
+                                == super::review_delivery::MESSAGE_VERSION
+                                && exception
+                                    .original_report_id
+                                    .as_ref()
+                                    .is_some_and(|id| !id.is_empty())))
                         && !exception.turn_id.is_empty()
                         && !exception.target_agent_id.is_empty()
                         && exception.feedback_message_id

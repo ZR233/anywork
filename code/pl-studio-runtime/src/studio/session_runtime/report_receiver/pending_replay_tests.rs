@@ -17,6 +17,163 @@ fn report(evidence: &str) -> Result<any_agent::thread::inbox::ThreadMessage> {
     })
 }
 
+fn review_exception(
+    child: &crate::Thread,
+    original_report_id: Option<&str>,
+    version: u32,
+) -> Result<any_agent::thread::inbox::ThreadMessage> {
+    use crate::studio::session_runtime::review_delivery::{
+        DeliveryExceptionOutcome, DeliveryExceptionReason, DeliveryObservation, MESSAGE_FORMAT,
+        ReviewDeliveryException,
+    };
+    let exception = ReviewDeliveryException {
+        reviewer_id: child.id.clone(),
+        turn_id: "original-terminal-turn".into(),
+        input_id: None,
+        terminal_sequence: 1,
+        target_agent_id: "parent".into(),
+        feedback_message_id: crate::studio::session_runtime::agent_review::review_message_id(
+            &child.id,
+            "original-terminal-turn",
+            1,
+        ),
+        original_report_id: original_report_id.map(str::to_owned),
+        observation: DeliveryObservation::Reconciliation,
+        outcome: DeliveryExceptionOutcome::Unconfirmed {
+            reason: DeliveryExceptionReason::MissingFrozenBaseline,
+        },
+    };
+    let content = serde_json::to_string(&exception)?;
+    Ok(any_agent::thread::inbox::ThreadMessage {
+        id: exception.message_id(),
+        kind: AgentMessageKind::Report,
+        source_id: format!("studio.review:{}", child.id),
+        payload: OpaquePayload::new(MESSAGE_FORMAT, version, content.clone())?,
+        context: vec![ContextContent::Text {
+            text: content.into(),
+        }],
+    })
+}
+
+fn explicit_epoch_report(
+    child: &crate::Thread,
+    epoch: any_agent::thread::current::RuntimeEpoch,
+) -> Result<any_agent::thread::inbox::ThreadMessage> {
+    let mut report: serde_json::Value = serde_json::from_str(&frozen_report_body(
+        child,
+        1,
+        "explicit epoch source report",
+    )?)?;
+    report["runtimeEpoch"] = epoch.to_string().into();
+    let id = crate::studio::agent_close::terminal_report_id(
+        &child.id,
+        epoch,
+        std::num::NonZeroU64::new(1).context("nonzero terminal sequence")?,
+    );
+    let body = serde_json::to_string(&report)?;
+    Ok(any_agent::thread::inbox::ThreadMessage {
+        kind: AgentMessageKind::Report,
+        id,
+        source_id: format!("studio.child:{}", child.id),
+        payload: OpaquePayload::new("pl.studio.turn-report", 3, body.clone())?,
+        context: vec![ContextContent::Text { text: body.into() }],
+    })
+}
+
+#[tokio::test]
+async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Result<()> {
+    for legacy in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+        let parent = Fixture::protocol("parent", None);
+        let child = Fixture::protocol("child", Some("parent"));
+        save_cold_thread(&store, &parent).await?;
+        save_cold_thread(&store, &child).await?;
+        let (original, exception) = if legacy {
+            let original = report("legacy report source")?;
+            let exception = review_exception(&child, None, 1)?;
+            (original, exception)
+        } else {
+            let epoch = any_agent::thread::current::RuntimeEpoch::new();
+            let original = explicit_epoch_report(&child, epoch)?;
+            let exception = review_exception(&child, Some(&original.id), 2)?;
+            (original, exception)
+        };
+        save_terminal_report_with_run_id(
+            &store,
+            &child,
+            original.clone(),
+            crate::studio::agent_close::terminal_report_run_id(&original)
+                .and_then(|run_id| run_id.parse().ok())
+                .unwrap_or_else(any_agent::thread::current::RuntimeEpoch::new),
+        )
+        .await?;
+        assert_eq!(
+            crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child)
+                .await?
+                .len(),
+            1,
+            "the source History obligation is present before exception acceptance"
+        );
+
+        let resources = close_factory(&store)?;
+        let fixture = Fixture::new(store.clone())?;
+        resources.install(&fixture.owner)?;
+        fixture
+            .owner
+            .acknowledge_review_exception(&parent.id, exception.clone(), false)
+            .await?;
+
+        let current = store
+            .state_for(&parent.workspace_id, &parent.id)?
+            .load_current()
+            .await?
+            .context("recipient Current after exception acceptance")?;
+        assert!(current.state.inbox.iter().any(|record| {
+            record.message.id == exception.id && record.message.digest() == exception.digest()
+        }));
+        assert!(
+            !current.state.extensions.contains_key(
+                &PendingNativeDelivery::from_terminal_message(exception.clone(), false)?
+                    .extension_id()
+            ),
+            "accepted exception marker is removed only after source ACK"
+        );
+        if legacy {
+            assert!(
+                !fixture
+                    .owner
+                    .native_terminal_is_settled(&child.id, &original)
+                    .await?,
+                "legacy exception keeps its pre-versioned identity lookup"
+            );
+            assert_eq!(
+                crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child)
+                    .await?
+                    .len(),
+                1
+            );
+        } else {
+            assert!(
+                fixture
+                    .owner
+                    .native_terminal_is_settled(&child.id, &original)
+                    .await?
+            );
+            assert!(
+                crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child)
+                    .await?
+                    .is_empty(),
+                "v2 exception settles its exact source obligation"
+            );
+        }
+        assert!(fixture.owner.close_session().await.is_empty());
+        fixture.stop_writers().await?;
+        resources.shutdown().await?;
+    }
+    Ok(())
+}
+
 /// Persist the exact interrupted recipient state, then release its original writer. For the
 /// pruned case, the bounded identity ledger no longer contains the accepted report.
 async fn save_accepted_marker(

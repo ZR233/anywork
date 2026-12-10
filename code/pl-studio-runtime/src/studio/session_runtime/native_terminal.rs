@@ -21,6 +21,23 @@ const KIND: &str = "native_terminal_obligation";
 const SETTLED: &str = "native_terminal_settled:";
 const ACCEPTED: &str = "native_terminal_parent_accepted:";
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalReportIdentity {
+    child_id: String,
+    commit_sequence: u64,
+    turn_id: String,
+    input_id: Option<String>,
+    turn: TerminalTurnIdentity,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalTurnIdentity {
+    turn_id: String,
+    input_id: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FrozenNativeTerminal {
@@ -407,6 +424,48 @@ impl SessionRuntime {
         }
         if pending.message().payload.format() == "pl.studio.turn-report" {
             self.native_terminal_phase(child_id, pending.message(), ACCEPTED, true)
+                .await?;
+        } else if pending.message().payload.format() == super::review_delivery::MESSAGE_FORMAT
+            && pending.message().payload.version() == super::review_delivery::MESSAGE_VERSION
+        {
+            let exception: super::review_delivery::ReviewDeliveryException =
+                serde_json::from_str(pending.message().payload.content())?;
+            let message_id = exception
+                .original_report_id
+                .as_deref()
+                .context("versioned review exception has no frozen source report ID")?;
+            let services = self
+                .0
+                .state()
+                .agent_services
+                .clone()
+                .context("terminal services unavailable")?;
+            let history = services.store.history(child_id).await?;
+            let event = event_optional(&history, obligation_id(message_id))
+                .await?
+                .context("review exception source obligation is missing")?;
+            let resources = FileResourceStore::new(services.store.session_resources_dir(child_id)?);
+            let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
+            let report: TerminalReportIdentity =
+                serde_json::from_str(frozen.message.payload.content())?;
+            ensure!(
+                frozen.message.id == message_id
+                    && frozen.message.payload.format() == "pl.studio.turn-report"
+                    && frozen.message.payload.version() == 3
+                    && crate::studio::agent_close::terminal_report_matches(
+                        &frozen.message,
+                        child_id,
+                        exception.terminal_sequence,
+                    )
+                    && report.child_id == *child_id
+                    && report.commit_sequence == exception.terminal_sequence
+                    && report.turn_id == exception.turn_id
+                    && report.turn.turn_id == exception.turn_id
+                    && report.input_id == exception.input_id
+                    && report.turn.input_id == exception.input_id,
+                "review exception source report identity or turn association conflict"
+            );
+            self.settle_native_terminal(child_id, &frozen.message)
                 .await?;
         } else {
             let services = self
