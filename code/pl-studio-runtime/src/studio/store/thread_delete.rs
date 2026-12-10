@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     StudioStore,
-    object::{PersistedStudioObject, checked_bump_revision, list_objects, put_object},
+    object::{PersistedStudioObject, list_objects, put_object},
 };
 
 pub(in crate::studio) use pl_studio_storage::thread_delete::{

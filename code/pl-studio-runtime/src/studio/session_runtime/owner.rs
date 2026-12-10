@@ -17,6 +17,7 @@ use pl_studio_session::history_query::{
 };
 use query::directory_snapshot;
 use serde::Serialize;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 /// Publishes (or refreshes) the Recovery diagnosis of a member whose workspace could not be used.
