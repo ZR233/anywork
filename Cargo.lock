@@ -4540,6 +4540,7 @@ dependencies = [
  "futures",
  "hex",
  "pl-model",
+ "pl-studio-config",
  "pl-studio-protocol",
  "pl-studio-storage",
  "pl-tool",
@@ -4558,6 +4559,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "version-migrate",
 ]
 
 [[package]]
@@ -4739,6 +4741,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
 ]

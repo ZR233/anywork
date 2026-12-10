@@ -16,7 +16,7 @@ use pl_acp::session::{AllowOnceForTool, PermissionToolCall, PrepareOpen, schema}
 use pl_agent_tool::{ToolData, ToolDefinition, ToolResult};
 use pl_studio_mcp::{
     HostCall, HostCallOutcome, HostCallState, HostCatalog, HostContent, HostError, HostInvocation,
-    HostMcpService, HostResult, HostTool, HostTools, ipc::IpcServer,
+    HostMcpService, HostResult, HostTools, ipc::IpcServer,
 };
 use pl_tool::collaboration::control::{AgentCallContext, ControlError};
 use rmcp::transport::streamable_http_server::{
@@ -390,7 +390,7 @@ pub(crate) struct HostMcp {
     host: Arc<StudioAgentHost>,
     caller: crate::AgentId,
     domain_closed: CancellationToken,
-    pub(super) tools: Arc<BTreeMap<String, HostBinding>>,
+    tools: Arc<BTreeMap<String, HostBinding>>,
     interactions: Arc<InteractionCalls>,
 }
 
@@ -720,8 +720,22 @@ impl HostMcp {
         Self::close_attached_tools(&self.tools).await
     }
 
-    /// The owning resources call this only after accepted business tasks have joined.
-    pub(super) async fn close_attached_tools(tools: &BTreeMap<String, HostBinding>) -> Result<()> {
+    /// Split the independently closed resources without exposing the tool protocol.
+    pub(super) fn close_parts(
+        &mut self,
+    ) -> (
+        &mut HostTransport,
+        &mut HostProgram,
+        impl std::future::Future<Output = Result<()>> + Send + '_,
+    ) {
+        (
+            &mut self.transport,
+            &mut self.program,
+            Self::close_attached_tools(&self.tools),
+        )
+    }
+
+    async fn close_attached_tools(tools: &BTreeMap<String, HostBinding>) -> Result<()> {
         let mut failure = None;
         for binding in tools.values() {
             if let Err(error) = binding.close().await {
@@ -910,14 +924,14 @@ pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::
     any_agent::tool::opaque::ToolError,
 >;
 
-pub(super) type HostBinding = pl_studio_mcp::binding::HostBinding<
+type HostBinding = pl_studio_mcp::binding::HostBinding<
     DomainInvocation,
     Disposition,
     any_agent::tool::opaque::ToolError,
 >;
 use pl_studio_mcp::binding::insert_binding;
 
-pub(super) fn prepare_binding(
+fn prepare_binding(
     tools: &BTreeMap<String, HostBinding>,
     definition: &ToolDefinition,
     input: pl_studio_mcp::JsonInput,
@@ -932,7 +946,7 @@ pub(super) fn prepare_binding(
     Ok(projection)
 }
 
-pub(super) fn attach_binding<C, O, T, F>(
+fn attach_binding<C, O, T, F>(
     tools: &mut BTreeMap<String, HostBinding>,
     projection: pl_studio_mcp::ToolProjection,
     tool: T,
@@ -1104,7 +1118,7 @@ fn control_result(error: ControlError) -> HostResult {
     host_result(Err(any_agent::tool::opaque::ToolError::new(error)))
 }
 
-pub(super) fn attach_direct<T>(
+fn attach_direct<T>(
     tools: &mut BTreeMap<String, HostBinding>,
     projection: pl_studio_mcp::ToolProjection,
     tool: T,

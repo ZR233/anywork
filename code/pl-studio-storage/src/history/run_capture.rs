@@ -32,6 +32,16 @@ impl RunHistoryLease {
         }
     }
 
+    /// Freeze the live writer's currently published committed cut without a SQL wait.
+    /// Only this lease's reader can issue the capability; callers cannot choose a watermark.
+    pub fn issue_published_window(&self) -> Result<Arc<dyn RunHistoryWindow>> {
+        let (cut, sequence) = self.reader.capture_published_position()?;
+        Ok(Arc::new(FrozenHistoryWindow {
+            source: self.clone(),
+            position: CapturedHistory { cut, sequence },
+        }))
+    }
+
     pub async fn issue_window(&self) -> Result<Arc<dyn RunHistoryWindow>> {
         let (cut, sequence) = self.reader.capture_position().await?;
         Ok(Arc::new(FrozenHistoryWindow {

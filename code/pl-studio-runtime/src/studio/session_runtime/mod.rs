@@ -30,7 +30,6 @@ pub(crate) mod report_receiver;
 pub(crate) mod review_delivery;
 pub(crate) mod review_dispatch;
 pub(crate) mod run_ref;
-pub(crate) mod wake_gate;
 pub(crate) mod wake_leases;
 
 pub(crate) mod admission;
