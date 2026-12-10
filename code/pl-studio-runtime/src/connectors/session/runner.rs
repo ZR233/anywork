@@ -30,7 +30,7 @@ mod tests {
     use super::*;
     use crate::{
         agent_host::{configured_model, session::ComposedAgentSession},
-        channel_output::{
+        pl_studio_connectors::channel_output::{
             ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget,
             FileDelivery,
         },

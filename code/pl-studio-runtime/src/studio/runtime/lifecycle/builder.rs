@@ -50,9 +50,8 @@ impl StudioRuntime {
         let writer = ThreadWriteBehindWriter::new(store.clone());
         let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
         #[cfg(feature = "bot")]
-        let bots = crate::connectors::manager::ConnectorManager::new(
-            store.paths().clone(),
-            config_runtime.clone(),
+        let bots = pl_studio_connectors::manager::ConnectorManager::new(
+            crate::connectors::connector_assembly(store.paths(), &config_runtime),
         )?;
 
         // 唯一的统计服务持有全局性能/费用投影；runtime 与 session 服务只保留同一投影的句柄，
@@ -212,6 +211,14 @@ impl StudioRuntime {
             session_reads: std::sync::Arc::downgrade(&session_reads),
             session_commands: std::sync::Arc::downgrade(&session_commands),
         });
+        #[cfg(feature = "bot")]
+        let connector_turn_backend = std::sync::Arc::new(
+            crate::connectors::turn_backend::StudioConnectorTurnBackend::new(
+                config_runtime.clone(),
+                store.paths().home().to_path_buf(),
+                connector_turn_resources.clone(),
+            ),
+        );
         let runtime = Self {
             owner_epoch,
             startup_recovery: None,
@@ -262,14 +269,18 @@ impl StudioRuntime {
             early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
             #[cfg(feature = "bot")]
-            connector_turn_resources,
+            connector_turn_backend,
             session_reads,
             session_commands,
         };
         #[cfg(feature = "bot")]
-        runtime
-            .bots
-            .attach_host(std::sync::Arc::downgrade(&runtime.connector_turn_resources));
+        {
+            let backend: std::sync::Arc<dyn pl_studio_connectors::manager::ConnectorTurnBackend> =
+                runtime.connector_turn_backend.clone();
+            runtime
+                .bots
+                .attach_backend(std::sync::Arc::downgrade(&backend));
+        }
         // Fallible assembly precedes account activation, so a failed startup cannot leave
         // eagerly started ACP processes behind. Installation and the first canonical
         // observation still share the Settings command boundary.

@@ -15,7 +15,6 @@ pub(crate) mod credential_commit;
 mod current_document;
 mod document_migration;
 mod environment;
-pub(crate) use pl_studio_config::fs_util;
 pub(crate) mod observation;
 #[cfg(feature = "config-document-migration")]
 mod schema_migration;
@@ -114,13 +113,6 @@ pub use pl_tool::mcp::config::validate_mcp_identifier;
 pub(crate) use bot_credentials::test_support::{
     FaultingBotCredentialStore, faulting_bot_capability,
 };
-pub(crate) use bot_credentials::{
-    BotCredentialCapability, BotCredentialRef, BotCredentialRefKind, BotProtectedPayload,
-    BotSecretVersion, SelectedBotCredential, try_decode_current_payload,
-};
-pub(crate) use credential::{
-    BotCredentialIoError, BotCredentialIoKind, BotProtectedPersist, BotProtectedRead,
-};
 pub use pl_model::config::{AccountId, AgentRoleId, ModelRouteConfig, ReasoningEffort};
 pub use pl_studio_config::ConfigRuntimeError;
 pub use pl_studio_config::acp::{AcpLaunch, AcpProvider, AcpServiceDefinition};
@@ -144,8 +136,6 @@ pub use pl_studio_config::desired::{
 };
 pub(crate) use pl_studio_config::desired::{ROOT_AGENT_ROUTE_KEY, root_agent_route_id};
 pub use pl_tool::search::{WebSearchLocation, WebSearchMode};
-
-pub(crate) use fs_util::read_optional_file;
 
 /// 内置系统 Profile 标识集合；保留 ID 判定与内置 Agent 目录同源。
 pub fn system_profile_ids() -> pl_protocol::Result<std::collections::BTreeSet<String>> {

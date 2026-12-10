@@ -6,6 +6,7 @@
 
 pub mod cost_amount;
 pub mod history;
+pub mod identity;
 pub mod mode_types;
 pub mod persistence_types;
 pub mod plan_types;
@@ -62,6 +63,7 @@ mod turn_failure;
 mod usage_diagnostics;
 
 pub use cost_amount::{LegacyCostAmount, legacy_finite_number};
+pub use identity::new_id;
 pub use persistence_types::{
     BlockedPersistence, DegradedPersistence, FlushingPersistence, PersistenceState,
     PersistenceStateSnapshot, ReadyPersistence, RecoveringPersistence,

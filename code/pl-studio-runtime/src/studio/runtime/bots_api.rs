@@ -9,8 +9,31 @@ use anyhow::Result;
 
 use super::{SkillCatalogRuntime, StatisticsService, StudioRuntime};
 
-fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
+fn bot_err(error: pl_studio_connectors::manager::FeishuError) -> anyhow::Error {
     anyhow::Error::from(error.studio_error())
+}
+
+/// The Bot owner's canonical latest-value observation over its own published signal.
+#[cfg(feature = "bot")]
+pub(crate) fn observe_bots(
+    bots: &pl_studio_connectors::manager::ConnectorManager,
+    owner_epoch: &str,
+    cancellation: tokio_util::sync::CancellationToken,
+    runtime_cancellation: tokio_util::sync::CancellationToken,
+) -> super::latest_observation::LatestObservation<BotsStateSnapshot> {
+    let signal = bots.subscribe_state();
+    let owner = bots.clone();
+    super::latest_observation::LatestObservation::open(
+        signal,
+        owner_epoch,
+        cancellation,
+        runtime_cancellation,
+        move |_| {
+            let owner = owner.clone();
+            async move { Ok(Some(owner.snapshot().await)) }
+        },
+        |value| value.revision,
+    )
 }
 
 /// Only the existing resource, skill, and statistics owners needed to open a Bot turn.
