@@ -359,19 +359,12 @@ impl StudioRuntime {
             (Ok(storage), Ok(config)) => (storage, config),
             (Ok((store, calls)), Err(error)) => {
                 observer(StudioStartupStage::ClosingResources);
-                calls
-                    .close()
-                    .await
-                    .map_err(|error| environment("close_calls_storage", error))?;
-                store
-                    .close()
-                    .await
-                    .map_err(|error| environment("close_storage", error))?;
-                return Err(error);
+                return Err(close_startup_resources(&calls, &store, error).await);
             }
             (Err(storage), Err(config)) => return Err(prefer_environment(storage, config)),
             (Err(error), Ok(_)) => return Err(error),
         };
+        let calls_for_cleanup = calls.clone();
         let assembled = Self::assemble(super::builder::RuntimeAssemblyParts {
             store: store.clone(),
             calls,
@@ -390,11 +383,8 @@ impl StudioRuntime {
         let runtime = match assembled {
             Ok(runtime) => runtime,
             Err(error) => {
-                store
-                    .close()
-                    .await
-                    .map_err(|error| environment("close_storage", error))?;
-                return Err(StudioStartupError::input("assemble", error));
+                let error = StudioStartupError::input("assemble", error);
+                return Err(close_startup_resources(&calls_for_cleanup, &store, error).await);
             }
         };
         let prepared = runtime
@@ -598,6 +588,32 @@ fn prefer_environment(first: StudioStartupError, second: StudioStartupError) -> 
     } else {
         first
     }
+}
+
+async fn close_startup_resources(
+    calls: &crate::studio::storage::calls::CallsStore,
+    store: &StudioStore,
+    startup_error: StudioStartupError,
+) -> StudioStartupError {
+    let calls_close = calls.close().await;
+    let store_close = store.close().await;
+    let mut cleanup_errors = Vec::new();
+    if let Err(close_error) = calls_close {
+        cleanup_errors.push(("close_calls_storage", anyhow::Error::new(close_error)));
+    }
+    if let Err(close_error) = store_close {
+        cleanup_errors.push(("close_storage", anyhow::Error::new(close_error)));
+    }
+    if cleanup_errors.is_empty() {
+        return startup_error;
+    }
+
+    let (step, combined) = cleanup_errors.remove(0);
+    let mut combined = combined.context(startup_error);
+    for (_, cleanup_error) in cleanup_errors {
+        combined = cleanup_error.context(combined);
+    }
+    environment(step, combined)
 }
 
 fn internal(step: &'static str, source: impl Into<anyhow::Error>) -> StudioStartupError {
