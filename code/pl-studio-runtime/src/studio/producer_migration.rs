@@ -4,9 +4,6 @@ use any_agent::thread::{extensions::ExtensionRecord, permissions::PermissionReco
 use anyhow::Result;
 use std::collections::BTreeMap;
 
-#[cfg(all(test, feature = "current-migration"))]
-mod model_current;
-
 pub(crate) fn prepare_model_current(
     current: &mut any_agent::thread::current::ThreadCurrent,
 ) -> Result<()> {
