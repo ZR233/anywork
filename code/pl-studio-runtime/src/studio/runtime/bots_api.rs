@@ -38,6 +38,7 @@ pub(crate) fn observe_bots(
 
 /// Only the existing resource, skill, and statistics owners needed to open a Bot turn.
 pub(crate) struct ConnectorTurnResources {
+    pub(super) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
     pub(super) store: crate::studio::StudioStore,
     pub(super) skills: SkillCatalogRuntime,
     pub(super) statistics: StatisticsService,
@@ -46,6 +47,14 @@ pub(crate) struct ConnectorTurnResources {
 }
 
 impl ConnectorTurnResources {
+    pub(crate) fn ensure_open(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.shutdown_latch.is_committed(),
+            "Studio session host is closed"
+        );
+        Ok(())
+    }
+
     pub(crate) fn resources_at(
         &self,
         root: std::path::PathBuf,
@@ -74,6 +83,7 @@ impl ConnectorTurnResources {
         resources: pl_studio_storage::resource_store::FileResourceStore,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<crate::connectors::session::ResidentSession> {
+        self.ensure_open()?;
         pl_studio_migration::history::prepare_isolated_history(
             &directory.join("history.sqlite"),
             &id,

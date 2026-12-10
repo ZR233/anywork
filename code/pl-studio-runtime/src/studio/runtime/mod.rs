@@ -875,6 +875,10 @@ pub(crate) mod bot_archive_test_host {
             })
         }
 
+        pub(crate) fn connector_resources_for_test(&self) -> &Arc<super::ConnectorTurnResources> {
+            self.runtime.connector_turn_backend.resources_for_test()
+        }
+
         pub(crate) fn bots(&self) -> pl_studio_connectors::manager::ConnectorManager {
             self.runtime.bots.clone()
         }

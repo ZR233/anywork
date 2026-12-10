@@ -187,6 +187,7 @@ impl SessionTool {
             .host
             .upgrade()
             .context("Studio session host is closed")?;
+        host.ensure_open()?;
         if self.operation.reads() {
             let product = host
                 .session_reads
