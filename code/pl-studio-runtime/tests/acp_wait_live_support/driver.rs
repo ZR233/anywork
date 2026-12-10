@@ -714,21 +714,23 @@ impl Driver {
         if record.assertion == "pass" && scenario.dependent_program() {
             let programs = facts::programs(&final_facts, root, instance, &origin);
             let expected = if cancelled { "cancelled" } else { "succeeded" };
-            let terminal_cut = if let Some(next) = admitted_run {
-                facts::before_admission(&final_facts, &origin, &serde_json::json!(next))
+            let terminal_proven = if let Some(next) = admitted_run {
+                !cancelled
+                    && facts::program_park_terminal(
+                        &final_facts,
+                        &origin,
+                        &programs,
+                        &serde_json::json!(next),
+                    )
             } else {
-                Some(final_facts.as_slice())
+                programs
+                    .iter()
+                    .all(|id| facts::program_terminal(&final_facts, id) == Some(expected))
             };
             if programs.len() > 1 {
                 record.assertion = "fail".to_owned();
                 record.assertion_detail = "program.executed_more_than_once".to_owned();
-            } else if programs.len() != 1
-                || !terminal_cut.is_some_and(|cut| {
-                    programs
-                        .iter()
-                        .all(|id| facts::program_terminal(cut, id) == Some(expected))
-                })
-            {
+            } else if programs.len() != 1 || !terminal_proven {
                 record.assertion = "unknown".to_owned();
                 record.assertion_detail = "program.original_terminal_unproven".to_owned();
             }

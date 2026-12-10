@@ -160,19 +160,6 @@ pub fn has_park_fact(records: &[Value], origin: &Value, phase: &str) -> bool {
     facts(records).any(|r| r["fact"] == phase && &r["origin"] == origin)
 }
 
-pub fn before_admission<'a>(
-    records: &'a [Value],
-    origin: &Value,
-    continuation: &Value,
-) -> Option<&'a [Value]> {
-    // `admissions` independently verifies generation, park ID and full target set.
-    let record = facts(records).find(|r| {
-        r["fact"] == "parkAdmitted" && &r["origin"] == origin && &r["continuation"] == continuation
-    })?;
-    let at = records.iter().position(|r| std::ptr::eq(r, record))?;
-    Some(&records[..at])
-}
-
 pub fn registration_count(records: &[Value], origin: &Value) -> usize {
     facts(records)
         .filter(|r| r["fact"] == "parkRegistered" && &r["origin"] == origin)
@@ -273,6 +260,25 @@ pub fn program_terminal(records: &[Value], target: &ExactTarget) -> Option<&'sta
     }
 }
 
+/// A Program park needs both independent owner publication and the wake driver's
+/// observation of those successful deliveries while preparing this exact park.
+/// Never infer the latter from a terminal trace captured before or after admission.
+pub fn program_park_terminal(
+    records: &[Value],
+    origin: &Value,
+    targets: &BTreeSet<ExactTarget>,
+    continuation: &Value,
+) -> bool {
+    let Some(key) = exact_park_key(records, origin, targets, "parkRegistered") else {
+        return false;
+    };
+    targets
+        .iter()
+        .all(|target| program_terminal(records, target) == Some("succeeded"))
+        && exact_phase(records, origin, targets, "parkTaskSettlementObserved", &key)
+        && admissions(records, origin, targets, &key) == [continuation]
+}
+
 /// Each accepted run must be attached to a distinct, successful frozen report.
 pub fn reports(records: &[Value], refs: &BTreeSet<String>) -> bool {
     report_pairs(records, refs).is_some()
@@ -353,6 +359,68 @@ mod tests {
         assert_eq!(program_terminal(&records, target), Some("cancelled"));
         records.push(terminal(task_id, "succeeded"));
         assert_eq!(program_terminal(&records, target), None);
+    }
+
+    #[test]
+    fn program_park_proves_pre_admission_settlement_without_ordering_writer_trace() {
+        let origin = json!({"instance": 7, "sequence": 3});
+        let continuation = json!({"instance": 7, "sequence": 4});
+        let task_id = "task:external:current:program";
+        let targets = BTreeSet::from([ExactTarget::Program(task_id.into())]);
+        let park_fact = |fact: &str| {
+            json!({
+                "kind": "acp_wait_fact", "version": 1, "fact": fact,
+                "parkId": "p", "generation": "g", "origin": origin,
+                "targets": [format!("task:{task_id}")],
+            })
+        };
+        let registered = park_fact("parkRegistered");
+        let observed = park_fact("parkTaskSettlementObserved");
+        let mut admitted = park_fact("parkAdmitted");
+        admitted["continuation"] = continuation.clone();
+        let terminal = json!({
+            "kind": "acp_wait_fact", "version": 1, "fact": "programTerminalPublished",
+            "taskId": task_id, "status": "succeeded",
+        });
+        let proven =
+            |records: &[Value]| program_park_terminal(records, &origin, &targets, &continuation);
+
+        // The real read has already seen the delivery in both interleavings;
+        // the publisher's diagnostic may arrive on either side of admission.
+        assert!(proven(&[
+            registered.clone(),
+            terminal.clone(),
+            observed.clone(),
+            admitted.clone()
+        ]));
+        assert!(proven(&[
+            registered.clone(),
+            observed.clone(),
+            admitted.clone(),
+            terminal.clone()
+        ]));
+
+        // An actionable wake followed by a later successful Program is not a
+        // settlement-driven continuation; a terminal row alone proves no order.
+        assert!(!proven(&[
+            registered.clone(),
+            admitted.clone(),
+            terminal.clone()
+        ]));
+        assert!(!proven(&[
+            registered.clone(),
+            observed.clone(),
+            admitted.clone()
+        ]));
+
+        let mut wrong_observation = observed;
+        wrong_observation["generation"] = json!("previous generation");
+        assert!(!proven(&[
+            registered,
+            wrong_observation,
+            admitted,
+            terminal
+        ]));
     }
 
     #[test]

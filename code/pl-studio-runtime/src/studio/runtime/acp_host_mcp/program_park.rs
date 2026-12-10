@@ -13,6 +13,7 @@ use any_agent::{
     thread::{
         AgentHost, ThreadError,
         observe::{JoinCondition, ObservationQuery, ObserveRequest, ObserveTarget},
+        task::TaskStatus,
     },
     tool::{ToolOutput, opaque::ToolError},
 };
@@ -151,6 +152,36 @@ impl ContinuationDelivery for ParkedObservation {
                     "park condition is no longer ready".into(),
                 ));
             };
+            // This Batch read builds the content before either wakeup dispatch path
+            // can submit it. Core's settled entries require a committed original
+            // delivery, unlike a terminal status or an actionable/Replay wake.
+            // Record the causal witness, not the ordering of the Core writer's
+            // independent diagnostic and the wake driver's admission diagnostic.
+            if tracing::enabled!(
+                target: "pl_studio_runtime::acp_host_call_evidence",
+                tracing::Level::TRACE
+            ) && matches!(reason, Reason::ConditionMet)
+                && !observation.settled.is_empty()
+                && observation.settled.len() == context.targets.len()
+                && observation.settled.iter().all(|entry| {
+                    matches!(entry.target, ObserveTarget::Task(_))
+                        && entry.status == TaskStatus::Succeeded
+                })
+            {
+                tracing::trace!(
+                    target: "pl_studio_runtime::acp_host_call_evidence",
+                    record_json = %json!({
+                        "kind": "acp_wait_fact",
+                        "version": 1,
+                        "fact": "parkTaskSettlementObserved",
+                        "parkId": context.park_id,
+                        "generation": context.generation,
+                        "origin": {"instance": context.origin.instance, "sequence": context.origin.sequence},
+                        "targets": context.targets,
+                    }),
+                    "acp_wait_fact"
+                );
+            }
             let mut reply = response(observation, reason);
             reply.park = Some(Park {
                 park_id: context.park_id,

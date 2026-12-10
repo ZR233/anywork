@@ -131,6 +131,9 @@ Studio 实例号）、最终阶段与目标状态、Host MCP evidence 版本与 
   run 的原始 `run_code` 回执为准；恢复成功的幂等回执仍是同一 TaskId。原 Core owner
   只有发布终态及其交付后才发出 opt-in `programTerminalPublished`，按完整的不透明 TaskId
   关联；不从模型自述、文件标记或 `parkClaimed` 推断终态。
+  续跑另需同一精确 park 的 `parkTaskSettlementObserved`：构造续跑内容时，原 owner
+  的观察已读到全部精确任务的成功终态及交付。普通 park 续跑和合并到交互提醒的续跑
+  均先完成这次读取再提交；不比较写端终态 trace 和续跑受理 trace 的先后。
 - `fixture` 使用真实子成员与确定性 ACP peer；不代表真实模型的工具遵循。
 - Host MCP 证据汇总仍由现有 reducer 负责，不能把本地 fixture 标记当作生产证据。
 
