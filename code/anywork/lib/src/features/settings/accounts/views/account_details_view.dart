@@ -20,6 +20,7 @@ class AccountDetailsView extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     required this.onSetDefault,
+    this.onEnabledChanged,
     required this.onRefreshUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
@@ -37,6 +38,7 @@ class AccountDetailsView extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onSetDefault;
+  final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onRefreshUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
@@ -82,6 +84,7 @@ class AccountDetailsView extends StatelessWidget {
           NativeAccountDetailsContent(:final value) => _NativeDetails(
             value: value,
             onEdit: this.value.canEdit ? onEdit : null,
+            onEnabledChanged: this.value.canEdit ? onEnabledChanged : null,
             onRefreshUsage: onRefreshUsage,
             onBillingChanged: onBillingChanged,
             onResetBilling: onResetBilling,
@@ -263,6 +266,7 @@ class _NativeDetails extends StatelessWidget {
   const _NativeDetails({
     required this.value,
     required this.onEdit,
+    required this.onEnabledChanged,
     required this.onRefreshUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
@@ -272,6 +276,7 @@ class _NativeDetails extends StatelessWidget {
   });
   final NativeAccountDetailsPresentation value;
   final VoidCallback? onEdit;
+  final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onRefreshUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
@@ -415,6 +420,16 @@ class _NativeDetails extends StatelessWidget {
                   ),
                 ],
               ),
+              if (value.enabled case final enabled?) ...[
+                const Divider(),
+                SwitchListTile(
+                  key: const ValueKey<String>('native-account-enabled'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.accountsEnableNativeAccount),
+                  value: enabled,
+                  onChanged: onEnabledChanged,
+                ),
+              ],
               const Divider(),
               AccountBillingControl(
                 value: value.billing,

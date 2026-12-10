@@ -6132,6 +6132,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'The current model is unavailable, so continuing is unavailable.';
 
   @override
+  String get composerBlockedAccountDisabled =>
+      'This model account is disabled. Enable the account or select another model.';
+
+  @override
   String get composerBlockedWorkspace =>
       'The session workspace is unavailable, so continuing is unavailable.';
 
@@ -6600,6 +6604,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get acpAddEnvironment => 'Add environment variable';
+
+  @override
+  String get accountsEnableNativeAccount => 'Enable account';
 
   @override
   String get acpAccountEnabled => 'Enable account';

@@ -86,6 +86,7 @@ void main() {
             ),
             name: 'Same name',
             isDefault: false,
+            nativeEnabled: false,
             capabilities: capabilities,
           ),
           frb_accounts.BridgeAccountSummary(
@@ -118,6 +119,8 @@ void main() {
       );
       expect(native.acpConnectionRevision, isNull);
       expect(native.acpEnabled, isNull);
+      expect(native.nativeEnabled, isFalse);
+      expect(acp.nativeEnabled, isNull);
       expect(native.acpTemplate, isNull);
       expect(acp.acpEnabled, isFalse);
       expect(acp.acpTemplate, AcpProviderView.antigravity);

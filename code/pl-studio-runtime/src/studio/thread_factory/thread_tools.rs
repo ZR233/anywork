@@ -488,6 +488,7 @@ impl StudioThreadFactory {
                 Some(crate::tool_review::reviewer(
                     route,
                     &self.services.instructions,
+                    &self.services.config_runtime,
                 )?)
             } else {
                 None

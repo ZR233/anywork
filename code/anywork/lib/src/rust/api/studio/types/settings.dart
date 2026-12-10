@@ -216,6 +216,7 @@ class BridgeAccountCatalogSnapshot {
 
 /// 不含 secret 的 Account canonical 设置视图。
 class BridgeAccountSettingsDto {
+  final bool enabled;
   final BridgeAccountAuthenticationMethod authentication;
   final BridgeChatGptAccountInfo? chatgptAccount;
   final BridgeBillingKind billingKind;
@@ -250,6 +251,7 @@ class BridgeAccountSettingsDto {
   final String? catalogId;
 
   const BridgeAccountSettingsDto({
+    required this.enabled,
     required this.authentication,
     this.chatgptAccount,
     required this.billingKind,
@@ -280,6 +282,7 @@ class BridgeAccountSettingsDto {
 
   @override
   int get hashCode =>
+      enabled.hashCode ^
       authentication.hashCode ^
       chatgptAccount.hashCode ^
       billingKind.hashCode ^
@@ -312,6 +315,7 @@ class BridgeAccountSettingsDto {
       identical(this, other) ||
       other is BridgeAccountSettingsDto &&
           runtimeType == other.runtimeType &&
+          enabled == other.enabled &&
           authentication == other.authentication &&
           chatgptAccount == other.chatgptAccount &&
           billingKind == other.billingKind &&

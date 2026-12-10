@@ -12,13 +12,46 @@ pub(crate) fn resolve_saved(
     config: &crate::StudioConfig,
 ) -> Result<ResolvedModelRoute> {
     if let Some((profile, _)) = super::model_route::saved_profile(snapshot)? {
-        return Ok(super::delegation::resolve_child_route(config, &profile)?);
+        return resolve_saved_child(snapshot, config, &profile);
     }
     let selector = super::model_route::saved(snapshot)?
         .context("Thread has no frozen model route")?
         .route;
+    require_enabled(config, &selector.model)?;
     let route = selector.resolve(config)?;
     super::delegation::validate_credential(&route)?;
+    Ok(route)
+}
+
+fn require_enabled(
+    config: &crate::StudioConfig,
+    selector: &pl_model::config::ModelRouteConfig,
+) -> Result<()> {
+    if let Some(account) = config.models.accounts.get(&selector.account_id)
+        && let Some(disabled) = account.current_selection_disabled(&selector.model_id)?
+    {
+        return Err(super::delegation::disabled_selection_error(disabled).into());
+    }
+    Ok(())
+}
+
+/// Both an already-resident child and a reconstructed child must agree with
+/// the identity that will receive its next final evaluation.
+pub(super) fn resolve_saved_child(
+    snapshot: &ThreadSnapshot,
+    config: &crate::StudioConfig,
+    profile: &crate::AgentProfileSnapshot,
+) -> Result<ResolvedModelRoute> {
+    use super::evaluation_identity::EvaluationGroup;
+
+    require_enabled(config, &super::model_route::profile_route(profile)?)?;
+    let route = super::delegation::resolve_child_route(config, profile)?;
+    if let Some(frozen) = EvaluationGroup::saved(snapshot)? {
+        anyhow::ensure!(
+            EvaluationGroup::for_route(config, &route)?.as_ref() == Some(&frozen),
+            "current child model binding does not match its frozen evaluation identity"
+        );
+    }
     Ok(route)
 }
 
@@ -98,16 +131,6 @@ pub(crate) fn validate_context(
     Ok(model)
 }
 
-pub(crate) fn deferred_update(
-    route: &ResolvedModelRoute,
-    config: &crate::StudioConfig,
-    modes: crate::mode::ThreadModeManager,
-    locations: Option<Arc<dyn pl_model::files::LocationResolver>>,
-    instructions: Arc<crate::InstructionCatalog>,
-) -> Result<RuntimeModel> {
-    crate::agent_host::configured_model(route, config, Some(modes), locations, instructions)
-}
-
 pub(crate) type ModelKey = pl_model::config::AccountModelKey;
 
 pub(crate) fn model_dependency_keys(snapshot: &ThreadSnapshot) -> Result<[Option<ModelKey>; 2]> {
@@ -156,6 +179,7 @@ pub(crate) fn bundle_base(
             "studio.mode",
             super::model_route::MODEL_ROUTE_EXTENSION,
             super::model_route::AGENT_PROFILE_EXTENSION,
+            super::evaluation_identity::EXTENSION,
             super::workspace_receipt::EXTENSION,
             super::delegation::EXTENSION,
         ],
@@ -184,12 +208,13 @@ impl NativeModelConfiguration {
             .collect();
         let (config, revision) = config_owner.native_configuration()?;
         let route = resolve_saved(snapshot, &config)?;
-        let model = deferred_update(
+        let model = crate::agent_host::configured_model(
             &route,
             &config,
-            config_owner.thread_mode_manager(),
+            Some(config_owner.thread_mode_manager()),
             Some(locations),
             config_owner.instructions().clone(),
+            Some(config_owner),
         )?;
         Ok(Self {
             route,

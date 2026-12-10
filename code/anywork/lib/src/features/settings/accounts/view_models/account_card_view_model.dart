@@ -452,6 +452,7 @@ class AccountCardViewModel extends _$AccountCardViewModel {
       isDefault: account.isDefault,
       content: _key.kind == AccountKind.native
           ? AccountRowContent.native(
+              enabled: account.nativeEnabled != false,
               billing: displayBilling(account.billingKind),
               displayEndpoint: account.displayEndpoint,
               accountLabel:

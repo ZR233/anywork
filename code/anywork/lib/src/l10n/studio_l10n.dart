@@ -252,6 +252,8 @@ extension StudioLocalizationsX on BuildContext {
   String composerBlockerLabel(ComposerBlocker blocker) {
     return switch (blocker) {
       ComposerStorageBlocker() => l10n.composerBlockedStorage,
+      ComposerModelBlocker(accountDisabled: true) =>
+        l10n.composerBlockedAccountDisabled,
       ComposerModelBlocker() => l10n.composerBlockedModel,
       ComposerRecoveryBlocker(:final issue) => recoveryIssueLabel(issue),
       ComposerFailureBlocker(:final reason, :final recoveryIssue) =>

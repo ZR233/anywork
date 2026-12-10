@@ -3236,10 +3236,10 @@ return acp(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  bool enabled,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
-return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
+return native(_that.billing,_that.enabled,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return orElse();
 
@@ -3258,10 +3258,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  bool enabled,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent():
-return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent():
+return native(_that.billing,_that.enabled,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent():
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -3276,10 +3276,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  bool enabled,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
-return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
+return native(_that.billing,_that.enabled,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return null;
 
@@ -3292,10 +3292,11 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 
 
 class NativeAccountRowContent implements AccountRowContent {
-  const NativeAccountRowContent({required this.billing, required this.usage, this.displayEndpoint, this.accountLabel});
+  const NativeAccountRowContent({required this.billing, this.enabled = true, required this.usage, this.displayEndpoint, this.accountLabel});
 
 
  final  AccountBilling billing;
+@JsonKey() final  bool enabled;
 @override final  AccountUsagePresentation usage;
  final  String? displayEndpoint;
  final  String? accountLabel;
@@ -3310,18 +3311,18 @@ $NativeAccountRowContentCopyWith<NativeAccountRowContent> get copyWith => _$Nati
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountRowContent&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.usage, usage) || other.usage == usage)&&(identical(other.displayEndpoint, displayEndpoint) || other.displayEndpoint == displayEndpoint)&&(identical(other.accountLabel, accountLabel) || other.accountLabel == accountLabel));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountRowContent&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.enabled, enabled) || other.enabled == enabled)&&(identical(other.usage, usage) || other.usage == usage)&&(identical(other.displayEndpoint, displayEndpoint) || other.displayEndpoint == displayEndpoint)&&(identical(other.accountLabel, accountLabel) || other.accountLabel == accountLabel));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,billing,usage,displayEndpoint,accountLabel);
+    return Object.hash(runtimeType,billing,enabled,usage,displayEndpoint,accountLabel);
 }
 
 @override
 String toString() {
-    return 'AccountRowContent.native(billing: $billing, usage: $usage, displayEndpoint: $displayEndpoint, accountLabel: $accountLabel)';
+    return 'AccountRowContent.native(billing: $billing, enabled: $enabled, usage: $usage, displayEndpoint: $displayEndpoint, accountLabel: $accountLabel)';
 }
 
 
@@ -3332,7 +3333,7 @@ abstract mixin class $NativeAccountRowContentCopyWith<$Res> implements $AccountR
   factory $NativeAccountRowContentCopyWith(NativeAccountRowContent value, $Res Function(NativeAccountRowContent) _then) = _$NativeAccountRowContentCopyWithImpl;
 @useResult
 $Res call({
- AccountBilling billing, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel
+ AccountBilling billing, bool enabled, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel
 });
 
 
@@ -3349,10 +3350,11 @@ class _$NativeAccountRowContentCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? enabled = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,}) {
   return _then(NativeAccountRowContent(
 billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
-as AccountBilling,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
+as AccountBilling,enabled: null == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
 as AccountUsagePresentation,displayEndpoint: freezed == displayEndpoint ? _self.displayEndpoint : displayEndpoint // ignore: cast_nullable_to_non_nullable
 as String?,accountLabel: freezed == accountLabel ? _self.accountLabel : accountLabel // ignore: cast_nullable_to_non_nullable
 as String?,
@@ -7421,7 +7423,7 @@ as String?,
 /// @nodoc
 mixin _$NativeAccountDetailsPresentation {
 
- AccountAuthenticationMethod get authentication; bool get credentialReady; AccountBillingPresentation get billing; AccountCatalogPresentation get catalog; AccountUsagePresentation get usage; List<AccountDisplayFact> get advanced; String? get identityLabel;
+ AccountAuthenticationMethod get authentication; bool? get enabled; bool get credentialReady; AccountBillingPresentation get billing; AccountCatalogPresentation get catalog; AccountUsagePresentation get usage; List<AccountDisplayFact> get advanced; String? get identityLabel;
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -7433,20 +7435,20 @@ $NativeAccountDetailsPresentationCopyWith<NativeAccountDetailsPresentation> get 
 @override
 bool operator ==(Object other) {
   final _this = this as NativeAccountDetailsPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountDetailsPresentation&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.credentialReady, _this.credentialReady) || other.credentialReady == _this.credentialReady)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.catalog, _this.catalog) || other.catalog == _this.catalog)&&(identical(other.usage, _this.usage) || other.usage == _this.usage)&&const DeepCollectionEquality().equals(other.advanced, _this.advanced)&&(identical(other.identityLabel, _this.identityLabel) || other.identityLabel == _this.identityLabel));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountDetailsPresentation&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.enabled, _this.enabled) || other.enabled == _this.enabled)&&(identical(other.credentialReady, _this.credentialReady) || other.credentialReady == _this.credentialReady)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.catalog, _this.catalog) || other.catalog == _this.catalog)&&(identical(other.usage, _this.usage) || other.usage == _this.usage)&&const DeepCollectionEquality().equals(other.advanced, _this.advanced)&&(identical(other.identityLabel, _this.identityLabel) || other.identityLabel == _this.identityLabel));
 }
 
 
 @override
 int get hashCode {
   final _this = this as NativeAccountDetailsPresentation;
-  return Object.hash(runtimeType,_this.authentication,_this.credentialReady,_this.billing,_this.catalog,_this.usage,const DeepCollectionEquality().hash(_this.advanced),_this.identityLabel);
+  return Object.hash(runtimeType,_this.authentication,_this.enabled,_this.credentialReady,_this.billing,_this.catalog,_this.usage,const DeepCollectionEquality().hash(_this.advanced),_this.identityLabel);
 }
 
 @override
 String toString() {
   final _this = this as NativeAccountDetailsPresentation;
-  return 'NativeAccountDetailsPresentation(authentication: ${_this.authentication}, credentialReady: ${_this.credentialReady}, billing: ${_this.billing}, catalog: ${_this.catalog}, usage: ${_this.usage}, advanced: ${_this.advanced}, identityLabel: ${_this.identityLabel})';
+  return 'NativeAccountDetailsPresentation(authentication: ${_this.authentication}, enabled: ${_this.enabled}, credentialReady: ${_this.credentialReady}, billing: ${_this.billing}, catalog: ${_this.catalog}, usage: ${_this.usage}, advanced: ${_this.advanced}, identityLabel: ${_this.identityLabel})';
 }
 
 
@@ -7457,7 +7459,7 @@ abstract mixin class $NativeAccountDetailsPresentationCopyWith<$Res>  {
   factory $NativeAccountDetailsPresentationCopyWith(NativeAccountDetailsPresentation value, $Res Function(NativeAccountDetailsPresentation) _then) = _$NativeAccountDetailsPresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
+ AccountAuthenticationMethod authentication, bool? enabled, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
 });
 
 
@@ -7474,10 +7476,11 @@ class _$NativeAccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? authentication = null,Object? enabled = freezed,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
   return _then(NativeAccountDetailsPresentation(
 authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
-as AccountAuthenticationMethod,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
+as AccountAuthenticationMethod,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool?,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
 as bool,billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
 as AccountBillingPresentation,catalog: null == catalog ? _self.catalog : catalog // ignore: cast_nullable_to_non_nullable
 as AccountCatalogPresentation,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
@@ -7595,10 +7598,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool? enabled,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation() when $default != null:
-return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
   return orElse();
 
 }
@@ -7616,10 +7619,10 @@ return $default(_that.authentication,_that.credentialReady,_that.billing,_that.c
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool? enabled,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation():
-return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -7636,10 +7639,10 @@ return $default(_that.authentication,_that.credentialReady,_that.billing,_that.c
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountAuthenticationMethod authentication,  bool? enabled,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation() when $default != null:
-return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
   return null;
 
 }
@@ -7651,10 +7654,11 @@ return $default(_that.authentication,_that.credentialReady,_that.billing,_that.c
 
 
 class _NativeAccountDetailsPresentation implements NativeAccountDetailsPresentation {
-  const _NativeAccountDetailsPresentation({required this.authentication, required this.credentialReady, required this.billing, required this.catalog, required this.usage,  List<AccountDisplayFact> advanced = const <AccountDisplayFact>[], this.identityLabel}): _advanced = advanced;
+  const _NativeAccountDetailsPresentation({required this.authentication, this.enabled, required this.credentialReady, required this.billing, required this.catalog, required this.usage,  List<AccountDisplayFact> advanced = const <AccountDisplayFact>[], this.identityLabel}): _advanced = advanced;
 
 
 @override final  AccountAuthenticationMethod authentication;
+@override final  bool? enabled;
 @override final  bool credentialReady;
 @override final  AccountBillingPresentation billing;
 @override final  AccountCatalogPresentation catalog;
@@ -7678,18 +7682,18 @@ _$NativeAccountDetailsPresentationCopyWith<_NativeAccountDetailsPresentation> ge
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountDetailsPresentation&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.credentialReady, credentialReady) || other.credentialReady == credentialReady)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.catalog, catalog) || other.catalog == catalog)&&(identical(other.usage, usage) || other.usage == usage)&&const DeepCollectionEquality().equals(other.advanced, _advanced)&&(identical(other.identityLabel, identityLabel) || other.identityLabel == identityLabel));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountDetailsPresentation&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.enabled, enabled) || other.enabled == enabled)&&(identical(other.credentialReady, credentialReady) || other.credentialReady == credentialReady)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.catalog, catalog) || other.catalog == catalog)&&(identical(other.usage, usage) || other.usage == usage)&&const DeepCollectionEquality().equals(other.advanced, _advanced)&&(identical(other.identityLabel, identityLabel) || other.identityLabel == identityLabel));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,authentication,credentialReady,billing,catalog,usage,const DeepCollectionEquality().hash(_advanced),identityLabel);
+    return Object.hash(runtimeType,authentication,enabled,credentialReady,billing,catalog,usage,const DeepCollectionEquality().hash(_advanced),identityLabel);
 }
 
 @override
 String toString() {
-    return 'NativeAccountDetailsPresentation(authentication: $authentication, credentialReady: $credentialReady, billing: $billing, catalog: $catalog, usage: $usage, advanced: $advanced, identityLabel: $identityLabel)';
+    return 'NativeAccountDetailsPresentation(authentication: $authentication, enabled: $enabled, credentialReady: $credentialReady, billing: $billing, catalog: $catalog, usage: $usage, advanced: $advanced, identityLabel: $identityLabel)';
 }
 
 
@@ -7700,7 +7704,7 @@ abstract mixin class _$NativeAccountDetailsPresentationCopyWith<$Res> implements
   factory _$NativeAccountDetailsPresentationCopyWith(_NativeAccountDetailsPresentation value, $Res Function(_NativeAccountDetailsPresentation) _then) = __$NativeAccountDetailsPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
+ AccountAuthenticationMethod authentication, bool? enabled, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
 });
 
 
@@ -7717,10 +7721,11 @@ class __$NativeAccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? authentication = null,Object? enabled = freezed,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
   return _then(_NativeAccountDetailsPresentation(
 authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
-as AccountAuthenticationMethod,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
+as AccountAuthenticationMethod,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool?,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
 as bool,billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
 as AccountBillingPresentation,catalog: null == catalog ? _self.catalog : catalog // ignore: cast_nullable_to_non_nullable
 as AccountCatalogPresentation,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable

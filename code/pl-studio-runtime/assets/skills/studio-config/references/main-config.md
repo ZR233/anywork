@@ -417,6 +417,25 @@ slug = "my-model"
 
 Optional user edits such as `base.display_name`, `base.max_context_window` and `extra.pricing` apply to this account. Leave inherited fields out of the file.
 
+### Native account enablement
+
+In `<studio-home>/config.toml`, add `enabled = false` to the existing Native
+account table (omitting the field is equivalent to `true`):
+
+```toml
+# Inside the existing [models.accounts.gateway] table:
+enabled = false
+```
+
+Prefer the account switch in Settings, or reload main settings after a file edit.
+The account and its models remain editable. New model requests from both new and
+existing sessions are rejected locally; requests already sent are not cancelled.
+Saved routes and the default choice remain selected but unavailable. Set `enabled`
+to `true` or remove it to re-enable the account without reselecting its routes.
+The account switch neither changes model switches nor removes credentials.
+Verify the disabled account is absent from model selection and a saved session
+route works again after re-enabling it (if its model is still eligible).
+
 `[models.accounts.<id>.model_enabled_overrides]` maps exact model IDs to booleans.
 An absent key uses automatic enablement. Models in the latest successful online
 inventory and independent manual models are enabled by default. A bundled ID

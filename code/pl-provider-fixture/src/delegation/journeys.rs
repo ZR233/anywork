@@ -245,17 +245,11 @@ fn enablement(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> Progr
             }),
             "disabled model remained in a new delegation query",
         )?;
-        let detail: Detail = flow.model(
+        require_disabled_model(
+            flow,
             "disabled-detail",
-            json!({"accountId":surviving.account_id,"modelId":super::SHARED_MODEL}),
-        )?;
-        require(
-            !detail.available
-                && detail
-                    .unavailable_reason
-                    .as_ref()
-                    .is_some_and(|reason| !reason.is_empty()),
-            "disabled route detail lost its explicit unavailable reason",
+            &surviving.account_id,
+            super::SHARED_MODEL,
         )?;
         let rows: Vec<AgentRow> = flow.read("disabled-directory", "list_agents", json!({}))?;
         require(
@@ -315,21 +309,35 @@ impl EnablementAvailability {
             "B/shared was not an available enabled canonical candidate before disable",
         )
     }
+}
 
-    fn require_disabled(&self, route: &Route) -> Result<()> {
-        let reason = format!(
-            "configuration error: role executor uses disabled model {}.{}",
-            route.account_id, route.model_id,
-        );
-        require(
-            self.account_id == route.account_id
-                && self.descriptor.model_id == route.model_id
-                && !self.descriptor.enabled
-                && !self.available
-                && self.unavailable_reason.as_deref() == Some(reason.as_str()),
-            "B/shared detail did not prove the same existing model is now disabled",
-        )
-    }
+fn require_disabled_model(
+    flow: &Flow<'_>,
+    label: &str,
+    account_id: &str,
+    model_id: &str,
+) -> Progress<Value> {
+    let batch: Value = flow.read(
+        label,
+        "get_delegation_models",
+        json!({"models":[{"accountId":account_id,"modelId":model_id}]}),
+    )?;
+    let results = batch["results"]
+        .as_array()
+        .context("disabled lookup results")?;
+    let [row] = results.as_slice() else {
+        return Err(anyhow::anyhow!("disabled lookup must return exactly one item").into());
+    };
+    require(
+        row["status"] == "error"
+            && row["accountId"] == account_id
+            && row["modelId"] == model_id
+            && row["error"]["code"] == "unavailable"
+            && row["error"]["details"]["reason"] == "nativeModelDisabled"
+            && row.get("detail").is_none(),
+        "disabled model lookup lost its exact identity and typed rejection",
+    )?;
+    Ok(row.clone())
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -450,11 +458,7 @@ fn disabled_spawn(flow: &Flow<'_>, environment: &Environment) -> Progress<Decisi
         empty.models.is_empty(),
         "no-candidate account did not remain explicitly empty",
     )?;
-    let disabled: EnablementAvailability = flow.model(
-        "disabled-b-detail",
-        json!({"accountId":b.account_id,"modelId":b.model_id}),
-    )?;
-    disabled.require_disabled(&b)?;
+    let disabled = require_disabled_model(flow, "disabled-b-detail", &b.account_id, &b.model_id)?;
     require(
         environment.inflight_arrived.is_cancelled() && !environment.inflight_release.is_cancelled(),
         "disabled spawn must run while the actual inflight response remains held",

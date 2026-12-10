@@ -39,6 +39,9 @@ pub(crate) struct SessionInput {
     /// Target agentId (self or a descendant). Omit to read the caller's own session history.
     #[serde(default)]
     pub(crate) target: Option<String>,
+    /// Read only the saved evaluation for an explicit direct Native child (no history is opened).
+    #[serde(default)]
+    pub(crate) evaluation_only: bool,
     /// Exact frozen terminal report reference; mutually exclusive with ordinary history filters.
     #[serde(default)]
     pub(crate) report_ref: Option<String>,
@@ -117,6 +120,14 @@ pub(crate) enum SessionQueryResult {
     Page(AgentSessionPage),
     Slice(AgentSessionBodySlice),
     Report(SessionReport),
+    Evaluation(SessionEvaluation),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionEvaluation {
+    pub(crate) agent_id: crate::AgentId,
+    pub(crate) evaluation: Option<crate::AgentEvaluation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +152,32 @@ pub(super) enum ReportStatus {
 }
 
 /// Validates the mutually exclusive report-query fields and returns exact identity and slice bounds.
+pub(super) fn validate_evaluation_input(input: &SessionInput) -> Result<()> {
+    anyhow::ensure!(
+        input.target.is_some(),
+        "evaluationOnly requires an explicit child target"
+    );
+    anyhow::ensure!(
+        input.report_ref.is_none()
+            && input.cursor.is_none()
+            && input.limit == page_size()
+            && input.order == Order::default()
+            && !input.include_work
+            && !input.include_hidden
+            && input.turn_id.is_none()
+            && input.call_id.is_none()
+            && input.after_seq.is_none()
+            && input.before_seq.is_none()
+            && input.max_chars_per_item.is_none()
+            && input.event_id.is_none()
+            && input.body_key.is_none()
+            && input.offset.is_none()
+            && input.max_bytes.is_none(),
+        "evaluationOnly cannot be combined with report or history filters"
+    );
+    Ok(())
+}
+
 pub(super) fn validate_report_input(input: &SessionInput) -> Result<(String, u64, u32)> {
     anyhow::ensure!(
         input.cursor.is_none()

@@ -243,6 +243,7 @@ pub(crate) fn bridge_account_settings(
     account: pl_studio_runtime::StudioAccountSettings,
 ) -> BridgeAccountSettingsDto {
     BridgeAccountSettingsDto {
+        enabled: account.enabled,
         authentication: account.authentication.into(),
         chatgpt_account: account.chatgpt_account.map(Into::into),
         billing_kind: account.billing_kind.into(),

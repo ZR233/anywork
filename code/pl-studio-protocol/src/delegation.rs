@@ -6,6 +6,8 @@
 //! 完整模型选择复用 [`crate::NewThreadModelRoute`]（`accountId`/`modelId`/`effort`），
 //! 新建会话草稿、child 派发输入与目录冻结身份共用同一定义，不建立第二份同义结构。
 
+use std::num::NonZeroU32;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +109,27 @@ pub struct GetDelegationModelsRequest {
     #[schemars(length(min = 1, max = DELEGATION_MODEL_DETAILS_MAX))]
     #[serde(deserialize_with = "deserialize_details_models")]
     pub models: Vec<GetDelegationModelRequest>,
+    /// 整批共用的从 1 开始的评价页码；省略字段读取最新一页。
+    ///
+    /// 字段一旦出现就必须是正整数：显式 `null`、零、负数与非整数同样被拒绝，`null` 不被
+    /// 当作省略。每页最多 [`AGENT_EVALUATION_WINDOW`] 条。页码只改变 `recentEvaluations`，
+    /// 评分摘要始终按最新窗口计算。
+    // 省略由 `default` 表达，字段因此不必填；`schema` 只声明正整数最小值，不接受 null。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_evaluation_page"
+    )]
+    #[schemars(with = "NonZeroU32")]
+    pub evaluation_page: Option<NonZeroU32>,
+}
+
+/// 只在字段出现时反序列化页码，使缺字段走默认值而 `null` 与非法值明确失败。
+fn deserialize_evaluation_page<'de, D>(deserializer: D) -> Result<Option<NonZeroU32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    NonZeroU32::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_details_models<'de, D>(
@@ -174,7 +197,14 @@ mod details_validation {
         ];
         for models in rejected {
             let json = serde_json::to_string(&serde_json::json!({"models": models})).unwrap();
-            assert!(GetDelegationModelsRequest { models }.validate().is_err());
+            assert!(
+                GetDelegationModelsRequest {
+                    models,
+                    evaluation_page: None,
+                }
+                .validate()
+                .is_err()
+            );
             assert!(matches!(
                 pl_agent_tool::typed::decode_json::<GetDelegationModelsRequest>(&json),
                 Err(pl_agent_tool::typed::ArgumentError::Decode { path, .. }) if path == "models"
@@ -183,10 +213,53 @@ mod details_validation {
         assert!(
             GetDelegationModelsRequest {
                 models: vec![identity("inventory", "model-00")],
+                evaluation_page: None,
             }
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn omitted_evaluation_page_defaults_and_null_is_rejected() {
+        let decode = |input: serde_json::Value| {
+            pl_agent_tool::typed::decode_json::<GetDelegationModelsRequest>(&input.to_string())
+        };
+        let models = || serde_json::json!([{"accountId": "inventory", "modelId": "model-00"}]);
+        let page = |input: serde_json::Value| {
+            decode(input)
+                .expect("valid evaluation page")
+                .evaluation_page
+                .map(|page| page.get())
+        };
+
+        // Only an absent field means the default first page; the field itself stays positive.
+        assert_eq!(page(serde_json::json!({"models": models()})), None);
+        assert_eq!(
+            page(serde_json::json!({"models": models(), "evaluationPage": 1})),
+            Some(1)
+        );
+        assert_eq!(
+            page(serde_json::json!({"models": models(), "evaluationPage": 20})),
+            Some(20)
+        );
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("2"),
+            serde_json::json!(4_294_967_296u64),
+        ] {
+            assert!(
+                matches!(
+                    decode(serde_json::json!({"models": models(), "evaluationPage": invalid})),
+                    Err(pl_agent_tool::typed::ArgumentError::Decode { path, .. })
+                        if path == "evaluationPage"
+                ),
+                "evaluation page {invalid} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -197,6 +270,19 @@ mod details_validation {
         assert_eq!(
             schema["properties"]["models"]["maxItems"],
             DELEGATION_MODEL_DETAILS_MAX
+        );
+        // The published schema allows integers only, at least 1, and never null.
+        assert_eq!(
+            schema["properties"]["evaluationPage"]["type"],
+            serde_json::json!("integer")
+        );
+        assert_eq!(schema["properties"]["evaluationPage"]["minimum"], 1);
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|field| field != "evaluationPage")
         );
         assert_eq!(
             schema["$defs"]["GetDelegationModelRequest"]["required"],
@@ -234,7 +320,7 @@ pub enum DelegationModelResult {
     },
 }
 
-/// 单个账号模型的完整资料与最近评价窗口。
+/// 单个账号模型的完整资料与所请求页的评价窗口。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelDetail {
@@ -257,8 +343,10 @@ pub struct DelegationModelDetail {
     pub guide: Option<crate::ModelSelectionGuideDto>,
     pub performance: LocalModelPerformanceSummary,
     pub evaluations: AgentEvaluationSummary,
-    /// 最近 [`AGENT_EVALUATION_WINDOW`] 条有效评价，按更新时间与稳定身份排序。
+    /// 所请求页的评价正文，至多 [`AGENT_EVALUATION_WINDOW`] 条，按更新时间与稳定身份降序。
     pub recent_evaluations: Vec<AgentEvaluation>,
+    /// 该模型在本次请求页之后是否还有更旧的评价页；摘要与页码无关。
+    pub has_more_evaluations: bool,
 }
 
 /// 本地计费样本的既有性能指标投影。

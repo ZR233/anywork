@@ -140,6 +140,14 @@ impl ModelRuntime {
                 error.cancelled = true;
                 return Err(error);
             }
+            // Check before attachment preparation as well as at the transport boundary.
+            if let Err(error) = self.admit_request() {
+                report.stop = Some(ModelRecoveryStopReason::RepairFailed);
+                return Err(preserve_recovery_failure(
+                    attachment_repair.take().or_else(|| previous.take()),
+                    error.into(),
+                ));
+            }
             let prepared = if !attachments_prepared && !request.attachments.is_empty() {
                 if (previous.is_some() || attachment_repair.is_some())
                     && let Some(progress) = &context.progress

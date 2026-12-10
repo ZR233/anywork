@@ -43,6 +43,99 @@ import '../support/test_statistics_feed.dart';
 // Only domain publications and the non-native host environment are supplied.
 // This is an adapter contract, not a widget-layout or native-GUI gate.
 void main() {
+  testWidgets('Native enable switch uses confirmed account state', (
+    tester,
+  ) async {
+    final h = await _mountRouter(tester);
+    Object? caseFailure;
+    StackTrace? caseStack;
+    try {
+      const identity = NativeAccountIdentity('native');
+      const route = AccountDetailsRoute(
+        kind: AccountKind.native,
+        accountId: 'native',
+      );
+      h.router.go(route.location);
+      await _at(tester, h.router, route.location);
+      final toggle = find.byKey(
+        const ValueKey<String>('native-account-enabled'),
+      );
+      await pumpClientUntil(
+        tester,
+        () => toggle.evaluate().isNotEmpty,
+        'account switch',
+      );
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(
+        modelSelectionAccounts(
+          h.accounts.state.value,
+          h.models.state.value,
+        ).single.models,
+        isNotEmpty,
+      );
+
+      final completion = Completer<OperationState>();
+      h.accounts.patchWrite = () => completion.future;
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await pumpClientUntil(
+        tester,
+        () => h.accounts.patches.isNotEmpty,
+        'toggle admission',
+      );
+      final intent = h.accounts.patches.single;
+      expect(intent.identity, identity);
+      expect(intent.enabled, isFalse);
+      expect(intent.name, isA<AccountTextKeep>());
+      expect(intent.customModels, isA<AccountModelsKeep>());
+      await tester.pump();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+
+      final stamp = ResourceStamp(
+        resourceKey: vmStamp.resourceKey,
+        ownerEpoch: vmStamp.ownerEpoch,
+        revision: 2,
+      );
+      h.accounts.slots[identity]!.publish(
+        AccountResource(stamp: stamp, value: vmNative(enabled: false)),
+      );
+      h.accounts.state.publish(
+        AccountsState(
+          stamp: stamp,
+          templates: h.accounts.state.value.templates,
+          accounts: [vmSummary(identity, nativeEnabled: false)],
+        ),
+      );
+      completion.complete(savedVmOperation('disable-native-account'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNotNull);
+      expect(
+        modelSelectionAccounts(
+          h.accounts.state.value,
+          h.models.state.value,
+        ).single.models,
+        isEmpty,
+      );
+      expect(
+        h.models.state.value.accounts[identity]!.value!.models,
+        isNotEmpty,
+      );
+
+      const settings = SettingsRoute(section: SettingsSection.accounts);
+      h.router.go(settings.location);
+      await _at(tester, h.router, settings.location);
+      expect(find.text('Disabled'), findsOneWidget);
+    } catch (error, stack) {
+      caseFailure = error;
+      caseStack = stack;
+      rethrow;
+    } finally {
+      await _closeAfterCase(h.close, caseFailure, caseStack);
+    }
+  });
+
   testWidgets(
     'new templates are pristine, reverted input leaves freely, and real changes remain protected',
     (tester) async {

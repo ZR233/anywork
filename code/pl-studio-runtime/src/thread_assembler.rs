@@ -210,7 +210,7 @@ pub enum ThreadAssemblyError {
     ReviewTargetMissing(String),
     #[error("review target {0} is not a reviewable child workspace")]
     ReviewTargetInvalid(String),
-    #[error("child configuration resolution failed")]
+    #[error("child configuration resolution failed{}", .0.native_model_rejection())]
     Configuration(#[from] crate::config::ConfigRuntimeError),
     #[error("child preparation worker failed")]
     PreparationWorker(#[from] tokio::task::JoinError),

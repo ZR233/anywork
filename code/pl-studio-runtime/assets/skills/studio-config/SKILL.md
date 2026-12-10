@@ -23,6 +23,11 @@ its sessions and pending reconnects; see the ACP account lifecycle in the refere
 Remote workspace tools use the ordinary session execution binding through Host MCP;
 see the ACP section in the main configuration reference, not remote agent setup.
 
+A Native account defaults to enabled. Set `enabled = false` in its
+`[models.accounts.<id>]` table to prevent new model requests, including from open
+sessions. The account remains editable; credentials, model switches and saved
+routes stay in place. See the [Native account example](references/main-config.md#native-account-enablement).
+
 An account model needs only `base.slug`. Set `base.supports_parallel_tool_calls`
 to override the catalog declaration for parallel tool calls.
 After a successful online catalog refresh, use the account's model switch or

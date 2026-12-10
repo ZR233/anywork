@@ -56,6 +56,7 @@ impl StudioStore {
             load_canonical_documents(&paths, InstallationState::Fresh).await?;
         let store = Self {
             db,
+            evaluation_retention: Default::default(),
             calls,
             catalog,
             settings,
@@ -68,12 +69,13 @@ impl StudioStore {
             legacy_retirements: Default::default(),
             _memory_home: Some(std::sync::Arc::new(home)),
         };
+        store.evaluation_retention.start(&store.db).await;
         Ok(store)
     }
 
     pub(super) async fn open_database(path: &Path) -> Result<Self> {
         let store = Self::prepare_database(path).await?;
-        store.calls.start().await;
+        store.start_background_services().await;
         Ok(store)
     }
 
@@ -167,6 +169,7 @@ impl StudioStore {
             };
         let store = Self {
             db,
+            evaluation_retention: Default::default(),
             calls,
             catalog,
             settings,
@@ -182,10 +185,17 @@ impl StudioStore {
         Ok(store)
     }
 
+    pub(crate) async fn start_background_services(&self) {
+        self.calls.start().await;
+        self.evaluation_retention.start(&self.db).await;
+    }
+
     pub(crate) async fn close(&self) -> Result<()> {
+        let retention = self.evaluation_retention.close().await;
         let (calls, product) = tokio::join!(self.calls.close(), self.db.close_by_ref());
         calls?;
         product?;
+        retention?;
         Ok(())
     }
 }
@@ -599,7 +609,7 @@ mod schema_upgrade_tests {
     #[tokio::test]
     async fn v2_product_versions_drop_only_retired_mirrors_and_keep_independent_facts() -> Result<()>
     {
-        for version in 22..=26 {
+        for version in 22..=27 {
             let db = connect_memory().await?;
             db.execute_unprepared(include_str!("product_schema.sql"))
                 .await?;
@@ -616,6 +626,12 @@ mod schema_upgrade_tests {
                 db.execute_unprepared("ALTER TABLE threads DROP COLUMN last_user_message_at")
                     .await?;
             }
+            if version == 27 {
+                db.execute_unprepared(
+                    "DROP TABLE threads; DROP TABLE projects; DROP TABLE app_settings",
+                )
+                .await?;
+            }
             db.execute_unprepared(&format!("PRAGMA user_version={version}"))
                 .await?;
             db.execute_unprepared("INSERT INTO studio_objects VALUES ('thread','kept-owner','unknownIndependentFact',7,99,'opaque bytes','original hash',123); INSERT INTO agent_evaluations (agent_id,parent_agent_id,account_id,model_id,profile_id,mode,preference,turn_id,revision,task_category,outcome,comment,created_at,updated_at) VALUES ('kept-agent','parent','account','model','profile','profile','balanced','turn',4,'unknown','notRated','kept comment',1,2)").await?;
@@ -631,7 +647,9 @@ mod schema_upgrade_tests {
                 "studio_objects",
                 "agent_evaluations",
             ] {
-                if missing == "agent_evaluations" && version < 24 {
+                if (missing == "agent_evaluations" && version < 24)
+                    || (matches!(missing, "threads" | "projects" | "app_settings") && version == 27)
+                {
                     continue;
                 }
                 db.execute_unprepared("SAVEPOINT missing_product_table")
@@ -675,13 +693,19 @@ mod schema_upgrade_tests {
             let row = db
                 .query_one_raw(Statement::from_string(
                     DatabaseBackend::Sqlite,
-                    "SELECT comment,revision FROM agent_evaluations WHERE agent_id='kept-agent'",
+                    "SELECT comment,revision,evaluation_scope,evaluation_model_id,turn_id,created_at,updated_at
+                     FROM agent_evaluations WHERE agent_id='kept-agent'",
                 ))
                 .await?;
             if version >= 24 {
                 let row = row.context("retained evaluation")?;
                 assert_eq!(row.try_get_by_index::<String>(0)?, "kept comment");
                 assert_eq!(row.try_get_by_index::<i64>(1)?, 4);
+                assert_eq!(row.try_get_by_index::<String>(2)?, "legacy:account");
+                assert_eq!(row.try_get_by_index::<String>(3)?, "model");
+                assert_eq!(row.try_get_by_index::<String>(4)?, "turn");
+                assert_eq!(row.try_get_by_index::<i64>(5)?, 1);
+                assert_eq!(row.try_get_by_index::<i64>(6)?, 2);
             } else {
                 assert!(row.is_none());
             }

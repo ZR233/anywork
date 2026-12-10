@@ -40,6 +40,7 @@ final class AccountSummary {
     this.billingPolicyOverride,
     this.credentialReady,
     this.usageQueryRevision,
+    this.nativeEnabled,
     this.acpEnabled,
     this.acpConnectionRevision,
     this.acpTemplate,
@@ -58,6 +59,9 @@ final class AccountSummary {
   final BillingPolicy? billingPolicyOverride;
   final bool? credentialReady;
   final int? usageQueryRevision;
+
+  /// Configured Native availability. Absent for ACP accounts.
+  final bool? nativeEnabled;
 
   /// Whether ACP is enabled in configuration, not connected or authenticated.
   ///
@@ -110,6 +114,7 @@ final class NativeAccountDetails extends AccountDetails {
   NativeAccountDetails({
     required this.identity,
     required this.name,
+    this.enabled = true,
     this.authentication = AccountAuthenticationMethod.apiKey,
     this.chatgptAccount,
     required this.protocol,
@@ -124,6 +129,7 @@ final class NativeAccountDetails extends AccountDetails {
   @override
   final NativeAccountIdentity identity;
   final String name;
+  final bool enabled;
   final AccountAuthenticationMethod authentication;
   final ChatGptAccountInfo? chatgptAccount;
   final String protocol;

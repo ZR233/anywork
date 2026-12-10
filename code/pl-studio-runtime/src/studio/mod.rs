@@ -7,6 +7,7 @@ pub(crate) mod catalog;
 pub(crate) mod conversation_store;
 pub(crate) mod delegation;
 mod directory_state;
+mod evaluation_identity;
 mod ids;
 mod instance;
 pub(crate) mod model_binding;

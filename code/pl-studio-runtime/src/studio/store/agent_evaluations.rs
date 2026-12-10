@@ -1,8 +1,12 @@
 //! Indexed, transactionally updated final-task evaluations in the existing product database.
-use super::StudioStore;
+
+use std::num::NonZeroU32;
+
+use super::{StudioStore, evaluation_retention};
+use crate::studio::evaluation_identity::EvaluationGroup;
 use crate::{
-    AgentEvaluation, AgentEvaluationSummary, AgentEvaluationWrite, EvaluateAgentReceipt,
-    EvaluateAgentRequest, LabeledEnum,
+    AGENT_EVALUATION_WINDOW, AgentEvaluation, AgentEvaluationSummary, AgentEvaluationWrite,
+    EvaluateAgentReceipt, EvaluateAgentRequest, LabeledEnum,
 };
 use anyhow::{Result, ensure};
 use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
@@ -16,12 +20,20 @@ impl StudioStore {
         &self,
         request: &EvaluateAgentRequest,
         mut candidate: AgentEvaluation,
+        group: &EvaluationGroup,
     ) -> Result<EvaluateAgentReceipt> {
         request.evaluation.validate()?;
-        let tx = self.db.begin().await?;
+        let tx = self
+            .db
+            .begin_with_options(sea_orm::TransactionOptions {
+                sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+                ..Default::default()
+            })
+            .await?;
         let staged: Result<EvaluateAgentReceipt> = async {
         let previous = read(&tx, &request.target).await?;
-        let write = if let Some(previous) = previous {
+        let write = if let Some((previous, previous_group)) = previous {
+            ensure!(*group == previous_group, "evaluation grouping identity conflict");
             ensure!(previous.parent_agent_id == candidate.parent_agent_id && previous.model == candidate.model
                 && previous.profile_id == candidate.profile_id && previous.mode == candidate.mode
                 && previous.preference == candidate.preference, "evaluation frozen identity conflict");
@@ -30,8 +42,31 @@ impl StudioStore {
             }
             ensure!(request.evaluation.expected_revision == previous.revision,
                 "evaluation revision conflict: expected {}, actual {}", request.evaluation.expected_revision, previous.revision);
-            candidate.revision = previous.revision.checked_add(1).ok_or_else(|| anyhow::anyhow!("evaluation revision overflow"))?;
+            candidate.revision = next_revision(previous.revision)?;
             candidate.created_at = previous.created_at;
+            AgentEvaluationWrite::Updated
+        } else if let Some(watermark) = tx.query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "SELECT parent_agent_id,turn_id,revision,created_at FROM agent_evaluation_watermarks WHERE agent_id=?",
+            [request.target.clone().into()],
+        )).await? {
+            let revision = u64::try_from(watermark.try_get::<i64>("", "revision")?)?;
+            ensure!(
+                watermark.try_get::<String>("", "parent_agent_id")? == candidate.parent_agent_id,
+                "evaluation caller differs from the original parent"
+            );
+            ensure!(
+                watermark.try_get::<String>("", "turn_id")? != request.evaluation.expected_turn_id,
+                "evaluation for this final Turn was evicted at revision {revision}"
+            );
+            ensure!(request.evaluation.expected_revision == revision,
+                "evaluation revision conflict: expected {}, actual {revision}", request.evaluation.expected_revision);
+            candidate.revision = next_revision(revision)?;
+            candidate.created_at = watermark.try_get("", "created_at")?;
+            tx.execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite, "DELETE FROM agent_evaluation_watermarks WHERE agent_id=?",
+                [request.target.clone().into()],
+            )).await?;
             AgentEvaluationWrite::Updated
         } else {
             ensure!(request.evaluation.expected_revision == 0, "initial evaluation requires expectedRevision 0");
@@ -39,7 +74,7 @@ impl StudioStore {
             AgentEvaluationWrite::Created
         };
         tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
-            format!("INSERT INTO agent_evaluations ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            format!("INSERT INTO agent_evaluations ({COLUMNS},evaluation_scope,evaluation_model_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(agent_id) DO UPDATE SET turn_id=excluded.turn_id,revision=excluded.revision,
                 task_category=excluded.task_category,outcome=excluded.outcome,quality=excluded.quality,
                 instruction_following=excluded.instruction_following,comment=excluded.comment,updated_at=excluded.updated_at"),
@@ -48,12 +83,17 @@ impl StudioStore {
                 candidate.profile_id.clone().into(), candidate.mode.label().into(), candidate.preference.label().into(),
                 candidate.turn_id.clone().into(), i64::try_from(candidate.revision)?.into(), candidate.task_category.label().into(),
                 candidate.outcome.label().into(), candidate.quality.map(i32::from).into(), candidate.instruction_following.map(i32::from).into(),
-                candidate.comment.clone().into(), candidate.created_at.into(), candidate.updated_at.into()])).await?;
+                candidate.comment.clone().into(), candidate.created_at.into(), candidate.updated_at.into(),
+                group.scope.clone().into(), group.model_id.clone().into()])).await?;
+        evaluation_retention::mark_pending(&tx).await?;
         Ok(receipt(candidate, write))
         }.await;
         match staged {
             Ok(receipt) => {
                 tx.commit().await?;
+                if receipt.write != AgentEvaluationWrite::Unchanged {
+                    self.evaluation_retention.notify();
+                }
                 Ok(receipt)
             }
             Err(error) => {
@@ -68,13 +108,33 @@ impl StudioStore {
         }
     }
 
+    /// Exact read for a previously authorized child, independent of software residency or
+    /// account grouping. Scope the lookup to the original parent as well as the stable child.
+    pub(crate) async fn saved_child_evaluation(
+        &self,
+        caller: &str,
+        child: &str,
+    ) -> Result<Option<AgentEvaluation>> {
+        self.db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                format!(
+                    "SELECT {COLUMNS} FROM agent_evaluations WHERE agent_id=? AND parent_agent_id=?"
+                ),
+                [child.into(), caller.into()],
+            ))
+            .await?
+            .map(decode)
+            .transpose()
+    }
+
     /// Replays an exact committed evaluation after child closure. Never writes a new rating.
     pub(crate) async fn replay_agent_evaluation(
         &self,
         caller: &str,
         request: &EvaluateAgentRequest,
     ) -> Result<EvaluateAgentReceipt> {
-        let saved = read(&self.db, &request.target)
+        let (saved, _) = read(&self.db, &request.target)
             .await?
             .ok_or_else(|| anyhow::anyhow!("closed child has no committed evaluation to replay"))?;
         ensure!(
@@ -84,26 +144,67 @@ impl StudioStore {
         replay_receipt(saved, request)
     }
 
-    pub(crate) async fn recent_agent_evaluations(
+    /// Reads one page of a confirmed group's evaluations from the existing group index.
+    ///
+    /// The statement binds the page offset and returns at most one page plus one probe row, so
+    /// answering a page never loads the rest of the history.
+    pub(crate) async fn agent_evaluation_page(
         &self,
-        account: &str,
-        model: &str,
-    ) -> Result<Vec<AgentEvaluation>> {
-        let rows = self.db.query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
-            format!("SELECT {COLUMNS} FROM agent_evaluations WHERE account_id=? AND model_id=? ORDER BY updated_at DESC,agent_id DESC LIMIT 10"),
-            [account.into(), model.into()])).await?;
-        rows.into_iter().map(decode).collect()
+        group: &EvaluationGroup,
+        page: NonZeroU32,
+    ) -> Result<EvaluationPage> {
+        // `page` is nonzero and the largest page still fits the SQLite 64-bit offset.
+        let offset = i64::from(page.get() - 1) * i64::from(AGENT_EVALUATION_WINDOW);
+        let mut rows = self.db.query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            format!(
+                "SELECT {COLUMNS} FROM agent_evaluations WHERE evaluation_scope=? AND evaluation_model_id=? ORDER BY updated_at DESC,agent_id DESC LIMIT {} OFFSET ?",
+                AGENT_EVALUATION_WINDOW + 1
+            ),
+            [
+                group.scope.clone().into(),
+                group.model_id.clone().into(),
+                offset.into(),
+            ],
+        )).await?;
+        let has_more = rows.len() > AGENT_EVALUATION_WINDOW as usize;
+        rows.truncate(AGENT_EVALUATION_WINDOW as usize);
+        Ok(EvaluationPage {
+            evaluations: rows.into_iter().map(decode).collect::<Result<Vec<_>>>()?,
+            has_more,
+        })
     }
 }
 
-async fn read(db: &impl ConnectionTrait, id: &str) -> Result<Option<AgentEvaluation>> {
+/// One bounded page of a model group's evaluations; `has_more` only reports an older page.
+pub(crate) struct EvaluationPage {
+    pub(crate) evaluations: Vec<AgentEvaluation>,
+    pub(crate) has_more: bool,
+}
+
+fn next_revision(revision: u64) -> Result<u64> {
+    revision
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("evaluation revision overflow"))
+}
+
+async fn read(
+    db: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<(AgentEvaluation, EvaluationGroup)>> {
     db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Sqlite,
-        format!("SELECT {COLUMNS} FROM agent_evaluations WHERE agent_id=?"),
+        format!("SELECT {COLUMNS},evaluation_scope,evaluation_model_id FROM agent_evaluations WHERE agent_id=?"),
         [id.into()],
     ))
     .await?
-    .map(decode)
+    .map(|row| {
+        let group = EvaluationGroup {
+            scope: row.try_get("", "evaluation_scope")?,
+            model_id: row.try_get("", "evaluation_model_id")?,
+        };
+        Ok((decode(row)?, group))
+    })
     .transpose()
 }
 

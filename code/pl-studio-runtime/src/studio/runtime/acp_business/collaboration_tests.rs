@@ -1655,6 +1655,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
                     account_id: updated.evaluation.model.account_id.to_string(),
                     model_id: updated.evaluation.model.model_id.clone(),
                 }],
+                evaluation_page: None,
             },
         )
         .await?;
@@ -1722,6 +1723,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
                     account_id: updated.evaluation.model.account_id.to_string(),
                     model_id: updated.evaluation.model.model_id.clone(),
                 }],
+                evaluation_page: None,
             },
         )
         .await?;
@@ -2522,5 +2524,216 @@ async fn acp_parent_joins_five_real_mixed_child_reports() -> Result<()> {
         closed?;
         assert_eq!(requests?.len(), 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work() -> Result<()> {
+    use crate::studio::evaluation_identity::EvaluationGroup;
+    use crate::studio::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
+    use pl_model::{
+        config::{AccountConfig, AccountId},
+        model::ModelDefinition,
+    };
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
+
+    let fixture = Fixture::new("replay").await?;
+    let server_a = FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat,
+        "before-replacement",
+        0,
+        Reply::Sse(vec![
+            serde_json::json!({"id":"from-a","model":"route-test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Completed by A."},"finish_reason":null}]}),
+            serde_json::json!({"id":"from-a","model":"route-test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}),
+        ]),
+    )]).await?;
+    let server_b = FixtureServer::start(Vec::new()).await?;
+    let runtime = &fixture.runtime;
+    let account_id = AccountId::new("rebound-child-fixture")?;
+
+    let first = std::panic::AssertUnwindSafe(Box::pin(async {
+        let initial = runtime.config_runtime.read()?;
+        runtime.config_runtime.update(initial.revision, |config| {
+            let mut config = config.clone();
+            for account in config.models.accounts.values_mut() {
+                account.base_url = "http://127.0.0.1:9".into();
+                account.bearer_token = Some("isolated-root-token".into());
+                account.bearer_token_env = None;
+            }
+            config.models.accounts.insert(account_id.clone(), AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint("Fixture A", server_a.base_url()),
+                vec![ModelDefinition::compatible("route-test-model")],
+            ));
+            Ok(config)
+        })?;
+        runtime.save_user_agent_profile(
+            "save-rebind-child".into(), None, "rebind-child",
+            &crate::config::UserAgentProfile {
+                enabled: true,
+                display_name: "Rebind child".into(),
+                description: "Native task".into(),
+                when_to_use: "Check the same service across continuations".into(),
+                workspace_mode: crate::AgentWorkspaceMode::Directory,
+                binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                    route: Some(crate::NewThreadModelRoute {
+                        account_id: account_id.to_string(), model_id: "route-test-model".into(), effort: None,
+                    }),
+                    system_instructions: Some("Complete the task.".into()),
+                }),
+            },
+        )?;
+        let settings = runtime.config_runtime.read()?.config;
+        let (owner, parent, host) = Box::pin(host_with_model(&fixture, true, Some(settings))).await?;
+        let spawned = Box::pin(host.spawn(
+            call(&host, &parent, "spawn-rebind-child"),
+            serde_json::from_value::<AgentSpawn>(serde_json::json!({
+                "profileId": "rebind-child", "taskSummary": "Check stable service", "message": "before-replacement",
+            }))?,
+        )).await?;
+        anyhow::ensure!(spawned.receipt.message_accepted, "{:?}", spawned.message_error);
+        let target = crate::AgentId::new(spawned.receipt.agent_id)?;
+        let child = runtime.agent_facility.directory_state
+            .member_identity(&parent.session_id, &target)
+            .context("saved Native child")?;
+        let child_handle = owner.observed_thread(child.thread_id.as_str()).context("hot Native child")?;
+        let confirmed_turn = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(turn) = owner.current_terminal_turn(child.thread_id.as_str())
+                    && turn.state.is_terminal()
+                {
+                    return turn.id.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.context("child terminal report did not settle")?;
+        let frozen = EvaluationGroup::saved(&child_handle.snapshot())?.context("frozen service A")?;
+        assert_eq!(server_a.live_status().accepted, 1);
+        let rating = Box::pin(owner.evaluate_agent(parent.thread_id.to_string(), crate::EvaluateAgentRequest {
+            target: child.thread_id.to_string(),
+            evaluation: crate::AgentEvaluationInput {
+                expected_turn_id: confirmed_turn.clone(),
+                expected_revision: 0,
+                task_category: crate::AgentTaskCategory::Coding,
+                outcome: crate::AgentEvaluationOutcome::NotRated,
+                quality: None,
+                instruction_following: None,
+                comment: "Bound to the original service.".into(),
+            },
+        })).await?;
+        assert_eq!(rating.evaluation.revision, 1);
+        child_handle.flush().await?;
+
+        let update_route = |base_url: String| -> Result<()> {
+            let current = runtime.config_runtime.read()?;
+            runtime.config_runtime.update(current.revision, |config| {
+                let mut config = config.clone();
+                let account = config.models.accounts.get_mut(&account_id).expect("fixture inserted the test account");
+                account.base_url = base_url;
+                account.bearer_token = Some("rotated-fixture-token".into());
+                Ok(config)
+            })?;
+            Ok(())
+        };
+        update_route(server_a.base_url())?;
+        let refreshed = owner.prepare_native_input(child.thread_id.as_str(), &child_handle).await?;
+        assert_eq!(refreshed.endpoint.base_url, server_a.base_url());
+        assert_eq!(refreshed.endpoint.bearer_token.as_deref(), Some("rotated-fixture-token"));
+
+        update_route(server_b.base_url())?;
+        let error = host.send(call(&host, &parent, "hot-mismatch"), AgentMessage {
+            id: "hot-mismatch".into(), target: target.to_string(), message: "hot-mismatch".into(),
+        })
+            .await.expect_err("a resident child must not run against service B");
+        assert!(anyhow::Error::new(error).chain().any(|reason| reason.to_string().contains("frozen evaluation identity")));
+        assert_eq!(server_b.live_status().total, 0);
+        assert_eq!(owner.current_terminal_turn(child.thread_id.as_str()).unwrap().id, confirmed_turn);
+        Ok::<_, anyhow::Error>((parent, child, frozen, rating.evaluation))
+    })).catch_unwind().await;
+    let (parent, child, frozen, evaluation) = match first {
+        Ok(Ok(result)) => {
+            close_fixture(&fixture, Ok(Ok(()))).await?;
+            result
+        }
+        Ok(Err(error)) => return close_fixture(&fixture, Ok(Err(error))).await,
+        Err(panic) => return close_fixture(&fixture, Err(panic)).await,
+    };
+
+    let reopened = Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
+        studio_home: Some(fixture.home.path().join("studio")),
+        host: StudioHostKind::Test,
+        ..StudioRuntimeOptions::desktop()
+    }))
+    .await?;
+    let result = std::panic::AssertUnwindSafe(Box::pin(async {
+        let parent_thread = reopened
+            .ensure_thread_owner(parent.thread_id.as_str())
+            .await?;
+        let owner = reopened
+            .session_of(parent.thread_id.as_str())
+            .context("reopened parent owner")?;
+        let resources = owner.native_resources(&parent_thread)?;
+        let profiles = reopened.config_runtime.agent_profiles_snapshot()?;
+        let delegation = crate::studio::delegation::saved(&parent_thread.snapshot())?
+            .context("parent delegation")?;
+        let host = owner.native_agent_host(&parent, &resources, &profiles, delegation)?;
+        assert!(owner.observed_thread(child.thread_id.as_str()).is_none());
+        let error = host
+            .send(
+                call(&host, &parent, "cold-mismatch"),
+                AgentMessage {
+                    id: "cold-mismatch".into(),
+                    target: child.agent_id.to_string(),
+                    message: "cold-mismatch".into(),
+                },
+            )
+            .await
+            .expect_err("cold activation must not continue against service B");
+        assert!(
+            anyhow::Error::new(error)
+                .chain()
+                .any(|reason| reason.to_string().contains("frozen evaluation identity"))
+        );
+        let restored = owner
+            .observed_thread(child.thread_id.as_str())
+            .context("cold child restored without model")?;
+        assert!(
+            !restored.snapshot().model_available,
+            "cold restore itself must leave the model unbound"
+        );
+        assert_eq!(
+            server_b.live_status().total,
+            0,
+            "service B never executed the child"
+        );
+        let saved = reopened
+            .store
+            .agent_evaluation_page(&frozen, std::num::NonZeroU32::MIN)
+            .await?
+            .evaluations;
+        assert_eq!(saved, [evaluation]);
+        let read = serde_json::from_value(
+            serde_json::json!({"target":child.agent_id, "evaluationOnly":true}),
+        )?;
+        let result = host
+            .read_agent_session(call(&host, &parent, "read-original-evaluation"), read)
+            .await?;
+        let result = serde_json::to_value(result)?;
+        assert_eq!(result["evaluation"]["comment"], saved[0].comment);
+        // The original result is still readable despite rejection of a new binding.
+        let read = serde_json::from_value(serde_json::json!({"target":child.agent_id}))?;
+        let result = host
+            .read_agent_session(call(&host, &parent, "read-original-history"), read)
+            .await?;
+        assert!(serde_json::to_string(&result)?.contains("Completed by A."));
+        Ok(())
+    }))
+    .catch_unwind()
+    .await;
+    let closed = close_runtime(&reopened, &fixture.workspace.id, result).await;
+    let report_a = server_a.finish().await;
+    let report_b = server_b.finish().await;
+    closed?;
+    assert_eq!(report_a?.len(), 1);
+    assert!(report_b?.is_empty());
     Ok(())
 }

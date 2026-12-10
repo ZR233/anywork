@@ -423,7 +423,7 @@ impl StudioRuntime {
         if let Err(error) = self.statistics.backfill_agent_identity().await {
             tracing::warn!(%error, "agent statistics identity backfill incomplete");
         }
-        self.store.calls().start().await;
+        self.store.start_background_services().await;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
             self.start_model_catalog_probes()
                 .await

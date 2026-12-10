@@ -65,6 +65,12 @@ class _LabelProbe extends StatelessWidget {
             context.composerBlockerLabel(blocker),
             key: ValueKey('blocker-${blocker.runtimeType}'),
           ),
+        Text(
+          context.composerBlockerLabel(
+            const ComposerModelBlocker(accountDisabled: true),
+          ),
+          key: const ValueKey('blocker-account-disabled'),
+        ),
         // 侧栏的归档标签是导航文案，不能替代继续/提交被拒绝的原因说明。
         Text(
           context.l10n.sidebarArchived,
@@ -164,6 +170,10 @@ void main() {
     expect(
       _text(tester, ValueKey('blocker-$ComposerModelBlocker')),
       'The current model is unavailable, so continuing is unavailable.',
+    );
+    expect(
+      _text(tester, const ValueKey('blocker-account-disabled')),
+      'This model account is disabled. Enable the account or select another model.',
     );
     expect(
       _text(tester, ValueKey('blocker-$ComposerRecoveryBlocker')),

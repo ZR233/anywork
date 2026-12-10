@@ -206,6 +206,7 @@ impl ConnectorManager {
             None,
             None,
             self.inner.config.instructions().clone(),
+            Some(&self.inner.config),
         )?;
         let id = bot
             .store
