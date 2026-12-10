@@ -12,3 +12,4 @@ doctest = false
 any-agent = { workspace = true }
 futures = { workspace = true }
 pl-protocol = { workspace = true }
+tokio = { workspace = true }

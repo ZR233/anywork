@@ -97,10 +97,7 @@ impl SessionRuntime {
                 Ok(())
             };
             for (id, entry) in &state.members.entries {
-                observe(
-                    id,
-                    super::EntryRegistry::membership_parent(&state.members.by_agent, entry),
-                )?;
+                observe(id, state.members.membership_parent(entry))?;
             }
             for (id, entry) in &state.activation.creating {
                 observe(id, entry.parent_id.as_deref())?;

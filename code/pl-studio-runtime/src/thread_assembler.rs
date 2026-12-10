@@ -323,7 +323,7 @@ pub(crate) struct State {
 
 pub(crate) use activation::ActivationCoordinator;
 pub(crate) use close::CloseCoordinator;
-pub(crate) use entry_registry::EntryRegistry;
+pub(crate) use entry_registry::{EntryRegistry, MemberClosing};
 
 pub(crate) type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 
@@ -519,18 +519,10 @@ impl SessionRuntime {
         if state.close.closing {
             return Err(ThreadAssemblyError::Closed);
         }
-        if let Some(current) = state.members.by_agent.get(&identity.agent_id)
-            && current != identity.thread_id.as_str()
-        {
-            return Err(ThreadAssemblyError::Identity(
-                identity.thread_id.to_string(),
-            ));
-        }
         state
             .members
-            .by_agent
-            .insert(identity.agent_id.clone(), identity.thread_id.to_string());
-        Ok(())
+            .reserve_address(&identity.agent_id, identity.thread_id.as_str())
+            .map_err(|_| ThreadAssemblyError::Identity(identity.thread_id.to_string()))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -759,7 +751,7 @@ impl SessionRuntime {
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
     /// Never acquire a lifecycle lock while holding this permit. No model Turn is awaited here.
     pub(crate) async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = self.0.state().close.operation_gate(id);
+        let gate = self.0.state().close.operation_gates.operation_gate(id);
         gate.lock_owned().await
     }
 

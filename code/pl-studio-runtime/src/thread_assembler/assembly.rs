@@ -335,10 +335,9 @@ impl SessionRuntime {
             .0
             .state()
             .members
-            .by_agent
-            .get(&caller.caller)
-            .cloned()
-            .ok_or(ThreadAssemblyError::Closed)?;
+            .thread_of(&caller.caller)
+            .ok_or(ThreadAssemblyError::Closed)?
+            .to_owned();
         if spec.parent_id.as_deref() != Some(caller_thread.as_str()) || spec.current.is_some() {
             return Err(ThreadAssemblyError::Identity(spec.id));
         }
@@ -383,11 +382,7 @@ impl SessionRuntime {
                     }
                     crate::session::AgentRuntime::Acp(acp) => !acp.cancellation.is_cancelled(),
                 },
-                None => state
-                    .members
-                    .by_agent
-                    .values()
-                    .any(|thread| thread == parent),
+                None => state.members.retains_address_of(parent),
             };
             if !admitted {
                 return Err(ThreadAssemblyError::Identity(parent.to_owned()));
@@ -403,7 +398,7 @@ impl SessionRuntime {
                 .members
                 .entries
                 .get(parent)
-                .and_then(|entry| EntryRegistry::membership_parent(&state.members.by_agent, entry))
+                .and_then(|entry| state.members.membership_parent(entry))
                 .or_else(|| {
                     state
                         .activation

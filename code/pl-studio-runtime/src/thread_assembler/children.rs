@@ -202,10 +202,9 @@ impl super::State {
     ) -> Result<(String, ChildFactory), ThreadAssemblyError> {
         let caller = self
             .members
-            .by_agent
-            .get(&context.caller)
+            .thread_of(&context.caller)
             .ok_or(ThreadAssemblyError::Closed)?
-            .clone();
+            .to_owned();
         if self.close.closing
             || self.close.sealed_agents.contains_key(&caller)
             || context.cancellation.is_cancelled()
@@ -253,8 +252,7 @@ impl super::SessionRuntime {
                 .entries
                 .iter()
                 .filter(|(_, entry)| {
-                    super::EntryRegistry::membership_parent(&state.members.by_agent, entry)
-                        == Some(caller.as_str())
+                    state.members.membership_parent(entry) == Some(caller.as_str())
                 })
                 .map(|(id, _)| id.as_str()),
         );

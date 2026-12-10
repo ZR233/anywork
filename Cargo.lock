@@ -4720,6 +4720,7 @@ dependencies = [
  "any-agent",
  "futures",
  "pl-protocol",
+ "tokio",
 ]
 
 [[package]]
