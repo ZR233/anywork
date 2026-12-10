@@ -391,7 +391,7 @@ impl SessionRuntime {
     ) -> Result<()> {
         let PendingNativeDeliverySource::Terminal {
             child_id,
-            terminal_sequence,
+            terminal_sequence: _,
         } = pending.source()
         else {
             return Ok(());
@@ -410,8 +410,8 @@ impl SessionRuntime {
                 .clone()
                 .context("terminal services unavailable")?;
             let history = services.store.history(child_id).await?;
-            let id = crate::studio::agent_close::terminal_report_id(child_id, *terminal_sequence);
-            if let Some(event) = event_optional(&history, obligation_id(&id)).await? {
+            let id = pending.message().id.as_str();
+            if let Some(event) = event_optional(&history, obligation_id(id)).await? {
                 let resources =
                     FileResourceStore::new(services.store.session_resources_dir(child_id)?);
                 let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;

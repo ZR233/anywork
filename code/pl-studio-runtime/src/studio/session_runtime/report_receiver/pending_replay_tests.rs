@@ -10,7 +10,7 @@ fn report(evidence: &str) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let body = frozen_report_body(&child, 1, evidence)?;
     Ok(any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
-        id: crate::studio::agent_close::terminal_report_id("child", 1),
+        id: crate::studio::agent_close::legacy_terminal_report_id("child", 1.try_into()?),
         source_id: "studio.child:child".into(),
         payload: OpaquePayload::new("pl.studio.turn-report", 3, body.clone())?,
         context: vec![ContextContent::Text { text: body.into() }],

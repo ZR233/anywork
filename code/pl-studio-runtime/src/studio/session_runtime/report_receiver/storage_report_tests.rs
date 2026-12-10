@@ -429,7 +429,10 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         )?;
         let message = any_agent::thread::inbox::ThreadMessage {
             kind: AgentMessageKind::Report,
-            id: crate::studio::agent_close::terminal_report_id("child", sequence),
+            id: crate::studio::agent_close::legacy_terminal_report_id(
+                "child",
+                sequence.try_into()?,
+            ),
             source_id: "studio.child:child".into(),
             payload: OpaquePayload::new("pl.studio.turn-report", 3, content.clone())?,
             context: vec![ContextContent::Text {
@@ -624,7 +627,7 @@ async fn save_pending_close(store: &StudioStore) -> Result<SavedClose> {
     )?;
     let message = any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
-        id: crate::studio::agent_close::terminal_report_id("child", sequence),
+        id: crate::studio::agent_close::legacy_terminal_report_id("child", sequence.try_into()?),
         source_id: "studio.child:child".into(),
         payload: OpaquePayload::new("pl.studio.turn-report", 3, content.clone())?,
         context: vec![ContextContent::Text {

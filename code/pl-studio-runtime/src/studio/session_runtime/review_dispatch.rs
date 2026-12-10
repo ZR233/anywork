@@ -130,6 +130,8 @@ pub(crate) struct ReviewDispatch {
 struct OriginalReport {
     child_id: String,
     commit_sequence: u64,
+    #[serde(default)]
+    runtime_epoch: Option<any_agent::thread::current::RuntimeEpoch>,
     turn: TurnRecord,
     turn_id: String,
     input_id: Option<String>,
@@ -153,11 +155,11 @@ fn original_report(
     }
     let original: OriginalReport = serde_json::from_str(message.payload.content())?;
     ensure!(
-        message.id
-            == crate::studio::agent_close::terminal_report_id(
-                &original.child_id,
-                original.commit_sequence
-            )
+        crate::studio::agent_close::terminal_report_matches(
+            message,
+            &original.child_id,
+            original.commit_sequence,
+        ) && original.runtime_epoch.is_some() == message.id.starts_with("studio.child.v2.")
             && message.source_id == format!("studio.child:{}", original.child_id)
             && original.turn.turn_id == original.turn_id
             && original.turn.input_id == original.input_id,
@@ -288,8 +290,7 @@ impl SessionRuntime {
         let operations = self.review_dispatcher();
         let dispatch = operations.clone();
         let owner = self.clone();
-        let key =
-            crate::studio::agent_close::terminal_report_id(&terminal.thread.id, terminal.sequence);
+        let key = terminal.original.id.clone();
         let caller = terminal.thread.id.clone();
         let registered_key = key.clone();
         operations.start(caller, key, || Ok(()), Box::pin(async move {

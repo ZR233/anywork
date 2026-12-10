@@ -1,18 +1,10 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ContentOwner;
 use crate::chat::{ChatError, ChatKey};
 
-static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 pub fn new_id(prefix: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros();
-    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{now:x}-{seq:x}")
+    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
 }
 
 pub(in crate::studio) fn new_root_identity() -> anyhow::Result<crate::AgentThreadIdentity> {
@@ -62,5 +54,18 @@ pub(crate) fn content_owner_key(owner: &ContentOwner) -> Result<ChatKey, ChatErr
                 .map_err(|error| ChatError::InvalidArgument(error.to_string()))?;
             ChatKey::new("current", &value)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn new_ids_keep_the_prefix_and_use_simple_uuid_v4() {
+        let id = super::new_id("thread");
+        let value = id.strip_prefix("thread-").unwrap();
+        let uuid = uuid::Uuid::parse_str(value).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        assert_eq!(uuid.simple().to_string(), value);
+        assert_eq!(value.len(), 32);
     }
 }

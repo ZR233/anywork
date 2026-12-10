@@ -533,15 +533,8 @@ async fn read_native_report(
         (1..=MAX_SLICE_MAX_BYTES).contains(&max_bytes),
         "maxBytes is out of range"
     );
-    let expected_prefix = format!("studio.child.{}:{thread_id}:", thread_id.len());
-    let terminal = report_ref
-        .strip_prefix(&expected_prefix)
-        .and_then(|value| value.parse::<u64>().ok())
+    let terminal = crate::studio::agent_close::terminal_report_sequence(thread_id, &report_ref)
         .context("reportRef does not identify a terminal report for the authorized target")?;
-    anyhow::ensure!(
-        crate::studio::agent_close::terminal_report_id(thread_id, terminal) == report_ref,
-        "reportRef is not canonical for the authorized target"
-    );
     let event_id = format!("parent_report:{report_ref}");
     let reader = store.open_history_reader(thread_id).await?;
     let event = reader
@@ -593,6 +586,10 @@ async fn read_native_report(
             && message.source_id == format!("studio.child:{thread_id}")
             && message.kind == any_agent::context::AgentMessageKind::Report,
         "frozen report message identity or source does not match reportRef"
+    );
+    anyhow::ensure!(
+        crate::studio::agent_close::terminal_report_matches(&message, thread_id, terminal),
+        "frozen report payload does not authenticate the requested reportRef"
     );
     let context = message
         .context

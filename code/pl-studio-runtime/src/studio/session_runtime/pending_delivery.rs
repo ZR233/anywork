@@ -252,11 +252,11 @@ impl PendingNativeDelivery {
                 ensure!(
                     !child_id.is_empty()
                         && *terminal_sequence > 0
-                        && self.message.id
-                            == crate::studio::agent_close::terminal_report_id(
-                                child_id,
-                                *terminal_sequence
-                            )
+                        && crate::studio::agent_close::terminal_report_matches(
+                            &self.message,
+                            child_id,
+                            *terminal_sequence,
+                        )
                         && self.message.source_id == format!("studio.child:{child_id}")
                         && report.child_id == *child_id
                         && report.commit_sequence == *terminal_sequence,
@@ -275,11 +275,11 @@ impl PendingNativeDelivery {
                 ensure!(
                     !child_id.is_empty()
                         && *terminal_sequence > 0
-                        && self.message.id
-                            == crate::studio::agent_close::terminal_report_id(
-                                child_id,
-                                *terminal_sequence
-                            )
+                        && crate::studio::agent_close::terminal_report_matches(
+                            &self.message,
+                            child_id,
+                            *terminal_sequence,
+                        )
                         && self.message.source_id == format!("studio.child:{child_id}")
                         && report.child_id == *child_id
                         && report.commit_sequence == *terminal_sequence
