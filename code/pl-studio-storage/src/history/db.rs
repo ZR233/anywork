@@ -558,31 +558,53 @@ impl WorkProjection {
     }
 }
 
-pub(super) async fn work_heads(
+pub(super) async fn work_endpoint(
+    db: &impl ConnectionTrait,
+    after: u64,
+    through: u64,
+    first: bool,
+) -> Result<Option<WorkEndpoint>> {
+    // Both directions can seek in idx_events_work, which contains exactly timeline_role=1.
+    let order = if first { "ASC" } else { "DESC" };
+    db.query_one_raw(statement(
+        &format!(
+            "SELECT seq, COALESCE(occurred_at, recorded_at) AS event_time_ms
+                  FROM history_events WHERE timeline_role=1 AND seq>? AND seq<=?
+                  ORDER BY seq {order} LIMIT 1"
+        ),
+        vec![number(after)?.into(), number(through)?.into()],
+    ))
+    .await?
+    .map(|row| {
+        Ok(WorkEndpoint {
+            seq: u64::try_from(row.try_get::<i64>("", "seq")?)
+                .map_err(|_| HistoryError::Integrity("negative work sequence".into()))?,
+            event_time_ms: row.try_get("", "event_time_ms")?,
+        })
+    })
+    .transpose()
+}
+
+pub(super) async fn committed_timeline_events(
     db: &impl ConnectionTrait,
     after: u64,
     through: u64,
     limit: usize,
-    committed: bool,
-) -> Result<Vec<WorkRecord>> {
-    let key = work_member_id("");
+) -> Result<Vec<HistoryEventRecord>> {
     let columns = COLUMNS
         .strip_suffix("payload_json")
         .expect("payload is the final column");
-    let predicate = if committed { "" } else { "AND timeline_role=1" };
-    let head = work_display_columns("json_object('status', payload_json -> '$.head.status')");
     let rows = db.query_all_raw(statement(
         &format!("SELECT {columns}
-                  CASE WHEN timeline_role=1 THEN ({head})
-                       WHEN timeline_role=2 THEN payload_json ELSE '' END AS payload_json,
-                  CASE WHEN timeline_role=1 THEN ({key}) ELSE '' END AS member,
-                  0 AS has_more
-                  FROM history_events WHERE seq>? AND seq<=? {predicate} ORDER BY seq LIMIT ?"),
+                  CASE WHEN timeline_role=2 THEN payload_json ELSE '' END AS payload_json
+                  FROM history_events WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?"),
         vec![number(after)?.into(), number(through)?.into(), number(limit as u64)?.into()],
     )).await.inspect(|_| {
-        tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "work summary heads");
+        tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "committed timeline events");
     })?;
-    rows.into_iter().map(decode_work_row).collect()
+    rows.into_iter()
+        .map(|row| Ok(decode_row(row)?.record))
+        .collect()
 }
 
 fn decode_work_row(row: QueryResult) -> Result<WorkRecord> {

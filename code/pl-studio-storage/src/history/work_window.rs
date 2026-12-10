@@ -273,37 +273,51 @@ impl WorkRevision {
     }
 }
 
+/// A work event position and timestamp, independent of its member and payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkEndpoint {
+    pub seq: u64,
+    pub event_time_ms: i64,
+}
+
+/// The first and last work event in commit order at an immutable cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkInterval {
+    pub first: WorkEndpoint,
+    pub last: WorkEndpoint,
+}
+
 impl HistoryReader {
-    pub async fn fold_work_heads<T: Send + 'static>(
+    /// Reads only the two endpoint rows in one reader snapshot. The cut authenticates the
+    /// History owner and upper bound; boundaries are exclusive.
+    pub async fn work_interval(
         &self,
         cut: HistoryCut,
         after_seq: Option<u64>,
         before_seq: Option<u64>,
-        mut summary: T,
-        mut visit: impl FnMut(&mut T, WorkFact) + Send + 'static,
-    ) -> Result<T> {
+    ) -> Result<Option<WorkInterval>> {
         self.run(move |reader| async move {
             let snapshot = reader.snapshot().await?;
             let through = reader.codec().through(&cut)?;
             if through > snapshot.head {
                 return Err(HistoryError::InvalidCursor);
             }
-            let mut after = after_seq.unwrap_or(0);
+            let after = after_seq.unwrap_or(0);
             let upper = before_seq.map_or(through, |before| before.saturating_sub(1).min(through));
-            const BATCH: usize = 64;
-            loop {
-                let rows = db::work_heads(&snapshot.tx, after, upper, BATCH, false).await?;
-                let complete = rows.len() < BATCH;
-                for row in rows {
-                    after = row.record.seq;
-                    visit(&mut summary, row);
-                }
-                if complete {
-                    break;
-                }
-            }
+            let interval = if after < upper
+                && let Some(first) = db::work_endpoint(&snapshot.tx, after, upper, true).await?
+            {
+                let last = db::work_endpoint(&snapshot.tx, after, upper, false)
+                    .await?
+                    .ok_or_else(|| {
+                        HistoryError::Integrity("work interval lost its last row".into())
+                    })?;
+                Some(WorkInterval { first, last })
+            } else {
+                None
+            };
             snapshot.tx.commit().await?;
-            Ok(summary)
+            Ok(interval)
         })
         .await
     }

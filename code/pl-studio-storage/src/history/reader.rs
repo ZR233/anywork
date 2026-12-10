@@ -896,18 +896,18 @@ impl HistoryReader {
         after: u64,
         through: u64,
         limit: usize,
-    ) -> Result<Vec<(HistoryEventRecord, String)>> {
+    ) -> Result<Vec<HistoryEventRecord>> {
         self.run(move |reader| async move {
             let tx = reader.store.reader.begin().await?;
-            let records = db::work_heads(&tx, after, through, limit, true).await?;
+            let records = db::committed_timeline_events(&tx, after, through, limit).await?;
             let mut events = Vec::with_capacity(records.len());
             for row in records {
-                let record = if row.record.timeline_role == HistoryTimelineRole::Boundary {
-                    public_event(row.record)?
+                let record = if row.timeline_role == HistoryTimelineRole::Boundary {
+                    public_event(row)?
                 } else {
-                    row.record
+                    row
                 };
-                events.push((record, row.member_id));
+                events.push(record);
             }
             tx.commit().await?;
             Ok(events)

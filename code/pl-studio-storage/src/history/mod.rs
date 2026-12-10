@@ -32,6 +32,6 @@ pub use types::*;
 
 mod work_window;
 pub use work_window::{
-    WorkContentField, WorkFact, WorkMemberAnchor, WorkMemberWindow, WorkRevision,
-    WorkRevisionWindow,
+    WorkContentField, WorkEndpoint, WorkFact, WorkInterval, WorkMemberAnchor, WorkMemberWindow,
+    WorkRevision, WorkRevisionWindow,
 };

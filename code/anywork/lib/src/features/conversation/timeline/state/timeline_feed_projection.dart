@@ -346,8 +346,8 @@ ChatItemPresentation _workGroup(
       body: WorkDisplayBlock(
         feedGroup: group,
         timing: WorkTiming(
-          startedAtMillis: group.startedAtMs,
-          finishedAtMillis: group.finishedAtMs,
+          startedAtMillis: group.firstEventAtMs,
+          finishedAtMillis: group.lastEventAtMs,
         ),
       ),
     ),

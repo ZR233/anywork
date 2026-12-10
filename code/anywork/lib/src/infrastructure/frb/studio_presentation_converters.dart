@@ -153,8 +153,8 @@ TimelineItem _timelineItemFromFrb(
       row.beforeBoundarySeq,
       'next boundary sequence',
     ),
-    startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
-    finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
+    firstEventAtMs: _timelineMillisFromFrb(row.firstEventAtMs),
+    lastEventAtMs: _timelineMillisFromFrb(row.lastEventAtMs),
   ),
   final frb_presentation.BridgeTimelineItem_Compaction row =>
     TimelineCompaction(

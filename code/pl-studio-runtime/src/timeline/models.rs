@@ -155,9 +155,11 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before_boundary_seq: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        started_at_ms: Option<i64>,
+        /// Timestamp of the first work fact in commit order, not a tool start.
+        first_event_at_ms: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        finished_at_ms: Option<i64>,
+        /// Timestamp of the last work fact in commit order, not a tool completion.
+        last_event_at_ms: Option<i64>,
     },
     Compaction {
         id: TimelineItemId,

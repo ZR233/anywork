@@ -1,6 +1,7 @@
 //! Stateless decoders turning Schema 28 `HistoryEventRecord` rows into typed `TimelineItem`
 //! and folded `WorkGroupMember` presentation models with single-row Fallback resilience.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 use crate::history::{
@@ -8,9 +9,7 @@ use crate::history::{
 };
 use crate::{ChatSourceId, ThreadTextChannel};
 
-use super::member_decoder::{
-    WorkGroupMemberHead, content_ref, content_text, outcome_label, work_group_member_head,
-};
+use super::member_decoder::{content_ref, content_text, outcome_label};
 use super::models::{TimelineItem, TimelineItemId};
 #[cfg(test)]
 use super::{
@@ -372,69 +371,6 @@ pub(crate) fn decode_boundary_content(
         record,
         format!("unhandled timeline boundary kind {}", record.kind.as_str()),
     )
-}
-
-/// The open boundary interval keeps its endpoint identities and one folded member per entity.
-#[derive(Debug, Default)]
-pub(crate) struct WorkGroupSummary {
-    first: Option<(u64, i64)>,
-    last: (u64, i64),
-    members: BTreeMap<String, WorkGroupMemberHead>,
-}
-
-impl WorkGroupSummary {
-    pub(crate) fn push(&mut self, record: &HistoryEventRecord) {
-        let (id, member) = work_group_member_head(record, None);
-        self.push_head(record, id, member);
-    }
-
-    pub(crate) fn push_history(&mut self, record: &HistoryEventRecord, id: String) {
-        let (id, member) = work_group_member_head(record, Some(id));
-        self.push_head(record, id, member);
-    }
-
-    fn push_head(&mut self, record: &HistoryEventRecord, id: String, member: WorkGroupMemberHead) {
-        self.last = (record.seq, record.occurred_at.unwrap_or(record.recorded_at));
-        self.first.get_or_insert(self.last);
-        match self.members.entry(id) {
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().merge(member)
-            }
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(member);
-            }
-        }
-    }
-
-    pub(super) fn seal(
-        self,
-        after_boundary_seq: Option<u64>,
-        before_boundary_seq: Option<u64>,
-    ) -> Option<TimelineItem> {
-        let (first_seq, started_at) = self.first?;
-        let (last_seq, finished_at) = self.last;
-        let mut started_at_ms = started_at;
-        let mut finished_at_ms = finished_at;
-
-        for member in self.members.values() {
-            if let WorkGroupMemberHead::Tool { start, end } = member {
-                started_at_ms = started_at_ms.min(*start);
-                if let Some(end) = end {
-                    finished_at_ms = finished_at_ms.max(*end);
-                }
-            }
-        }
-
-        Some(TimelineItem::WorkGroup {
-            id: work_group_item_id(first_seq),
-            first_seq,
-            last_seq,
-            after_boundary_seq,
-            before_boundary_seq,
-            started_at_ms: Some(started_at_ms),
-            finished_at_ms: Some(finished_at_ms),
-        })
-    }
 }
 
 #[cfg(test)]

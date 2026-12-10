@@ -391,34 +391,7 @@ fn work_kind_matches(record: &HistoryEventRecord, kind: &HistoryEntityKind) -> b
     )
 }
 
-#[derive(Debug)]
-pub(super) enum WorkGroupMemberHead {
-    Tool { start: i64, end: Option<i64> },
-    Other,
-    Invalid,
-}
-
-impl WorkGroupMemberHead {
-    pub(super) fn merge(&mut self, mut next: Self) {
-        if matches!(next, Self::Invalid) {
-            return;
-        }
-        if let (
-            Self::Tool { start, end },
-            Self::Tool {
-                start: next_start,
-                end: next_end,
-            },
-        ) = (&*self, &mut next)
-        {
-            *next_start = *start;
-            *next_end = next_end.or(*end);
-        }
-        *self = next;
-    }
-}
-
-// The summary and member list receive projections of this same envelope.
+// Indexed member lists use this envelope without loading the full member body.
 #[derive(serde::Deserialize)]
 struct HeadEnvelope {
     #[serde(rename = "contract")]
@@ -430,7 +403,7 @@ struct HeadEnvelope {
 }
 
 /// The one canonical read of a work event's display head: schema, envelope and display head
-/// are decided here, and the group summary and the member list only narrow these facts.
+/// are decided here, and the member list narrows these facts.
 struct WorkHeadFacts {
     meta: HistoryEventMeta,
     display: EventDisplayHead,
@@ -459,54 +432,6 @@ fn tool_head_identity(
     indexed_id
         .is_none_or(|id| id.strip_prefix("call:") == Some(call))
         .then(|| (call.to_owned(), name.to_owned()))
-}
-
-pub(super) fn work_group_member_head(
-    record: &HistoryEventRecord,
-    member_id: Option<String>,
-) -> (String, WorkGroupMemberHead) {
-    use WorkGroupMemberHead as Head;
-    let fallback = || {
-        (
-            member_id
-                .clone()
-                .or_else(|| record.entity_id.clone())
-                .unwrap_or_else(|| record.event_id.clone()),
-            Head::Invalid,
-        )
-    };
-    let Some(WorkHeadFacts { meta, display: _ }) = work_head_facts(record) else {
-        return fallback();
-    };
-    if member_id.is_some() && !work_kind_matches(record, &meta.entity_kind) {
-        return fallback();
-    }
-    let entity = member_id
-        .as_deref()
-        .or(record.entity_id.as_deref())
-        .unwrap_or(&meta.entity_id);
-    match meta.entity_kind {
-        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
-            let Some((call, _)) = tool_head_identity(record, &meta, member_id.as_deref()) else {
-                return fallback();
-            };
-            (
-                format!("call:{call}"),
-                Head::Tool {
-                    start: meta
-                        .started_at
-                        .or(record.occurred_at)
-                        .unwrap_or(record.recorded_at),
-                    end: meta.finished_at,
-                },
-            )
-        }
-        HistoryEntityKind::Reasoning
-        | HistoryEntityKind::Agent
-        | HistoryEntityKind::FileChange
-        | HistoryEntityKind::Skill => (entity.to_owned(), Head::Other),
-        _ => fallback(),
-    }
 }
 
 pub(crate) fn decode_work_member_list_head(

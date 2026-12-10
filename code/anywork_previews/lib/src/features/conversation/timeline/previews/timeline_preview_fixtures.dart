@@ -448,8 +448,8 @@ abstract final class TimelinePreviewFixtures {
     id: id,
     firstSeq: seq,
     lastSeq: seq + count - 1,
-    startedAtMs: startedAtMs,
-    finishedAtMs: active ? null : finishedAtMs,
+    firstEventAtMs: startedAtMs,
+    lastEventAtMs: active ? null : finishedAtMs,
   );
   static TimelineDisplayUnit runUnit(TimelineWorkGroup entry) =>
       chatItemPresentationOf(timelineFeedMessage(entry))!.displayUnit!;

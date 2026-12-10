@@ -298,15 +298,16 @@ final class TimelineWorkGroup extends TimelineItem {
     required this.lastSeq,
     this.afterBoundarySeq,
     this.beforeBoundarySeq,
-    this.startedAtMs,
-    this.finishedAtMs,
+    this.firstEventAtMs,
+    this.lastEventAtMs,
   });
   final int firstSeq;
   final int lastSeq;
   final int? afterBoundarySeq;
   final int? beforeBoundarySeq;
-  final int? startedAtMs;
-  final int? finishedAtMs;
+  /// Timestamps of the first and last work facts in commit order, not tool lifetimes.
+  final int? firstEventAtMs;
+  final int? lastEventAtMs;
   @override
   int get seq => lastSeq;
   @override
@@ -318,8 +319,8 @@ final class TimelineWorkGroup extends TimelineItem {
           lastSeq == other.lastSeq &&
           afterBoundarySeq == other.afterBoundarySeq &&
           beforeBoundarySeq == other.beforeBoundarySeq &&
-          startedAtMs == other.startedAtMs &&
-          finishedAtMs == other.finishedAtMs;
+          firstEventAtMs == other.firstEventAtMs &&
+          lastEventAtMs == other.lastEventAtMs;
   @override
   int get hashCode => Object.hashAll([
     TimelineWorkGroup,
@@ -328,8 +329,8 @@ final class TimelineWorkGroup extends TimelineItem {
     lastSeq,
     afterBoundarySeq,
     beforeBoundarySeq,
-    startedAtMs,
-    finishedAtMs,
+    firstEventAtMs,
+    lastEventAtMs,
   ]);
 }
 

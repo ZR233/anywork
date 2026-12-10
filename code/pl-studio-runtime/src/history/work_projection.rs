@@ -3,37 +3,16 @@
 use pl_studio_storage::history::{WorkContentField, WorkRevision};
 
 use super::{
-    HistoryCut, HistoryDemand, HistoryError, HistoryEventRecord, HistoryReader, Result,
-    decode_event_envelope,
+    HistoryDemand, HistoryError, HistoryEventRecord, HistoryReader, Result, decode_event_envelope,
 };
 use crate::timeline::{
     WorkGroupMember, WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef, WorkMemberStage,
-    decoder::WorkGroupSummary,
     member_decoder::{
         decode_history_work_member, decode_work_member_list_head, fallback_work_group_member,
         merge_work_member_list_head,
     },
     merge_work_group_member,
 };
-
-pub(crate) async fn work_summary(
-    reader: &HistoryReader,
-    cut: HistoryCut,
-    after_seq: Option<u64>,
-    before_seq: Option<u64>,
-) -> Result<WorkGroupSummary> {
-    reader
-        .fold_work_heads(
-            cut,
-            after_seq,
-            before_seq,
-            WorkGroupSummary::default(),
-            |summary, row| {
-                summary.push_history(&row.record, row.member_id);
-            },
-        )
-        .await
-}
 
 pub(crate) async fn work_member_page(
     reader: &HistoryReader,

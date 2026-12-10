@@ -11,9 +11,10 @@ use crate::history::{
 use crate::session::WeakSessionTable;
 use crate::studio::store::StudioStore;
 use crate::{StudioError, StudioErrorCode};
+use pl_studio_storage::history::{WorkEndpoint, WorkInterval};
 use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference, resource_key};
 
-use super::decoder::{WorkGroupSummary, decode_boundary_item};
+use super::decoder::{decode_boundary_item, work_group_item_id};
 use super::models::{
     ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail,
     WorkMemberRef,
@@ -34,7 +35,7 @@ pub struct TimelineDataLayer {
     cut: Option<HistoryCut>,
     cut_seq: u64,
     last_boundary_seq: Option<u64>,
-    pending_work: WorkGroupSummary,
+    pending_work: Option<WorkInterval>,
     revision: u64,
 }
 
@@ -51,7 +52,7 @@ impl TimelineDataLayer {
             cut: None,
             cut_seq: 0,
             last_boundary_seq: None,
-            pending_work: WorkGroupSummary::default(),
+            pending_work: None,
             revision: 0,
         }
     }
@@ -164,7 +165,6 @@ impl TimelineDataLayer {
         &mut self,
         record: &HistoryEventRecord,
         input_id: Option<&str>,
-        member_id: Option<String>,
         recovery_covered: bool,
     ) -> Vec<ConversationEvent> {
         if record.seq <= self.cut_seq {
@@ -175,11 +175,16 @@ impl TimelineDataLayer {
 
         match record.timeline_role {
             HistoryTimelineRole::Work => {
-                if let Some(member_id) = member_id {
-                    self.pending_work.push_history(record, member_id);
-                } else {
-                    self.pending_work.push(record);
-                }
+                let end = WorkEndpoint {
+                    seq: record.seq,
+                    event_time_ms: record.occurred_at.unwrap_or(record.recorded_at),
+                };
+                self.pending_work
+                    .get_or_insert(WorkInterval {
+                        first: end,
+                        last: end,
+                    })
+                    .last = end;
             }
             HistoryTimelineRole::Boundary => {
                 let mut appended = Vec::new();
@@ -217,8 +222,9 @@ impl TimelineDataLayer {
     }
 
     fn seal_pending(&mut self, before_boundary_seq: u64) -> Option<TimelineItem> {
-        let after_seq = self.last_boundary_seq;
-        std::mem::take(&mut self.pending_work).seal(after_seq, Some(before_boundary_seq))
+        self.pending_work
+            .take()
+            .map(|work| work_item(work, self.last_boundary_seq, before_boundary_seq))
     }
 }
 
@@ -233,7 +239,10 @@ pub(super) async fn covers_model_recovery(
 
     use any_agent::model::ModelRecoveryPhase;
 
-    if record.kind != HistoryEventKind::TextCompleted || record.payload_schema != EVENT_SCHEMA {
+    if record.timeline_role != HistoryTimelineRole::Boundary
+        || record.kind != HistoryEventKind::TextCompleted
+        || record.payload_schema != EVENT_SCHEMA
+    {
         return Ok(false);
     }
     let (Some(run), Some(turn), Some(entity)) =
@@ -282,29 +291,39 @@ fn boundary_item(record: &HistoryEventRecord, previous_boundary_seq: Option<u64>
     item
 }
 
+fn work_item(work: WorkInterval, after: Option<u64>, before: u64) -> TimelineItem {
+    TimelineItem::WorkGroup {
+        id: work_group_item_id(work.first.seq),
+        first_seq: work.first.seq,
+        last_seq: work.last.seq,
+        after_boundary_seq: after,
+        before_boundary_seq: Some(before),
+        first_event_at_ms: Some(work.first.event_time_ms),
+        last_event_at_ms: Some(work.last.event_time_ms),
+    }
+}
+
 async fn materialize_page_items(
     reader: &HistoryReader,
     page: &HistoryTimelinePage,
     next_page_boundary_seq: Option<u64>,
     is_latest_page: bool,
-) -> Result<(Vec<TimelineItem>, Option<u64>, WorkGroupSummary)> {
+) -> Result<(Vec<TimelineItem>, Option<u64>, Option<WorkInterval>)> {
     let mut entries: Vec<&HistoryTimelineEntry> = page.entries.iter().collect();
     entries.sort_by_key(|entry| entry.event.seq);
 
     let mut items = Vec::with_capacity(entries.len() * 2);
-    let mut trailing_work = WorkGroupSummary::default();
+    let mut trailing_work = None;
     if page.has_folded_before_oldest && page.next.is_none() {
         let before = entries
             .first()
             .map(|entry| entry.event.seq)
             .or(next_page_boundary_seq);
-        let work = work_projection::work_summary(reader, page.cut.clone(), None, before).await?;
+        let work = reader.work_interval(page.cut.clone(), None, before).await?;
         if before.is_none() && is_latest_page {
             trailing_work = work;
-        } else if let Some(before) = before
-            && let Some(group) = work.seal(None, Some(before))
-        {
-            items.push(group);
+        } else if let (Some(before), Some(work)) = (before, work) {
+            items.push(work_item(work, None, before));
         }
     }
 
@@ -320,11 +339,12 @@ async fn materialize_page_items(
                 .get(idx + 1)
                 .map(|next| next.event.seq)
                 .or(next_page_boundary_seq);
-            let work =
-                work_projection::work_summary(reader, page.cut.clone(), after, before).await?;
+            let work = reader
+                .work_interval(page.cut.clone(), after, before)
+                .await?;
             if let Some(before) = before {
-                if let Some(group) = work.seal(after, Some(before)) {
-                    items.push(group);
+                if let Some(work) = work {
+                    items.push(work_item(work, after, before));
                 }
             } else if is_latest_page {
                 trailing_work = work;

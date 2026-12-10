@@ -135,8 +135,10 @@ pub enum BridgeTimelineItem {
         last_seq: u64,
         after_boundary_seq: Option<u64>,
         before_boundary_seq: Option<u64>,
-        started_at_ms: Option<i64>,
-        finished_at_ms: Option<i64>,
+        /// Timestamp of the first work fact in commit order, not a tool start.
+        first_event_at_ms: Option<i64>,
+        /// Timestamp of the last work fact in commit order, not a tool completion.
+        last_event_at_ms: Option<i64>,
     },
     Compaction {
         id: String,

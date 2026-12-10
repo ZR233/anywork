@@ -512,10 +512,10 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
         anyhow::ensure!(
             records
                 .first()
-                .is_some_and(|(record, _)| record.seq == after + 1),
+                .is_some_and(|record| record.seq == after + 1),
             "committed history is missing a row after sequence {after}"
         );
-        for (record, member_id) in records {
+        for record in records {
             anyhow::ensure!(
                 record.seq == timeline.cut_seq() + 1,
                 "committed history has a gap before sequence {}",
@@ -529,7 +529,7 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
                 super::timeline_layer::covers_model_recovery(&reader, &record).await?;
             if !emit_events(
                 inner,
-                timeline.on_history_record(&record, input_id, Some(member_id), recovery_covered),
+                timeline.on_history_record(&record, input_id, recovery_covered),
             )
             .await
             {
