@@ -165,7 +165,7 @@ pub(crate) fn image_generation(
     if let Some(backend) = config.models.image_generation_backend()?.backend {
         return Ok(tools.with_image_generation(
             backend,
-            std::sync::Arc::new(crate::thread_assembler::media::MediaHost(store.clone())),
+            std::sync::Arc::new(pl_studio_session::MediaHost(store.clone())),
         )?);
     }
     Ok(tools)

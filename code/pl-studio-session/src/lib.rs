@@ -15,6 +15,7 @@ pub mod generation;
 pub mod history_query;
 pub mod interaction_command;
 pub mod interaction_key;
+pub mod media_host;
 pub mod interaction_projection;
 pub mod native_report;
 pub mod shutdown;
@@ -31,6 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use any_agent::thread::AgentHost;
 
 pub use assembly_contract::{ThreadAssemblyError, ThreadPreparationGuard};
+pub use media_host::MediaHost;
 pub use pl_protocol::{AgentId, SessionId, ThreadId};
 
 /// 会话代次。单向前进，失败停在 Closing。

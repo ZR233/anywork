@@ -1,5 +1,6 @@
 //! MCP tools and resource façades share the Thread's persistent media host.
-use super::{StudioThreadTools, ThreadAssemblyError, media::MediaHost};
+use super::{StudioThreadTools, ThreadAssemblyError};
+use pl_studio_session::MediaHost;
 use any_agent::tool::opaque::{Registration, ToolExposure};
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 use pl_tool::mcp::{McpTurnLease, thread::ThreadMcpTool};

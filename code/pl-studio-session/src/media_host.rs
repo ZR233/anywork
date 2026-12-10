@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 /// Shared resource host used by Thread tools that archive media bytes.
 #[derive(Debug)]
-pub(crate) struct MediaHost(pub(crate) FileResourceStore);
+pub struct MediaHost(pub FileResourceStore);
 
 impl ToolMediaHost for MediaHost {
     async fn retain(&self, media: ToolMedia) -> Result<RetainedToolMedia, ToolError> {
@@ -27,7 +27,7 @@ impl ToolMediaHost for MediaHost {
                     .map_err(ToolError::new)?
             };
             vec![
-                pl_model::runtime::attachment_content(projected, crate::AttachmentModality::Image)
+                pl_model::runtime::attachment_content(projected, pl_model::completion::AttachmentModality::Image)
                     .map_err(ToolError::new)?,
             ]
         } else {
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(display.files.len(), 1);
         assert!(
             matches!(&display.files[0], pl_tool::file_display::FileDisplayResult::Ready {
-            resource, modality: crate::AttachmentModality::Image,
+            resource, modality: pl_model::completion::AttachmentModality::Image,
             origin: pl_tool::file_display::FileDisplayOrigin::Archive, ..
         } if resource == &attachment.reference)
         );

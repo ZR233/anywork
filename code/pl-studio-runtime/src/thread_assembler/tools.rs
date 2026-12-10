@@ -107,7 +107,7 @@ impl StudioThreadTools {
             &store,
         )?;
         if capabilities.workspace_files {
-            let media = Arc::new(super::media::MediaHost(store.clone()));
+            let media = Arc::new(pl_studio_session::MediaHost(store.clone()));
             registrations.push(view_image_tool(
                 resources.files.clone(),
                 &workspace,
@@ -290,10 +290,10 @@ impl StudioThreadTools {
 fn view_image_tool<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
     backend: Arc<B>,
     workspace: &pl_tool::workspace::ToolWorkspace,
-    media: Arc<super::media::MediaHost>,
+    media: Arc<pl_studio_session::MediaHost>,
 ) -> Result<Registration, ThreadAssemblyError> {
     let view_image =
-        prepare_native_tool::<pl_tool::image::ThreadViewImageTool<B, super::media::MediaHost>>()?
+        prepare_native_tool::<pl_tool::image::ThreadViewImageTool<B, pl_studio_session::MediaHost>>()?
             .with_output_schema(
             pl_tool::image::thread_view_image_tool_definition()
                 .output_schema()
@@ -316,10 +316,10 @@ fn view_image_tool<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
 pub(crate) fn show_files_tool<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
     backend: Arc<B>,
     workspace: &pl_tool::workspace::ToolWorkspace,
-    media: Arc<super::media::MediaHost>,
+    media: Arc<pl_studio_session::MediaHost>,
 ) -> Result<Registration, ThreadAssemblyError> {
     let show_files = prepare_native_tool::<
-        pl_tool::file_display::ThreadShowFilesTool<B, super::media::MediaHost>,
+        pl_tool::file_display::ThreadShowFilesTool<B, pl_studio_session::MediaHost>,
     >()?
     .with_output_schema(
         pl_tool::file_display::thread_show_files_tool_definition()
