@@ -242,6 +242,8 @@ mod migration_tests {
             "ownerId",
             "revision",
             "binding",
+            "physical-legacy",
+            "physical-current",
         ] {
             let db = product_25().await?;
             legacy_row(temp.path(), "a-valid", true)?
@@ -261,14 +263,47 @@ mod migration_tests {
                     invalid.payload_json = serde_json::to_string(&payload)?;
                     invalid.payload_hash = content_hash(invalid.payload_json.as_bytes());
                 }
+                "physical-legacy" | "physical-current" => {
+                    // Keep all persisted ownership fields consistent, but use a path
+                    // the host would never allocate for this child's worktree.
+                    let mut payload: Value = serde_json::from_str(&invalid.payload_json)?;
+                    let wrong = json!(temp.path().join("not-an-owned-worktree"));
+                    payload["worktree"]["lease"]["path"] = wrong.clone();
+                    payload["worktree"]["identity"]["root"] = wrong.clone();
+                    payload["worktreeCleanup"]["path"] = wrong;
+                    if fault == "physical-current" {
+                        let close = payload.as_object_mut().context("close")?;
+                        let workspace = close.remove("projectId").context("workspace")?;
+                        close.insert("workspaceId".into(), workspace);
+                        let lease = payload["worktree"]["lease"]
+                            .as_object_mut()
+                            .context("lease")?;
+                        let workspace = lease.remove("projectId").context("lease workspace")?;
+                        lease.insert("workspaceId".into(), workspace);
+                        lease.remove("branch");
+                        lease.remove("restoreAuthorizedAt");
+                        invalid.schema_version = 3;
+                    }
+                    invalid.payload_json = payload.to_string();
+                    invalid.payload_hash = content_hash(invalid.payload_json.as_bytes());
+                    if fault == "physical-current" {
+                        // Rejecting this sample must come from the host rule, not the DTO codec.
+                        let _ = decode_object::<AgentCloseRecord>(invalid.clone())?;
+                    }
+                }
                 _ => unreachable!(),
             }
             invalid.into_active_model().insert(&db).await?;
             let original = close_rows(&db).await?;
-            assert!(
-                crate::studio::store::schema::migrate(&db).await.is_err(),
-                "{fault}"
-            );
+            let error = crate::studio::store::schema::migrate(&db)
+                .await
+                .expect_err(fault);
+            if fault.starts_with("physical-") {
+                assert!(
+                    format!("{error:#}").contains("path: lease differs from its owned leaf"),
+                    "{fault}: {error:#}"
+                );
+            }
             assert_eq!(
                 close_rows(&db).await?,
                 original,
