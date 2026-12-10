@@ -1457,8 +1457,8 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         let first_turn_id = first_child_turn[0].id.as_str();
         let report_saved = tokio::time::timeout(support::integration_test_deadline()?, async {
             loop {
-                let saved = support::saved(&env.home, &root.thread.id).await?;
-                if saved.current.state.inbox.iter().any(|row| {
+                if let Some(saved) = support::find_saved(&env.home, &root.thread.id)?
+                    && saved.current.state.inbox.iter().any(|row| {
                     row.sequence > saved.current.state.consumed_messages
                         && row.message.source_id == report_source
                         && serde_json::from_str::<serde_json::Value>(row.message.payload.content())
