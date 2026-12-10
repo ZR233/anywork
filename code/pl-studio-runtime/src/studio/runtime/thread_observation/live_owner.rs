@@ -73,6 +73,7 @@ pub(super) struct LiveOwner {
     display_readiness: DisplayReadiness,
     displayed_owner_revision: Option<u64>,
     terminal_display_dirty: bool,
+    owed: Option<AdmittedObligations>,
     state: Arc<WorkerState>,
     meta_revision: u64,
     pub(super) channel: Arc<HistoryChannel>,
@@ -113,6 +114,17 @@ pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) admitted: bool,
     terminal: Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>,
     pub(super) mode: HandoffMode,
+}
+
+/// 已准入批次的显示与导出义务。
+///
+/// 义务登记在 owner 上而不是函数局部：批次一旦准入，交接与真实交付仍可能失败或被取消，
+/// 这些义务必须留到真正结清为止，不能随一次返回而消失。
+struct AdmittedObligations {
+    write: Arc<HistoryExport>,
+    prepared: Arc<crate::studio::thread_projection::PreparedEffect>,
+    newly_admitted: bool,
+    recorded_at: i64,
 }
 
 impl LiveOwner {
@@ -207,6 +219,7 @@ impl LiveOwner {
                 display_readiness: DisplayReadiness::Pending,
                 displayed_owner_revision: None,
                 terminal_display_dirty: false,
+                owed: None,
                 state: state.clone(),
                 meta_revision: 1,
                 channel,
@@ -320,46 +333,62 @@ impl LiveOwner {
             .pending
             .as_ref()
             .is_some_and(|pending| !pending.admitted);
+        // 上一批已准入却尚未结清的显示/导出义务先结清，义务不会被新批次覆盖。
+        self.settle_owed(services, snapshot).await;
         // 可靠提交到此属于执行/会话所有者：`admit_prepared` 把已准备批次交给持久通道，
-        // `complete_handoff` 结束本次交接。显示 feed 与可选 RunCapture 排在交接之后，
-        // 它们的订阅、等待与失败都不能延后一条已准入的报告。
+        // `complete_handoff` 结束本次交接，随后立即启动真正的 session owner 交付。
         self.binding
             .conversation
             .admit_prepared(&self.binding, &mut self.retained)?;
-        let admitted = self
-            .retained
-            .pending
-            .as_ref()
-            .map(|pending| (Arc::clone(&pending.write), Arc::clone(&pending.prepared)));
-        // 时间戳换算仍留在交接之前：它失败时批次保持保留，下一遍沿原路径重试。
-        let feed = match (&admitted, newly_admitted) {
-            (Some((_, prepared)), true) => Some(crate::history::milliseconds_from_seconds(
-                prepared.committed_at,
-            )?),
-            _ => None,
-        };
+        if let Some(pending) = self.retained.pending.as_ref() {
+            // 时间戳换算仍留在交接之前：它失败时批次保持保留，下一遍沿原路径重试。
+            self.owed = Some(AdmittedObligations {
+                write: Arc::clone(&pending.write),
+                prepared: Arc::clone(&pending.prepared),
+                newly_admitted,
+                recorded_at: crate::history::milliseconds_from_seconds(
+                    pending.prepared.committed_at,
+                )?,
+            });
+        }
         self.complete_handoff();
-        if let (Some((write, prepared)), Some(recorded_at)) = (&admitted, feed) {
+        // 真正 session owner handoff：终端交付在此启动，不等显示与导出。
+        super::worker::transfer_terminal(services, &self.state).await?;
+        Ok(())
+    }
+
+    /// 结清已准入批次的显示 feed 与可选 RunCapture。
+    ///
+    /// 它们排在可靠提交与真实交付之后，且不返回错误：显示订阅、等待与失败都不能延后或撤销
+    /// 一条已准入的报告。义务保存在 owner 上，交接或交付失败时下一遍仍会结清。
+    pub(super) async fn settle_owed(
+        &mut self,
+        services: &ObservationServices,
+        snapshot: &ThreadSnapshot,
+    ) {
+        let Some(owed) = self.owed.take() else {
+            return;
+        };
+        if owed.newly_admitted {
             self.bus.observe_effect(
-                write.effect.turn.as_ref(),
-                &prepared.history_events,
-                recorded_at,
+                owed.write.effect.turn.as_ref(),
+                &owed.prepared.history_events,
+                owed.recorded_at,
             );
         }
-        if let (Some(exporter), Some(history), Some((_, prepared))) =
-            (&services.run_export, &self.export_history, &admitted)
-            && exporter.should_admit_effect(&self.thread.id, prepared.sequence)
+        if let (Some(exporter), Some(history)) = (&services.run_export, &self.export_history)
+            && exporter.should_admit_effect(&self.thread.id, owed.prepared.sequence)
         {
             let owner_id = self
                 .retained
                 .projection
                 .owner_id()
                 .unwrap_or(&self.thread.id);
-            let lifecycle = crate::history::capture_lifecycle(&prepared.history_events);
+            let lifecycle = crate::history::capture_lifecycle(&owed.prepared.history_events);
             exporter
                 .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
                     thread_id: &self.thread.id,
-                    sequence: prepared.sequence,
+                    sequence: owed.prepared.sequence,
                     lifecycle,
                     usage: &snapshot.usage_summary,
                     current_owner_id: owner_id,
@@ -368,7 +397,6 @@ impl LiveOwner {
                 })
                 .await;
         }
-        Ok(())
     }
 
     /// Freezes the managed terminal-delivery authority beside the retained batch.
