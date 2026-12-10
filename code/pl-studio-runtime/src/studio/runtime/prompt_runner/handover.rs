@@ -1,25 +1,16 @@
-//! 子任务交互的主会话投影与决议通知。
+//! 子任务交互的主会话投影。
 //!
-//! 事实归属不变：原交互只在它所属的子会话中保存与决议。主会话得到的是同一事实的只读摘要，
-//! 以及一条稳定的「子交互已决议」消息；它不会因此自动再启动子会话，也不会改写旧轮次报告。
+//! 事实归属不变：原交互只在它所属的子会话中保存与决议。主会话得到的是同一事实的只读摘要；
+//! 它不会因此自动再启动子会话，也不会改写旧轮次报告。决议通知属于窄交互所有者。
 
 use anyhow::Result;
 
-use crate::{ChildInteractionSummary, InteractionKind, InteractionResolution};
+use crate::ChildInteractionSummary;
 use any_agent::thread::ThreadSnapshot;
 
 use super::super::StudioRuntime;
 
 impl StudioRuntime {
-    /// The session authorized to decide the interactions of `thread_id`.
-    ///
-    /// A main session decides its own questions; a child's questions are decided through its direct
-    /// parent. Callers use this to name the hosting session instead of guessing it from a chat body.
-    pub(crate) async fn interaction_host_thread(&self, thread_id: &str) -> Result<String> {
-        let record = self.read_owned_thread(thread_id).await?;
-        Ok(record.parent_thread_id.unwrap_or(record.id))
-    }
-
     /// Lists the pending interactions raised by the direct children of one main session.
     ///
     /// A loaded child answers from its live owner snapshot; a child that is not resident is read
@@ -82,168 +73,5 @@ impl StudioRuntime {
             states.push((child_id, current.state.to_paused_snapshot()));
         }
         Ok(states)
-    }
-
-    /// Tells the main session that a child interaction reached a decision.
-    ///
-    /// The decision itself stays the child's only decision fact; this is a durable message under an
-    /// identity derived from the child, the interaction and the decision revision. Delivery never
-    /// wakes a paused main session: the notice is a fact consumed by the next explicit turn.
-    pub(super) async fn notify_host_interaction_decided(
-        &self,
-        interaction: &crate::InteractionRequest,
-    ) -> anyhow::Result<()> {
-        if interaction.status() == crate::InteractionStatus::Pending {
-            return Ok(());
-        }
-        let owner = self.read_owned_thread(&interaction.scope.thread_id).await?;
-        let Some(parent) = owner.parent_thread_id.clone() else {
-            // A main session answers its own question in place; nothing is handed over.
-            return Ok(());
-        };
-        if matches!(
-            interaction.scope.purpose,
-            crate::InteractionPurpose::AgentSessionPlanConfirmation(_)
-        ) {
-            return Ok(());
-        }
-        self.deliver_child_interaction_notice(&owner.id, &parent, interaction)
-            .await
-    }
-
-    async fn deliver_child_interaction_notice(
-        &self,
-        child_thread_id: &str,
-        host_thread_id: &str,
-        interaction: &crate::InteractionRequest,
-    ) -> Result<()> {
-        let (status, decision) = interaction_outcome(interaction)?;
-        let body = serde_json::json!({
-            "childThreadId": child_thread_id,
-            "interactionId": interaction.interaction_id,
-            "kind": interaction.kind().as_str(),
-            "revision": interaction.revision,
-            "status": status,
-            "decision": decision,
-        });
-        let message_id = format!(
-            "studio.child.interaction.{}:{}:{}:{}",
-            child_thread_id.len(),
-            child_thread_id,
-            interaction.interaction_id,
-            interaction.revision
-        );
-        let content = serde_json::to_string(&body)?;
-        let session = self.require_session(host_thread_id)?;
-        session.break_parent_wake_gate(host_thread_id);
-        session
-            .notify_parent(
-                host_thread_id,
-                any_agent::thread::inbox::ThreadMessage {
-                    kind: any_agent::context::AgentMessageKind::Report,
-                    id: message_id,
-                    source_id: format!("studio.child-interaction:{child_thread_id}"),
-                    payload: any_agent::context::OpaquePayload::new(
-                        "pl.studio.child-interaction-decision",
-                        1,
-                        content.clone(),
-                    )?,
-                    context: vec![any_agent::context::ContextContent::Text {
-                        text: notice_text(child_thread_id, interaction, status, &content).into(),
-                    }],
-                },
-                // Wake an active/parked main Turn, while a paused main session consumes on next turn.
-                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
-            )
-            .await?;
-        // Answering an interaction is not a child settlement: its own Turn stays alive and its
-        // wake lease is settled by the terminal delivery of that very Turn. Releasing it here
-        // would end the child's parked Turn (and any newer one) without the report it is waiting for.
-        Ok(())
-    }
-}
-
-/// The main-session-facing decision derived from the original interaction.
-fn interaction_outcome(
-    interaction: &crate::InteractionRequest,
-) -> Result<(&'static str, serde_json::Value)> {
-    Ok(match (interaction.status(), interaction.resolution()) {
-        // A cancelled or expired request produced no user decision at all; the notice must not imply
-        // that the child has an answer or a permission it never received.
-        (crate::InteractionStatus::Cancelled, _) => ("cancelled", serde_json::Value::Null),
-        (crate::InteractionStatus::Expired, _) => ("expired", serde_json::Value::Null),
-        (crate::InteractionStatus::Pending, _) => ("pending", serde_json::Value::Null),
-        (
-            crate::InteractionStatus::Resolved,
-            Some(InteractionResolution::UserInput(resolution)),
-        ) => {
-            let questions = match &interaction.content {
-                crate::InteractionContent::UserInput(value) => value.questions(),
-                crate::InteractionContent::ToolApproval(_) => &[],
-            };
-            let answers = crate::studio::thread_projection::project_question_answers(
-                questions,
-                &resolution.answers,
-            )?;
-            (
-                "resolved",
-                serde_json::json!({
-                    "answers": answers,
-                    "answered": !answers.is_empty(),
-                }),
-            )
-        }
-        // A permission decision carries no user content of its own; the decision itself is the fact
-        // the main session needs, never the tool arguments.
-        (
-            crate::InteractionStatus::Resolved,
-            Some(InteractionResolution::ToolApproval(resolution)),
-        ) => (
-            "resolved",
-            serde_json::json!({
-                "decision": match resolution.decision {
-                    crate::ToolApprovalResolution::Approved => "approved",
-                    crate::ToolApprovalResolution::Denied => "denied",
-                },
-            }),
-        ),
-        // A terminal record without a stored resolution cannot claim any decision.
-        (_, None) => ("unrecorded", serde_json::Value::Null),
-    })
-}
-
-/// Wording that matches what the decision actually means for the child.
-fn notice_text(
-    child_thread_id: &str,
-    interaction: &crate::InteractionRequest,
-    status: &str,
-    content: &str,
-) -> String {
-    let id = &interaction.interaction_id;
-    let revision = interaction.revision;
-    match (status, interaction.kind()) {
-        // A cancelled or expired request never produced a user decision; saying "answered" would make
-        // the main session believe a question or a permission was settled.
-        ("cancelled", _) => format!(
-            "The child session {child_thread_id} had its pending request cancelled \
-             (interaction {id}, revision {revision}); no user decision was recorded. Decide whether \
-             and how to schedule that member again.\n{content}"
-        ),
-        ("expired", _) => format!(
-            "The pending request of the child session {child_thread_id} expired without a user \
-             decision (interaction {id}, revision {revision}). Decide whether and how to schedule \
-             that member again.\n{content}"
-        ),
-        (_, InteractionKind::ToolApproval) => format!(
-            "The child session {child_thread_id} recorded the user's permission decision for its \
-             pending call (interaction {id}, revision {revision}). The decision only releases that \
-             exact call while it is still live; an approval never revives a call that was stopped, \
-             cancelled, revoked or lost with an earlier process.\n{content}"
-        ),
-        _ => format!(
-            "The child session {child_thread_id} answered its pending question \
-             (interaction {id}, revision {revision}). Its own execution did not resume: decide \
-             whether and how to schedule that member again.\n{content}"
-        ),
     }
 }

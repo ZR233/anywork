@@ -9,14 +9,15 @@ impl StudioRuntime {
         &self,
         thread: &crate::Thread,
     ) -> Result<()> {
-        self.recovery.ensure_thread_read_access(thread)
+        self.session_interactions.check_thread_read_access(thread)
     }
 
     pub(in crate::studio::runtime) fn check_thread_execution_access(
         &self,
         thread: &crate::Thread,
     ) -> Result<()> {
-        self.recovery.ensure_thread_execution_access(thread)
+        self.session_interactions
+            .check_thread_execution_access(thread)
     }
 
     pub(in crate::studio::runtime) async fn verify_thread_execution_preparation(
@@ -58,42 +59,6 @@ impl SessionReadOwner {
 }
 
 impl StudioRuntime {
-    /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。
-    pub(in crate::studio::runtime) async fn enforce_residency_limit(&self) {
-        let candidates = self.residency.over_capacity();
-        if candidates.is_empty() {
-            return;
-        }
-        for thread_id in candidates {
-            if self.residency.is_pinned(&thread_id)
-                || self
-                    .agent_facility
-                    .worktrees
-                    .get(&thread_id)
-                    .is_some_and(|lease| {
-                        lease.state
-                            != crate::studio::worktree::worktree_lease::WorktreeLeaseState::Cleaned
-                    })
-            {
-                continue;
-            }
-            // Eviction retains the full resource/storage close state. Keep that state out of
-            // activation's ancestry future without detaching this caller's cancellation or join.
-            let Some(session) = self.session_of(&thread_id) else {
-                continue;
-            };
-            match Box::pin(session.evict_idle(&thread_id)).await {
-                Ok(true) => {
-                    self.residency.remove(&thread_id);
-                }
-                Ok(false) => self.residency.touch(&thread_id),
-                Err(error) => {
-                    tracing::warn!(%thread_id, %error, "idle Thread eviction failed; owner retained")
-                }
-            }
-        }
-    }
-
     pub(super) async fn shutdown_agent_framework(&self) -> Result<()> {
         // Shutdown already owns lifecycle admission; an accepted archive/cleanup releases it only after
         // its full operation and terminal commit conclude. Join the retained task before storage stops.

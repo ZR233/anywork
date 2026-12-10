@@ -11,6 +11,7 @@ use crate::{
     AcpHostInteractionAnswer, AcpPendingInteraction, AcpSessionTarget, AcpSubmitComposerRequest,
     AcpWorkflowStateSnapshot, AgentBackend, ComposerAttachmentSource, InteractionStatus,
     SessionDirectoryRow, ThreadStatus, UserInputAnswer, UserQuestion,
+    studio::runtime::SessionInteractionOwner,
     studio::runtime::SessionReadOwner,
     studio::runtime::acp_business::{AcpResources, PermissionDecision},
 };
@@ -262,11 +263,10 @@ fn permission_summary(resident: &Resident, permission: &PendingPermission) -> Re
 }
 
 pub(super) async fn read_interaction(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
 ) -> Result<Value> {
-    let product = runtime.session_reads();
     let resident = resident(product, row)?.context("session is not open")?;
     if let InteractionKey::Permission { instance, sequence } =
         InteractionKey::decode(&args.interaction_id, &resident)?
@@ -313,13 +313,13 @@ pub(super) async fn read_interaction(
 }
 
 pub(super) async fn resolve(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
+    owner: &SessionInteractionOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
     decision: InteractionDecision,
     cancellation: &CancellationToken,
 ) -> Result<InteractionStatus> {
-    let product = runtime.session_reads();
     let resident = resident(product, row)?.context("session is not open")?;
     let key = InteractionKey::decode(&args.interaction_id, &resident)?;
     ensure!(
@@ -371,7 +371,7 @@ pub(super) async fn resolve(
             !cancellation.is_cancelled(),
             "session tool cancelled before resolution"
         );
-        let result = runtime
+        let result = owner
             .decide_acp_permission(
                 resident.target,
                 id,
@@ -417,7 +417,7 @@ pub(super) async fn resolve(
         !cancellation.is_cancelled(),
         "session tool cancelled before resolution"
     );
-    runtime
+    owner
         .answer_acp_host_interaction(resident.target, id, answer)
         .await
         .map_err(business_error)?;
@@ -445,12 +445,11 @@ pub(super) async fn send(
     attachments: Vec<ComposerAttachmentSource>,
 ) -> Result<bool> {
     ensure!(row.is_root_row(), "messages can only target a root session");
-    let (identity, _, _) = runtime
-        .agent_facility
-        .directory_state
+    let product = runtime.session_reads();
+    let (identity, _, _) = product
+        .directory
         .agent_execution_identity(&row.thread_id)
         .context("session is missing")?;
-    let product = runtime.session_reads();
     let target = match resident(product, row)? {
         Some(resident) => resident.target,
         None => {
@@ -463,7 +462,7 @@ pub(super) async fn send(
             }
         }
     };
-    let snapshot = runtime
+    let snapshot = product
         .acp_session_snapshot(target.clone())
         .await
         .map_err(business_error)?;
@@ -471,7 +470,7 @@ pub(super) async fn send(
         snapshot.ready && !snapshot.closing,
         "target session is not ready for input"
     );
-    let duplicate = runtime
+    let duplicate = product
         .read_acp_first_input_receipt(&identity, operation_id)?
         .is_some_and(|(previous, _)| previous == target);
     ensure!(

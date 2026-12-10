@@ -1,12 +1,15 @@
 //! Point-in-time Thread snapshots and usage folds. Continuous State delivery lives in
 //! `conversation_state_feed` and does not activate execution.
-use super::StudioRuntime;
+use super::{SessionReadOwner, StudioRuntime};
 use anyhow::Result;
 
-impl StudioRuntime {
+impl SessionReadOwner {
     /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `AgentHost`
     /// state (pure RAM) or cold `Thread` directory + `HistoryReader` metadata.
-    pub async fn thread_snapshot(&self, thread_id: &str) -> Result<crate::ThreadSnapshot> {
+    pub(in crate::studio::runtime) async fn thread_snapshot(
+        &self,
+        thread_id: &str,
+    ) -> Result<crate::ThreadSnapshot> {
         let mut thread = self.read_protocol_thread(thread_id).await?;
         let meta = self.thread_session_meta(thread_id).await?;
         thread.status = meta.status;
@@ -23,6 +26,14 @@ impl StudioRuntime {
             activity: meta.activity,
             storage: meta.storage_state,
         })
+    }
+}
+
+impl StudioRuntime {
+    /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `AgentHost`
+    /// state (pure RAM) or cold `Thread` directory + `HistoryReader` metadata.
+    pub async fn thread_snapshot(&self, thread_id: &str) -> Result<crate::ThreadSnapshot> {
+        self.session_reads.thread_snapshot(thread_id).await
     }
 
     /// Reads the thread's frozen workflow graph on demand (live, saved cold `current.json`, or

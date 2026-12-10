@@ -18,7 +18,7 @@ use crate::studio::records::{
     AcpDirectoryTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
 };
 use crate::studio::runtime::thread_title::provisional_title;
-use crate::studio::runtime::{SessionReadOwner, StudioRuntime};
+use crate::studio::runtime::{SessionInteractionOwner, SessionReadOwner, StudioRuntime};
 
 /// An accepted product member and its SDK observation, when available.
 pub struct AcpSessionOpen {
@@ -59,31 +59,6 @@ enum OpenAttempt {
 }
 
 impl StudioRuntime {
-    pub(in crate::studio::runtime) fn read_acp_first_input_receipt(
-        &self,
-        identity: &crate::AgentThreadIdentity,
-        operation_id: &str,
-    ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
-        let Some(owner) = self.sessions.get(&identity.session_id) else {
-            return Ok(None);
-        };
-        let Some(resources) = owner.resident_acp(identity.thread_id.as_str())? else {
-            return Ok(None);
-        };
-        let Some((_, receipt)) = composer::composer_receipt(&resources, operation_id) else {
-            return Ok(None);
-        };
-        Ok(Some((
-            AcpSessionTarget {
-                session_id: identity.session_id.to_string(),
-                agent_id: identity.agent_id.to_string(),
-                thread_id: identity.thread_id.to_string(),
-                instance: resources.instance,
-            },
-            receipt,
-        )))
-    }
-
     pub(in crate::studio::runtime) async fn start_acp_draft(
         &self,
         draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
@@ -942,40 +917,9 @@ impl StudioRuntime {
         id: AcpPermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), AcpBusinessFailure> {
-        self.answer_acp_permission_inner(
-            target,
-            sdk::PermissionId {
-                instance: id.instance,
-                sequence: id.sequence,
-            },
-            option,
-            None,
-        )
-        .await
-    }
-
-    pub(in crate::studio::runtime) async fn decide_acp_permission(
-        &self,
-        target: AcpSessionTarget,
-        id: sdk::PermissionId,
-        option: Option<PermissionOptionId>,
-        decision: super::PermissionDecision,
-    ) -> Result<(), AcpBusinessFailure> {
-        self.answer_acp_permission_inner(target, id, option, Some(decision))
+        self.session_interactions
+            .answer_acp_permission(target, id, option)
             .await
-    }
-
-    async fn answer_acp_permission_inner(
-        &self,
-        target: AcpSessionTarget,
-        id: sdk::PermissionId,
-        option: Option<PermissionOptionId>,
-        tool_decision: Option<super::PermissionDecision>,
-    ) -> Result<(), AcpBusinessFailure> {
-        self.business_resources(&target)?
-            .answer_permission(id, option, tool_decision)
-            .await
-            .map_err(projection::failure)
     }
 
     pub async fn answer_acp_host_interaction(
@@ -984,18 +928,9 @@ impl StudioRuntime {
         interaction_id: String,
         answer: AcpHostInteractionAnswer,
     ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        let owner = resources
-            .workflow_plan
-            .get()
-            .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
-        owner
-            .answer_interaction(&interaction_id, answer)
+        self.session_interactions
+            .answer_acp_host_interaction(target, interaction_id, answer)
             .await
-            .map_err(|error| projection::preparation(&error.to_string()))
     }
     pub async fn list_acp_sessions(
         &self,
@@ -1123,34 +1058,147 @@ impl StudioRuntime {
     }
 }
 
+/// Resolves the current incarnation of an accepted member from the session table that owns it.
+/// Every lookup resolves again by target, so a replaced, sealed or closing owner is reported.
+fn resolve_business_resources(
+    sessions: &crate::session::SessionTable,
+    target: &AcpSessionTarget,
+) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
+    let id = crate::SessionId::new(target.session_id.clone())
+        .map_err(|_| projection::failure(sdk::Error::Stale))?;
+    let owner = sessions
+        .get(&id)
+        .ok_or_else(|| projection::failure(sdk::Error::Closed))?;
+    owner
+        .acp_resources(&target.thread_id, &target.agent_id, target.instance)
+        .map_err(|error| {
+            projection::failure(match error {
+                crate::thread_assembler::ThreadAssemblyError::Preparing(_) => sdk::Error::NotReady,
+                crate::thread_assembler::ThreadAssemblyError::Closed => sdk::Error::Closed,
+                crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend { .. } => {
+                    sdk::Error::Unsupported
+                }
+                _ => sdk::Error::Stale,
+            })
+        })
+}
+
+impl SessionInteractionOwner {
+    /// Resolves the member's own ACP resources for a decision. The interaction owner holds the
+    /// session table that can act on them and never writes through the read owner.
+    pub(in crate::studio::runtime) fn business_resources(
+        &self,
+        target: &AcpSessionTarget,
+    ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
+        resolve_business_resources(&self.sessions, target)
+    }
+
+    pub(in crate::studio::runtime) async fn answer_acp_permission(
+        &self,
+        target: AcpSessionTarget,
+        id: AcpPermissionId,
+        option: Option<PermissionOptionId>,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.answer_acp_permission_inner(
+            target,
+            sdk::PermissionId {
+                instance: id.instance,
+                sequence: id.sequence,
+            },
+            option,
+            None,
+        )
+        .await
+    }
+
+    pub(in crate::studio::runtime) async fn decide_acp_permission(
+        &self,
+        target: AcpSessionTarget,
+        id: sdk::PermissionId,
+        option: Option<PermissionOptionId>,
+        decision: super::PermissionDecision,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.answer_acp_permission_inner(target, id, option, Some(decision))
+            .await
+    }
+
+    async fn answer_acp_permission_inner(
+        &self,
+        target: AcpSessionTarget,
+        id: sdk::PermissionId,
+        option: Option<PermissionOptionId>,
+        tool_decision: Option<super::PermissionDecision>,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.business_resources(&target)?
+            .answer_permission(id, option, tool_decision)
+            .await
+            .map_err(projection::failure)
+    }
+
+    pub(in crate::studio::runtime) async fn answer_acp_host_interaction(
+        &self,
+        target: AcpSessionTarget,
+        interaction_id: String,
+        answer: AcpHostInteractionAnswer,
+    ) -> Result<(), AcpBusinessFailure> {
+        let resources = self.business_resources(&target)?;
+        resources
+            .ensure_input_ready()
+            .map_err(projection::failure)?;
+        let owner = resources
+            .workflow_plan
+            .get()
+            .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
+        owner
+            .answer_interaction(&interaction_id, answer)
+            .await
+            .map_err(|error| projection::preparation(&error.to_string()))
+    }
+}
+
 impl SessionReadOwner {
+    /// Reads the receipt of an already accepted first input from the resident member; a member
+    /// that is not resident answers `None` without materializing it.
+    pub(in crate::studio::runtime) fn read_acp_first_input_receipt(
+        &self,
+        identity: &crate::AgentThreadIdentity,
+        operation_id: &str,
+    ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
+        let Some(owner) = self
+            .sessions
+            .upgrade()
+            .and_then(|sessions| sessions.get(&identity.session_id))
+        else {
+            return Ok(None);
+        };
+        let Some(resources) = owner.resident_acp(identity.thread_id.as_str())? else {
+            return Ok(None);
+        };
+        let Some((_, receipt)) = composer::composer_receipt(&resources, operation_id) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            AcpSessionTarget {
+                session_id: identity.session_id.to_string(),
+                agent_id: identity.agent_id.to_string(),
+                thread_id: identity.thread_id.to_string(),
+                instance: resources.instance,
+            },
+            receipt,
+        )))
+    }
+
     /// Resolves the current incarnation of an accepted member. Every read resolves again by
     /// target, so a replaced, sealed or closing owner is reported instead of read.
     pub(in crate::studio::runtime) fn business_resources(
         &self,
         target: &AcpSessionTarget,
     ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
-        let id = crate::SessionId::new(target.session_id.clone())
-            .map_err(|_| projection::failure(sdk::Error::Stale))?;
-        let owner = self
+        let sessions = self
             .sessions
             .upgrade()
-            .and_then(|sessions| sessions.get(&id))
             .ok_or_else(|| projection::failure(sdk::Error::Closed))?;
-        owner
-            .acp_resources(&target.thread_id, &target.agent_id, target.instance)
-            .map_err(|error| {
-                projection::failure(match error {
-                    crate::thread_assembler::ThreadAssemblyError::Preparing(_) => {
-                        sdk::Error::NotReady
-                    }
-                    crate::thread_assembler::ThreadAssemblyError::Closed => sdk::Error::Closed,
-                    crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend { .. } => {
-                        sdk::Error::Unsupported
-                    }
-                    _ => sdk::Error::Stale,
-                })
-            })
+        resolve_business_resources(&sessions, target)
     }
 
     pub(in crate::studio::runtime) fn acp_history_page(
