@@ -294,74 +294,16 @@ impl SessionCommandOwner {
         interaction_id: String,
         resolution: InteractionResolution,
     ) -> Result<super::StudioResolveInteractionResponse> {
-        super::command_receipts::validate_operation_id(&operation_id)?;
-        let lifecycle_guard = self.lifecycle_lock.lock().await;
-        // Materialization restores Current once. All admission below uses that owner only.
-        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(&interaction_id)?;
-        Box::pin(self.ensure_thread_owner(thread_id)).await?;
-        let interaction = self
-            .current_interaction(&interaction_id)?
-            .ok_or_else(|| crate::StudioError::not_found("interaction"))?;
-        let owner = self
-            .ensure_interaction_host(&host_thread_id, &interaction)
-            .await?;
-        ensure_thread_not_archived(&owner, UserThreadAction::Respond)?;
-        if owner.parent_thread_id.is_some()
-            && matches!(
-                interaction.scope.purpose,
-                crate::InteractionPurpose::AgentSessionPlanConfirmation(_)
-            )
-        {
-            return Err(interaction_error(
-                crate::thread_assembler::StudioInteractionError::Plan(
-                    crate::thread_assembler::PlanInteractionError::NotRoot,
-                ),
-            ));
-        }
-        if interaction.status() != InteractionStatus::Pending
-            || interaction.revision != expected_revision
-        {
-            return Err(crate::StudioError::new(crate::StudioErrorCode::StaleRevision,
-                "The interaction is no longer pending at the observed revision", false)
-                .with_reason(crate::StudioErrorReason::StaleInteraction,
-                    serde_json::json!({"interactionId": interaction_id,
-                        "expectedRevision": expected_revision, "currentRevision": interaction.revision}))
-                .into());
-        }
-        let user_answered = matches!(resolution, InteractionResolution::UserInput(_));
-        let interaction = self
-            .require_session(&owner.id)?
-            .resolve_product_interaction(
-                &interaction_id,
-                expected_revision,
-                &operation_id,
-                resolution,
-            )
-            .await
-            .map_err(interaction_error)?;
-        if user_answered {
-            self.directory
-                .record_user_message(&owner.id, crate::studio::unix_seconds());
-        }
-        drop(lifecycle_guard);
-        self.notify_host_interaction_decided(&interaction).await?;
-        let mut receipt = super::command_receipts::command_receipt(
+        pl_studio_session::interaction_command::resolve_native_interaction(
+            self,
+            &self.owner_epoch,
             operation_id,
-            true,
-            vec![super::command_receipts::resource_stamp(
-                &self.owner_epoch,
-                format!("interaction:{}", interaction.interaction_id),
-                interaction.revision,
-            )],
-            crate::CommandEffectPoint::Immediate,
-            false,
-        );
-        receipt.requires_identity_observation = true;
-        Ok(super::StudioResolveInteractionResponse {
-            thread_id: owner.id,
-            interaction,
-            receipt,
-        })
+            host_thread_id,
+            expected_revision,
+            interaction_id,
+            resolution,
+        )
+        .await
     }
 
     pub(in crate::studio::runtime) fn current_interaction(
@@ -530,6 +472,63 @@ impl SessionCommandOwner {
     }
 }
 
+impl pl_studio_session::interaction_command::NativeInteractionEffects for SessionCommandOwner {
+    fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.lifecycle_lock
+    }
+
+    async fn activate_owner(&self, interaction_id: &str) -> Result<()> {
+        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
+        Box::pin(self.ensure_thread_owner(thread_id)).await?;
+        Ok(())
+    }
+
+    fn current_interaction(&self, interaction_id: &str) -> Result<Option<InteractionRequest>> {
+        SessionCommandOwner::current_interaction(self, interaction_id)
+    }
+
+    async fn authorize(
+        &self,
+        hosting: &str,
+        interaction: &InteractionRequest,
+    ) -> Result<pl_studio_session::interaction_command::InteractionTarget> {
+        let owner = self.ensure_interaction_host(hosting, interaction).await?;
+        ensure_thread_not_archived(&owner, UserThreadAction::Respond)?;
+        Ok(pl_studio_session::interaction_command::InteractionTarget {
+            id: owner.id,
+            is_child: owner.parent_thread_id.is_some(),
+        })
+    }
+
+    async fn commit(
+        &self,
+        target: &str,
+        interaction_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+        resolution: InteractionResolution,
+    ) -> Result<InteractionRequest> {
+        self.require_session(target)?
+            .resolve_product_interaction(
+                interaction_id,
+                expected_revision,
+                operation_id,
+                resolution,
+            )
+            .await
+            .map_err(interaction_error)
+    }
+
+    fn record_answer(&self, target: &str) {
+        self.directory
+            .record_user_message(target, crate::studio::unix_seconds());
+    }
+
+    async fn notify_host(&self, interaction: &InteractionRequest) -> Result<()> {
+        self.notify_host_interaction_decided(interaction).await
+    }
+}
+
 /// Maps a product interaction failure onto the typed Studio error the transports expose.
 ///
 /// Every rejection a caller can provoke becomes a 4xx-worthy typed reason instead of a redacted
@@ -547,17 +546,9 @@ fn interaction_error(error: crate::thread_assembler::StudioInteractionError) -> 
             )
             .with_reason(StudioErrorReason::StaleInteraction, serde_json::json!({})),
         ),
-        Source::Plan(crate::thread_assembler::PlanInteractionError::NotRoot) => anyhow::Error::new(
-            StudioError::new(
-                StudioErrorCode::PermissionDenied,
-                "A child Plan confirmation stays a diagnostic and is not decidable",
-                false,
-            )
-            .with_reason(
-                StudioErrorReason::InteractionNotHosted,
-                serde_json::json!({}),
-            ),
-        ),
+        Source::Plan(crate::thread_assembler::PlanInteractionError::NotRoot) => {
+            pl_studio_session::interaction_command::child_plan_not_decidable()
+        }
         other => anyhow::Error::new(other),
     }
 }

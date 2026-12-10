@@ -1,4 +1,3 @@
-use crate::InteractionRequest;
 use anyhow::Result;
 
 use crate::StudioPromptInput;
@@ -219,14 +218,7 @@ pub struct DeleteThreadCommandReply {
     pub receipt: crate::StudioCommandReceipt,
 }
 
-/// Studio UI resolve interaction 后的核心响应。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioResolveInteractionResponse {
-    pub thread_id: String,
-    pub interaction: InteractionRequest,
-    pub receipt: crate::StudioCommandReceipt,
-}
+pub use pl_studio_protocol::StudioResolveInteractionResponse;
 
 /// 归档前「结束会话树活动工作」的有界等待上界。
 ///

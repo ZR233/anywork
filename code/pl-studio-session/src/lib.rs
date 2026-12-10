@@ -7,8 +7,10 @@
 //! 不取消、不解释业务结果。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
+pub mod command_receipts;
 pub mod execution_commit;
 pub mod history_query;
+pub mod interaction_command;
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;

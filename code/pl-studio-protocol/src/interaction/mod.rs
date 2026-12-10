@@ -486,3 +486,12 @@ pl_protocol::impl_labeled_enum!(InteractionStatus, "InteractionStatus", [
     InteractionStatus::Cancelled => "cancelled",
     InteractionStatus::Expired => "expired",
 ]);
+
+/// Studio UI resolve interaction 后的核心响应。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioResolveInteractionResponse {
+    pub thread_id: String,
+    pub interaction: InteractionRequest,
+    pub receipt: crate::StudioCommandReceipt,
+}
