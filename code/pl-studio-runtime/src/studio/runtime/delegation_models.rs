@@ -204,11 +204,7 @@ mod projection {
             .await
             .unwrap();
         assert_eq!(batch.results.len(), 5);
-        for (index, account, available) in [
-            (0, "second", true),
-            (2, "inventory", true),
-            (3, "inventory", false),
-        ] {
+        for (index, account) in [(0, "second"), (2, "inventory")] {
             let DelegationModelResult::Found {
                 account_id,
                 model_id,
@@ -220,8 +216,8 @@ mod projection {
             assert_eq!(account_id, account);
             assert_eq!(detail.account_id, *account_id);
             assert_eq!(detail.descriptor.model_id, *model_id);
-            assert_eq!(detail.available, available);
-            assert_eq!(detail.unavailable_reason.is_none(), available);
+            assert!(detail.available);
+            assert!(detail.unavailable_reason.is_none());
             assert!(detail.recent_evaluations.is_empty());
             assert_eq!(detail.evaluations.rated_samples, 0);
             assert_eq!(detail.performance.sample_count, 0);
@@ -232,6 +228,12 @@ mod projection {
             };
             assert_eq!(error.code, StudioErrorCode::NotFound);
         }
+
+        let DelegationModelResult::Error { error, .. } = &batch.results[3] else {
+            panic!("expected typed disablement for an exact model identity");
+        };
+        assert_eq!(error.code, StudioErrorCode::Unavailable);
+        assert_eq!(error.reason(), Some("nativeModelDisabled"));
 
         let rejected = models
             .get_delegation_models(GetDelegationModelsRequest { models: Vec::new() })

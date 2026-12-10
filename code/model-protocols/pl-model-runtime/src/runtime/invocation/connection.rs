@@ -54,6 +54,7 @@ impl ModelRuntime {
         };
         let wire_api = self.model.extra.binding.transport.protocol;
         let connection_key = self.connection_fingerprint();
+        let admission = self.request_admission.clone();
         let transport = self.active_transport(&session, purpose);
         async move {
             let expected_sent_model = prepared.sent_model.clone();
@@ -94,6 +95,7 @@ impl ModelRuntime {
                         visible_output: prepared.visible_output,
                         cancellation,
                         dispatch,
+                        admission,
                     },
                 )
                 .await?;
@@ -116,6 +118,9 @@ impl ModelRuntime {
                 return Err(PureError::LlmError(
                     "model invocation cancelled before HTTP send".into(),
                 ));
+            }
+            if let Some(admit) = &admission {
+                admit()?;
             }
             dispatch.submitting();
             let stream = match crate::runtime::transport::sse_frames(

@@ -39,6 +39,24 @@ pub(crate) fn profile_model(profile: &crate::AgentProfileSnapshot) -> crate::New
     }
 }
 
+pub(crate) fn disabled_selection_error(
+    disabled: pl_model::config::ModelSelectionDisabled,
+) -> crate::StudioError {
+    use pl_model::config::ModelSelectionDisabled;
+    let (reason, message) = match disabled {
+        ModelSelectionDisabled::Account => (
+            crate::StudioErrorReason::NativeAccountDisabled,
+            "Native model account is disabled",
+        ),
+        ModelSelectionDisabled::Model => (
+            crate::StudioErrorReason::NativeModelDisabled,
+            "Native model is disabled",
+        ),
+    };
+    crate::StudioError::new(crate::StudioErrorCode::Unavailable, message, false)
+        .with_reason(reason, serde_json::json!({}))
+}
+
 /// Product admission uses the model owner's canonical selection, effort and connection rules.
 /// Credentials are checked without a network probe; OpenAI-compatible accounts explicitly allow
 /// credential-free local endpoints. All child query/spawn/continuation paths use this result.

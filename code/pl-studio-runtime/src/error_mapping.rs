@@ -87,6 +87,16 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     if let Some(error) = error.downcast_ref::<crate::chat::ChatError>() {
         return chat_error(error);
     }
+    if let Some(error) = error.chain().find_map(|cause| {
+        let ConfigRuntimeError::NativeModelDisabled(error) =
+            cause.downcast_ref::<ConfigRuntimeError>()?
+        else {
+            return None;
+        };
+        Some(error)
+    }) {
+        return error.clone();
+    }
     if let Some(error) = error.downcast_ref::<ConfigRuntimeError>() {
         return config_runtime_error(error);
     }
@@ -299,6 +309,7 @@ fn config_runtime_error(error: &ConfigRuntimeError) -> StudioError {
             "actualRevision": actual,
         })),
         ConfigRuntimeError::ProfileConflict(_) => StudioError::new(StudioErrorCode::StaleRevision, error.to_string(), false),
+        ConfigRuntimeError::NativeModelDisabled(error) => error.clone(),
         ConfigRuntimeError::Core(error) => pure_error(error),
         ConfigRuntimeError::BundledAgentCatalog(_) => StudioError::internal(),
         ConfigRuntimeError::ModeDefinitions(error) => StudioError::new(

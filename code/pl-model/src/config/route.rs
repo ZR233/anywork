@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AccountConfig, AccountId, AccountModelKey, AgentRoleId, ImageGenerationService,
-    ReasoningEffort, ResolvedModelRoute,
+    ModelSelectionDisabled, ReasoningEffort, ResolvedModelRoute,
 };
 use crate::protocol::{ConnectionMode, ImageGenerationDialect, ProtocolEndpoint};
 
@@ -40,6 +40,10 @@ pub enum ModelRouteAvailability {
     ModelUnavailable {
         account_id: AccountId,
         model_id: String,
+    },
+    /// The saved selection remains valid as a declaration.
+    AccountDisabled {
+        account_id: AccountId,
     },
     /// 成员存在但被用户禁用；禁用是 desired 状态，不是配置损坏。
     ModelDisabled {
@@ -184,11 +188,19 @@ impl AgentModelConfig {
         };
         let support = model.type_support(crate::model::ModelType::Text);
         // 禁用成员仍是合法声明，但当前不可用于执行。
-        if !model.enabled {
-            return Ok(ModelRouteAvailability::ModelDisabled {
-                account_id: route.account_id.clone(),
-                model_id: route.model_id.clone(),
-            });
+        match account.selection_disabled(model) {
+            Some(ModelSelectionDisabled::Account) => {
+                return Ok(ModelRouteAvailability::AccountDisabled {
+                    account_id: route.account_id.clone(),
+                });
+            }
+            Some(ModelSelectionDisabled::Model) => {
+                return Ok(ModelRouteAvailability::ModelDisabled {
+                    account_id: route.account_id.clone(),
+                    model_id: route.model_id.clone(),
+                });
+            }
+            None => {}
         }
         if !support.exclusions.is_empty() {
             return Ok(ModelRouteAvailability::TypeUnsupported {
@@ -272,6 +284,22 @@ impl AgentModelConfig {
         self.resolve_route(role.clone(), route)
     }
 
+    /// Checks current selection eligibility for an already-bound model without rebinding it.
+    pub fn validate_model_selection(&self, account_id: &AccountId, model_id: &str) -> Result<()> {
+        let account = self.accounts.get(account_id).ok_or_else(|| {
+            PureError::ConfigError(format!("model account {account_id} is unavailable"))
+        })?;
+        if !account.enabled {
+            return Err(ModelSelectionDisabled::Account.error(account_id, model_id));
+        }
+        account.with_catalog_member(model_id, |entry| {
+            let entry = entry.ok_or_else(|| {
+                PureError::ConfigError(format!("model {account_id}.{model_id} is unavailable"))
+            })?;
+            validate_text_selection(account_id, account, entry)
+        })?
+    }
+
     /// 解析调用方持有的 route selector，并以给定角色标识装配运行时路由。
     pub fn resolve_route(
         &self,
@@ -301,19 +329,7 @@ impl AgentModelConfig {
                 ))
             })?;
         let context = model.context.clone();
-        if !model.enabled {
-            return Err(PureError::ConfigError(format!(
-                "role {role} uses disabled model {}.{}",
-                route.account_id, route.model_id
-            )));
-        }
-        let support = model.type_support(crate::model::ModelType::Text);
-        if !support.exclusions.is_empty() {
-            return Err(PureError::ConfigError(format!(
-                "model {}.{} is unavailable: {:?}",
-                route.account_id, route.model_id, support.exclusions
-            )));
-        }
+        validate_text_selection(&route.account_id, account, &model)?;
         let model = model.model;
         if let Some(connection_mode) = account.connection_overrides().get(&route.model_id)
             && !model
@@ -478,4 +494,23 @@ fn version_rank(slug: &str, prefixes: &[String]) -> Option<((u32, u32, u32), boo
         .trim_start_matches(['-', '_', '.'])
         .is_empty();
     Some(((version[0], version[1], version[2]), !bare))
+}
+
+fn validate_text_selection(
+    account_id: &AccountId,
+    account: &AccountConfig,
+    model: &super::AccountModelEntry,
+) -> Result<()> {
+    let model_id = &model.model.base.slug;
+    if let Some(disabled) = account.selection_disabled(model) {
+        return Err(disabled.error(account_id, model_id));
+    }
+    let support = model.type_support(crate::model::ModelType::Text);
+    if !support.exclusions.is_empty() {
+        return Err(PureError::ConfigError(format!(
+            "model {account_id}.{model_id} is unavailable: {:?}",
+            support.exclusions
+        )));
+    }
+    Ok(())
 }

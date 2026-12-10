@@ -315,6 +315,8 @@ pub enum ConfigRuntimeError {
     AcpDefinition(#[from] super::AcpDefinitionError),
     #[error("model discovery is unsupported for this account")]
     ModelDiscoveryUnsupported,
+    #[error(transparent)]
+    NativeModelDisabled(crate::StudioError),
     #[error(
         "bundled Agent product resources are invalid; startup must stop without data recovery: {0:#}"
     )]
@@ -329,6 +331,15 @@ pub enum ConfigRuntimeError {
     StaleRevision { expected: u64, actual: u64 },
     #[error(transparent)]
     Core(#[from] PureError),
+}
+
+impl ConfigRuntimeError {
+    pub(crate) fn native_model_rejection(&self) -> String {
+        match self {
+            Self::NativeModelDisabled(error) => format!(": {}", error.message),
+            _ => String::new(),
+        }
+    }
 }
 
 type ConfigRuntimeResult<T> = std::result::Result<T, ConfigRuntimeError>;
@@ -373,6 +384,7 @@ impl From<ConfigRuntimeError> for PureError {
             ConfigRuntimeError::ModelDiscoveryUnsupported => {
                 PureError::ConfigError("model discovery is unsupported".into())
             }
+            ConfigRuntimeError::NativeModelDisabled(error) => PureError::ConfigError(error.message),
             ConfigRuntimeError::ProfileConflict(_) => PureError::ConfigError(error.to_string()),
             ConfigRuntimeError::Core(error) => error,
             ConfigRuntimeError::Migration(error) => match error.downcast::<PureError>() {
@@ -591,6 +603,26 @@ impl ConfigRuntime {
     pub(crate) fn native_search_plan_calls(&self) -> ConfigRuntimeResult<usize> {
         let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
         Ok(state.native_search_plan_calls)
+    }
+
+    /// Bind frozen route material to the authority that publishes its current eligibility.
+    pub(crate) fn bind_model_route(
+        &self,
+        route: &pl_model::config::ResolvedModelRoute,
+    ) -> Result<pl_model::runtime::ModelRuntime> {
+        let state = self.state.clone();
+        let account_id = route.account_id.clone();
+        let model_id = route.model.base.slug.clone();
+        Ok(
+            pl_model::runtime::from_route(route)?.with_request_admission(Arc::new(move || {
+                let state = state.read().map_err(|_| config_runtime_poisoned())?;
+                state
+                    .snapshot
+                    .config
+                    .models
+                    .validate_model_selection(&account_id, &model_id)
+            })),
+        )
     }
 
     pub(crate) fn native_configuration(&self) -> ConfigRuntimeResult<(StudioConfig, u64)> {

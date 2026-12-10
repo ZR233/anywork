@@ -53,6 +53,8 @@ pub struct AccountSummary {
     /// Configured ACP availability only; not evidence of connection or authentication.
     /// Absent for Native accounts.
     pub acp_enabled: Option<bool>,
+    /// Configured Native execution admission; absent for ACP accounts.
+    pub native_enabled: Option<bool>,
     /// ACP connection identity from the authentication owner; absent for Native accounts.
     /// This is not a cross-domain freshness watermark.
     pub acp_connection_revision: Option<u64>,
@@ -275,6 +277,9 @@ pub struct PatchAccountRequest {
     pub operation_id: String,
     pub expected_revision: u64,
     pub account_id: String,
+    /// Omitted to keep the current Native enablement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub authentication: super::AccountAuthenticationIntent,
     #[serde(default)]

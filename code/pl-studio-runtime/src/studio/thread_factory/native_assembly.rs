@@ -225,6 +225,7 @@ impl StudioThreadFactory {
                 Some(self.services.thread_modes.clone()),
                 Some(self.services.store.location_resolver(thread_id)),
                 self.services.instructions.clone(),
+                Some(&self.services.config_runtime),
             )
             .map(Some)
             .map_err(|error| resource_error("prepare Native model binding", error)),

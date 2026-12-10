@@ -61,6 +61,7 @@ pub(super) struct StreamResponsesInput<'a> {
     pub visible_output: VisibleOutputProtocol,
     pub cancellation: tokio_util::sync::CancellationToken,
     pub dispatch: &'a AttemptDispatch<'a>,
+    pub admission: Option<super::ModelRequestAdmission>,
 }
 
 pub(super) struct OpenedResponsesStream {
@@ -87,6 +88,7 @@ pub(super) async fn stream_responses(
         visible_output,
         cancellation,
         dispatch,
+        admission,
     } = input;
     let (url, request) =
         handshake_request(&api_base, token.as_deref(), provider_headers, model_headers)?;
@@ -116,6 +118,9 @@ pub(super) async fn stream_responses(
             return Err(PureError::LlmError(
                 "model invocation cancelled before WebSocket connect".into(),
             ));
+        }
+        if let Some(admit) = &admission {
+            admit()?;
         }
         dispatch.connecting();
         state.guard.connection = Some(
@@ -184,7 +189,14 @@ pub(super) async fn stream_responses(
         first_differing_index,
         "Responses WebSocket request prepared"
     );
-    if let Err(error) = send_request(&mut state.guard, &request_text, cancellation, dispatch).await
+    if let Err(error) = send_request(
+        &mut state.guard,
+        &request_text,
+        cancellation,
+        dispatch,
+        admission,
+    )
+    .await
     {
         state.guard.invalidate();
         return Err(error);
@@ -456,6 +468,7 @@ async fn send_request(
     request_text: &str,
     cancellation: tokio_util::sync::CancellationToken,
     dispatch: &AttemptDispatch<'_>,
+    admission: Option<super::ModelRequestAdmission>,
 ) -> Result<()> {
     let connection = session
         .connection
@@ -466,10 +479,17 @@ async fn send_request(
             "model invocation cancelled before WebSocket send".into(),
         ));
     }
+    if let Some(admit) = &admission {
+        admit()?;
+    }
     dispatch.submitting();
     timeout(
         RESPONSES_WEBSOCKET_SEND_TIMEOUT,
-        connection.send(Message::Text(request_text.to_string().into()), cancellation),
+        connection.send(
+            Message::Text(request_text.to_string().into()),
+            cancellation,
+            admission,
+        ),
     )
     .await
     .map_err(|source| {
