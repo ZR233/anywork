@@ -33,7 +33,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn id(&self) -> &crate::SessionId {
-        &self.0.session_id
+        self.0.id()
     }
 
     pub(crate) fn phase(&self) -> SessionPhase {

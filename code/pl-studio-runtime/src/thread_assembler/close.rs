@@ -643,61 +643,30 @@ impl SessionRuntime {
     /// 会话收束。等待者取消只放弃自己的等待，不取消已启动的共享任务；重复调用加入同一次运行。
     /// 失败留在 Closing，旧任务结束后才允许重试剩余义务。成功后对象进入 Closed，不能 reopen。
     pub(crate) async fn close_session(&self) -> SessionCloseReport {
-        use futures::FutureExt;
-        use pl_studio_session::CloseAdmission;
-        let completion = {
-            let mut life = self.0.life();
-            match life.admit() {
-                // A close already runs: join its retained completion instead of a second run.
-                CloseAdmission::Running(completion) => completion,
-                CloseAdmission::Closed(report) => return report,
-                CloseAdmission::Start => {
-                    self.0.state().close.closing = true;
-                    let owner = self.clone();
-                    let task = tokio::spawn(async move {
-                        let report = Arc::new(
-                            pl_studio_session::shutdown::close_generation(&owner)
-                                .await
-                                .into_iter()
-                                .map(|(id, error)| (id, Arc::new(error)))
-                                .collect::<Vec<_>>(),
-                        );
-                        // Completing cleanup publishes its terminal phase even if every waiter left.
-                        owner
-                            .0
-                            .life()
-                            .publish(Arc::clone(&report), report.is_empty());
-                        report
-                    });
-                    let registry = Arc::downgrade(&self.0);
-                    let id = self.id().as_str().to_owned();
-                    let completion = async move {
-                        let report = match task.await {
-                            Ok(report) => report,
-                            Err(source) => Arc::new(vec![(
-                                id,
-                                Arc::new(ThreadAssemblyError::Resource {
-                                    operation: "join session close task",
-                                    source: Box::new(source),
-                                }),
-                            )]),
-                        };
-                        // JoinHandle has really finished before failure permits another run.
-                        if let Some(registry) = registry.upgrade() {
-                            registry
-                                .life()
-                                .publish(Arc::clone(&report), report.is_empty());
-                        }
-                        report
-                    }
-                    .boxed()
-                    .shared();
-                    life.install(completion.clone());
-                    completion
-                }
-            }
-        };
-        completion.await
+        let owner = self.clone();
+        self.0
+            .join_close(
+                move || async move {
+                    Arc::new(
+                        pl_studio_session::shutdown::close_generation(&owner)
+                            .await
+                            .into_iter()
+                            .map(|(id, error)| (id, Arc::new(error)))
+                            .collect(),
+                    )
+                },
+                |id, source| {
+                    Arc::new(vec![(
+                        id,
+                        Arc::new(ThreadAssemblyError::Resource {
+                            operation: "join session close task",
+                            source: Box::new(source),
+                        }),
+                    )])
+                },
+                |report| report.is_empty(),
+            )
+            .await
     }
 
     pub(crate) fn broadcast_close_cancellation(&self) {

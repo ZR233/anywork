@@ -10,6 +10,7 @@
 pub mod command_receipts;
 pub mod composer_staging;
 pub mod execution_commit;
+pub mod generation;
 pub mod history_query;
 pub mod interaction_command;
 pub mod shutdown;

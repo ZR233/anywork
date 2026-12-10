@@ -59,7 +59,7 @@ pub(crate) mod media;
 pub(crate) mod tools;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 pub use tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
 
@@ -420,56 +420,23 @@ impl AssignmentGuard<'_> {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Registry {
-    pub(crate) session_id: crate::SessionId,
-    state: Mutex<State>,
-    pub(crate) changed: tokio::sync::Notify,
-    /// 该代次的关闭生命周期属于 `pl-studio-session`；这里只持有它的锁。
-    life: Mutex<pl_studio_session::CloseLife<SessionCloseReport>>,
-}
+pub(crate) type Registry =
+    pl_studio_session::generation::GenerationRegistry<State, SessionCloseReport>;
 
-impl Registry {
-    pub(crate) fn open(session_id: crate::SessionId) -> Self {
-        Self {
-            session_id,
-            state: Mutex::new(State::default()),
-            changed: tokio::sync::Notify::new(),
-            life: Mutex::new(pl_studio_session::CloseLife::open()),
-        }
+impl pl_studio_session::generation::GenerationResources for State {
+    fn seal(&mut self) {
+        self.close.closing = true;
     }
 
-    pub(crate) fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn life(&self) -> std::sync::MutexGuard<'_, pl_studio_session::CloseLife<SessionCloseReport>> {
-        self.life
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(crate) fn phase(&self) -> crate::session::SessionPhase {
-        self.life().phase()
-    }
-}
-
-impl Drop for Registry {
-    fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.close.closing = true;
-        for (_, preparation) in state.activation.preparations() {
+    fn cancel_on_drop(&mut self) {
+        self.seal();
+        for (_, preparation) in self.activation.preparations() {
             preparation.cancellation.cancel();
         }
-        for (_, child) in state.activation.preparing_children() {
+        for (_, child) in self.activation.preparing_children() {
             child.cancellation.cancel();
         }
-        for entry in state.members.entries.values() {
+        for entry in self.members.entries.values() {
             entry.cancel();
         }
     }
@@ -783,7 +750,7 @@ impl SessionRuntime {
 
     #[cfg(test)]
     pub(crate) fn test_enter_closing(&self) {
-        self.0.life().enter_closing();
+        self.0.enter_closing();
     }
 
     pub(crate) fn lock_assignment(&self) -> AssignmentGuard<'_> {
