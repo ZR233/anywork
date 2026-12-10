@@ -461,15 +461,8 @@ impl ConfigStore {
     ///
     /// 已存在但不可读或不是当前结构的文档仍然是错误，不会被默认值替换。
     pub fn load_or_default(&self) -> Result<StudioConfig> {
-        match self.load() {
-            Ok(config) => Ok(config),
-            Err(PureError::Io(error))
-                if error.kind() == std::io::ErrorKind::NotFound && !self.require_existing =>
-            {
-                StudioConfig::default_config()
-            }
-            Err(error) => Err(error),
-        }
+        self.load_current(!self.require_existing)
+            .map_err(Into::into)
     }
 
     /// Saves against the binding last observed by this store. Existing unobserved files
