@@ -11,7 +11,7 @@ pub use profile::{
     validate_user_profile_fields,
 };
 pub use profile_store::{
-    ProfileSave, ProfileStoreError, SaveProfileError, UserProfileDocument, profile_path,
+    ProfileSave, ProfileStoreError, ProfileTarget, SaveProfileError, UserProfileDocument,
     read_user_profile, save_profile,
 };
 

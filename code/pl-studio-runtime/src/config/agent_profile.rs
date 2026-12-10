@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{PureError, Result};
 pub use pl_studio_config::current_document::UserAgentProfile;
 use pl_studio_config::current_document::{
-    ProfileStoreError, SaveProfileError, UserProfileDocument, validate_profile_id,
+    ProfileStoreError, ProfileTarget, SaveProfileError, UserProfileDocument, validate_profile_id,
 };
 
 use super::{
@@ -380,7 +380,7 @@ pub fn save_user_agent_profile(
 }
 
 /// 文档读写、修订核对与落盘前物化由配置所有者在一次提交内完成；宿主只补用户
-/// 配置准入与保留 ID 判定。物化失败时文件保持原样。
+/// 配置准入与保留 ID 判定（先按原样校验调用方 ID）。物化失败时文件保持原样。
 pub(super) fn save_profile(
     paths: &ConfigPaths,
     profile_id: &str,
@@ -390,9 +390,12 @@ pub(super) fn save_profile(
     save: ProfileSave<'_>,
 ) -> ResultWithConfig<Option<AgentProfile>> {
     paths.ensure_user_configuration()?;
-    let path = pl_studio_config::current_document::profile_path(&paths.agents_dir(), profile_id);
+    let agents_dir = paths.agents_dir();
     Ok(pl_studio_config::current_document::save_profile(
-        &path,
+        ProfileTarget {
+            agents_dir: &agents_dir,
+            profile_id,
+        },
         profile,
         config,
         acp,

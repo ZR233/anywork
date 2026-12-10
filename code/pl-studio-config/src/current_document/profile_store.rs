@@ -62,9 +62,19 @@ pub enum SaveProfileError<E> {
     Prepare(E),
 }
 
-/// 用户 Profile 文件路径：`<agents_dir>/<id>.toml`。
-pub fn profile_path(agents_dir: &Path, profile_id: &str) -> PathBuf {
-    agents_dir.join(format!("{profile_id}.toml"))
+/// 一次保存的目标：宿主注入的 `agents/` 目录与调用方给定的原始 Profile ID。
+///
+/// ID 先按原样校验，成功后才拼出 `<agents_dir>/<id>.toml`；不从路径反推 ID。
+#[derive(Debug, Clone, Copy)]
+pub struct ProfileTarget<'a> {
+    pub agents_dir: &'a Path,
+    pub profile_id: &'a str,
+}
+
+impl ProfileTarget<'_> {
+    fn path(self) -> PathBuf {
+        self.agents_dir.join(format!("{}.toml", self.profile_id))
+    }
 }
 
 /// 读取并按当前 schema 校验一份用户 Profile；缺失返回 `None`。
@@ -105,14 +115,15 @@ pub fn read_user_profile(
     Ok(Some(UserProfileDocument { profile, revision }))
 }
 
-/// 原子创建或替换 `path` 处的用户 Profile 文档，返回宿主准备结果的已提交值。
+/// 原子创建或替换一份用户 Profile 文档，返回宿主准备结果的已提交值。
 ///
-/// 内容与现有文件相同返回 `None`，不触碰文件。`Checked` 先核对已打开修订；
-/// `OfflineRepair` 允许替换无法按当前 schema 解码的文件。确认有修改并完成校验、编码与
-/// 修订生成后、原子写入前调用 `prepare`（目标路径与本次已提交文档）：准备失败不落盘，
-/// 其错误原样交回，不并入文档存储错误。
+/// 先对调用方给定的原始 `profile_id` 调用 `validate_id`，成功后才拼出目标路径；内容
+/// 与现有文件相同返回 `None`，不触碰文件。`Checked` 先核对已打开修订；`OfflineRepair`
+/// 允许替换无法按当前 schema 解码的文件。确认有修改并完成校验、编码与修订生成后、
+/// 原子写入前调用 `prepare`（目标路径与本次已提交文档）：准备失败不落盘，其错误原样
+/// 交回，不并入文档存储错误。
 pub fn save_profile<P, E>(
-    path: &Path,
+    target: ProfileTarget<'_>,
     profile: &UserAgentProfile,
     config: &StudioConfig,
     acp: &AcpDefinitionsSnapshot,
@@ -120,9 +131,10 @@ pub fn save_profile<P, E>(
     validate_id: &dyn Fn(&str) -> pl_protocol::Result<()>,
     prepare: impl FnOnce(&Path, UserProfileDocument) -> std::result::Result<P, E>,
 ) -> std::result::Result<Option<P>, SaveProfileError<E>> {
-    let profile_id = profile_file_id(path).map_err(ProfileStoreError::Invalid)?;
+    let profile_id = target.profile_id;
     validate_id(profile_id).map_err(ProfileStoreError::Invalid)?;
-    let existing = match read_user_profile(path, validate_id) {
+    let path = target.path();
+    let existing = match read_user_profile(&path, validate_id) {
         Err(ProfileStoreError::Decode(_) | ProfileStoreError::Legacy(_))
             if matches!(save, ProfileSave::OfflineRepair) =>
         {
