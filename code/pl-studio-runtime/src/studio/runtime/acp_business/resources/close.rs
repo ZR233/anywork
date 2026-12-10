@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Duration, Instant};
 
-use super::{AcpCloseOutcome, AcpResources, HostMcp};
+use super::{AcpCloseOutcome, AcpResources};
 use crate::studio::runtime::acp_host_mcp::{HostProgram, HostTransport};
 use crate::thread_assembler::{ClosePurpose, ThreadAssemblyError};
 use crate::{StudioError, StudioErrorCode as Kind};
