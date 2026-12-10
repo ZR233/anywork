@@ -320,32 +320,46 @@ impl LiveOwner {
             .pending
             .as_ref()
             .is_some_and(|pending| !pending.admitted);
+        // 可靠提交到此属于执行/会话所有者：`admit_prepared` 把已准备批次交给持久通道，
+        // `complete_handoff` 结束本次交接。显示 feed 与可选 RunCapture 排在交接之后，
+        // 它们的订阅、等待与失败都不能延后一条已准入的报告。
         self.binding
             .conversation
             .admit_prepared(&self.binding, &mut self.retained)?;
-        if newly_admitted && let Some(pending) = &self.retained.pending {
+        let admitted = self
+            .retained
+            .pending
+            .as_ref()
+            .map(|pending| (Arc::clone(&pending.write), Arc::clone(&pending.prepared)));
+        // 时间戳换算仍留在交接之前：它失败时批次保持保留，下一遍沿原路径重试。
+        let feed = match (&admitted, newly_admitted) {
+            (Some((_, prepared)), true) => Some(crate::history::milliseconds_from_seconds(
+                prepared.committed_at,
+            )?),
+            _ => None,
+        };
+        self.complete_handoff();
+        if let (Some((write, prepared)), Some(recorded_at)) = (&admitted, feed) {
             self.bus.observe_effect(
-                pending.write.effect.turn.as_ref(),
-                &pending.prepared.history_events,
-                crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
+                write.effect.turn.as_ref(),
+                &prepared.history_events,
+                recorded_at,
             );
         }
-        if let (Some(exporter), Some(history), Some(pending)) = (
-            &services.run_export,
-            &self.export_history,
-            &self.retained.pending,
-        ) && exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
+        if let (Some(exporter), Some(history), Some((_, prepared))) =
+            (&services.run_export, &self.export_history, &admitted)
+            && exporter.should_admit_effect(&self.thread.id, prepared.sequence)
         {
             let owner_id = self
                 .retained
                 .projection
                 .owner_id()
                 .unwrap_or(&self.thread.id);
-            let lifecycle = crate::history::capture_lifecycle(&pending.prepared.history_events);
+            let lifecycle = crate::history::capture_lifecycle(&prepared.history_events);
             exporter
                 .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
                     thread_id: &self.thread.id,
-                    sequence: pending.prepared.sequence,
+                    sequence: prepared.sequence,
                     lifecycle,
                     usage: &snapshot.usage_summary,
                     current_owner_id: owner_id,
@@ -354,7 +368,6 @@ impl LiveOwner {
                 })
                 .await;
         }
-        self.complete_handoff();
         Ok(())
     }
 
