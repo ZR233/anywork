@@ -71,7 +71,7 @@ impl StudioDirectoryState {
                 .get_agent(&agent.agent_id)
                 .expect("explicit close retains its directory agent");
             if let Some(status) = existing.native_status() {
-                agent.set_native_status(crate::studio::agent_close::directory_status(status, true));
+                agent.set_native_status(pl_studio_session::records::directory_status(status, true));
             }
         }
     }

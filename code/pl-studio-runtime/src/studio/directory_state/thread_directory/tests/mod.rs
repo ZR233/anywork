@@ -359,7 +359,7 @@ impl StudioDirectoryState {
                 .get_agent(&row.agent_id)
                 .expect("explicit close retains its directory agent");
             if let Some(current) = agent.native_status() {
-                *status = crate::studio::agent_close::directory_status(current, true);
+                *status = pl_studio_session::records::directory_status(current, true);
             }
         }
     }

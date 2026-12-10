@@ -1,12 +1,12 @@
 //! Immutable dispatch provenance. The selected child route belongs only to its saved Profile.
-use crate::{DelegationMode, DelegationPreference, DelegationSettings};
+use pl_studio_protocol::{DelegationMode, DelegationPreference, DelegationSettings};
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Result, ensure};
 
-pub(crate) const EXTENSION: &str = "studio.delegation";
+pub const EXTENSION: &str = "studio.delegation";
 const FORMAT: &str = "pl.studio.delegation";
 
-pub(crate) fn encode(selection: DelegationSettings) -> Result<OpaquePayload> {
+pub fn encode(selection: DelegationSettings) -> Result<OpaquePayload> {
     Ok(OpaquePayload::new(
         FORMAT,
         1,
@@ -14,7 +14,7 @@ pub(crate) fn encode(selection: DelegationSettings) -> Result<OpaquePayload> {
     )?)
 }
 
-pub(crate) fn saved(state: &ThreadSnapshot) -> Result<Option<DelegationSettings>> {
+pub fn saved(state: &ThreadSnapshot) -> Result<Option<DelegationSettings>> {
     state
         .extensions
         .get(EXTENSION)
@@ -22,7 +22,7 @@ pub(crate) fn saved(state: &ThreadSnapshot) -> Result<Option<DelegationSettings>
         .transpose()
 }
 
-pub(crate) fn decode(payload: &OpaquePayload) -> Result<DelegationSettings> {
+pub fn decode(payload: &OpaquePayload) -> Result<DelegationSettings> {
     ensure!(
         payload.format() == FORMAT && payload.version() == 1,
         "unsupported saved delegation encoding"
@@ -30,8 +30,8 @@ pub(crate) fn decode(payload: &OpaquePayload) -> Result<DelegationSettings> {
     Ok(serde_json::from_str(payload.content())?)
 }
 
-pub(crate) fn profile_model(profile: &crate::AgentProfileSnapshot) -> crate::NewThreadModelRoute {
-    crate::NewThreadModelRoute {
+pub fn profile_model(profile: &pl_studio_protocol::AgentProfileSnapshot) -> pl_studio_protocol::NewThreadModelRoute {
+    pl_studio_protocol::NewThreadModelRoute {
         account_id: profile.account_id.clone(),
         model_id: profile.model_id.clone(),
         effort: profile.effort.clone(),
@@ -41,22 +41,22 @@ pub(crate) fn profile_model(profile: &crate::AgentProfileSnapshot) -> crate::New
 /// Product admission uses the model owner's canonical selection, effort and connection rules.
 /// Credentials are checked without a network probe; OpenAI-compatible accounts explicitly allow
 /// credential-free local endpoints. All child query/spawn/continuation paths use this result.
-pub(crate) fn resolve_child_route(
-    config: &crate::StudioConfig,
-    profile: &crate::AgentProfileSnapshot,
-) -> crate::Result<pl_model::config::ResolvedModelRoute> {
+pub fn resolve_child_route(
+    config: &pl_studio_config::desired::StudioConfig,
+    profile: &pl_studio_protocol::AgentProfileSnapshot,
+) -> pl_protocol::Result<pl_model::config::ResolvedModelRoute> {
     resolve_child_selection(
         config,
         pl_model::config::AgentRoleId::new(profile.profile_id.clone())?,
-        &crate::studio::model_route::profile_route(profile)
-            .map_err(|error| crate::PureError::ConfigError(error.to_string()))?,
+        &crate::model_route::profile_route(profile)
+            .map_err(|error| pl_protocol::PureError::ConfigError(error.to_string()))?,
     )
 }
 
 // 子 Agent 模型路由解析由配置域持有；产品层只保留派发不可变性与提示词。
-pub(crate) use pl_studio_config::delegation::{resolve_child_selection, validate_credential};
+pub use pl_studio_config::delegation::{resolve_child_selection, validate_credential};
 
-pub(crate) fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> {
+pub fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> {
     if selection.mode == DelegationMode::Profile {
         return None;
     }
@@ -82,7 +82,7 @@ pub(crate) fn preference_prompt(selection: DelegationSettings) -> Option<&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AccountAuthenticationMethod, ChatGptAccountInfo};
+    use pl_studio_protocol::{AccountAuthenticationMethod, ChatGptAccountInfo};
     use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig, ReasoningEffort};
     use pl_model_auth::chatgpt::{
         ChatGptAuthError, ChatGptCredentialRecord, ChatGptCredentialStorage, ChatGptSession,
@@ -105,8 +105,8 @@ mod tests {
         }
     }
 
-    fn native_selection() -> Result<(crate::StudioConfig, ModelRouteConfig)> {
-        let mut config = crate::StudioConfig::default_config()?;
+    fn native_selection() -> Result<(pl_studio_config::desired::StudioConfig, ModelRouteConfig)> {
+        let mut config = pl_studio_config::desired::StudioConfig::default_config()?;
         let account = pl_model::config::builtin_account_catalog()?
             .templates
             .into_iter()
@@ -127,10 +127,10 @@ mod tests {
     }
 
     fn resolve(
-        config: &crate::StudioConfig,
+        config: &pl_studio_config::desired::StudioConfig,
         selector: &ModelRouteConfig,
-    ) -> crate::Result<pl_model::config::ResolvedModelRoute> {
-        resolve_child_selection(config, crate::config::root_agent_route_id(), selector)
+    ) -> pl_protocol::Result<pl_model::config::ResolvedModelRoute> {
+        resolve_child_selection(config, pl_studio_config::root_agent_route_id(), selector)
     }
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
             if token.is_some_and(|token| !token.trim().is_empty()) {
                 result?;
             } else {
-                assert!(matches!(result, Err(crate::PureError::ConfigError(_))));
+                assert!(matches!(result, Err(pl_protocol::PureError::ConfigError(_))));
             }
         }
         Ok(())

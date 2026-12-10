@@ -21,6 +21,7 @@ pl-studio-protocol = { workspace = true }
 pl-studio-storage = { workspace = true }
 pl-tool = { workspace = true }
 schemars = { workspace = true }
+sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

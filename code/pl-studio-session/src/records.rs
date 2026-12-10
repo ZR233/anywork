@@ -1,33 +1,33 @@
 use serde::{Deserialize, Serialize};
 
-pub(in crate::studio) use pl_studio_storage::records::{
+pub use pl_studio_storage::records::{
     AcpDirectoryTitle, AcpPeerTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
 };
 pub use pl_studio_storage::records::{
     AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot,
 };
 
-pub(in crate::studio) use pl_studio_storage::records::{DirectoryMember, DirectoryState};
+pub use pl_studio_storage::records::{DirectoryMember, DirectoryState};
 
-pub(in crate::studio) fn projected_backend(agent: &AgentDirectoryRecord) -> crate::AgentBackend {
+pub fn projected_backend(agent: &AgentDirectoryRecord) -> pl_studio_protocol::AgentBackend {
     match &agent.backend {
-        crate::AgentBackend::Native { config, status } => crate::AgentBackend::Native {
+        pl_studio_protocol::AgentBackend::Native { config, status } => pl_studio_protocol::AgentBackend::Native {
             config: config.clone(),
-            status: crate::studio::agent_close::directory_status(*status, agent.explicitly_closed),
+            status: directory_status(*status, agent.explicitly_closed),
         },
-        backend @ crate::AgentBackend::Acp { .. } => backend.clone(),
+        backend @ pl_studio_protocol::AgentBackend::Acp { .. } => backend.clone(),
     }
 }
 
-/// 从会话与成员目录事实投影 wire 目录行 [`crate::SessionDirectoryRow`]。
+/// 从会话与成员目录事实投影 wire 目录行 [`pl_studio_protocol::SessionDirectoryRow`]。
 ///
 /// 目录帧、增量事件与元数据观察共用该投影：行身份是 typed 四元组，会话级事实
 /// 随行携带；root/child 判定只读 `parent_agent_id`。
-pub(in crate::studio) fn row_projection(
+pub fn row_projection(
     session: &SessionDirectoryRecord,
     agent: &AgentDirectoryRecord,
-) -> crate::SessionDirectoryRow {
-    crate::SessionDirectoryRow {
+) -> pl_studio_protocol::SessionDirectoryRow {
+    pl_studio_protocol::SessionDirectoryRow {
         session_id: session.session_id.clone(),
         agent_id: agent.agent_id.clone(),
         parent_agent_id: agent.parent_agent_id.clone(),
@@ -62,19 +62,19 @@ pub(in crate::studio) fn row_projection(
     }
 }
 
-/// 从会话与成员目录事实投影 Native 执行域的 [`crate::Thread`]。
+/// 从会话与成员目录事实投影 Native 执行域的 [`pl_studio_protocol::Thread`]。
 ///
 /// 投影只服务 Native 消费方；默认 Thread 地址由同一目录切面的成员解析，
 /// 不假定 Session、Agent 和 Thread 的 ID 字节相同。
-pub(in crate::studio) fn thread_projection(
+pub fn thread_projection(
     session: &SessionDirectoryRecord,
     agent: &AgentDirectoryRecord,
     resolve_thread: impl Fn(&str) -> Option<String>,
-) -> anyhow::Result<crate::Thread> {
-    let crate::AgentBackend::Native { status, .. } = projected_backend(agent) else {
+) -> anyhow::Result<pl_studio_protocol::Thread> {
+    let pl_studio_protocol::AgentBackend::Native { status, .. } = projected_backend(agent) else {
         return Err(
-            crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                backend: crate::AgentBackendKind::Acp,
+            crate::ThreadAssemblyError::UnsupportedBackend {
+                backend: pl_studio_protocol::AgentBackendKind::Acp,
             }
             .into(),
         );
@@ -94,7 +94,7 @@ pub(in crate::studio) fn thread_projection(
                 .ok_or_else(|| anyhow::anyhow!("directory parent member is missing"))
         })
         .transpose()?;
-    Ok(crate::Thread {
+    Ok(pl_studio_protocol::Thread {
         id: agent.thread_id.clone(),
         workspace_id: session.workspace_id.clone(),
         title: agent.title.clone().unwrap_or_else(|| session.title.clone()),
@@ -124,8 +124,8 @@ pub(in crate::studio) fn thread_projection(
 /// 供旧测试的 `Thread` 惯用法注册目录行：root `Thread` 产生会话 + 主成员记录，
 /// child 只产生成员记录（其会话事实由同一测试先注册的父行建立）。
 #[cfg(any(test, feature = "benchmarks"))]
-pub(in crate::studio) fn directory_facts_from_thread(
-    thread: &crate::Thread,
+pub fn directory_facts_from_thread(
+    thread: &pl_studio_protocol::Thread,
 ) -> (Option<SessionDirectoryRecord>, AgentDirectoryRecord) {
     let session = thread
         .parent_thread_id
@@ -156,8 +156,8 @@ pub(in crate::studio) fn directory_facts_from_thread(
             .parent_thread_id
             .is_some()
             .then(|| thread.title.clone()),
-        backend: crate::AgentBackend::Native {
-            config: crate::NativeAgentConfig {
+        backend: pl_studio_protocol::AgentBackend::Native {
+            config: pl_studio_protocol::NativeAgentConfig {
                 route: thread.frozen_model.clone(),
                 system_instructions: None,
             },
@@ -178,12 +178,12 @@ pub struct ThreadRecord {
     pub id: String,
     pub workspace_id: String,
     pub title: String,
-    pub mode: Option<crate::mode::ThreadModeId>,
+    pub mode: Option<pl_studio_protocol::mode::ThreadModeId>,
     /// 会话工作区模式：Thread 的 canonical 产品事实，不由 GUI 或目录查询推导。
-    pub workspace_mode: crate::ThreadWorkspaceMode,
-    pub delegation_mode: crate::DelegationMode,
-    pub delegation_preference: crate::DelegationPreference,
-    pub frozen_model: Option<crate::NewThreadModelRoute>,
+    pub workspace_mode: pl_studio_protocol::ThreadWorkspaceMode,
+    pub delegation_mode: pl_studio_protocol::DelegationMode,
+    pub delegation_preference: pl_studio_protocol::DelegationPreference,
+    pub frozen_model: Option<pl_studio_protocol::NewThreadModelRoute>,
     /// 会话对外唯一 canonical 工作区地址，创建会话时写定、之后只读。
     pub workspace_path: String,
     pub created_at: i64,
@@ -197,7 +197,7 @@ pub struct ThreadRecord {
     pub thread_kind: ThreadKind,
     pub agent_path: String,
     pub role: String,
-    pub status: crate::ThreadStatus,
+    pub status: pl_studio_protocol::ThreadStatus,
     pub summary: Option<String>,
     pub error: Option<String>,
     pub runtime_updated_at: Option<i64>,
@@ -205,7 +205,7 @@ pub struct ThreadRecord {
 
 impl ThreadRecord {
     /// 从目录事实构造记录（创建命令返回值用）；runtime 派生列取缺省值。
-    pub(in crate::studio) fn from_directory_thread(thread: crate::Thread) -> Self {
+    pub fn from_directory_thread(thread: pl_studio_protocol::Thread) -> Self {
         let thread_kind = if thread.parent_thread_id.is_some() {
             ThreadKind::Agent
         } else {
@@ -242,7 +242,7 @@ impl ThreadRecord {
     }
 }
 
-impl From<ThreadRecord> for crate::Thread {
+impl From<ThreadRecord> for pl_studio_protocol::Thread {
     fn from(value: ThreadRecord) -> Self {
         Self {
             id: value.id,
@@ -296,5 +296,26 @@ impl ThreadVisibility {
             Self::Active => "active",
             Self::Archived => "archived",
         }
+    }
+}
+
+/// Cold projections expose resumability, not the previous process owner's resource lifecycle.
+pub fn directory_status(
+    status: pl_studio_protocol::ThreadStatus,
+    explicit: bool,
+) -> pl_studio_protocol::ThreadStatus {
+    use pl_studio_protocol::ThreadStatus;
+    if explicit {
+        match status {
+            ThreadStatus::Closed | ThreadStatus::CloseFailed => status,
+            _ => ThreadStatus::Closing,
+        }
+    } else if matches!(
+        status,
+        ThreadStatus::Closed | ThreadStatus::Closing | ThreadStatus::CloseFailed
+    ) {
+        ThreadStatus::Idle
+    } else {
+        status
     }
 }

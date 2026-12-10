@@ -71,24 +71,3 @@ pub(crate) async fn commit(thread: &any_agent::thread::AgentHost) -> Result<()> 
     thread.flush().await?;
     Ok(())
 }
-
-/// Cold projections expose resumability, not the previous process owner's resource lifecycle.
-pub(in crate::studio) fn directory_status(
-    status: crate::ThreadStatus,
-    explicit: bool,
-) -> crate::ThreadStatus {
-    use crate::ThreadStatus;
-    if explicit {
-        match status {
-            ThreadStatus::Closed | ThreadStatus::CloseFailed => status,
-            _ => ThreadStatus::Closing,
-        }
-    } else if matches!(
-        status,
-        ThreadStatus::Closed | ThreadStatus::Closing | ThreadStatus::CloseFailed
-    ) {
-        ThreadStatus::Idle
-    } else {
-        status
-    }
-}

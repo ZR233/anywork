@@ -1,25 +1,24 @@
 pub(crate) mod agent_close;
+pub(crate) use pl_studio_session::{
+    delegation, model_route, records, session_data_error, workspace_receipt,
+};
 #[cfg(feature = "benchmarks")]
 #[doc(hidden)]
 pub mod benchmark;
 pub(crate) mod bot_owner;
 pub(crate) mod catalog;
 pub(crate) mod conversation_store;
-pub(crate) mod delegation;
 mod directory_state;
 mod ids;
 mod instance;
 pub(crate) mod model_binding;
-pub(crate) mod model_route;
 pub(crate) mod paths;
 pub(crate) mod producer_migration;
-mod records;
 mod recovery_registry;
 pub(crate) mod runtime;
 mod runtime_lock;
 mod runtime_options;
 mod runtime_state;
-pub(crate) mod session_data_error;
 pub(crate) mod session_runtime;
 pub(crate) mod startup;
 pub(crate) mod storage;
@@ -30,7 +29,6 @@ pub(crate) mod thread;
 pub(crate) mod thread_factory;
 pub(crate) mod thread_projection;
 pub(crate) mod transfer;
-pub(crate) mod workspace_receipt;
 
 pub use directory_state::StudioDirectoryState;
 pub(crate) use ids::{content_owner_key, new_id, unix_seconds};

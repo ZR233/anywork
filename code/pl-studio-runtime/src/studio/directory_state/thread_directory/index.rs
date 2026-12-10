@@ -849,7 +849,7 @@ impl ThreadDirectoryIndex {
         let agent = entry.root_agent()?;
         let session = &entry.session;
         let native = agent.native_status().map(|status| {
-            crate::studio::agent_close::directory_status(status, agent.explicitly_closed)
+            pl_studio_session::records::directory_status(status, agent.explicitly_closed)
         });
         let acp = self
             .acp_activity

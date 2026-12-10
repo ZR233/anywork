@@ -2,7 +2,7 @@ use any_agent::model::ModelError;
 
 /// Session data failures retain their stage and original cause independently of workspace checks.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SessionDataError {
+pub enum SessionDataError {
     #[error("Could not load the saved conversation checkpoint")]
     Load(#[source] anyhow::Error),
     #[error("Could not prepare saved model data in the conversation checkpoint")]
@@ -35,19 +35,19 @@ pub(crate) enum SessionDataError {
     #[error("Could not load or save the frozen workspace identity")]
     WorkspaceIdentityStorage(#[source] anyhow::Error),
     #[error("Could not persist the saved worktree lease")]
-    LeasePersistence(#[source] crate::PureError),
+    LeasePersistence(#[source] pl_protocol::PureError),
 }
 
 impl SessionDataError {
     /// The innermost saved-data phase identifies the operation that failed.
-    pub(crate) fn find(error: &anyhow::Error) -> Option<&Self> {
+    pub fn find(error: &anyhow::Error) -> Option<&Self> {
         error
             .chain()
             .filter_map(|cause| cause.downcast_ref())
             .last()
     }
 
-    pub(crate) fn retryable(&self) -> bool {
+    pub fn retryable(&self) -> bool {
         match self {
             Self::LeasePersistence(_) => true,
             Self::Load(source) => source.is::<std::io::Error>(),

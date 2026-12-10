@@ -7,16 +7,16 @@ use any_agent::{
 use anyhow::{Context, Result, bail};
 use pl_model::config::{AccountId, ModelRouteConfig, ReasoningEffort};
 
-pub(crate) const MODEL_ROUTE_EXTENSION: &str = "studio.model-route";
-pub(crate) const MODEL_ROUTE_FORMAT: &str = "pl.studio.model-route";
-pub(crate) const AGENT_PROFILE_EXTENSION: &str = "studio.agent-profile";
-pub(crate) const AGENT_PROFILE_FORMAT: &str = "pl.studio.agent-profile";
+pub const MODEL_ROUTE_EXTENSION: &str = "studio.model-route";
+pub const MODEL_ROUTE_FORMAT: &str = "pl.studio.model-route";
+pub const AGENT_PROFILE_EXTENSION: &str = "studio.agent-profile";
+pub const AGENT_PROFILE_FORMAT: &str = "pl.studio.agent-profile";
 const FORMAT_VERSION: u32 = 2;
 
 /// Root Thread selection stored atomically with its model and effort. Global
 /// model routes and frozen Agent Profiles do not carry session speed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ThreadModelSelection {
+pub struct ThreadModelSelection {
     #[serde(flatten)]
     pub model: ModelRouteConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,27 +33,27 @@ impl From<ModelRouteConfig> for ThreadModelSelection {
 }
 
 impl ThreadModelSelection {
-    pub(crate) fn resolve(
+    pub fn resolve(
         &self,
-        config: &crate::StudioConfig,
+        config: &pl_studio_config::desired::StudioConfig,
     ) -> pl_model::Result<pl_model::config::ResolvedModelRoute> {
         config
             .models
-            .resolve_route(crate::config::root_agent_route_id(), &self.model)?
+            .resolve_route(pl_studio_config::root_agent_route_id(), &self.model)?
             .with_service_tier(self.service_tier.as_deref())
     }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SavedModelRoute {
+pub struct SavedModelRoute {
     pub route: ThreadModelSelection,
     pub revision: u64,
 }
 
 impl SavedModelRoute {
-    pub(crate) fn snapshot(self, available: bool) -> crate::ThreadModelRouteSnapshot {
-        crate::ThreadModelRouteSnapshot {
+    pub fn snapshot(self, available: bool) -> pl_studio_protocol::ThreadModelRouteSnapshot {
+        pl_studio_protocol::ThreadModelRouteSnapshot {
             account_id: self.route.model.account_id.into_string(),
             model_id: self.route.model.model_id,
             effort: self
@@ -70,7 +70,7 @@ impl SavedModelRoute {
     }
 }
 
-pub(crate) fn projected(state: &ThreadSnapshot) -> Result<Option<crate::ThreadModelRouteSnapshot>> {
+pub fn projected(state: &ThreadSnapshot) -> Result<Option<pl_studio_protocol::ThreadModelRouteSnapshot>> {
     let child = state.extensions.contains_key(AGENT_PROFILE_EXTENSION);
     Ok(route_record(state, child)?.map(|(record, route)| {
         SavedModelRoute {
@@ -81,7 +81,7 @@ pub(crate) fn projected(state: &ThreadSnapshot) -> Result<Option<crate::ThreadMo
     }))
 }
 
-pub(crate) fn encode(route: &ThreadModelSelection) -> Result<OpaquePayload> {
+pub fn encode(route: &ThreadModelSelection) -> Result<OpaquePayload> {
     Ok(OpaquePayload::new(
         MODEL_ROUTE_FORMAT,
         FORMAT_VERSION,
@@ -89,11 +89,11 @@ pub(crate) fn encode(route: &ThreadModelSelection) -> Result<OpaquePayload> {
     )?)
 }
 
-pub(crate) fn decode(payload: &OpaquePayload) -> Result<ThreadModelSelection> {
+pub fn decode(payload: &OpaquePayload) -> Result<ThreadModelSelection> {
     decode_route_payload(payload, MODEL_ROUTE_FORMAT, "model route")
 }
 
-pub(crate) fn saved(state: &ThreadSnapshot) -> Result<Option<SavedModelRoute>> {
+pub fn saved(state: &ThreadSnapshot) -> Result<Option<SavedModelRoute>> {
     state
         .extensions
         .get(MODEL_ROUTE_EXTENSION)
@@ -106,7 +106,7 @@ pub(crate) fn saved(state: &ThreadSnapshot) -> Result<Option<SavedModelRoute>> {
         .transpose()
 }
 
-pub(crate) fn encode_profile(profile: &crate::AgentProfileSnapshot) -> Result<OpaquePayload> {
+pub fn encode_profile(profile: &pl_studio_protocol::AgentProfileSnapshot) -> Result<OpaquePayload> {
     Ok(OpaquePayload::new(
         AGENT_PROFILE_FORMAT,
         FORMAT_VERSION,
@@ -114,9 +114,9 @@ pub(crate) fn encode_profile(profile: &crate::AgentProfileSnapshot) -> Result<Op
     )?)
 }
 
-pub(crate) fn saved_profile(
+pub fn saved_profile(
     state: &ThreadSnapshot,
-) -> Result<Option<(crate::AgentProfileSnapshot, u64)>> {
+) -> Result<Option<(pl_studio_protocol::AgentProfileSnapshot, u64)>> {
     state
         .extensions
         .get(AGENT_PROFILE_EXTENSION)
@@ -134,10 +134,10 @@ pub(crate) fn saved_profile(
 /// A missing snapshot fails with the original checkpoint preserved: rebuilding it from the
 /// current catalog, an empty instruction body or a synthesized revision would fabricate an
 /// executable Agent that the session never had.
-pub(crate) fn required_saved_profile(
+pub fn required_saved_profile(
     state: &ThreadSnapshot,
     child_id: &str,
-) -> Result<crate::AgentProfileSnapshot> {
+) -> Result<pl_studio_protocol::AgentProfileSnapshot> {
     saved_profile(state)?
         .map(|(profile, _)| profile)
         .ok_or_else(|| {
@@ -147,7 +147,7 @@ pub(crate) fn required_saved_profile(
         })
 }
 
-pub(crate) fn profile_route(profile: &crate::AgentProfileSnapshot) -> Result<ModelRouteConfig> {
+pub fn profile_route(profile: &pl_studio_protocol::AgentProfileSnapshot) -> Result<ModelRouteConfig> {
     Ok(ModelRouteConfig {
         account_id: AccountId::new(profile.account_id.clone())?,
         model_id: profile.model_id.clone(),
@@ -158,8 +158,8 @@ pub(crate) fn profile_route(profile: &crate::AgentProfileSnapshot) -> Result<Mod
 /// Structural placeholder for history-only restoration. It is never installed as an executable
 /// model and is never a directory/query identity; saved selectors/Profile remain authoritative.
 /// In particular, withdrawal must not re-import an identically named bundled model.
-pub(crate) fn unavailable_placeholder(
-    config: &crate::StudioConfig,
+pub fn unavailable_placeholder(
+    config: &pl_studio_config::desired::StudioConfig,
     role: pl_model::config::AgentRoleId,
     selector: &ModelRouteConfig,
 ) -> Result<pl_model::config::ResolvedModelRoute> {
@@ -217,7 +217,7 @@ pub(crate) fn unavailable_placeholder(
     })
 }
 
-pub(crate) fn route_record(
+pub fn route_record(
     state: &ThreadSnapshot,
     child: bool,
 ) -> Result<Option<(&ExtensionRecord, ThreadModelSelection)>> {
@@ -225,7 +225,7 @@ pub(crate) fn route_record(
         let Some(record) = state.extensions.get(AGENT_PROFILE_EXTENSION) else {
             return Ok(None);
         };
-        let profile: crate::AgentProfileSnapshot =
+        let profile: pl_studio_protocol::AgentProfileSnapshot =
             decode_profile_payload(&record.payload, AGENT_PROFILE_FORMAT, "Agent Profile")?;
         Ok(Some((record, profile_route(&profile)?.into())))
     } else {
@@ -238,10 +238,10 @@ pub(crate) fn route_record(
 
 /// Availability describes next admission, not whether an old in-flight session is still resident.
 /// This never changes the saved selector or tears down a running model.
-pub(crate) fn annotate_availability(
-    route: Option<&mut crate::ThreadModelRouteSnapshot>,
-    thread: &crate::Thread,
-    config: &crate::StudioConfig,
+pub fn annotate_availability(
+    route: Option<&mut pl_studio_protocol::ThreadModelRouteSnapshot>,
+    thread: &pl_studio_protocol::Thread,
+    config: &pl_studio_config::desired::StudioConfig,
 ) -> Result<()> {
     let Some(route) = route else {
         return Ok(());
@@ -252,7 +252,7 @@ pub(crate) fn annotate_availability(
         effort: route.effort.clone().map(ReasoningEffort::new),
     };
     let resolved = if thread.parent_thread_id.is_some() {
-        crate::studio::delegation::resolve_child_selection(
+        crate::delegation::resolve_child_selection(
             config,
             pl_model::config::AgentRoleId::new(thread.role.clone())?,
             &selector,
@@ -264,7 +264,7 @@ pub(crate) fn annotate_availability(
         }
         .resolve(config)
         .and_then(|route| {
-            crate::studio::delegation::validate_credential(&route)?;
+            crate::delegation::validate_credential(&route)?;
             Ok(route)
         })
     };
@@ -303,7 +303,7 @@ fn decode_profile_payload(
     payload: &OpaquePayload,
     expected_format: &str,
     label: &str,
-) -> Result<crate::AgentProfileSnapshot> {
+) -> Result<pl_studio_protocol::AgentProfileSnapshot> {
     if payload.format() != expected_format || payload.version() != FORMAT_VERSION {
         bail!(
             "unsupported saved {label} codec {} version {}; explicit recovery migration required",
