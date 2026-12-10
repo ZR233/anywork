@@ -15,7 +15,7 @@ use crate::thread_assembler::agent_review::ReviewDeliverySource;
 use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
-use pl_studio_session::execution_commit::{self, BatchStage, CommitBatch, ExecutionCommitEffects};
+use pl_studio_session::execution_commit::{BatchStage, CommitBatch};
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -109,6 +109,7 @@ pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) write: Arc<HistoryExport>,
     pub(in crate::studio) prepared: Arc<crate::studio::thread_projection::PreparedEffect>,
     terminal: Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>,
+    display_attempted: bool,
     pub(super) mode: HandoffMode,
     pub(in crate::studio) batch: CommitBatch<FrozenFacts>,
 }
@@ -129,6 +130,10 @@ struct FrozenCoverage {
 }
 
 impl LiveOwner {
+    pub(super) fn terminal_display_is_dirty(&self) -> bool {
+        self.terminal_display_dirty
+    }
+
     pub(super) async fn open(
         projector: &ObservationServices,
         handle: &AgentHost,
@@ -275,6 +280,7 @@ impl LiveOwner {
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
         mode: HandoffMode,
+        display: &DisplayInputs<'_>,
     ) -> Result<()> {
         let effect = &write.effect;
         anyhow::ensure!(
@@ -300,10 +306,11 @@ impl LiveOwner {
             write: Arc::clone(write),
             prepared,
             terminal: None,
+            display_attempted: false,
             mode,
             batch: CommitBatch::prepared(),
         });
-        let result = self.finish_pending(services, snapshot).await;
+        let result = self.finish_pending(services, snapshot, display).await;
         tracing::debug!(
             target: "conversation_work",
             thread_id = self.thread.id,
@@ -318,8 +325,26 @@ impl LiveOwner {
         &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
+        display: &DisplayInputs<'_>,
     ) -> Result<()> {
-        execution_commit::finish_pending(self, (services, snapshot)).await
+        while let Some(stage) = self
+            .retained
+            .pending
+            .as_ref()
+            .map(|pending| pending.batch.stage())
+        {
+            self.perform_stage(stage, services, snapshot, display)
+                .await?;
+            if self
+                .retained
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.batch.stage() == stage)
+            {
+                anyhow::bail!("retained handoff has not reached its terminal stage");
+            }
+        }
+        Ok(())
     }
 
     /// 阶段一：冻结本批事实和 writer 已发布的固定切点（只一次）。
@@ -398,38 +423,46 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// 阶段五：显示 feed；可靠交付完成后发布，已过本阶段不重发。
+    /// Display is best effort, attempted once after terminal transfer and before export.
+    /// Record the attempt before invoking callbacks so a cancelled export does not replay it.
     fn publish_pending_display(&mut self) {
-        let Some(pending) = self.retained.pending.as_ref() else {
+        let Some(pending) = self.retained.pending.as_mut() else {
             return;
         };
-        if pending.batch.stage() != BatchStage::Exported {
+        if pending.batch.stage() != BatchStage::Transferred || pending.display_attempted {
             return;
         }
-        let Some(frozen) = pending.batch.facts() else {
-            return;
-        };
-        if let Some(turn) =
-            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
-        {
-            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
-        }
-        match crate::history::milliseconds_from_seconds(frozen.committed_at) {
-            Ok(recorded_at) => self.bus.observe_effect(
+        pending.display_attempted = true;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            let pending = self
+                .retained
+                .pending
+                .as_ref()
+                .expect("retained display batch");
+            let frozen = pending
+                .batch
+                .facts()
+                .context("display batch has no frozen facts")?;
+            if let Some(turn) =
+                crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
+            {
+                self.terminal_display_dirty |= self.slot.set_last_turn(turn);
+            }
+            let recorded_at = crate::history::milliseconds_from_seconds(frozen.committed_at)?;
+            self.bus.observe_effect(
                 pending.write.effect.turn.as_ref(),
                 &pending.prepared.history_events,
                 recorded_at,
-            ),
-            Err(error) => {
-                tracing::warn!(thread_id = self.thread.id, %error, "could not publish effect display");
-                let requested = *self.state.display_request.borrow();
-                self.state
-                    .display_failure
-                    .send_replace(Some((requested, Arc::new(error.into()))));
-            }
-        }
-        if let Some(pending) = self.retained.pending.as_mut() {
-            pending.batch.presented();
+            );
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("effect display projection panicked")));
+        if let Err(error) = result {
+            tracing::warn!(thread_id = self.thread.id, %error, "could not publish effect display");
+            let requested = *self.state.display_request.borrow();
+            self.state
+                .display_failure
+                .send_replace(Some((requested, Arc::new(error))));
         }
     }
 
@@ -487,7 +520,7 @@ impl LiveOwner {
             .retained
             .pending
             .as_ref()
-            .is_some_and(|pending| pending.batch.stage() == BatchStage::Displayed)
+            .is_some_and(|pending| pending.batch.stage() == BatchStage::Exported)
         {
             self.retained.pending = None;
         }
@@ -1011,18 +1044,13 @@ fn subscribe_model(
         .map_err(Into::into)
 }
 
-impl<'a> ExecutionCommitEffects<(&'a ObservationServices, &'a ThreadSnapshot)> for LiveOwner {
-    fn pending_stage(&self) -> Option<BatchStage> {
-        self.retained
-            .pending
-            .as_ref()
-            .map(|pending| pending.batch.stage())
-    }
-
+impl LiveOwner {
     async fn perform_stage(
         &mut self,
         stage: BatchStage,
-        (services, snapshot): (&'a ObservationServices, &'a ThreadSnapshot),
+        services: &ObservationServices,
+        snapshot: &ThreadSnapshot,
+        display: &DisplayInputs<'_>,
     ) -> Result<()> {
         match stage {
             BatchStage::Prepared => {
@@ -1039,9 +1067,14 @@ impl<'a> ExecutionCommitEffects<(&'a ObservationServices, &'a ThreadSnapshot)> f
             BatchStage::Admitted => self.freeze_pending(services, snapshot)?,
             BatchStage::Frozen => self.stage_local_handoff(),
             BatchStage::Staged => self.transfer_pending_terminal(services).await?,
-            BatchStage::Transferred => self.export_pending(services).await,
-            BatchStage::Exported => self.publish_pending_display(),
-            BatchStage::Displayed => self.finish_pending_handoff(),
+            BatchStage::Transferred => {
+                self.publish_pending_display();
+                if self.terminal_display_is_dirty() {
+                    self.publish_display(snapshot, display);
+                }
+                self.export_pending(services).await;
+            }
+            BatchStage::Exported => self.finish_pending_handoff(),
         }
         Ok(())
     }

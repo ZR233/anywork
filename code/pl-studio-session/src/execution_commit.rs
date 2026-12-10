@@ -9,7 +9,6 @@ pub enum BatchStage {
     Staged,
     Transferred,
     Exported,
-    Displayed,
 }
 
 pub struct CommitBatch<F> {
@@ -52,10 +51,6 @@ impl<F> CommitBatch<F> {
         self.advance(BatchStage::Staged, BatchStage::Transferred);
     }
 
-    pub fn presented(&mut self) {
-        self.advance(BatchStage::Exported, BatchStage::Displayed);
-    }
-
     pub fn exported(&mut self) {
         self.advance(BatchStage::Transferred, BatchStage::Exported);
     }
@@ -64,36 +59,6 @@ impl<F> CommitBatch<F> {
         assert_eq!(self.stage, previous, "invalid retained batch transition");
         self.stage = next;
     }
-}
-
-/// Effects for the one retained batch. The caller already owns the execution worker and
-/// its Storage qualification; this port does not spawn work or acquire another worker.
-///
-/// A successful effect may leave its stage unchanged only when the corresponding
-/// obligation is still unavailable. Durability is the Storage writer's own receipt,
-/// not inferred by the session from admission or any display callback.
-pub trait ExecutionCommitEffects<C> {
-    fn pending_stage(&self) -> Option<BatchStage>;
-    fn perform_stage(
-        &mut self,
-        stage: BatchStage,
-        context: C,
-    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
-}
-
-/// Finish the current batch in commit order, resuming after the last accepted effect.
-/// Do not take a second batch or yield ownership of the pending facts to the caller.
-pub async fn finish_pending<C: Copy>(
-    effects: &mut impl ExecutionCommitEffects<C>,
-    context: C,
-) -> anyhow::Result<()> {
-    while let Some(stage) = effects.pending_stage() {
-        effects.perform_stage(stage, context).await?;
-        if effects.pending_stage() == Some(stage) {
-            anyhow::bail!("retained handoff has not reached its terminal stage");
-        }
-    }
-    Ok(())
 }
 
 /// The one outstanding transfer of a retained terminal effect. Staging moves responsibility

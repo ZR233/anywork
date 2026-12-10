@@ -637,6 +637,7 @@ impl ProjectionWorker {
         let live = live
             .as_mut()
             .expect("live projection owner was just installed");
+        live.publish_display(snapshot, display);
         live.first_send &= *continuous;
         // The projection owner is the single producer of realtime content: it folds every admitted
         // fact exactly once, publishes it into the shared session and broadcasts the typed change,
@@ -688,7 +689,7 @@ impl ProjectionWorker {
             if let Some(mode) = retained_mode {
                 // Same batch, same mode: no re-seed, no re-fold, no re-projection and no
                 // re-decided delivery — only the report preparation and the handoff are retried.
-                live.finish_pending(services, snapshot).await?;
+                live.finish_pending(services, snapshot, display).await?;
                 if mode == HandoffMode::Live {
                     newest_commit_at = newest_commit_at.max(write.effect.committed_at);
                 }
@@ -697,18 +698,20 @@ impl ProjectionWorker {
             if sequence <= recovered_through {
                 // A fact the owner committed before this projection existed: it is already part of
                 // the snapshot the projection was seeded from, so it is folded for durability only.
-                live.advance(services, &write, snapshot, HandoffMode::Behind)
+                live.advance(services, &write, snapshot, HandoffMode::Behind, display)
                     .await?;
                 continue;
             }
-            live.advance(services, &write, snapshot, HandoffMode::Live)
+            live.advance(services, &write, snapshot, HandoffMode::Live, display)
                 .await?;
             newest_commit_at = newest_commit_at.max(write.effect.committed_at);
         }
         live.retained
             .projection
             .confirm_sources(display.history.committed_sequence);
-        live.publish_display(snapshot, display);
+        if live.terminal_display_is_dirty() {
+            live.publish_display(snapshot, display);
+        }
         if !products {
             return Ok(());
         }
