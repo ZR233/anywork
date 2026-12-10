@@ -314,7 +314,7 @@ impl BlockingSlot {
 }
 
 async fn join_slot(slot: &mut Option<JoinHandle<()>>) -> Result<(), FeishuError> {
-    crate::connectors::manager::join_owned_task(slot)
+    pl_studio_connectors::connection_owner::join_owned_task(slot)
         .await
         .map_err(|_| join_error())
 }

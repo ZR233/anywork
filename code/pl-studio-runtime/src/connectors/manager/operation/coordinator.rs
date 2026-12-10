@@ -6,7 +6,6 @@ pub(super) use delete::recover_removed_config;
 use super::diagnostics::*;
 use super::{BotMutation, BotOperationOwner, RegistrationSave};
 use crate::connectors::manager::config::{BotConfigFile, try_load_config};
-use crate::connectors::manager::connect::BotConnectionOwner;
 use crate::connectors::manager::credentials::{
     CredentialCommit, CredentialDecision, CredentialPrepare, CredentialRecovery,
     abandon_prepared_credentials, auth_invalidate, commit_prepared_credentials,
@@ -22,6 +21,7 @@ use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate,
     BotsCommandReply, SaveBotRequest,
 };
+use pl_studio_connectors::connection_owner::BotConnectionOwner;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

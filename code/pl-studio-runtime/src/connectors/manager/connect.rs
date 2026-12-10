@@ -1,110 +1,12 @@
 use super::config::{BotConfigFile, BotPlatformConfig};
 use super::owner::{ConnectorManager, ManagedBot, RuntimeInboundHost};
-use crate::BotConnectionState;
 use crate::connectors::platforms::feishu::connection::FeishuConnector;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::connectors::port::{InboundHost, PlatformConnector, publish_connection_state};
+use crate::connectors::port::InboundHost;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::{Mutex, watch};
+use std::sync::atomic::Ordering;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-
-pub struct BotConnectionOwner {
-    operations: Mutex<()>,
-    cancel: Mutex<CancellationToken>,
-    task: Mutex<Option<JoinHandle<()>>>,
-    state: watch::Sender<BotConnectionState>,
-    sealed: AtomicBool,
-}
-
-impl BotConnectionOwner {
-    pub fn new() -> Self {
-        Self {
-            operations: Mutex::new(()),
-            cancel: Mutex::new(CancellationToken::new()),
-            task: Mutex::new(None),
-            state: watch::channel(BotConnectionState::Disabled).0,
-            sealed: AtomicBool::new(false),
-        }
-    }
-
-    pub fn snapshot(&self) -> BotConnectionState {
-        self.state.borrow().clone()
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<BotConnectionState> {
-        self.state.subscribe()
-    }
-
-    pub async fn close(&self) -> Result<(), FeishuError> {
-        let _operation = self.operations.lock().await;
-        self.sealed.store(true, Ordering::SeqCst);
-        self.join_inner().await?;
-        publish_connection_state(&self.state, BotConnectionState::Disabled);
-        Ok(())
-    }
-
-    pub async fn stop(&self) -> Result<(), FeishuError> {
-        let _operation = self.operations.lock().await;
-        self.join_inner().await?;
-        publish_connection_state(&self.state, BotConnectionState::Disabled);
-        Ok(())
-    }
-
-    pub async fn start(
-        &self,
-        connector: impl PlatformConnector,
-        host: impl InboundHost,
-    ) -> Result<(), FeishuError> {
-        let _operation = self.operations.lock().await;
-        if self.sealed.load(Ordering::SeqCst) {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Unavailable,
-                "bot connection is sealed",
-                false,
-                None,
-            ));
-        }
-        self.join_inner().await?;
-        if !host.is_current() {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Conflict,
-                "connection start was superseded before launch",
-                true,
-                None,
-            ));
-        }
-        let cancel = CancellationToken::new();
-        *self.cancel.lock().await = cancel.clone();
-        publish_connection_state(&self.state, BotConnectionState::Connecting);
-        {
-            let mut slot = self.task.lock().await;
-            let task = tokio::spawn(connector.run_connection(host, self.state.clone(), cancel));
-            *slot = Some(task);
-        }
-        Ok(())
-    }
-
-    async fn join_inner(&self) -> Result<(), FeishuError> {
-        self.cancel.lock().await.cancel();
-        let mut slot = self.task.lock().await;
-        if slot.is_none() {
-            return Ok(());
-        }
-        let joined = super::join_owned_task(&mut slot).await;
-        drop(slot);
-        *self.cancel.lock().await = CancellationToken::new();
-        joined.map_err(|_| {
-            FeishuError::new(
-                FeishuErrorKind::Unavailable,
-                "bot connection join failed",
-                true,
-                None,
-            )
-        })
-    }
-}
 
 impl ConnectorManager {
     pub(crate) async fn start_connection(
@@ -206,14 +108,16 @@ impl WatchSlot {
 
     pub(super) async fn join(&mut self) -> Result<(), FeishuError> {
         self.cancel.cancel();
-        super::join_owned_task(&mut self.handle).await.map_err(|_| {
-            FeishuError::new(
-                FeishuErrorKind::Unavailable,
-                "bot connection watch join failed",
-                true,
-                None,
-            )
-        })
+        pl_studio_connectors::connection_owner::join_owned_task(&mut self.handle)
+            .await
+            .map_err(|_| {
+                FeishuError::new(
+                    FeishuErrorKind::Unavailable,
+                    "bot connection watch join failed",
+                    true,
+                    None,
+                )
+            })
     }
 }
 

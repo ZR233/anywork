@@ -31,21 +31,6 @@ pub(crate) use host::StudioBotSessionHost;
 pub(crate) use owner::ConnectorManager;
 pub(super) use send::SendRate;
 
-/// Borrow the handle while waiting so cancellation of the waiter leaves it in the owner's slot.
-async fn join_owned_task(
-    slot: &mut Option<tokio::task::JoinHandle<()>>,
-) -> Result<(), tokio::task::JoinError> {
-    let Some(handle) = slot.as_mut() else {
-        return Ok(());
-    };
-    let joined = handle.await;
-    *slot = None;
-    match joined {
-        Err(error) if error.is_cancelled() => Ok(()),
-        result => result,
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) enum SendAuthority {
     Owner,

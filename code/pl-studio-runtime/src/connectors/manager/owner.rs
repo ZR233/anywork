@@ -4,7 +4,6 @@
 //! 装配、快照投影与入站 host。
 
 use super::config::{BotConfigFile, validate_bot_id};
-use super::connect::BotConnectionOwner;
 use super::occupancy::OccupancyTasks;
 use super::operation::BotDiagnosticSet;
 use super::registration::ActiveRegistration;
@@ -29,6 +28,7 @@ use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotPairingRequest, BotPlatform, BotSnapshot,
     BotsStateSnapshot,
 };
+use pl_studio_connectors::connection_owner::BotConnectionOwner;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, Notify};
@@ -560,14 +560,16 @@ impl InboundHost for RuntimeInboundHost {
 }
 
 async fn join_publisher(slot: &mut Option<JoinHandle<()>>) -> Result<(), FeishuError> {
-    super::join_owned_task(slot).await.map_err(|_| {
-        FeishuError::new(
-            FeishuErrorKind::Unavailable,
-            "bot background task terminated abnormally",
-            true,
-            None,
-        )
-    })
+    pl_studio_connectors::connection_owner::join_owned_task(slot)
+        .await
+        .map_err(|_| {
+            FeishuError::new(
+                FeishuErrorKind::Unavailable,
+                "bot background task terminated abnormally",
+                true,
+                None,
+            )
+        })
 }
 
 pub(super) enum ReceiptDurability {

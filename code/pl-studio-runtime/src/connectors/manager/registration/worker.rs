@@ -37,7 +37,7 @@ impl RegistrationJob {
 
     pub(super) async fn join(&self) -> Result<(), FeishuError> {
         let mut inner = self.inner.lock().await;
-        crate::connectors::manager::join_owned_task(&mut inner.handle)
+        pl_studio_connectors::connection_owner::join_owned_task(&mut inner.handle)
             .await
             .map_err(|error| {
                 FeishuError::new(
