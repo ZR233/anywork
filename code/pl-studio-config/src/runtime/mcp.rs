@@ -1,10 +1,5 @@
-use crate::studio::runtime::latest_observation::{LatestObservation, validate_scope};
-use pl_lifecycle::CancellationToken;
-#[cfg(test)]
-use std::collections::BTreeMap;
-
-use super::super::{ConfigPaths, McpCatalogResource, McpDocumentError};
 use super::{ConfigRuntime, ConfigRuntimeResult, config_runtime_poisoned};
+use crate::{ConfigPaths, McpCatalogResource, McpDocumentError};
 use crate::{
     CreateMcpDocumentRequest, DeleteMcpDocumentRequest, McpCatalogSnapshot,
     McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope,
@@ -16,38 +11,7 @@ type DocumentCommit =
 
 impl ConfigRuntime {
     /// Initialize and register the requested scope without activating any MCP connection.
-    pub(crate) fn observe_mcp_catalog(
-        &self,
-        scope: McpScope,
-        owner_epoch: &str,
-        cancellation: CancellationToken,
-        runtime_cancellation: CancellationToken,
-    ) -> crate::StudioResult<LatestObservation<crate::McpCatalogSnapshot>> {
-        if let McpScope::Ssh { ssh_alias } = &scope {
-            validate_scope(ssh_alias, "ssh_alias")?;
-        }
-        let signal = self
-            .watch_mcp_catalog(&scope)
-            .map_err(|error| crate::studio_error_from_anyhow(error.into()))?;
-        let owner = self.clone();
-        Ok(LatestObservation::open(
-            signal,
-            owner_epoch,
-            cancellation,
-            runtime_cancellation,
-            move |_| {
-                std::future::ready(
-                    owner
-                        .mcp_catalog_snapshot(&scope)
-                        .map(Some)
-                        .map_err(|error| crate::studio_error_from_anyhow(error.into())),
-                )
-            },
-            |value| value.revision,
-        ))
-    }
-
-    pub(crate) fn subscribe_mcp_authority(
+    pub fn subscribe_mcp_authority(
         &self,
         scope: &McpScope,
     ) -> Option<tokio::sync::watch::Receiver<u64>> {
@@ -70,7 +34,7 @@ impl ConfigRuntime {
     }
 
     /// Register for catalog changes, separately from execution authority.
-    pub(crate) fn watch_mcp_catalog(
+    pub fn watch_mcp_catalog(
         &self,
         scope: &McpScope,
     ) -> ConfigRuntimeResult<tokio::sync::watch::Receiver<u64>> {
@@ -86,7 +50,7 @@ impl ConfigRuntime {
 
     /// 订阅指定环境作用域的 MCP 配置目录变更唤醒。
     #[cfg(test)]
-    pub(super) fn subscribe_mcp_catalog(
+    pub fn subscribe_mcp_catalog(
         &self,
         scope: &McpScope,
     ) -> ConfigRuntimeResult<(McpCatalogSnapshot, tokio::sync::watch::Receiver<u64>)> {
@@ -102,7 +66,7 @@ impl ConfigRuntime {
 
     /// 解析指定环境作用域内所有有效 MCP 条目（含启用、禁用、缺前置条件）。
     #[cfg(test)]
-    pub(super) fn effective_mcp_servers_for_scope(
+    pub fn effective_mcp_servers_for_scope(
         &self,
         scope: &McpScope,
     ) -> ConfigRuntimeResult<BTreeMap<String, super::super::ScopedEffectiveMcpServer>> {
@@ -120,7 +84,7 @@ impl ConfigRuntime {
 
     /// 解析单个 Thread 在指定环境作用域下需要连接的 MCP servers。
     #[cfg(test)]
-    pub(super) fn resolve_thread_mcp_configs(
+    pub fn resolve_thread_mcp_configs(
         &self,
         scope: &McpScope,
         workspace_root: &std::path::Path,
@@ -143,7 +107,7 @@ impl ConfigRuntime {
     }
 
     /// Reads effective servers and their validity under the same configuration command boundary.
-    pub(crate) fn resolve_thread_mcp_snapshot(
+    pub fn resolve_thread_mcp_snapshot(
         &self,
         scope: &McpScope,
         workspace_root: &std::path::Path,
@@ -243,7 +207,7 @@ impl ConfigRuntime {
     }
 
     /// Reloads the calling owner's scope and its Host source without commanding other Thread runtimes.
-    pub(crate) fn reload_thread_mcp_catalog(&self, scope: &McpScope) -> ConfigRuntimeResult<()> {
+    pub fn reload_thread_mcp_catalog(&self, scope: &McpScope) -> ConfigRuntimeResult<()> {
         let _command = self
             .command_lock
             .lock()
@@ -255,7 +219,7 @@ impl ConfigRuntime {
     }
 
     #[cfg(test)]
-    pub(super) fn refresh_mcp_catalogs_for_models(&self) -> ConfigRuntimeResult<()> {
+    pub fn refresh_mcp_catalogs_for_models(&self) -> ConfigRuntimeResult<()> {
         let _command = self
             .command_lock
             .lock()
@@ -263,45 +227,6 @@ impl ConfigRuntime {
         let snapshot = self.read()?;
         self.mcp_catalog
             .refresh_all_scopes(self.store.paths(), &snapshot.config.models);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{ConfigPaths, ConfigStore};
-
-    #[tokio::test]
-    async fn opening_scope_and_closing_reader_preserves_execution_authority() -> anyhow::Result<()>
-    {
-        let temp = tempfile::tempdir()?;
-        let config = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(temp.path()),
-        ))?;
-        let scope = McpScope::Ssh {
-            ssh_alias: "b".into(),
-        };
-        let reader = config.observe_mcp_catalog(
-            scope.clone(),
-            "runtime-epoch",
-            Default::default(),
-            Default::default(),
-        )?;
-        let baseline = reader.next().await?.expect("baseline");
-        assert_eq!(baseline.value.scope, scope);
-        assert_eq!(baseline.stamp.revision, baseline.value.revision);
-        let execution =
-            config.resolve_thread_mcp_snapshot(&scope, temp.path(), temp.path(), None)?;
-        let authority_updates = config
-            .subscribe_mcp_authority(&scope)
-            .expect("loaded scope");
-        assert!(execution.authorization.is_active());
-        reader.request_close();
-        reader.close().await?;
-        assert!(reader.next().await?.is_none());
-        assert!(execution.authorization.is_active());
-        assert!(!authority_updates.has_changed()?);
         Ok(())
     }
 }

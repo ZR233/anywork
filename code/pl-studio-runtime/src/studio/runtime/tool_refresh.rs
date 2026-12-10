@@ -467,6 +467,7 @@ impl StudioRuntime {
                     &self.config_runtime,
                     &snapshot,
                     self.store.location_resolver(id),
+                    &self.thread_modes,
                 )?;
                 let attempt_id = uuid::Uuid::new_v4();
                 let identity = format!("{}:{attempt_id}", configuration.desired()).into();

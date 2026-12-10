@@ -120,6 +120,7 @@ impl StudioRuntime {
             &self.config_runtime,
             &candidate,
             self.store.location_resolver(thread_id),
+            &self.thread_modes,
         )?;
         if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());

@@ -66,10 +66,6 @@ impl StudioPaths {
         self.data_dir.join("layout.toml")
     }
 
-    pub fn model_catalogs_dir(&self) -> PathBuf {
-        self.data_dir.join("model-catalogs")
-    }
-
     pub fn database(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE_NAME)
     }

@@ -131,10 +131,16 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
     let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
+    let thread_modes = crate::mode::ThreadModeManager::default();
+    let mode_registry = crate::config::thread_mode_registry(thread_modes.clone());
     let config = crate::config::ConfigRuntime::initialize_current_for_test(
-        crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(
-            store.paths().home().join("isolated-test-config"),
-        )),
+        crate::config::ConfigStore::new(
+            crate::config::ConfigPaths::from_config_dir(
+                store.paths().home().join("isolated-test-config"),
+            ),
+            crate::config::config_environment(),
+        ),
+        mode_registry,
     )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
     let bots =
@@ -155,7 +161,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
             pl_remote_helper::Executor::local()?,
             Default::default(),
         ),
-        thread_modes: config.thread_mode_manager(),
+        thread_modes,
         ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
         bots,
         run_export: None,

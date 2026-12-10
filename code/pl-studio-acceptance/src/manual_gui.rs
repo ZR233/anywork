@@ -2593,7 +2593,11 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
         }
     }
     // Re-read the desired document with the current codec, not the effective snapshot.
-    let mut config = ConfigStore::new(ConfigPaths::from_config_dir(home)).load()?;
+    let mut config = ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(),
+    )
+    .load()?;
     for account in config.models.accounts.values_mut() {
         let models = account
             .effective_models(None)?

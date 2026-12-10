@@ -173,7 +173,7 @@ impl StudioConfig {
 
     pub fn validate(
         &self,
-        system_profile_ids: impl FnOnce() -> Result<BTreeSet<String>>,
+        system_profile_ids: impl Fn() -> Result<BTreeSet<String>>,
     ) -> Result<()> {
         self.validate_declarations(system_profile_ids)?;
         self.models.validate()?;
@@ -186,7 +186,7 @@ impl StudioConfig {
     /// Validates desired integrity while retaining externally unavailable selections.
     pub fn validate_declarations(
         &self,
-        system_profile_ids: impl FnOnce() -> Result<BTreeSet<String>>,
+        system_profile_ids: impl Fn() -> Result<BTreeSet<String>>,
     ) -> Result<()> {
         if self.schema_version != STUDIO_CONFIG_SCHEMA_VERSION {
             return Err(PureError::ConfigError(format!(
@@ -297,4 +297,12 @@ impl InstructionsConfig {
 
 fn default_project_doc_max_bytes() -> usize {
     DEFAULT_PROJECT_DOC_MAX_BYTES
+}
+
+/// DeepSeek 搜索工具的选项投影：配置域是这份声明的唯一来源。
+pub fn deepseek_search_options(config: &StudioConfig) -> pl_tool::search::WebSearchDeepSeekOptions {
+    pl_tool::search::WebSearchDeepSeekOptions {
+        enabled: config.deepseek_web_search.enabled,
+        fetch_enabled: config.deepseek_web_search.fetch_enabled,
+    }
 }

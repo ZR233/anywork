@@ -62,16 +62,19 @@ pub(super) fn main_document(path: &Path, bytes: &[u8]) -> Result<(StudioConfig, 
         text(path, bytes, "studio-config", STUDIO_CONFIG_SCHEMA_VERSION)?,
     )?;
     let source = loaded.source_version;
-    let config = loaded.document.into_config().map_err(|error| {
-        migration_error(
-            path,
-            "studio-config",
-            Some(source),
-            STUDIO_CONFIG_SCHEMA_VERSION,
-            "validate",
-            error,
-        )
-    })?;
+    let config = loaded
+        .document
+        .into_config(crate::config::system_profile_ids)
+        .map_err(|error| {
+            migration_error(
+                path,
+                "studio-config",
+                Some(source),
+                STUDIO_CONFIG_SCHEMA_VERSION,
+                "validate",
+                error,
+            )
+        })?;
     Ok((config, source, loaded.migrated))
 }
 
@@ -175,7 +178,7 @@ fn validate_profile(
         .file_stem()
         .and_then(|name| name.to_str())
         .context("invalid Profile filename")?;
-    crate::config::agent_profile::validate_user_agent_profile_id(profile_id)?;
+    crate::config::validate_user_agent_profile_id(profile_id)?;
     pl_studio_config::current_document::validate_user_profile_fields(profile_id, &profile)
         .map_err(|error| {
             migration_error(path, "agent-profile", Some(source), 3, "validate", error)
@@ -251,16 +254,19 @@ pub(super) fn prepare(
         let loaded = load_main(paths.config_file(), raw)?;
         let source = loaded.source_version;
         let migrated = loaded.migrated;
-        let config = loaded.document.into_config().map_err(|error| {
-            migration_error(
-                paths.config_file(),
-                "studio-config",
-                Some(source),
-                STUDIO_CONFIG_SCHEMA_VERSION,
-                "validate",
-                error,
-            )
-        })?;
+        let config = loaded
+            .document
+            .into_config(crate::config::system_profile_ids)
+            .map_err(|error| {
+                migration_error(
+                    paths.config_file(),
+                    "studio-config",
+                    Some(source),
+                    STUDIO_CONFIG_SCHEMA_VERSION,
+                    "validate",
+                    error,
+                )
+            })?;
         if migrated {
             let candidate = main_from_config(&config)?.encode()?;
             let plan = ResourcePlan {
@@ -348,7 +354,7 @@ pub(super) fn prepare(
         "pending configuration migration must be resumed first"
     );
     for plan in &plans {
-        crate::config::store::write_config_backup(
+        pl_studio_config::store::write_config_backup(
             &config_resource_path(paths, &plan.relative_path),
             &plan.original,
             "migrated",
@@ -580,7 +586,10 @@ workspace_mode = "directory"
 
     fn fixture() -> (tempfile::TempDir, ConfigStore) {
         let directory = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(directory.path()),
+            crate::config::config_environment(),
+        );
         store
             .save(&StudioConfig::default_config().unwrap())
             .unwrap();

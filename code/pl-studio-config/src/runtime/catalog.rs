@@ -1,47 +1,11 @@
 use super::*;
-use crate::config::model_catalog::{CatalogProbe, SuccessCache};
-use crate::studio::runtime::latest_observation::LatestObservation;
-use crate::studio::runtime::settings_api::{model_catalog_snapshot, model_catalog_state};
+use crate::catalog_probe::{CatalogProbe, SuccessCache};
 use crate::{StudioModelCatalogError, StudioModelCatalogSource};
-use pl_lifecycle::CancellationToken;
 
 impl ConfigRuntime {
     /// The directory and effective accounts must come from the same command cut.
-    pub(crate) fn observe_model_catalog(
-        &self,
-        owner_epoch: &str,
-        cancellation: CancellationToken,
-        runtime_cancellation: CancellationToken,
-    ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
-        let signal = self.subscribe_model_catalogs();
-        let owner = self.clone();
-        LatestObservation::open(
-            signal,
-            owner_epoch,
-            cancellation,
-            runtime_cancellation,
-            move |last| {
-                std::future::ready(
-                    owner
-                        .with_consistent_snapshot(|settings, catalog| {
-                            if last == Some(catalog.revision) {
-                                return Ok(None);
-                            }
-                            Ok(Some(model_catalog_state(model_catalog_snapshot(
-                                settings, catalog,
-                            )?)))
-                        })
-                        .map_err(anyhow::Error::from)
-                        .and_then(|value| value)
-                        .map_err(crate::studio_error_from_anyhow),
-                )
-            },
-            |value| value.state.revision(),
-        )
-    }
-
     /// A supervisor failure is distinct from a provider/cache failure and never discards last-good.
-    pub(crate) fn fail_model_catalog_task(
+    pub fn fail_model_catalog_task(
         &self,
         account: AccountId,
         generation: u64,
@@ -73,7 +37,7 @@ impl ConfigRuntime {
     }
 
     /// Non-secret owner-local query generation. Admission and probe creation recheck this identity.
-    pub(crate) fn model_catalog_generation(&self, account: &AccountId) -> ConfigRuntimeResult<u64> {
+    pub fn model_catalog_generation(&self, account: &AccountId) -> ConfigRuntimeResult<u64> {
         let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
         if state.closing {
             return Err(PureError::ConfigError("model catalog owner is closing".into()).into());
@@ -88,12 +52,12 @@ impl ConfigRuntime {
         Ok(observation.generation)
     }
 
-    pub(crate) fn subscribe_model_catalogs(&self) -> watch::Receiver<u64> {
+    pub fn subscribe_model_catalogs(&self) -> watch::Receiver<u64> {
         self.catalog_updates.subscribe()
     }
 
     /// Called on a blocking worker. No network or asynchronous lock is held here.
-    pub(crate) fn begin_model_catalog_probe(
+    pub fn begin_model_catalog_probe(
         &self,
         account_id: AccountId,
         expected_generation: u64,
@@ -178,7 +142,7 @@ impl ConfigRuntime {
 
     /// Atomic file replacement precedes publication. The command lock is also the closing gate.
     /// A spawned blocking commit must always be joined, never aborted/detached.
-    pub(crate) fn finish_model_catalog_probe(
+    pub fn finish_model_catalog_probe(
         &self,
         probe: CatalogProbe,
         result: std::result::Result<
@@ -271,7 +235,7 @@ impl ConfigRuntime {
                     let effective = effective_runtime_config(&desired, &next_observations)
                         .map_err(|_| StudioModelCatalogError::Protocol)?;
                     effective
-                        .validate_declarations(crate::config::system_profile_ids)
+                        .validate_declarations(|| self.store.agents().child_ids())
                         .map_err(|_| StudioModelCatalogError::Protocol)?;
                     cache
                         .persist(
@@ -340,7 +304,7 @@ impl ConfigRuntime {
     }
 
     /// Serializes with commit, prevents new publication, and cancels outstanding network futures.
-    pub(crate) fn close_model_catalogs(&self) -> ConfigRuntimeResult<()> {
+    pub fn close_model_catalogs(&self) -> ConfigRuntimeResult<()> {
         let _command = self
             .command_lock
             .lock()

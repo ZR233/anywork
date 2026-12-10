@@ -178,7 +178,10 @@ mod tests {
     async fn configuration_account_observations_close_independently_and_with_the_runtime()
     -> Result<()> {
         let home = tempfile::tempdir()?;
-        let store = crate::ConfigStore::new(crate::ConfigPaths::from_config_dir(home.path()));
+        let store = crate::ConfigStore::new(
+            crate::ConfigPaths::from_config_dir(home.path()),
+            crate::config::config_environment(),
+        );
         store.save(&crate::StudioConfig::default_config()?)?;
         let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {
             studio_home: Some(home.path().to_owned()),

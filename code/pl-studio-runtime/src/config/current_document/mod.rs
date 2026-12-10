@@ -1,35 +1,18 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
+//!
+//! 当前 wire 格式的编解码实现已迁入 `pl-studio-config`；本模块只保留产品装配用到的
+//! 转换契约与 Runtime 侧的回归测试，确认装配读到的仍是当前结构。
 
-use anyhow::Result;
-pub(super) use pl_studio_config::current_document::{MainDocument, VERSION_KEY, decode_main};
-
-pub(super) fn read_error(error: anyhow::Error) -> super::ConfigRuntimeError {
-    if error.is::<pl_studio_config::current_document::LegacyDocument>() {
-        super::ConfigRuntimeError::MaintenanceRequired(error)
-    } else {
-        super::ConfigRuntimeError::Migration(error)
-    }
-}
-
-pub(in crate::config) trait MainDocumentExt {
-    fn into_config(self) -> Result<crate::config::StudioConfig>;
-}
-
-impl MainDocumentExt for MainDocument {
-    fn into_config(self) -> Result<crate::config::StudioConfig> {
-        self.into_desired_config(super::system_profile_ids)
-    }
-}
-
+pub(in crate::config) use pl_studio_config::current_document::MainDocumentExt;
 pub(in crate::config) use pl_studio_config::current_document::main::main_from_config;
 
 #[cfg(test)]
-use pl_studio_config::current_document::{decode_profile, profile_from_current};
-
-#[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{AcpAgentConfig, AgentBinding};
+    use pl_studio_config::current_document::main::main_from_config;
+    use pl_studio_config::current_document::{
+        VERSION_KEY, decode_main, decode_profile, profile_from_current,
+    };
     use std::path::Path;
 
     #[test]

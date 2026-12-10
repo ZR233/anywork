@@ -18,7 +18,10 @@ const MODEL: &str = "fixture-model";
 const SESSIONS_PER_RUNTIME: usize = 250;
 
 fn config(home: &Path) -> Result<ConfigStore> {
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(home));
+    let store = ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(),
+    );
     let mut config = store.load_or_default()?;
     let account = AccountId::new(ACCOUNT)?;
     let mut model = ModelDefinition::compatible(MODEL);

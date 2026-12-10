@@ -1,5 +1,5 @@
 use super::{ConfigRuntime, ConfigRuntimeResult, ConfigRuntimeSnapshot, config_runtime_poisoned};
-use crate::config::{AcpDefinitionsSnapshot, AcpServiceDefinition};
+use crate::{AcpDefinitionsSnapshot, AcpServiceDefinition};
 
 impl ConfigRuntime {
     /// Published user-level ACP resource; no IO, install, probe or launch.
@@ -16,7 +16,7 @@ impl ConfigRuntime {
         &self,
         id: &str,
         expected_connection_revision: u64,
-    ) -> Result<AcpServiceDefinition, crate::config::AcpDefinitionError> {
+    ) -> Result<AcpServiceDefinition, crate::AcpDefinitionError> {
         self.acp.resolve(id, expected_connection_revision)
     }
 
@@ -71,7 +71,7 @@ impl ConfigRuntime {
             .revision
             .checked_add(1)
             .expect("settings revision exhausted");
-        next.updated_at = crate::studio::unix_seconds();
+        next.updated_at = crate::paths::unix_seconds();
         let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
         let catalog = state.catalog.clone();
         super::update_account_projection_revisions(&mut state, &next, &catalog);
@@ -84,7 +84,7 @@ impl ConfigRuntime {
     }
 
     /// Shared command boundary for ACP admission. The supplied snapshot is immutable and cache-only.
-    pub(crate) fn with_acp_snapshot<T>(
+    pub fn with_acp_snapshot<T>(
         &self,
         run: impl FnOnce(u64, &AcpDefinitionsSnapshot) -> T,
     ) -> ConfigRuntimeResult<T> {
