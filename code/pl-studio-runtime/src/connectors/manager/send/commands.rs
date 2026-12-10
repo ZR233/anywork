@@ -4,9 +4,9 @@ use crate::connectors::manager::SendAuthority;
 use crate::connectors::manager::occupancy::OccupancyBudget;
 use crate::connectors::manager::owner::{ConnectorManager, ManagedBot};
 use crate::connectors::manager::query::ChatAuthorizer;
-use crate::connectors::manager::storage::{SendRecord, SendRecordStatus, SendSegmentFact};
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::protocol::*;
+use pl_studio_connectors::send_ledger::{SendRecord, SendRecordStatus, SendSegmentFact};
 use std::sync::Arc;
 
 /// 发送认领占用区冻结的材料：只含身份/授权与记录本身，不含整份配置或 secret。
@@ -109,7 +109,7 @@ impl ConnectorManager {
         let initial =
             crate::connectors::manager::files::initial_record(operation_id, target, file)?;
         if let Some(existing) = managed.store.load_send(&initial.operation_id).await? {
-            crate::connectors::manager::storage::verify_send_identity(
+            pl_studio_connectors::send_ledger::verify_send_identity(
                 &existing,
                 &initial.operation_id,
                 &initial.bot_id,
@@ -129,7 +129,7 @@ impl ConnectorManager {
             .await?;
         let token = self.token(&managed, &config).await?;
         let facts_bytes =
-            crate::connectors::manager::storage::segment_facts_bytes(&initial.segments)?;
+            pl_studio_connectors::send_ledger::segment_facts_bytes(&initial.segments)?;
         let frozen_bytes = send_claim_freeze_bytes(
             &initial,
             &SendAuthority::AutoReply,
@@ -194,7 +194,7 @@ impl ConnectorManager {
                 &chat_id,
                 &text,
             );
-            crate::connectors::manager::storage::verify_send_identity(
+            pl_studio_connectors::send_ledger::verify_send_identity(
                 &existing,
                 &operation_id,
                 &bot_id,
@@ -251,7 +251,7 @@ impl ConnectorManager {
         let expected_config_revision = config.config_revision;
         // 首次认领会把分段事实编码成 SQL 参数：按与持久化同一实现的真实长度计权。
         let facts_bytes =
-            crate::connectors::manager::storage::segment_facts_bytes(&initial.segments)?;
+            pl_studio_connectors::send_ledger::segment_facts_bytes(&initial.segments)?;
         // plan 分段会跨占用等待并交给统一发送 owner：按实际 UTF-8 段总长计入首次预算。
         let body_bytes = plan.segments.iter().map(String::len).sum::<usize>();
         let text_bytes = send_claim_freeze_bytes(

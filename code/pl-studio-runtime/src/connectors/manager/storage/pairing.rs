@@ -36,16 +36,7 @@ impl BotStateStore {
     }
 
     pub(crate) async fn last_activity_at(&self) -> Result<Option<i64>, FeishuError> {
-        let db = self.db().await?;
-        let row = db
-            .query_one_raw(statement(
-                "SELECT MAX(updated_at) AS at FROM send_operations",
-                vec![],
-            ))
-            .await
-            .map_err(storage)?
-            .ok_or_else(stored_record_unreadable)?;
-        let sent = row.try_get::<Option<i64>>("", "at").map_err(storage)?;
+        let sent = self.ledger().await?.last_updated_at().await?;
         let observed = self
             .runtime_state
             .update(|state| {
