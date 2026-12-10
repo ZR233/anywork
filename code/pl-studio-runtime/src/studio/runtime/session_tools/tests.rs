@@ -41,31 +41,39 @@ fn tool(
     })
 }
 
-async fn call(tool: &SessionTool, id: &str, args: Value) -> Result<Value> {
-    let input = OpaquePayload::new("application/json", 1, args.to_string())?;
-    let result = timeout(
-        DEADLINE,
-        tool.run_admitted(
-            BOT,
-            input,
-            CallContext {
-                thread_id: SOURCE.into(),
-                turn_id: "bot-turn".into(),
-                call_id: id.into(),
-                cancellation: CancellationToken::new(),
-                grant: Default::default(),
-                context: Default::default(),
-                history_fence: 0,
-                model_projection: None,
-                tasks: None,
-                extensions: Default::default(),
-                catalog: Default::default(),
-                extension_sequence: 0,
-            },
-        ),
-    )
-    .await??;
-    result.data().cloned().context("JSON session tool result")
+// This fixture repeatedly drives the dispatcher without the tool registry's normal boxed
+// executor boundary. Preserve that boundary instead of inlining every dispatch into one test.
+fn call<'a>(
+    tool: &'a SessionTool,
+    id: &'a str,
+    args: Value,
+) -> futures::future::BoxFuture<'a, Result<Value>> {
+    Box::pin(async move {
+        let input = OpaquePayload::new("application/json", 1, args.to_string())?;
+        let result = timeout(
+            DEADLINE,
+            tool.run_admitted(
+                BOT,
+                input,
+                CallContext {
+                    thread_id: SOURCE.into(),
+                    turn_id: "bot-turn".into(),
+                    call_id: id.into(),
+                    cancellation: CancellationToken::new(),
+                    grant: Default::default(),
+                    context: Default::default(),
+                    history_fence: 0,
+                    model_projection: None,
+                    tasks: None,
+                    extensions: Default::default(),
+                    catalog: Default::default(),
+                    extension_sequence: 0,
+                },
+            ),
+        )
+        .await??;
+        result.data().cloned().context("JSON session tool result")
+    })
 }
 
 #[tokio::test]

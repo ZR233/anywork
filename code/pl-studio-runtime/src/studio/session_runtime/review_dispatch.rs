@@ -552,6 +552,18 @@ impl SessionRuntime {
         if settlements.is_empty() {
             return Ok(());
         }
+        // Most activations have no saved review settlement. Keep the cold ACK chain's
+        // inline state out of that activation path, and release the snapshot before I/O.
+        drop(current);
+        Box::pin(self.finish_saved_review_feedback(reviewer, services, settlements)).await
+    }
+
+    async fn finish_saved_review_feedback(
+        &self,
+        reviewer: &crate::Thread,
+        services: &super::owner::StudioSessionOwner,
+        settlements: Vec<ReviewFeedbackSettlement>,
+    ) -> Result<()> {
         let decisions = self
             .pending_native_deliveries(reviewer)
             .await?

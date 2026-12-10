@@ -963,11 +963,16 @@ async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finish
             .close(&thread.id)
             .await?;
         assert!(observation.progress().borrow().finished);
-        assert!(close.is_closed(), "close must end the existing feed");
+        assert!(
+            !close.is_closed(),
+            "retiring execution must preserve the independent cold History reader"
+        );
         assert!(
             runtime.thread_observations.meta_bus(&thread.id).is_none(),
             "draining observation must retire its registered bus"
         );
+        feed.close().await;
+        assert!(close.is_closed());
         stage.set("shutdown runtime");
         runtime.shutdown_runtime().await?;
         Ok::<_, anyhow::Error>(())
