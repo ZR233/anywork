@@ -423,7 +423,8 @@ impl SessionRuntime {
         if pending.message().payload.format() == "pl.studio.turn-report" {
             return self
                 .native_terminal_phase(child_id, pending.message(), ACCEPTED, true)
-                .await;
+                .await
+                .map(drop);
         }
         self.acknowledge_native_terminal_aux(child_id, pending)
             .await
