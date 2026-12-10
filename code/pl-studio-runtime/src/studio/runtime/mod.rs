@@ -46,7 +46,6 @@ mod discovery_fixture;
 mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
 mod history;
-pub(crate) use history::history_turn;
 pub(crate) mod latest_observation;
 mod lifecycle;
 pub(in crate::studio) mod lsp;

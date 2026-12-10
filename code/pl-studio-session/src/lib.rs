@@ -62,6 +62,7 @@ pub mod prompt_input;
 pub mod records;
 pub mod residency;
 pub mod session_data_error;
+pub mod session_reads;
 pub mod session_service;
 pub use session_service::SessionService;
 pub mod shutdown;

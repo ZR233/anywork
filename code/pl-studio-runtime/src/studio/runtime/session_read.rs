@@ -16,10 +16,10 @@ use anyhow::Result;
 use crate::config::ConfigRuntime;
 use crate::session::{SessionRuntime, WeakSessionTable};
 use crate::studio::runtime::StatisticsService;
-use crate::studio::runtime::session_entry::locate_session;
 use crate::studio::session_runtime::native_delivery::ConversationSource;
 use crate::studio::{StudioDirectoryState, StudioRecoveryRegistry, StudioStore};
 use crate::{StudioThreadDirectoryPage, ThreadDirectoryQuery};
+use pl_studio_session::session_reads::SessionReads;
 use pl_studio_storage::resource_store::FileResourceStore;
 
 /// Immutable leases of the existing read owners; never holds a `StudioRuntime` or `SessionTable`.
@@ -34,6 +34,17 @@ pub(crate) struct SessionReadOwner {
 }
 
 impl SessionReadOwner {
+    pub(in crate::studio::runtime) fn canonical(&self) -> SessionReads<'_> {
+        SessionReads::new(&self.directory, self.store.product(), &self.recovery)
+    }
+
+    pub(in crate::studio::runtime) async fn read_protocol_thread(
+        &self,
+        id: &str,
+    ) -> Result<crate::Thread> {
+        self.canonical().read_thread(id)
+    }
+
     /// Pages the canonical in-memory Thread directory across every local project.
     pub(crate) async fn query_threads(
         &self,
@@ -47,7 +58,7 @@ impl SessionReadOwner {
     /// Returns an already resident session owner; a cold session is not materialized.
     pub(crate) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
         let sessions = self.sessions.upgrade()?;
-        locate_session(&sessions, &self.directory, thread_id)
+        sessions.resident_for_thread(&self.directory, thread_id)
     }
 
     /// Read admission of one directory member, shared with the desktop's own reads.
@@ -56,16 +67,8 @@ impl SessionReadOwner {
         thread_id: &str,
         workspace_id: &str,
     ) -> Result<()> {
-        self.recovery
-            .ensure_member_read_access(thread_id, workspace_id)
-    }
-
-    /// Read admission of a protocol Thread, shared with the desktop's own reads.
-    pub(in crate::studio::runtime) fn check_thread_read_access(
-        &self,
-        thread: &crate::Thread,
-    ) -> Result<()> {
-        self.recovery.ensure_thread_read_access(thread)
+        self.canonical()
+            .require_member_read(thread_id, workspace_id)
     }
 
     pub(crate) fn session_resources(&self, thread_id: &str) -> Result<FileResourceStore> {

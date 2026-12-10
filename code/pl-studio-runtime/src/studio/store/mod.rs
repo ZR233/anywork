@@ -210,31 +210,29 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        self.thread_persistence()
-            .open_history_reader(
-                thread_id,
-                false,
-                self.ensure_delete_read_allowed(thread_id),
-                self.open_history_database_read_only(thread_id),
-            )
-            .await
+        pl_studio_session::session_reads::open_native_history(
+            self.product(),
+            thread_id,
+            false,
+            self.open_history_database_read_only(thread_id),
+        )
+        .await
     }
 
     pub(crate) async fn open_committed_history_reader(
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        self.thread_persistence()
-            .open_history_reader(
-                thread_id,
-                true,
-                self.ensure_delete_read_allowed(thread_id),
-                self.open_history_database_read_only(thread_id),
-            )
-            .await
+        pl_studio_session::session_reads::open_native_history(
+            self.product(),
+            thread_id,
+            true,
+            self.open_history_database_read_only(thread_id),
+        )
+        .await
     }
 
-    async fn open_history_database_read_only(
+    pub(in crate::studio) async fn open_history_database_read_only(
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {

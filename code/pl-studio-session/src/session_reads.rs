@@ -1,0 +1,110 @@
+//! Canonical reads of a session member, without activation or a second directory.
+mod access;
+mod conversation;
+mod history;
+
+pub use access::{ThreadAccess, require_thread_access};
+pub use conversation::project_thread_snapshot;
+pub use history::open_native_history;
+
+use anyhow::Result;
+use pl_studio_protocol::{StudioError, Thread, recovery_types::StudioRecoveryIssue};
+use pl_studio_storage::studio_store::StudioStorage;
+
+use crate::{
+    SessionGeneration, SessionTable,
+    directory_state::StudioDirectoryState,
+    records::{ThreadRecord, thread_projection},
+};
+
+/// Read only the canonical recovery facts. Recovery scans and worktree mutation aren't
+/// capabilities of a session reader.
+pub trait RecoveryReadFacts: Sync {
+    fn recovery_issues(&self) -> Vec<StudioRecoveryIssue>;
+}
+
+/// Borrows the existing directory, recovery facts, and concrete Storage owner.
+/// It retains no generation, reader, or recovery snapshot.
+pub struct SessionReads<'a> {
+    directory: &'a StudioDirectoryState,
+    storage: &'a StudioStorage,
+    recovery: &'a dyn RecoveryReadFacts,
+}
+
+impl<'a> SessionReads<'a> {
+    pub fn new(
+        directory: &'a StudioDirectoryState,
+        storage: &'a StudioStorage,
+        recovery: &'a dyn RecoveryReadFacts,
+    ) -> Self {
+        Self {
+            directory,
+            storage,
+            recovery,
+        }
+    }
+
+    /// Metadata-only lookup. The committed directory wins; only an absent row
+    /// falls back to the saved catalog. This lookup alone grants no content access.
+    pub fn read_thread(&self, id: &str) -> Result<Thread> {
+        if let Some(thread) = self.directory.thread_snapshot(id)? {
+            return Ok(thread);
+        }
+        read_catalog_thread(self.storage, id)?
+            .map(Into::into)
+            .ok_or_else(|| StudioError::not_found("session").into())
+    }
+
+    /// Commands requiring an owned directory row intentionally have no cold catalog fallback.
+    pub fn find_directory_thread(&self, id: &str) -> Result<Option<ThreadRecord>> {
+        Ok(self
+            .directory
+            .thread_snapshot(id)?
+            .map(ThreadRecord::from_directory_thread))
+    }
+
+    pub fn read_authorized_thread(&self, id: &str) -> Result<Thread> {
+        let thread = self.read_thread(id)?;
+        self.require_member_read(&thread.id, &thread.workspace_id)?;
+        Ok(thread)
+    }
+
+    pub fn require_member_read(&self, id: &str, workspace: &str) -> Result<()> {
+        require_thread_access(
+            self.recovery.recovery_issues(),
+            id,
+            workspace,
+            ThreadAccess::Read,
+        )
+    }
+}
+
+/// Cold directory metadata is projected from the registered catalog's original member and session.
+pub fn read_catalog_thread(storage: &StudioStorage, id: &str) -> Result<Option<ThreadRecord>> {
+    let catalog = storage.catalog();
+    catalog
+        .agent_by_thread(id)
+        .and_then(|agent| {
+            catalog
+                .get_session(&agent.session_id)
+                .map(|session| (session, agent))
+        })
+        .map(|(session, agent)| {
+            thread_projection(&session, &agent, |id| {
+                catalog.get_agent(id).map(|agent| agent.thread_id)
+            })
+            .map(ThreadRecord::from_directory_thread)
+        })
+        .transpose()
+}
+
+impl<G: SessionGeneration> SessionTable<G> {
+    /// Only an absent directory identity may fall back to an unpublished resident preparation.
+    /// A known but cold session remains absent, even if another generation holds this address.
+    pub fn resident_for_thread(&self, directory: &StudioDirectoryState, id: &str) -> Option<G> {
+        if let Some((identity, _, _)) = directory.agent_execution_identity(id) {
+            return self.get(&identity.session_id);
+        }
+        self.holding(id)
+    }
+}

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 
-use super::super::SessionReadOwner;
 use super::super::StudioRuntime;
 use super::super::background_task;
 
@@ -36,24 +35,6 @@ impl StudioRuntime {
         thread_id: &str,
     ) -> Result<crate::Thread> {
         self.session_reads.read_protocol_thread(thread_id).await
-    }
-}
-
-impl SessionReadOwner {
-    pub(in crate::studio::runtime) async fn read_protocol_thread(
-        &self,
-        thread_id: &str,
-    ) -> Result<crate::Thread> {
-        if let Some(thread) = self.directory.thread_snapshot(thread_id)? {
-            return Ok(thread);
-        }
-        // 冷数据回源：未驻留 Thread 的目录元数据只从 `catalog.toml` 读取。
-        let Some(record) = self.store.read_thread(thread_id).await? else {
-            // An unknown Thread is an API-visible rejection: answering it as an internal failure
-            // would hide a deleted or foreign identity behind a redacted 500.
-            return Err(anyhow::Error::new(crate::StudioError::not_found("session")));
-        };
-        Ok(crate::Thread::from(record))
     }
 }
 

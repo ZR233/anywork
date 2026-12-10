@@ -62,7 +62,8 @@ impl SessionCommandOwner {
         &self,
         thread: &crate::Thread,
     ) -> Result<()> {
-        self.recovery.ensure_thread_read_access(thread)
+        self.reads
+            .ensure_member_read_access(&thread.id, &thread.workspace_id)
     }
 
     pub(in crate::studio::runtime) fn check_thread_execution_access(
@@ -88,10 +89,7 @@ impl SessionCommandOwner {
         &self,
         thread_id: &str,
     ) -> Result<Option<ThreadRecord>> {
-        Ok(self
-            .directory
-            .thread_snapshot(thread_id)?
-            .map(ThreadRecord::from_directory_thread))
+        self.reads.canonical().find_directory_thread(thread_id)
     }
 
     /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。

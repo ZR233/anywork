@@ -10,22 +10,11 @@ impl SessionReadOwner {
         &self,
         thread_id: &str,
     ) -> Result<crate::ThreadSnapshot> {
-        let mut thread = self.read_protocol_thread(thread_id).await?;
+        let thread = self.read_protocol_thread(thread_id).await?;
         let meta = self.thread_session_meta(thread_id).await?;
-        thread.status = meta.status;
-        thread.title = meta.title.clone().unwrap_or_default();
-        thread.mode = meta.mode;
-        Ok(crate::ThreadSnapshot {
-            schema_version: crate::THREAD_SCHEMA_VERSION,
-            revision: meta.revision,
-            thread,
-            active_turn: meta.active_turn,
-            interactions: meta.interactions,
-            model_route: meta.model_route,
-            runtime: meta.runtime,
-            activity: meta.activity,
-            storage: meta.storage_state,
-        })
+        Ok(pl_studio_session::session_reads::project_thread_snapshot(
+            thread, meta,
+        ))
     }
 }
 

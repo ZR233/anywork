@@ -52,8 +52,5 @@ pub(super) fn locate_session(
     directory: &crate::studio::StudioDirectoryState,
     thread_id: &str,
 ) -> Option<SessionRuntime> {
-    if let Some((identity, _, _)) = directory.agent_execution_identity(thread_id) {
-        return sessions.get(&identity.session_id);
-    }
-    sessions.holding(thread_id)
+    sessions.resident_for_thread(directory, thread_id)
 }

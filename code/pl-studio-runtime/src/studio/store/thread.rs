@@ -129,21 +129,7 @@ impl StudioStore {
     }
 
     pub async fn read_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
-        let catalog = self.catalog();
-        catalog
-            .agent_by_thread(thread_id)
-            .and_then(|agent| {
-                catalog
-                    .get_session(&agent.session_id)
-                    .map(|session| (session, agent))
-            })
-            .map(|(session, agent)| {
-                thread_projection(&session, &agent, |id| {
-                    catalog.get_agent(id).map(|agent| agent.thread_id)
-                })
-                .map(ThreadRecord::from_directory_thread)
-            })
-            .transpose()
+        pl_studio_session::session_reads::read_catalog_thread(self.product(), thread_id)
     }
 }
 
