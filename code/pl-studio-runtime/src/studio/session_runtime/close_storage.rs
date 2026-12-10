@@ -567,27 +567,44 @@ impl SessionRuntime {
                 return Ok(());
             }
             match storage {
-                Some(CloseStorage::Execution { completion, .. }) => {
+                Some(CloseStorage::Execution {
+                    completion,
+                    preparation_storage,
+                    ..
+                }) => {
                     if !completion.is_submitted() {
                         // Nobody may start a request its registrant never handed to the Core:
                         // deletion must not begin a Preserve attachment, and retirement must not
                         // make up one. The join retracts its obligation from the actual facts.
                         return Ok(());
                     }
-                    if let Err(source) = completion.join().await
-                        && purpose == ClosePurpose::Delete
-                        && !matches!(source.as_ref(), ThreadError::Closed)
-                    {
+                    let source = match completion.join().await {
+                        Ok(()) => return Ok(()),
+                        Err(source) => source,
+                    };
+                    if purpose == ClosePurpose::Delete {
                         // Only the Core's own deletion seal may reject an already submitted
-                        // request. Keep that binding for the actual close/join.
+                        // request. Keep its binding for the actual close/join.
+                        return match source.as_ref() {
+                            ThreadError::Closed => Ok(()),
+                            _ => Err(ThreadAssemblyError::Resource {
+                                operation: "confirm ordinary storage attachment",
+                                source: Box::new(source),
+                            }),
+                        };
+                    }
+                    // Preserve keeps its baseline: every attachment failure fails the close, except
+                    // for this slot's own private, unpublished obligation, which the join below
+                    // settles from the registered writer's facts (retract, confirm or keep it).
+                    if !self
+                        .owns_private_storage_obligation(id, preparation_storage.as_deref())
+                        .await?
+                    {
                         return Err(ThreadAssemblyError::Resource {
                             operation: "confirm ordinary storage attachment",
                             source: Box::new(source),
                         });
                     }
-                    // Preserve: the owner has joined its request. Its error alone proves nothing
-                    // about admission, so the join decides from the registered Current writer's
-                    // own state and receipt whether to retract, settle or keep the obligation.
                     return Ok(());
                 }
                 None => {
@@ -714,6 +731,34 @@ impl SessionRuntime {
                 Some(CloseStorage::Attached(_)) => return Ok(()),
             }
         }
+    }
+
+    /// Whether `id` still holds a private, unpublished storage obligation that this slot's
+    /// `token` owns, so that `join_close_storage` settles it from the actual writer facts. An
+    /// obligation this token already retracted counts: the join re-reads that settlement.
+    async fn owns_private_storage_obligation(
+        &self,
+        id: &str,
+        token: Option<&str>,
+    ) -> Result<bool, ThreadAssemblyError> {
+        let Some(token) = token else {
+            return Ok(false);
+        };
+        let Some(services) = self.0.state().agent_services.clone() else {
+            return Ok(false);
+        };
+        Ok(services
+            .store
+            .thread_preparation(id)
+            .await
+            .map_err(preparation_storage_error)?
+            .is_some_and(|record| {
+                !record.published
+                    && record
+                        .storage
+                        .as_ref()
+                        .is_none_or(|storage| storage.incarnation == token)
+            }))
     }
 
     /// Current writer 准入后观察者可借用原绑定恢复投影；History 的附加由原操作确认。
