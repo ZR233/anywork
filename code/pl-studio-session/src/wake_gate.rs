@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum ParentWakeMode {
+enum ParentWakeMode {
     #[default]
     Any,
     All {
@@ -16,12 +16,12 @@ pub(crate) enum ParentWakeMode {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ParentWakeGate {
+pub struct ParentWakeGate {
     mode: ParentWakeMode,
 }
 
 impl ParentWakeGate {
-    pub(crate) fn arm_all(pending_children: BTreeSet<String>) -> Self {
+    pub fn arm_all(pending_children: BTreeSet<String>) -> Self {
         if pending_children.is_empty() {
             return Self::default();
         }
@@ -30,13 +30,13 @@ impl ParentWakeGate {
         }
     }
 
-    pub(crate) fn is_any(&self) -> bool {
+    pub fn is_any(&self) -> bool {
         matches!(self.mode, ParentWakeMode::Any)
     }
 
     /// Record that `child_id` reached a terminal settlement.
     /// Returns `true` when the parent Turn should wake now (and resets the gate back to `Any`).
-    pub(crate) fn record_child_settled(&mut self, child_id: &str, is_failure: bool) -> bool {
+    pub fn record_child_settled(&mut self, child_id: &str, is_failure: bool) -> bool {
         match &mut self.mode {
             ParentWakeMode::Any => true,
             ParentWakeMode::All { pending_children } => {
@@ -59,7 +59,7 @@ impl ParentWakeGate {
     ///
     /// A closed member can never report again, so keeping it listed would hold every later
     /// sibling report without waking the parent; the barrier closes as soon as it is satisfied.
-    pub(crate) fn forget_child(&mut self, child_id: &str) {
+    pub fn forget_child(&mut self, child_id: &str) {
         if let ParentWakeMode::All { pending_children } = &mut self.mode {
             pending_children.remove(child_id);
             if pending_children.is_empty() {
@@ -70,7 +70,7 @@ impl ParentWakeGate {
 
     /// Break any `All` barrier (on child interaction/decision or user interruption).
     #[cfg(test)]
-    pub(crate) fn break_gate(&mut self) {
+    pub fn break_gate(&mut self) {
         self.mode = ParentWakeMode::Any;
     }
 }

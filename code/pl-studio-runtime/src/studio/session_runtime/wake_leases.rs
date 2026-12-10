@@ -1,6 +1,6 @@
 //! Runtime adapter for generation-owned child wake leases.
 
-use super::wake_gate::ParentWakeGate;
+use pl_studio_session::wake_gate::ParentWakeGate;
 use crate::session::SessionRuntime;
 use crate::thread_assembler::Registry;
 use any_agent::thread::ThreadLifecycle;
