@@ -1,19 +1,18 @@
 //! Drive the projection from committed Thread and storage progress.
 
-use super::directory;
 use super::live_owner::{DisplayInputs, HandoffMode, LiveOwner, PendingHandoff};
-use super::registry::ObservationServices;
 use super::slot::ObservationSlot;
-use crate::studio::runtime::statistics::{ThreadStatisticsFrame, ThreadStatisticsObservation};
-use crate::studio::storage::thread_writer::HistoryChannel;
+use super::{NativeDelivery, TerminalDelivery};
 use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
+use crate::{thread_projection::status, timeline::MetaEventBus};
 use any_agent::thread::{
     AgentHost, AttemptStatus, ExecutionPhase, HistoryExport, ThreadLifecycle, ThreadSnapshot,
     ToolCleanupFailure,
 };
 use anyhow::{Context, Result};
-use pl_studio_session::{thread_projection::status, timeline::MetaEventBus};
 use pl_studio_statistics::AgentStatisticsSnapshot;
+use pl_studio_statistics::service::{ThreadStatisticsFrame, ThreadStatisticsObservation};
+use pl_studio_storage::thread_writer::HistoryChannel;
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
 
@@ -46,36 +45,35 @@ fn live_usage(
 }
 
 #[derive(Clone, Default)]
-pub(in crate::studio) struct Progress {
-    pub(super) initialized: bool,
-    pub(super) applied: u64,
+pub struct Progress {
+    pub initialized: bool,
+    pub applied: u64,
     /// Newest commit this projection owner had handed over when it applied `applied`.
     ///
     /// The durable barrier of a settled observation waits for exactly this ticket. It is not the
     /// absolute commit watermark: a Thread re-activated in this process starts from a fresh reliable
     /// channel whose commits are already durable, so waiting for the checkpoint's sequence would wait
     /// for a watermark that can never move.
-    pub(super) handoff: u64,
-    pub(super) error: Option<Arc<anyhow::Error>>,
-    pub(super) finished: bool,
+    pub handoff: u64,
+    pub error: Option<Arc<anyhow::Error>>,
+    pub finished: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub struct WorkerProbe {
+    pub projection_passes: std::sync::atomic::AtomicUsize,
+    pub display_passes: std::sync::atomic::AtomicUsize,
+    pub fail_terminal_display: std::sync::atomic::AtomicBool,
+    pub terminal_display_failures: std::sync::atomic::AtomicUsize,
 }
 
 pub(super) struct WorkerState {
-    #[cfg(test)]
-    pub(super) projection_passes: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
-    pub(super) display_passes: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
-    pub(super) fail_terminal_display: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    pub(super) terminal_display_failures: std::sync::atomic::AtomicUsize,
-    /// Frozen at observer installation, before any asynchronous history preparation can finish late.
-    pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) probe: WorkerProbe,
     pub(super) deletion: tokio_util::sync::CancellationToken,
     pub(super) join_failure: std::sync::Mutex<Option<Arc<anyhow::Error>>>,
-    pub(super) terminal_transfer: pl_studio_session::execution_commit::TerminalHandoff<
-        crate::thread_assembler::review_dispatch::TerminalDelivery,
-    >,
+    pub(super) terminal_transfer: crate::execution_commit::TerminalHandoff<TerminalDelivery>,
     pub(super) progress: watch::Sender<Progress>,
     pub(super) retry: Notify,
     pub(super) display_request: watch::Sender<u64>,
@@ -136,7 +134,7 @@ impl CleanupSources {
 }
 
 pub(super) async fn run(
-    projector: ObservationServices,
+    projector: NativeDelivery,
     id: String,
     thread: AgentHost,
     state: Arc<WorkerState>,
@@ -176,9 +174,10 @@ pub(super) async fn run(
     let cleanup_id = format!("tool-cleanup:{}", worker.id);
     let mut cleanup_initialized = false;
     loop {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         worker
             .state
+            .probe
             .projection_passes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if cleanup_sources.update(&current) || !cleanup_initialized {
@@ -197,10 +196,7 @@ pub(super) async fn run(
                 Some(
                     live.retained
                         .store
-                        .close_current(
-                            &worker.thread,
-                            crate::thread_assembler::ClosePurpose::Preserve,
-                        )
+                        .close_current(&worker.thread, pl_studio_storage::ClosePurpose::Preserve)
                         .await,
                 )
             } else {
@@ -213,7 +209,7 @@ pub(super) async fn run(
             match worker.services.statistics.observe_thread(&worker.id) {
                 Ok(Some(subscription)) => agent_statistics = Some(subscription),
                 Ok(None) => {}
-                Err(crate::studio::runtime::statistics::StatisticsQueryError::Closed) => {
+                Err(pl_studio_statistics::service::StatisticsQueryError::Closed) => {
                     statistics_closed = true;
                 }
                 Err(error) => {
@@ -247,10 +243,7 @@ pub(super) async fn run(
             current_close = Some(
                 live.retained
                     .store
-                    .close_current(
-                        &worker.thread,
-                        crate::thread_assembler::ClosePurpose::Preserve,
-                    )
+                    .close_current(&worker.thread, pl_studio_storage::ClosePurpose::Preserve)
                     .await,
             );
         }
@@ -278,8 +271,7 @@ pub(super) async fn run(
                 });
                 if finished {
                     // 固定目标 ticket：只等待本次观察已受理的产品写入，不等待整个系统空闲。
-                    let target = worker.services.writer.admitted_ticket();
-                    match worker.services.writer.flush_through(target).await {
+                    match worker.services.products.flush_admitted_directory().await {
                         Ok(()) => {
                             if let (Some(exporter), Some(live)) =
                                 (&worker.services.run_export, &worker.live)
@@ -326,7 +318,7 @@ pub(super) async fn run(
                                     .store
                                     .close_current(
                                         &worker.thread,
-                                        crate::thread_assembler::ClosePurpose::Preserve,
+                                        pl_studio_storage::ClosePurpose::Preserve,
                                     )
                                     .await
                             {
@@ -350,7 +342,7 @@ pub(super) async fn run(
                                 .reconciliation_through
                                 .fetch_max(worker.live_floor, std::sync::atomic::Ordering::AcqRel);
                             worker.state.progress.send_modify(|progress| {
-                                progress.error = Some(Arc::new(anyhow::Error::new(error)));
+                                progress.error = Some(Arc::new(error));
                                 progress.finished = false;
                             });
                         }
@@ -467,7 +459,7 @@ pub(super) async fn run(
 /// independent arguments through every call; the live projection above stays a pure function of one
 /// effect.
 struct ProjectionWorker {
-    services: ObservationServices,
+    services: NativeDelivery,
     id: String,
     thread: AgentHost,
     state: Arc<WorkerState>,
@@ -482,7 +474,7 @@ struct ProjectionWorker {
 }
 
 pub(super) async fn transfer_terminal(
-    services: &ObservationServices,
+    services: &NativeDelivery,
     state: &WorkerState,
 ) -> Result<()> {
     state
@@ -497,10 +489,7 @@ pub(super) async fn transfer_terminal(
                     || channel.delivery_retry_mark().0 >= pending.sequence,
                 "terminal transfer precedes handoff"
             );
-            services
-                .require_session(&pending.thread.id)?
-                .start_terminal_delivery(pending)
-                .await
+            services.execution.take_terminal_delivery(pending).await
         })
         .await
 }
@@ -541,30 +530,17 @@ fn next_projection_write(
         .or_else(|| channel.next_unprojected())
 }
 
-/// Resolves the association from the resident directory, reading storage on a cache miss.
-async fn product_association(services: &ObservationServices, id: &str) -> Result<crate::Thread> {
-    if let Some(thread) = services.events.thread_snapshot(id)? {
-        return Ok(thread);
-    }
-    let association = services
-        .store
-        .read_thread(id)
-        .await?
-        .context("observed Thread has no product association")?;
-    Ok(crate::Thread::from(association))
-}
-
 // The worker carries the projection owner, its feed and the product watermark across one projection;
 // splitting them into a context struct would only hide the same state behind one more indirection.
 impl ProjectionWorker {
     fn publish_cleanup(&self, issue_id: &str, sources: &CleanupSources) {
         let issue = (!sources.tools.is_empty() || sources.model.is_some()).then(|| {
-            crate::studio::StudioRecoveryIssue {
+            pl_studio_protocol::StudioRecoveryIssue {
                 id: issue_id.to_owned(),
-                scope: crate::studio::StudioRecoveryIssueScope::Thread,
-                category: crate::studio::StudioRecoveryIssueCategory::ToolCatalog,
-                impact: crate::studio::StudioRecoveryImpact::Advisory,
-                action: crate::studio::StudioRecoveryIssueAction::Retry,
+                scope: pl_studio_protocol::StudioRecoveryIssueScope::Thread,
+                category: pl_studio_protocol::StudioRecoveryIssueCategory::ToolCatalog,
+                impact: pl_studio_protocol::StudioRecoveryImpact::Advisory,
+                action: pl_studio_protocol::StudioRecoveryIssueAction::Retry,
                 workspace_id: None,
                 thread_id: Some(self.id.clone()),
                 worktree: None,
@@ -583,13 +559,8 @@ impl ProjectionWorker {
             }
         });
         self.services
-            .recovery
-            .update_if_current(issue_id, issue, || {
-                self.services
-                    .session_of(&self.id)
-                    .and_then(|session| session.observed_thread(&self.id))
-                    .is_some_and(|thread| thread.same_instance(&self.thread))
-            });
+            .products
+            .publish_cleanup(&self.thread, issue_id, issue);
     }
 
     /// Takes over every admitted fact this projection owner has not folded yet, projects the current
@@ -629,7 +600,7 @@ impl ProjectionWorker {
             *live_floor = (*live_floor).max(snapshot.commit_sequence);
         }
         if live.is_none() {
-            let product = product_association(services, id).await?;
+            let product = services.products.association(id).await?;
             *live = Some(
                 LiveOwner::open(services, thread, product, Arc::clone(slot), state.clone()).await?,
             );
@@ -717,7 +688,7 @@ impl ProjectionWorker {
         }
         // The directory DTO is re-read for a product refresh, because a concurrent title, mode or
         // archive operation owns those fields and a preview-only pass must not pay for the lookup.
-        let mut product = product_association(services, id).await?;
+        let mut product = services.products.association(id).await?;
         product.status = status(snapshot);
         product.updated_at = product.updated_at.max(newest_commit_at);
         // The directory summary is derived from the same reliable owner as the terminal report: the
@@ -734,14 +705,9 @@ impl ProjectionWorker {
                 .and_then(|result| result.final_text()),
             None => None,
         };
-        directory::publish(
-            services,
-            product,
-            live.native_directory.as_ref(),
-            snapshot,
-            summary,
-        )
-        .await?;
+        services
+            .products
+            .publish_directory(product, snapshot, summary)?;
         Ok(())
     }
 }

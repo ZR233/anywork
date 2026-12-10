@@ -45,8 +45,16 @@ impl std::error::Error for SharedRuntimeError {
 
 fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     let mut error = error;
-    while let Some(shared) = error.downcast_ref::<SharedRuntimeError>() {
-        error = shared.0.as_ref();
+    loop {
+        if let Some(shared) = error.downcast_ref::<SharedRuntimeError>() {
+            error = shared.0.as_ref();
+        } else if let Some(shared) = error.downcast_ref::<
+            pl_studio_session::conversation_store::ProjectionInitializationError,
+        >() {
+            error = shared.original();
+        } else {
+            break;
+        }
     }
     if let Some(error) = error.downcast_ref::<StudioError>() {
         return error.clone();

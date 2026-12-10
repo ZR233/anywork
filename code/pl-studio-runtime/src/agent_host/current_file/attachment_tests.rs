@@ -647,7 +647,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
 #[tokio::test(start_paused = true)]
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     use crate::agent_host::current_writer::CurrentSource;
-    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
+    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::state_store};
     use any_agent::context::ResourceReader as _;
     use std::sync::Mutex;
     let directory = tempfile::tempdir()?;
@@ -686,7 +686,7 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
             Box::pin(async move { Ok(current) })
         },
     );
-    let mut store = StateStore::new(directory.path().into(), THREAD);
+    let mut store = state_store(directory.path().into(), THREAD);
     store
         .attach_current(ThreadPersistenceCoordinator::default(), None, epoch, source)
         .await?;

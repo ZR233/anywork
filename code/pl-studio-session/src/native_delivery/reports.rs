@@ -1,19 +1,19 @@
 //! Adapter from a prepared Native projection to the Session report owner.
 
 use crate::Thread;
+pub(super) use crate::native_report::native_terminal_settlement;
+use crate::native_report::{FrozenReviewBinding, NativeTurnReport, freeze_terminal};
+use crate::thread_projection::{TurnResult, order::message_id};
 use any_agent::thread::{ThreadSnapshot, TurnRecord, inbox::ThreadMessage};
 use anyhow::Result;
-pub(super) use pl_studio_session::native_report::native_terminal_settlement;
-use pl_studio_session::native_report::{FrozenReviewBinding, NativeTurnReport, freeze_terminal};
-use pl_studio_session::thread_projection::{TurnResult, order::message_id};
 
+#[cfg(test)]
+use crate::native_report::{summarize_turn, trigger_message_sequence};
 #[cfg(test)]
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::TurnState,
 };
-#[cfg(test)]
-use pl_studio_session::native_report::{summarize_turn, trigger_message_sequence};
 #[cfg(test)]
 use pl_tool::finish_turn::ReviewDisposition;
 
@@ -24,8 +24,8 @@ pub(super) fn terminal_message(
     sequence: u64,
     result: &TurnResult,
 ) -> Result<ThreadMessage> {
-    let assignment = crate::studio::workspace_receipt::from_snapshot(snapshot)?;
-    let profile = crate::studio::model_route::saved_profile(snapshot)?.map(|(profile, _)| profile);
+    let assignment = crate::workspace_receipt::from_snapshot(snapshot)?;
+    let profile = crate::model_route::saved_profile(snapshot)?.map(|(profile, _)| profile);
     let final_text = result.final_text();
     let message_ids = result
         .identities()
@@ -43,10 +43,10 @@ pub(super) fn terminal_message(
             review: FrozenReviewBinding {
                 assignment_is_review: assignment
                     .as_ref()
-                    .is_some_and(|item| item.mode == crate::AgentWorkspaceMode::Review),
-                profile_is_review: profile
-                    .as_ref()
-                    .is_some_and(|item| item.workspace_mode == crate::AgentWorkspaceMode::Review),
+                    .is_some_and(|item| item.mode == pl_protocol::AgentWorkspaceMode::Review),
+                profile_is_review: profile.as_ref().is_some_and(|item| {
+                    item.workspace_mode == pl_protocol::AgentWorkspaceMode::Review
+                }),
                 target: assignment
                     .as_ref()
                     .and_then(|item| item.review_target.as_ref()),
@@ -335,15 +335,15 @@ mod tests {
             elapsed_ms: None,
         };
         let mut snapshot = ThreadSnapshot::default();
-        let assignment = crate::AgentWorkspaceAssignmentSnapshot {
-            mode: crate::AgentWorkspaceMode::Review,
+        let assignment = pl_protocol::AgentWorkspaceAssignmentSnapshot {
+            mode: pl_protocol::AgentWorkspaceMode::Review,
             project_root: "/tmp/ws".into(),
             root: "/tmp/ws".into(),
             writable_paths: None,
             worktree: None,
-            review_target: Some(crate::AgentReviewTargetSnapshot {
+            review_target: Some(pl_protocol::AgentReviewTargetSnapshot {
                 agent_id: "exec-1".into(),
-                baseline: Some(crate::AgentReviewBaseline {
+                baseline: Some(pl_protocol::AgentReviewBaseline {
                     turn_id: "t-1".into(),
                     input_id: None,
                     terminal_sequence: 1,
@@ -359,10 +359,10 @@ mod tests {
             }),
         };
         snapshot.extensions.insert(
-            crate::studio::workspace_receipt::EXTENSION.into(),
+            crate::workspace_receipt::EXTENSION.into(),
             any_agent::thread::extensions::ExtensionRecord {
                 revision: 1,
-                payload: crate::studio::workspace_receipt::to_payload(&assignment)?,
+                payload: crate::workspace_receipt::to_payload(&assignment)?,
             },
         );
         let profile = crate::AgentProfileSnapshot {
@@ -379,13 +379,13 @@ mod tests {
             content_hash: "d".into(),
             system: true,
             enabled: true,
-            workspace_mode: crate::AgentWorkspaceMode::Review,
+            workspace_mode: pl_protocol::AgentWorkspaceMode::Review,
         };
         snapshot.extensions.insert(
-            crate::studio::model_route::AGENT_PROFILE_EXTENSION.into(),
+            crate::model_route::AGENT_PROFILE_EXTENSION.into(),
             any_agent::thread::extensions::ExtensionRecord {
                 revision: 1,
-                payload: crate::studio::model_route::encode_profile(&profile)?,
+                payload: crate::model_route::encode_profile(&profile)?,
             },
         );
         let mut result = TurnResult::default();

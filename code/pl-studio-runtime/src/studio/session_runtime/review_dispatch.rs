@@ -8,7 +8,7 @@ use super::{
     pending_delivery::PendingNativeDelivery,
 };
 use crate::studio::HistoryChannel;
-use any_agent::thread::{ThreadSnapshot, TurnRecord};
+use any_agent::thread::TurnRecord;
 use anyhow::{Context, Result, ensure};
 use pl_tool::finish_turn::{ReviewDisposition, SavedFinishTurn};
 use std::sync::{
@@ -17,79 +17,10 @@ use std::sync::{
 };
 
 pub(crate) use pl_studio_storage::thread_writer::{
-    TerminalBudgetBlocked, TerminalIntegrityError, TerminalMaterialRetention, finish_material_bytes,
+    TerminalBudgetBlocked, TerminalIntegrityError, finish_material_bytes,
 };
 
-#[derive(Clone)]
-pub(crate) struct TerminalDelivery {
-    pub thread: crate::Thread,
-    pub sequence: u64,
-    pub authority: Arc<TerminalAuthority>,
-    pub original: Arc<any_agent::thread::inbox::ThreadMessage>,
-    pub finish: Option<Arc<SavedFinishTurn>>,
-    pub source: ReviewDeliverySource,
-    pub revocation: Arc<AtomicU64>,
-    pub channel: Option<Arc<HistoryChannel>>,
-    pub wake: bool,
-    /// Child wake leases this exact terminal Turn settles.
-    pub settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
-    pub _material: Option<Arc<TerminalMaterialRetention>>,
-}
-/// Frozen authority, not a partial ThreadSnapshot masquerading as a complete core state. The
-/// workspace opaque record shares its original payload; the only Profile fact used by dispatch
-/// is its validated workspace mode. Context, inbox, inputs and unrelated extensions never enter.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TerminalAuthority {
-    workspace: Option<any_agent::thread::extensions::ExtensionRecord>,
-    profile_mode: Option<crate::AgentWorkspaceMode>,
-}
-impl TerminalAuthority {
-    pub(crate) fn capture(snapshot: &ThreadSnapshot) -> Result<Self> {
-        let profile_mode = crate::studio::model_route::saved_profile(snapshot)?
-            .map(|(profile, _)| profile.workspace_mode);
-        Ok(Self {
-            workspace: snapshot
-                .extensions
-                .get(crate::studio::workspace_receipt::EXTENSION)
-                .cloned(),
-            profile_mode,
-        })
-    }
-
-    pub(crate) fn retained_bytes(&self) -> u64 {
-        (std::mem::size_of::<Self>() as u64).saturating_add(self.workspace.as_ref().map_or(
-            0,
-            |record| {
-                (record.payload.content().len() as u64)
-                    .saturating_add(record.payload.format().len() as u64)
-            },
-        ))
-    }
-
-    fn assignment(&self) -> Result<Option<crate::AgentWorkspaceAssignmentSnapshot>> {
-        self.workspace
-            .as_ref()
-            .map(|record| crate::studio::workspace_receipt::from_payload(&record.payload))
-            .transpose()
-    }
-}
-
-pub(in crate::studio) fn terminal_material_bytes(
-    authority: &TerminalAuthority,
-    original: &any_agent::thread::inbox::ThreadMessage,
-    finish: Option<&pl_tool::finish_turn::SavedFinishTurn>,
-) -> u64 {
-    // The producer retains these materials only, not an effect, prepared items or checkpoint.
-    // The queue's normal prepared/effect accounting owns those until its durable ACK.
-    (original.payload.content().len() as u64)
-        .saturating_mul(2)
-        .saturating_add(original.id.len() as u64)
-        .saturating_add(original.source_id.len() as u64)
-        .saturating_add(authority.retained_bytes())
-        .saturating_add(finish.map_or(0, finish_material_bytes))
-        .saturating_add(4096)
-}
+pub(crate) use pl_studio_session::native_delivery::{TerminalAuthority, TerminalDelivery};
 
 pub(crate) struct ReviewDispatch {
     pub reviewer: crate::Thread,
@@ -738,7 +669,7 @@ impl SessionRuntime {
                 return Ok(());
             };
             if assignment.mode != crate::AgentWorkspaceMode::Review
-                || request.authority.profile_mode != Some(crate::AgentWorkspaceMode::Review)
+                || request.authority.profile_mode() != Some(crate::AgentWorkspaceMode::Review)
             {
                 return Ok(());
             }

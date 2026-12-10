@@ -14,12 +14,7 @@ use any_agent::{
 };
 use anyhow::{Context, Result, ensure};
 
-/// First-send authority is provenance, never inferred from whether a notification wakes its parent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReviewDeliverySource {
-    LiveTerminal,
-    Reconciliation,
-}
+pub(crate) use pl_studio_session::native_delivery::ReviewDeliverySource;
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(

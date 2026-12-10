@@ -1,15 +1,19 @@
 //! Per-Thread execution, Current publication and archive-admission lifetime.
 //! Current has no history cursor or completion publication allocator.
-use super::session_runtime::native_delivery::RetainedProjection;
-use super::storage::{
-    state::StateStore,
-    thread_writer::{HistoryChannel, ThreadStorageBinding},
-};
-use crate::history::HistoryStore;
+mod state;
+use crate::native_delivery::RetainedProjection;
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
 };
+use pl_studio_storage::{
+    ClosePurpose,
+    coordinator::ThreadPersistenceCoordinator,
+    current_writer::{CurrentFailure, CurrentLifecycle, CurrentSource, CurrentWriter},
+    history::HistoryStore,
+    thread_writer::{HistoryChannel, ThreadStorageSink},
+};
+pub use state::StateStore;
 use std::sync::{Arc, Mutex};
 
 type Initialization = Shared<BoxFuture<'static, Result<(), Arc<anyhow::Error>>>>;
@@ -22,13 +26,13 @@ enum Mode {
     Faulted { factory: Initializer },
 }
 
-pub(crate) struct ConversationStore {
+pub struct ConversationStore {
     lifecycle: tokio::sync::Mutex<()>,
     mode: Mutex<Mode>,
     driver_taken: std::sync::atomic::AtomicBool,
     history: HistoryStore,
     state: tokio::sync::Mutex<StateStore>,
-    persistence: super::storage::coordinator::ThreadPersistenceCoordinator,
+    persistence: ThreadPersistenceCoordinator,
     retained: Mutex<Option<RetainedProjection>>,
     execution: Mutex<ExecutionBinding>,
 }
@@ -48,7 +52,7 @@ impl std::fmt::Debug for ConversationStore {
 
 impl ConversationStore {
     /// 初始化操作归 Store 保留；取消一个等待者不会取消原恢复操作。
-    pub(in crate::studio) async fn initialize_projection(
+    pub(crate) async fn initialize_projection(
         self: &Arc<Self>,
         factory: Initializer,
     ) -> anyhow::Result<()> {
@@ -114,13 +118,34 @@ impl ConversationStore {
         };
         operation
             .await
-            .map_err(crate::error_mapping::shared_runtime_error)
+            .map_err(|error| ProjectionInitializationError(error).into())
     }
 
-    pub(crate) fn new(
+    #[cfg(feature = "test-support")]
+    pub async fn initialize_projection_for_test(
+        self: &Arc<Self>,
+        initialize: Arc<
+            dyn Fn() -> BoxFuture<'static, anyhow::Result<crate::thread_projection::LiveProjection>>
+                + Send
+                + Sync,
+        >,
+    ) -> anyhow::Result<()> {
+        self.initialize_projection(Arc::new(move || {
+            let operation = initialize();
+            Box::pin(async move {
+                Ok(RetainedProjection {
+                    projection: operation.await?,
+                    pending: None,
+                })
+            })
+        }))
+        .await
+    }
+
+    pub fn new(
         history: HistoryStore,
         state: StateStore,
-        persistence: super::storage::coordinator::ThreadPersistenceCoordinator,
+        persistence: ThreadPersistenceCoordinator,
     ) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             lifecycle: tokio::sync::Mutex::new(()),
@@ -135,7 +160,7 @@ impl ConversationStore {
     }
 
     /// Presentation may borrow an existing Current writer, never install or replace one.
-    pub(crate) async fn require_current_owner(
+    pub async fn require_current_owner(
         &self,
         epoch: any_agent::thread::current::RuntimeEpoch,
     ) -> anyhow::Result<()> {
@@ -151,16 +176,12 @@ impl ConversationStore {
     ///
     /// This path never opens or waits for history. The writer observes the owner's small dirty
     /// watch and periodically captures current; close consumes the owner's final handoff.
-    pub(crate) async fn attach_current(
-        &self,
-        handle: any_agent::thread::AgentHost,
-    ) -> anyhow::Result<()> {
+    pub async fn attach_current(&self, handle: any_agent::thread::AgentHost) -> anyhow::Result<()> {
         let epoch = handle.runtime_epoch();
         let mut state = self.state.lock().await;
         let current = state.current_save_state().ok();
         if current.as_ref().is_some_and(|current| {
-            current.runtime_epoch == Some(epoch)
-                && current.lifecycle == crate::agent_host::current_writer::CurrentLifecycle::Open
+            current.runtime_epoch == Some(epoch) && current.lifecycle == CurrentLifecycle::Open
         }) {
             return Ok(());
         }
@@ -197,16 +218,8 @@ impl ConversationStore {
             *mode = Mode::Cold;
         }
         let previous = match current.as_ref() {
-            Some(current)
-                if current.lifecycle
-                    == crate::agent_host::current_writer::CurrentLifecycle::Open =>
-            {
-                current.runtime_epoch
-            }
-            Some(current)
-                if current.lifecycle
-                    == crate::agent_host::current_writer::CurrentLifecycle::Closing =>
-            {
+            Some(current) if current.lifecycle == CurrentLifecycle::Open => current.runtime_epoch,
+            Some(current) if current.lifecycle == CurrentLifecycle::Closing => {
                 anyhow::bail!("current writer is still closing its registered owner");
             }
             Some(_) | None => None,
@@ -216,15 +229,15 @@ impl ConversationStore {
                 self.persistence.clone(),
                 previous,
                 epoch,
-                crate::agent_host::current_writer::CurrentSource::from_thread(handle),
+                CurrentSource::from_thread(handle),
             )
             .await
     }
 
-    pub(crate) async fn close_current(
+    pub async fn close_current(
         &self,
         handle: &any_agent::thread::AgentHost,
-        purpose: crate::thread_assembler::ClosePurpose,
+        purpose: ClosePurpose,
     ) -> anyhow::Result<()> {
         self.state
             .lock()
@@ -237,18 +250,18 @@ impl ConversationStore {
     /// it. The registration precedes the writer's own admission and is the provable side effect
     /// of `attach_current`: a refused admission still leaves this owner's writer to close, join
     /// and inspect for a final receipt.
-    pub(crate) async fn registered_current_writer_for(
+    pub async fn registered_current_writer_for(
         &self,
         epoch: any_agent::thread::current::RuntimeEpoch,
-    ) -> Option<Arc<crate::agent_host::current_writer::CurrentWriter>> {
+    ) -> Option<Arc<CurrentWriter>> {
         self.state.lock().await.registered_current_writer_for(epoch)
     }
 
-    pub(crate) async fn wait_with_confirmed_current<T>(
+    pub async fn wait_with_confirmed_current<T>(
         &self,
         handle: &any_agent::thread::AgentHost,
         operation: impl Future<Output = T>,
-    ) -> Result<T, crate::agent_host::current_writer::CurrentFailure> {
+    ) -> Result<T, CurrentFailure> {
         let writer = self.state.lock().await.registered_current_writer();
         match writer {
             Some(writer) => {
@@ -260,7 +273,7 @@ impl ConversationStore {
         }
     }
 
-    pub(crate) async fn flush_current(
+    pub async fn flush_current(
         &self,
         epoch: any_agent::thread::current::RuntimeEpoch,
     ) -> anyhow::Result<()> {
@@ -268,7 +281,7 @@ impl ConversationStore {
         Ok(())
     }
 
-    pub(in crate::studio) fn take_projection(&self) -> anyhow::Result<Option<RetainedProjection>> {
+    pub(crate) fn take_projection(&self) -> anyhow::Result<Option<RetainedProjection>> {
         anyhow::ensure!(
             !self
                 .driver_taken
@@ -282,7 +295,7 @@ impl ConversationStore {
             .take())
     }
 
-    pub(in crate::studio) fn retain_projection(&self, retained: Option<RetainedProjection>) {
+    pub(crate) fn retain_projection(&self, retained: Option<RetainedProjection>) {
         let mut slot = self
             .retained
             .lock()
@@ -296,9 +309,9 @@ impl ConversationStore {
             .store(false, std::sync::atomic::Ordering::Release);
     }
 
-    pub(in crate::studio) fn admit_prepared(
+    pub(crate) fn admit_prepared(
         &self,
-        binding: &ThreadStorageBinding,
+        binding: &ProjectionBinding,
         retained: &mut RetainedProjection,
     ) -> anyhow::Result<()> {
         let execution = self
@@ -325,7 +338,7 @@ impl ConversationStore {
             .pending
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no retained handoff"))?;
-        if pending.batch.stage() == pl_studio_session::execution_commit::BatchStage::Prepared {
+        if pending.batch.stage() == crate::execution_commit::BatchStage::Prepared {
             binding
                 .channel
                 .accept_prepared(&pending.write, pending.prepared.history.clone())?;
@@ -334,7 +347,7 @@ impl ConversationStore {
         Ok(())
     }
 
-    pub(in crate::studio) fn validate_history(&self, history: &HistoryStore) -> anyhow::Result<()> {
+    pub fn validate_history(&self, history: &HistoryStore) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.history.thread_id() == history.thread_id()
                 && self.history.database_id() == history.database_id(),
@@ -343,7 +356,7 @@ impl ConversationStore {
         Ok(())
     }
 
-    pub(crate) fn attach_execution(&self, binding: &ThreadStorageBinding) -> anyhow::Result<()> {
+    pub fn attach_execution(&self, binding: &ProjectionBinding) -> anyhow::Result<()> {
         anyhow::ensure!(
             std::ptr::eq(self, binding.conversation.as_ref()),
             "binding belongs to another conversation"
@@ -368,7 +381,7 @@ impl ConversationStore {
         Ok(())
     }
 
-    pub(crate) fn detach_execution(&self, binding: &ThreadStorageBinding) {
+    pub fn detach_execution(&self, binding: &ProjectionBinding) {
         let mut execution = self
             .execution
             .lock()
@@ -397,5 +410,59 @@ impl Drop for ConversationStore {
         {
             channel.release_projection_retention();
         }
+    }
+}
+
+/// Identifies one real writer attachment through observation retries and all close joins.
+#[derive(Debug)]
+pub struct ProjectionBinding {
+    pub conversation: Arc<ConversationStore>,
+    pub incarnation: usize,
+    pub storage: ThreadStorageSink,
+    pub channel: Arc<HistoryChannel>,
+}
+
+impl ProjectionBinding {
+    pub fn new(
+        storage: ThreadStorageSink,
+        channel: Arc<HistoryChannel>,
+        conversation: Arc<ConversationStore>,
+    ) -> Arc<Self> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_PROJECTION_BINDING: AtomicUsize = AtomicUsize::new(1);
+        Arc::new(Self {
+            storage,
+            channel,
+            conversation,
+            incarnation: NEXT_PROJECTION_BINDING.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+}
+
+impl Drop for ProjectionBinding {
+    fn drop(&mut self) {
+        self.conversation.detach_execution(self);
+    }
+}
+
+/// A shared initialization failure retains the original typed chain for all waiters.
+#[derive(Debug)]
+pub struct ProjectionInitializationError(Arc<anyhow::Error>);
+
+impl ProjectionInitializationError {
+    pub fn original(&self) -> &anyhow::Error {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ProjectionInitializationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.original(), f)
+    }
+}
+
+impl std::error::Error for ProjectionInitializationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.original().as_ref())
     }
 }

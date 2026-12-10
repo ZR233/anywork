@@ -1,13 +1,20 @@
 //! The projection owner for an isolated native session with no desktop observation.
 
 use crate::history::HistoryStore;
-use any_agent::thread::current::RuntimeEpoch;
-use pl_studio_session::thread_projection::{LiveProjection, ProjectionSubject};
-use std::sync::Arc;
+use crate::thread_projection::{LiveProjection, ProjectionSubject};
+use any_agent::thread::{AgentHost, current::RuntimeEpoch};
+use anyhow::Result;
+use pl_studio_storage::{
+    resource_store::FileResourceStore,
+    thread_writer::{AdmissionObserver, ThreadStorageSink},
+};
+use std::sync::{Arc, atomic::AtomicU64};
 
-use super::{HistoryChannel, PendingProjectionRetention, ProjectionRetention};
+use pl_studio_storage::thread_writer::{
+    HistoryChannel, PendingProjectionRetention, ProjectionRetention,
+};
 
-pub(super) fn bind(
+fn bind(
     history: &HistoryStore,
     channel: &HistoryChannel,
     epoch: RuntimeEpoch,
@@ -21,12 +28,12 @@ pub(super) fn bind(
     Ok(projection)
 }
 
-pub(crate) struct FileDisplayFact {
-    pub(crate) call_id: String,
-    pub(crate) receipt: pl_tool::file_display::FileDisplayReceipt,
+pub struct FileDisplayFact {
+    pub call_id: String,
+    pub receipt: pl_tool::file_display::FileDisplayReceipt,
 }
 
-pub(super) async fn run(
+async fn run(
     id: String,
     channel: Arc<HistoryChannel>,
     mut projection: LiveProjection,
@@ -97,4 +104,34 @@ pub(super) async fn run(
         }
     }
     channel.release_projection_retention();
+}
+
+pub async fn attach_isolated_projection(
+    history: HistoryStore,
+    resources: FileResourceStore,
+    thread: &AgentHost,
+    budget: Arc<AtomicU64>,
+    files: Option<tokio::sync::mpsc::UnboundedSender<FileDisplayFact>>,
+    retain_inbox_originals: bool,
+    admission_observer: Option<AdmissionObserver>,
+) -> Result<Arc<HistoryChannel>> {
+    let channel = Arc::new(HistoryChannel::new(budget));
+    let projection = bind(&history, &channel, thread.runtime_epoch())?;
+    let projection = run(
+        history.thread_id().to_owned(),
+        channel.clone(),
+        projection,
+        files,
+    );
+    ThreadStorageSink::attach_isolated(
+        history,
+        channel.clone(),
+        resources,
+        thread,
+        Box::pin(projection),
+        retain_inbox_originals,
+        admission_observer,
+    )
+    .await?;
+    Ok(channel)
 }

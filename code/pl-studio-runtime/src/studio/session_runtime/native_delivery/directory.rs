@@ -1,31 +1,7 @@
 //! Product ancestry and state projections; notifications never replay old child execution.
 use super::ObservationServices;
-use crate::Thread;
 use any_agent::thread::ThreadSnapshot;
 use anyhow::Result;
-
-pub(super) async fn publish(
-    projector: &ObservationServices,
-    thread: Thread,
-    observation: Option<&crate::studio::directory_state::NativeAgentObservation>,
-    snapshot: &ThreadSnapshot,
-    summary: Option<String>,
-) -> Result<()> {
-    let Some(row) = projector.events.patch_thread_runtime(
-        observation,
-        thread.status,
-        thread.updated_at,
-        snapshot,
-        Some(summary),
-    )?
-    else {
-        return Ok(());
-    };
-    projector
-        .events
-        .update_child_interactions(&row.thread_id, snapshot)?;
-    Ok(())
-}
 
 /// Publishes the interruption fact of a **cold** child so the agent list can show
 /// "stopped, waiting for the main agent" without activating it.

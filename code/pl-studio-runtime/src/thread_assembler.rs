@@ -1,7 +1,6 @@
 //! One assembly and resource-owner registry for root, child and restored Threads.
 pub(crate) mod activation;
 pub(crate) mod agent_operations;
-pub(crate) use crate::studio::session_runtime::agent_review;
 pub(crate) use crate::studio::session_runtime::agents;
 pub(crate) use crate::studio::session_runtime::owner as agent_services;
 pub(crate) mod assembly;
@@ -16,7 +15,6 @@ pub(crate) use crate::studio::session_runtime::delegation_models;
 #[cfg(test)]
 pub(crate) use agents::archive_tests::spawn_failed_archive_fixture;
 pub(crate) mod observation;
-pub(crate) use crate::studio::session_runtime::review_dispatch;
 pub use activation::{StudioActivationFactory, ThreadActivation, ThreadPreparation};
 pub(crate) use pl_studio_session::interaction_key;
 pub(crate) mod interaction_router;

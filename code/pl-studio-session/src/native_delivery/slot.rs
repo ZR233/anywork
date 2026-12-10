@@ -1,6 +1,6 @@
 //! Passive source registration. Slots outlive every execution incarnation, including absence.
 
-use pl_studio_session::timeline::{FeedCloseHandle, MetaEventBus};
+use crate::timeline::{FeedCloseHandle, MetaEventBus};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
@@ -12,9 +12,9 @@ struct SlotState {
 
 /// Passive per-thread handle slot linking resident `MetaEventBus` instances and active
 /// `ConversationFeed` handles for seamless cold->live attachment, deletion, and shutdown.
-pub(in crate::studio) struct ObservationSlot {
-    #[cfg(test)]
-    pub(super) fail_initial_display: std::sync::atomic::AtomicBool,
+pub struct ObservationSlot {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fail_initial_display: std::sync::atomic::AtomicBool,
     state: Mutex<SlotState>,
     bus_tx: watch::Sender<Option<MetaEventBus>>,
 }
@@ -23,7 +23,7 @@ impl Default for ObservationSlot {
     fn default() -> Self {
         let (bus_tx, _) = watch::channel(None);
         Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_initial_display: Default::default(),
             state: Mutex::new(SlotState {
                 bus: None,
@@ -36,7 +36,7 @@ impl Default for ObservationSlot {
 }
 
 impl ObservationSlot {
-    pub(in crate::studio) fn register_feed(&self, handle: FeedCloseHandle) {
+    pub fn register_feed(&self, handle: FeedCloseHandle) {
         let mut state = self
             .state
             .lock()
@@ -50,7 +50,7 @@ impl ObservationSlot {
         }
     }
 
-    pub(in crate::studio) async fn close_readers(&self) -> anyhow::Result<()> {
+    pub async fn close_readers(&self) -> anyhow::Result<()> {
         let feeds = self
             .state
             .lock()
@@ -64,7 +64,7 @@ impl ObservationSlot {
         Ok(())
     }
 
-    pub(in crate::studio) fn install_bus(&self, bus: MetaEventBus) {
+    pub(super) fn install_bus(&self, bus: MetaEventBus) {
         let mut state = self
             .state
             .lock()
@@ -73,7 +73,7 @@ impl ObservationSlot {
         self.bus_tx.send_replace(Some(bus));
     }
 
-    pub(in crate::studio) fn retire_bus(&self, bus: &MetaEventBus) {
+    pub fn retire_bus(&self, bus: &MetaEventBus) {
         let mut state = self
             .state
             .lock()
@@ -88,7 +88,7 @@ impl ObservationSlot {
         }
     }
 
-    pub(in crate::studio) fn meta_bus(&self) -> Option<MetaEventBus> {
+    pub fn meta_bus(&self) -> Option<MetaEventBus> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -96,7 +96,7 @@ impl ObservationSlot {
             .clone()
     }
 
-    pub(in crate::studio) fn subscribe_bus(&self) -> watch::Receiver<Option<MetaEventBus>> {
+    pub fn subscribe_bus(&self) -> watch::Receiver<Option<MetaEventBus>> {
         self.bus_tx.subscribe()
     }
 
@@ -112,7 +112,7 @@ impl ObservationSlot {
         true
     }
 
-    pub(in crate::studio) fn last_turn(&self) -> Option<Arc<crate::Turn>> {
+    pub fn last_turn(&self) -> Option<Arc<crate::Turn>> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

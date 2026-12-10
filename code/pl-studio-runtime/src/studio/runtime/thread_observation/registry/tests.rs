@@ -1,6 +1,5 @@
 use super::*;
 use crate::studio::runtime::StudioRuntime;
-use crate::studio::runtime::thread_observation::RetainedProjection;
 use crate::studio::runtime::thread_service::test_support::{configure, options};
 use futures::poll;
 use pl_studio_session::thread_projection::LiveProjection;
@@ -80,7 +79,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
             .context("reliable observer was installed")?
             .1;
         observer
-            .state
+            .probe()
             .fail_terminal_display
             .store(true, Ordering::Relaxed);
         let completion = owner
@@ -98,20 +97,19 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
         runtime.synchronize_thread_observation(id).await?;
         assert!(
             observer
-                .state
+                .probe()
                 .terminal_display_failures
                 .load(Ordering::Relaxed)
                 > 0
         );
         runtime.require_session(id)?.close(id).await?;
-        let progress = observer.state.progress.borrow().clone();
+        let progress = observer.progress().borrow().clone();
         assert!(progress.finished);
         assert!(progress.error.is_none());
         assert!(progress.handoff > 0);
         assert!(
             observer
-                .state
-                .channel
+                .history_channel()
                 .subscribe()
                 .borrow()
                 .committed_sequence
@@ -211,12 +209,11 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
             .pop()
             .context("reliable observer")?
             .1;
-        let progress = observer.state.progress.borrow().clone();
+        let progress = observer.progress().borrow().clone();
         assert!(progress.initialized && progress.error.is_none() && progress.handoff > 0);
         assert!(
             observer
-                .state
-                .channel
+                .history_channel()
                 .subscribe()
                 .borrow()
                 .committed_sequence
@@ -245,7 +242,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
             error.to_string().contains("display baseline failed"),
             "{error:#}"
         );
-        assert!(observer.state.progress.borrow().error.is_none());
+        assert!(observer.progress().borrow().error.is_none());
         assert!(slot.meta_bus().is_none());
 
         slot.fail_initial_display.store(false, Ordering::Relaxed);
@@ -408,7 +405,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             .context("child's reliable observation")?
             .1;
         observer
-            .state
+            .probe()
             .fail_terminal_display
             .store(true, Ordering::Relaxed);
         terminal.release();
@@ -422,7 +419,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         session.close(id).await?;
         assert!(
             observer
-                .state
+                .probe()
                 .terminal_display_failures
                 .load(Ordering::Relaxed)
                 > 0
@@ -440,9 +437,9 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             })
             .await?;
         assert_eq!(outcome.outcome, TurnOutcome::Completed);
-        let progress = observer.state.progress.borrow();
+        let progress = observer.progress().borrow().clone();
         assert!(progress.finished && progress.error.is_none());
-        let status = observer.state.channel.subscribe();
+        let status = observer.history_channel().subscribe();
         assert!(status.borrow().committed_sequence >= progress.handoff);
         Ok::<_, anyhow::Error>(())
     })
@@ -591,8 +588,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 .context("target projection worker")?;
             let target_passes = || {
                 target_observation
-                    .state
-                    .projection_passes
+                    .probe().projection_passes
                     .load(Ordering::Relaxed)
             };
             let passes = || {
@@ -600,8 +596,8 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                     .iter()
                     .filter(|(id, _)| id != target)
                     .map(|(_, observation)| (
-                        observation.state.projection_passes.load(Ordering::Relaxed),
-                        observation.state.display_passes.load(Ordering::Relaxed),
+                        observation.probe().projection_passes.load(Ordering::Relaxed),
+                        observation.probe().display_passes.load(Ordering::Relaxed),
                     ))
                     .collect::<Vec<_>>()
             };
@@ -761,7 +757,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     let conversation = runtime.store.conversation_store(&thread.id).await?;
     let release = CancellationToken::new();
     let fail = Arc::new(AtomicBool::new(true));
-    let preparing = conversation.initialize_projection(Arc::new({
+    let preparing = conversation.initialize_projection_for_test(Arc::new({
         let release = release.clone();
         let fail = fail.clone();
         let sessions = runtime.sessions.clone();
@@ -794,10 +790,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                     history.database_id().to_owned(),
                 )?;
                 projection.restore_current()?;
-                Ok(RetainedProjection {
-                    projection,
-                    pending: None,
-                })
+                Ok(projection)
             })
         }
     }));
@@ -892,7 +885,7 @@ async fn closing_delivery_ends_an_initialization_wait() -> Result<()> {
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let conversation = runtime.store.conversation_store(&thread.id).await?;
     let preparing =
-        conversation.initialize_projection(Arc::new(|| Box::pin(std::future::pending())));
+        conversation.initialize_projection_for_test(Arc::new(|| Box::pin(std::future::pending())));
     tokio::pin!(preparing);
     assert!(poll!(preparing.as_mut()).is_pending());
     runtime.ensure_thread_owner(&thread.id).await?;
