@@ -1,19 +1,9 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ContentOwner;
 use crate::chat::{ChatError, ChatKey};
 
-static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub fn new_id(prefix: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros();
-    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{now:x}-{seq:x}")
-}
+pub use pl_studio_protocol::new_id;
 
 pub(in crate::studio) fn new_root_identity() -> anyhow::Result<crate::AgentThreadIdentity> {
     Ok(crate::AgentThreadIdentity {

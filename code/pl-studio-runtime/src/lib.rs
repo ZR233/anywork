@@ -20,8 +20,6 @@ mod account_usage;
 pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
-#[cfg(feature = "bot")]
-pub(crate) use pl_studio_connectors::channel_output;
 #[doc(hidden)] // Shared with the crate's timeline integration tests.
 pub mod chat;
 pub mod composer;

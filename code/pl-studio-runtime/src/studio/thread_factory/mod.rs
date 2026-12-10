@@ -62,7 +62,7 @@ pub(in crate::studio) struct StudioThreadServices {
     pub thread_modes: crate::mode::ThreadModeManager,
     pub ssh_manager: Arc<pl_tool::remote::SshManager>,
     #[cfg(feature = "bot")]
-    pub bots: crate::connectors::manager::ConnectorManager,
+    pub bots: pl_studio_connectors::manager::ConnectorManager,
     pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
     pub non_interactive: bool,
 }

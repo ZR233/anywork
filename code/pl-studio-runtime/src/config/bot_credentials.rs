@@ -1,7 +1,4 @@
-pub(crate) use pl_studio_config::bot_credentials::{
-    BotCredentialCapability, BotCredentialRef, BotCredentialRefKind, BotProtectedPayload,
-    BotSecretVersion, SelectedBotCredential, try_decode_current_payload,
-};
+pub(crate) use pl_studio_config::bot_credentials::BotCredentialCapability;
 
 #[cfg(test)]
 pub(super) mod test_support;

@@ -44,11 +44,11 @@ pub(crate) fn verified_bot_owner(
 ) -> Result<Option<String>> {
     let frozen = saved.map(bot_owner).transpose()?.flatten();
     if let Some(bot_id) = &frozen {
-        crate::connectors::manager::validate_bot_id(bot_id)
+        pl_studio_connectors::manager::validate_bot_id(bot_id)
             .map_err(|error| anyhow::anyhow!("invalid saved bot ownership `{bot_id}`: {error}"))?;
     }
     if let Some(bot_id) = live {
-        crate::connectors::manager::validate_bot_id(bot_id)
+        pl_studio_connectors::manager::validate_bot_id(bot_id)
             .map_err(|error| anyhow::anyhow!("invalid active bot binding `{bot_id}`: {error}"))?;
     }
     match (live, frozen) {

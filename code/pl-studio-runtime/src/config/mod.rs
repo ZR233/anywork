@@ -18,7 +18,6 @@ pub mod mcp;
 pub mod mcp_document;
 pub mod mcp_resource;
 pub use fs_util::document_revision;
-pub(crate) use fs_util::read_optional_file;
 pub(crate) mod model_catalog;
 mod profiles_resource;
 mod runtime;
@@ -62,13 +61,7 @@ pub use acp_resource::{
 pub(crate) use bot_credentials::test_support::{
     FaultingBotCredentialStore, faulting_bot_capability,
 };
-pub(crate) use bot_credentials::{
-    BotCredentialCapability, BotCredentialRef, BotCredentialRefKind, BotProtectedPayload,
-    BotSecretVersion, SelectedBotCredential, try_decode_current_payload,
-};
-pub(crate) use credential::{
-    BotCredentialIoError, BotCredentialIoKind, BotProtectedPersist, BotProtectedRead,
-};
+pub(crate) use bot_credentials::BotCredentialCapability;
 pub use pl_model::config::{AccountId, AgentRoleId, ModelRouteConfig, ReasoningEffort};
 pub(crate) use runtime::ModeDefinitionCommandOutcome;
 pub(crate) use runtime::SettingsCommitObserver;
