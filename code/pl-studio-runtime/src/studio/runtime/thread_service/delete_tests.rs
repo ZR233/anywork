@@ -2887,6 +2887,7 @@ mod auxiliary {
     impl Subscriber for Captured {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
             metadata.target().starts_with("pl_studio_runtime")
+                || metadata.target() == "pl_studio_storage::studio_objects"
         }
         fn new_span(&self, attributes: &span::Attributes<'_>) -> span::Id {
             attributes.record(&mut self.clone());

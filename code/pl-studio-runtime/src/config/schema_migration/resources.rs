@@ -788,10 +788,10 @@ workspace_mode = "directory"
                         .any(|diagnostic| diagnostic.path == profile_path)
                 );
                 assert!(
-                    !owner
-                        .agent_profiles_snapshot()
-                        .unwrap()
+                    !snapshot
                         .catalog
+                        .executable(crate::DelegationMode::Profile)
+                        .unwrap()
                         .profiles
                         .iter()
                         .any(|profile| profile.definition.definition_id == "saved")
