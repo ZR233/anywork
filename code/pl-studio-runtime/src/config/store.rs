@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(test)]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use super::current_document::MainDocumentExt as _;
 #[cfg(all(test, feature = "config-document-migration"))]
 use super::current_document::ProfileDocumentExt as _;
 use super::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, StudioConfig};
+use pl_studio_config::credential_commit::{CredentialDocument, recovery_required};
 use pl_studio_config::current_document::store::DocumentReadError;
 
 pub(super) use pl_studio_config::current_document::store::{
@@ -28,8 +30,7 @@ pub struct ConfigPaths {
 #[derive(Clone)]
 pub struct ConfigStore {
     paths: ConfigPaths,
-    pub(super) credentials: Arc<dyn CredentialStore>,
-    observed: Arc<std::sync::Mutex<Option<super::credential_commit::Baseline>>>,
+    pub(super) document: CredentialDocument,
     transient: Option<Arc<StudioConfig>>,
     require_existing: bool,
 }
@@ -160,10 +161,16 @@ impl ConfigStore {
         paths: ConfigPaths,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
+        let document = CredentialDocument::new(
+            paths.config_dir.clone(),
+            paths.user_configuration,
+            credentials,
+            super::system_profile_ids,
+            check_recovery_home,
+        );
         Self {
             paths,
-            credentials,
-            observed: Arc::new(std::sync::Mutex::new(None)),
+            document,
             transient: None,
             require_existing: false,
         }
@@ -186,39 +193,22 @@ impl ConfigStore {
     }
 
     pub fn load_ssh_password(&self, alias: &str) -> Result<Option<String>> {
-        self.credentials
+        self.document
+            .backend()
             .load_ssh(alias)
             .map(|secret| secret.filter(|value| !value.trim().is_empty()))
     }
 
     pub fn save_ssh_password(&self, alias: &str, secret: &str) -> Result<()> {
-        self.credentials.save_ssh(alias, secret)
+        self.document.backend().save_ssh(alias, secret)
     }
 
     pub fn delete_ssh_password(&self, alias: &str) -> Result<()> {
-        self.credentials.delete_ssh(alias)
+        self.document.backend().delete_ssh(alias)
     }
 
     pub(crate) fn bot_credentials(&self) -> crate::config::BotCredentialCapability {
-        crate::config::BotCredentialCapability::new(self.credentials.clone())
-    }
-
-    /// 判断 `config.toml` 是否真实缺失。
-    ///
-    /// 只认路径条目本身不存在（`NotFound`）为缺失；权限、元数据或符号链接异常一律返回
-    /// `Err`，避免把“存在但不可访问/已损坏”的配置误判为缺失，从而静默落入默认配置或
-    /// 在保存路径上覆盖未知文件。
-    fn config_absent(&self) -> Result<bool> {
-        match fs::symlink_metadata(self.paths.config_file()) {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(self.config_path_error(error.into())),
-        }
-    }
-
-    pub fn load_or_default(&self) -> Result<StudioConfig> {
-        self.load_current(!self.require_existing)
-            .map_err(Into::into)
+        crate::config::BotCredentialCapability::new(self.document.backend().clone())
     }
 
     /// Credential-commit recovery is part of the current format. A schema migration
@@ -228,12 +218,19 @@ impl ConfigStore {
             return Ok((**config).clone());
         }
         Self::check_schema_journal(&self.paths)?;
-        self.recover_current_credentials(|| self.read_current_main(true).map(|_| ()))?;
+        self.document
+            .recover_current_credentials(|| self.read_current_main(true).map(|_| ()))
+            .map_err(|error| match error {
+                super::ConfigRuntimeError::Core(_) => {
+                    super::ConfigRuntimeError::Migration(recovery_required().into())
+                }
+                error => error,
+            })?;
         let mut config = match self.read_current_main(allow_missing)? {
             Some(config) => config,
             None => StudioConfig::default_config()?,
         };
-        self.hydrate_credentials(&mut config)?;
+        self.document.hydrate_credentials(&mut config)?;
         Ok(config)
     }
 
@@ -249,7 +246,7 @@ impl ConfigStore {
             DocumentReadError::Required { source } => {
                 super::ConfigRuntimeError::RequiredConfiguration { source }
             }
-            DocumentReadError::Io(source) => self.config_path_error(source.into()).into(),
+            DocumentReadError::Io(source) => self.document.config_path_error(source.into()).into(),
             DocumentReadError::Decode(error) => super::current_document::read_error(error),
             DocumentReadError::PendingMigrationJournal(journal) => {
                 super::ConfigRuntimeError::MaintenanceRequired(anyhow::anyhow!(
@@ -323,17 +320,18 @@ impl ConfigStore {
             fs::read(self.paths.config_file())
                 .map_err(|source| super::ConfigRuntimeError::RequiredConfiguration { source })?;
         }
-        self.recover_credentials()
+        self.document
+            .recover_credentials()
             .map_err(|error| super::ConfigRuntimeError::Migration(error.into()))?;
         // 中断的迁移必须先接续同一操作，不能先按当前结构解析后发布新旧混合状态。
-        super::schema_migration::resume_for_startup(&self.paths, self.credentials.as_ref())
+        super::schema_migration::resume_for_startup(&self.paths, self.document.backend().as_ref())
             .map_err(super::ConfigRuntimeError::Migration)?;
         let content =
             if self.require_existing {
                 Some(fs::read(self.paths.config_file()).map_err(|source| {
                     super::ConfigRuntimeError::RequiredConfiguration { source }
                 })?)
-            } else if self.config_absent()? {
+            } else if self.document.config_absent()? {
                 super::mcp_resource::ensure_default_host_builtins_if_fresh(&self.paths)
                     .map_err(|error| super::ConfigRuntimeError::Migration(error.into()))?;
                 None
@@ -342,14 +340,14 @@ impl ConfigStore {
             };
         let mut config = super::schema_migration::prepare_for_startup(
             &self.paths,
-            self.credentials.as_ref(),
+            self.document.backend().as_ref(),
             content.as_deref(),
             &|path, bytes| {
                 pl_tool::workspace::write_file_atomically(path, bytes).map_err(Into::into)
             },
         )
         .map_err(super::ConfigRuntimeError::Migration)?;
-        self.hydrate_credentials(&mut config)?;
+        self.document.hydrate_credentials(&mut config)?;
         Ok(config)
     }
 
@@ -360,29 +358,10 @@ impl ConfigStore {
             super::AgentProfileCatalog::load_validated(&self.paths)?;
         }
         let config = self.load_current_for_initialization()?;
-        if self.transient.is_none() && !self.require_existing && self.config_absent()? {
+        if self.transient.is_none() && !self.require_existing && self.document.config_absent()? {
             super::mcp_resource::ensure_default_host_builtins_if_fresh(&self.paths)?;
         }
         Ok(config)
-    }
-
-    /// 为配置文件错误附上 `config.toml` 路径以便定位。保持 `Io` 类别不变，只消化
-    /// `PureError` 文本，不引入任何配置内容、token 或凭据。
-    fn config_path_error(&self, error: PureError) -> PureError {
-        match error {
-            PureError::Io(error) => PureError::Io(std::io::Error::new(
-                error.kind(),
-                format!(
-                    "failed to access Studio config {}: {error}",
-                    self.paths.config_file().display()
-                ),
-            )),
-            PureError::ConfigError(message) => PureError::ConfigError(format!(
-                "failed to load Studio config {}: {message}",
-                self.paths.config_file().display()
-            )),
-            other => other,
-        }
     }
 
     pub fn load(&self) -> Result<StudioConfig> {
@@ -392,126 +371,27 @@ impl ConfigStore {
     /// Saves against the binding last observed by this store. Existing unobserved files
     /// require a load first; the current system value is never adopted as an expected binding.
     pub fn save(&self, config: &StudioConfig) -> Result<()> {
-        self.paths.ensure_user_configuration()?;
-        self.save_with(config, |path, bytes| {
-            pl_tool::workspace::write_file_atomically(path, bytes).map_err(Into::into)
-        })
-    }
-
-    fn save_with(
-        &self,
-        config: &StudioConfig,
-        replace: impl Fn(&Path, &[u8]) -> Result<()>,
-    ) -> Result<()> {
-        let baseline = self
-            .observed
-            .lock()
-            .map_err(|_| super::credential_commit::recovery_required())?
-            .clone();
-        let baseline = match baseline {
-            Some(value) => value,
-            None if self.config_absent()? => super::credential_commit::Baseline::default(),
-            None => {
-                return Err(PureError::ConfigError(
-                    "load configuration before saving its credential bindings".into(),
-                ));
-            }
-        };
-        self.commit_against(&baseline, config, &Default::default(), &replace)
-    }
-
-    pub(super) fn commit_config(
-        &self,
-        baseline: &StudioConfig,
-        candidate: &StudioConfig,
-        intents: &super::credential_commit::CredentialIntents,
-    ) -> Result<()> {
-        self.commit_config_with(baseline, candidate, intents, &|path, bytes| {
-            pl_tool::workspace::write_file_atomically(path, bytes).map_err(Into::into)
-        })
-    }
-
-    pub(crate) fn commit_config_with(
-        &self,
-        baseline: &StudioConfig,
-        candidate: &StudioConfig,
-        intents: &super::credential_commit::CredentialIntents,
-        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
-    ) -> Result<()> {
-        let baseline = super::credential_commit::Baseline::from_config(baseline)?;
-        self.commit_against(&baseline, candidate, intents, replace)
-    }
-
-    fn commit_against(
-        &self,
-        baseline: &super::credential_commit::Baseline,
-        candidate: &StudioConfig,
-        intents: &super::credential_commit::CredentialIntents,
-        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
-    ) -> Result<()> {
-        let committed = super::credential_commit::Baseline::from_config(candidate)?;
-        self.commit_credentials(baseline, candidate, intents, replace)?;
-        self.remember_bindings(committed)
-    }
-
-    fn remember_bindings(&self, bindings: super::credential_commit::Baseline) -> Result<()> {
-        *self
-            .observed
-            .lock()
-            .map_err(|_| super::credential_commit::recovery_required())? = Some(bindings);
-        Ok(())
-    }
-
-    fn hydrate_credentials(&self, config: &mut StudioConfig) -> Result<()> {
-        let _locks = self.lock_accounts(config.models.accounts.keys().map(ToString::to_string))?;
-        for (account_id, account) in &mut config.models.accounts {
-            self.ensure_credential_available(account_id.as_str())?;
-            if account.authentication == crate::AccountAuthenticationMethod::ChatGpt {
-                account.bearer_token = None;
-                let payload = self
-                    .credentials
-                    .load_strict(account_id.as_str())?
-                    .ok_or_else(|| {
-                        PureError::ConfigError("ChatGPT credential is missing".into())
-                    })?;
-                let record: pl_model_auth::chatgpt::ChatGptCredentialRecord =
-                    serde_json::from_str(&payload).map_err(|_| {
-                        PureError::ConfigError("ChatGPT credential is invalid".into())
-                    })?;
-                record
-                    .validate()
-                    .map_err(|error| PureError::ConfigError(error.to_string()))?;
-                if account.chatgpt_account.as_ref() != Some(&record.account) {
-                    return Err(PureError::ConfigError(
-                        "ChatGPT credential identity conflicts with account".into(),
-                    ));
-                }
-                account.chatgpt_session = Some(self.chatgpt_session(account_id.as_str(), &record)?);
-                account.chatgpt_credentials = Some(record);
-            } else {
-                let secret = self.credentials.load(account_id.as_str())?;
-                if secret.as_deref().is_some_and(|payload| {
-                    serde_json::from_str::<pl_model_auth::chatgpt::ChatGptCredentialRecord>(payload)
-                        .is_ok()
-                }) {
-                    // A crash or external inconsistency between config and keyring must fail
-                    // closed, never reinterpret an OAuth record as an API Authorization value.
-                    return Err(PureError::ConfigError(
-                        "protected credential authentication does not match the account".into(),
-                    ));
-                }
-                account.bearer_token = secret;
-            }
-        }
-        self.remember_bindings(super::credential_commit::Baseline::from_config(config)?)
+        self.document.save(config)
     }
 }
 
-pub(super) fn parse_current_config(content: &str) -> Result<StudioConfig> {
-    pl_studio_config::current_document::main::parse_current_config(
-        content,
-        super::system_profile_ids,
-    )
+fn check_recovery_home(home: &Path) -> Result<()> {
+    crate::studio::startup::validate_credential_recovery(home).map_err(|_| recovery_required())?;
+    let layout = home.join("storage-migration.toml");
+    match fs::symlink_metadata(&layout) {
+        Ok(_) => {
+            pl_tool::workspace::path_safety::validate_path_for_write(home, &layout)
+                .map_err(|_| recovery_required())?;
+            if crate::studio::startup::storage_layout::incomplete_operation(&layout)
+                .map_err(|_| recovery_required())?
+            {
+                return Err(recovery_required());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(recovery_required()),
+    }
+    Ok(())
 }
 
 #[cfg(feature = "config-document-migration")]
@@ -532,6 +412,7 @@ pub(super) fn write_config_backup(
     }
 }
 
+#[cfg(test)]
 pub(super) use pl_studio_config::current_document::main::serialize_persisted_config;
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ pub mod acp;
 pub mod acp_resource;
 mod agent_profile;
 mod bot_credentials;
+#[cfg(test)]
 mod chatgpt;
 mod credential;
 pub(crate) mod credential_commit;

@@ -726,7 +726,7 @@ impl ConfigRuntime {
     }
 
     pub(crate) fn chatgpt_host_id(&self) -> Result<String> {
-        self.store.chatgpt_host_id()
+        self.store.document.chatgpt_host_id()
     }
 
     pub(crate) fn chatgpt_session(
@@ -734,7 +734,7 @@ impl ConfigRuntime {
         id: &str,
         record: &pl_model_auth::chatgpt::ChatGptCredentialRecord,
     ) -> Result<pl_model_auth::chatgpt::ChatGptSession> {
-        self.store.chatgpt_session(id, record)
+        self.store.document.chatgpt_session(id, record)
     }
 
     /// 使用 expected revision 原子保存完整 desired config。
@@ -882,7 +882,7 @@ impl ConfigRuntime {
         // File and credential work completes before runtime state, leases or observers change.
         let (acp, validated_profiles) = match commit {
             ConfigCommit::Update(intents) => {
-                self.store.commit_config(&previous, &desired, &intents)?;
+                self.store.document.commit(&previous, &desired, &intents)?;
                 if desired == previous && !catalog_changed {
                     return Ok(current);
                 }

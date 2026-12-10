@@ -1,7 +1,9 @@
 //! Current persisted Studio configuration contracts. Independent of Studio Runtime and startup maintenance.
 
 pub mod bot_credentials;
+mod chatgpt;
 pub mod credential;
+pub mod credential_commit;
 pub mod current_document;
 pub mod desired;
 pub mod document_wire;
