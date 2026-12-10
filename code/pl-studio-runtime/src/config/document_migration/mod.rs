@@ -29,9 +29,10 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::config::current_document::{
-        MainDocumentExt as _, VERSION_KEY, decode_main, main_from_config,
-    };
+    use crate::config::current_document::MainDocumentExt as _;
+    use pl_studio_config::current_document::main::{decode_main, main_from_config};
+
+    const VERSION_KEY: &str = "schema_version";
 
     #[test]
     fn schema_34_migrates_simple_and_task_routes_to_auto_preserving_custom_modes() {

@@ -14,7 +14,11 @@ pub(crate) fn scan(paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AcpLaunch, ConfigRuntime, ConfigRuntimeError, ConfigStore};
+    use crate::config::{
+        AcpLaunch, AcpServiceDefinition, ConfigRuntime, ConfigRuntimeError, ConfigStore,
+    };
+    use pl_studio_config::acp::validate_acp_account_id;
+    use std::{collections::BTreeMap, fs};
 
     fn command(id: &str) -> AcpServiceDefinition {
         AcpServiceDefinition {
@@ -77,10 +81,13 @@ mod tests {
     fn queries_are_pure_and_only_explicit_reload_reads_user_directory() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
-        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(&home),
-            crate::config::test_config_environment(),
-        ))
+        let runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(&home),
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .unwrap();
         let mut changes = runtime.subscribe_acp_definitions();
         let initial = runtime.read_acp_definitions();
@@ -118,10 +125,13 @@ mod tests {
     #[test]
     fn document_cas_connection_identity_and_frozen_admission_are_independent() {
         let temp = tempfile::tempdir().unwrap();
-        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(temp.path()),
-            crate::config::test_config_environment(),
-        ))
+        let runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(temp.path()),
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .unwrap();
         let first = command("stable");
         let saved = runtime.save_acp_definition(&first, None).unwrap();
@@ -253,10 +263,10 @@ mod tests {
             fs::write(&b_path, b.encode().unwrap()).unwrap();
             let diagnostic_path = paths.acp_dir().join("repair-later.toml");
             fs::write(&diagnostic_path, "invalid TOML [").unwrap();
-            let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
-                paths.clone(),
-                crate::config::test_config_environment(),
-            ))
+            let runtime = ConfigRuntime::initialize_current_for_test(
+                ConfigStore::new(paths.clone(), crate::config::test_config_environment()),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
             .unwrap();
             let original = runtime.read_acp_definitions();
             let b_entry = original.definitions["b"].clone();
@@ -311,13 +321,13 @@ mod tests {
             assert!(readded.acp.definitions["a"].connection_revision > old_a_connection);
             assert_eq!(readded.acp.definitions["b"], b_entry, "{external_change}");
             assert_eq!(readded.acp.diagnostics, original.diagnostics);
+            let reloaded = runtime.reload_acp_definitions().unwrap().acp;
+            assert!(reloaded.diagnostics.is_empty());
+            assert!(reloaded.definitions.contains_key("repair-later"));
             let repaired = runtime
                 .save_acp_definition(
                     &command("repair-later"),
-                    Some(document_revision(
-                        "acp/repair-later.toml",
-                        &fs::read(&diagnostic_path).unwrap(),
-                    )),
+                    Some(reloaded.definitions["repair-later"].document_revision),
                 )
                 .unwrap();
             assert_eq!(repaired.acp.definitions["b"], b_entry, "{external_change}");
