@@ -2,7 +2,9 @@
 
 pub type PatchResult<T> = Result<T, PatchError>;
 
-pub(crate) const PATCH_RETRY_GUIDANCE: &str = "Recovery: read the target file again, then retry with a smaller Codex-style patch built from the current file contents. Do not repeat the same failed patch.";
+pub const PATCH_RETRY_GUIDANCE: &str = "Recovery: read the target file again, then retry with a smaller Codex-style patch built from the current file contents. Do not repeat the same failed patch.";
+
+pub const CODEX_PATCH_FORMAT_GUIDANCE: &str = "Submit a complete Codex-style patch from *** Begin Patch through *** End Patch, each on its own line. Use *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path>. In update hunks, prefix context lines with a single space, deleted lines with `-`, and added lines with `+`. Preserve any leading `-` or `+` that belongs to the content. Do not use unified diff headers (---/+++), *** File: metadata, or natural-language edit instructions.";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]

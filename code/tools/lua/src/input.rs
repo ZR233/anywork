@@ -1,4 +1,5 @@
-use serde::{Deserialize, Deserializer};
+pub(crate) use pl_agent_tool::typed::deserialize_present as present;
+use serde::Deserialize;
 use serde_json::{Map, Value, value::RawValue};
 use std::{
     collections::BTreeMap,
@@ -36,12 +37,6 @@ pub struct ExecInput {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "usize", range(min = 1, max = "MAX_CAPTURE_BYTES"))]
     pub max_output_bytes: Option<usize>,
-}
-
-pub(crate) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
 }
 
 /// Validated Lua code and its explicitly selected input protocol.

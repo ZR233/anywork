@@ -125,6 +125,167 @@ fn note_call(kind: SessionNoteToolKind, id: &str, arguments: Value) -> Reply {
     ))
 }
 
+fn lua_call(id: &str, source: &str) -> Reply {
+    Reply::Sse(responses_tool_calls(
+        id,
+        MODEL,
+        &[RealtimeToolCall {
+            item_id: id,
+            call_id: id,
+            name: "run_code",
+            arguments: json!({"input": format!("--! wake_ms=-1\n{source}")}).to_string(),
+        }],
+    ))
+}
+
+#[tokio::test]
+async fn lua_pagination_stops_on_nil_rejects_json_null_cursors_and_preserves_json_null() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let pagination_program = r#"--! args=raw
+local created = tools.write_session_note({expectedRevision = 0, content = args.initial})
+assert(created.status == "written" and created.revision >= 1)
+
+-- Issue #843 original loop pattern on a 3-line single-page note must terminate in 1 read.
+local singleReads = 0
+local startLine = 1
+local singleText = ""
+repeat
+  singleReads = singleReads + 1
+  local page = tools.read_session_note({startLine = startLine, maxLines = 500, expectedRevision = created.revision})
+  singleText = singleText .. page.text
+  startLine = page.nextStartLine
+until startLine == nil or singleReads == 5
+assert(singleReads == 1, "expected 1 read for single-page note, got " .. singleReads)
+assert(startLine == nil, "expected nil cursor on final page")
+assert(singleText == args.initial)
+
+-- Multi-page bounded read must advance strictly and stop at nil.
+local patched = tools.apply_session_note_patch({expectedRevision = created.revision, patch = args.patch})
+assert(patched.status == "patched" and patched.totalLines == 5)
+
+local unchanged = tools.apply_session_note_patch({expectedRevision = patched.revision, patch = args.noopPatch})
+assert(unchanged.status == "unchanged" and unchanged.revision == patched.revision)
+
+local multiReads = 0
+local lineCursor = 1
+local lines = {}
+while true do
+  multiReads = multiReads + 1
+  local page = tools.read_session_note({startLine = lineCursor, maxLines = 2, expectedRevision = patched.revision})
+  lines[#lines + 1] = page.text
+  local nextLine = page.nextStartLine
+  if nextLine == nil or nextLine == json.null then break end
+  assert(type(nextLine) == "number" and nextLine > lineCursor, "read cursor did not advance")
+  lineCursor = nextLine
+  assert(multiReads < 10, "bounded read guard triggered")
+end
+assert(multiReads == 3, "expected 3 pages for 5 lines at maxLines=2, got " .. multiReads)
+
+-- Multi-page search must advance strictly and stop at nil.
+local searchReads = 0
+local searchCursor = nil
+local hitCount = 0
+while true do
+  searchReads = searchReads + 1
+  local req = {query = "line-", limit = 2}
+  if searchCursor ~= nil then req.cursor = searchCursor end
+  local page = tools.search_session_note(req)
+  hitCount = hitCount + page.count
+  local nextCursor = page.nextCursor
+  if nextCursor == nil or nextCursor == json.null then break end
+  assert(type(nextCursor) == "string" and nextCursor ~= searchCursor, "search cursor did not advance")
+  searchCursor = nextCursor
+  assert(searchReads < 10, "bounded search guard triggered")
+end
+assert(searchReads == 3 and hitCount == 5)
+
+-- Explicit json.null passed as pagination cursor must fail cleanly instead of resetting to page 1.
+local okRead, errRead = pcall(tools.read_session_note, {startLine = json.null})
+assert(not okRead and errRead.code == "invalid_argument" and errRead.path == "startLine", json.encode(errRead))
+
+local okSearch, errSearch = pcall(tools.search_session_note, {query = "line-", cursor = json.null})
+assert(not okSearch and errSearch.code == "invalid_argument" and errSearch.path == "cursor", json.encode(errSearch))
+
+-- Standard json.decode / json.null / array null fidelity remains intact.
+local decoded = json.decode('{"v":null,"arr":[1,null,3]}')
+assert(decoded.v == json.null and type(decoded.v) == "userdata")
+assert(decoded.arr[2] == json.null and decoded.arr[3] == 3)
+
+return {
+  singleReads = singleReads,
+  multiReads = multiReads,
+  searchReads = searchReads,
+  hitCount = hitCount,
+  unchangedStatus = unchanged.status,
+  readNullPath = errRead.path,
+  searchNullPath = errSearch.path,
+}
+--! arg initial
+line-1
+line-2
+line-3
+--! arg patch
+*** Begin Patch
+*** Update File: session-note.md
+@@
+ line-2
+ line-3
++line-4
++line-5
+*** End Patch
+--! arg noopPatch
+*** Begin Patch
+*** Update File: session-note.md
+@@
+-line-5
++line-5
+*** End Patch"#;
+
+        let fixture = FixtureServer::start(vec![
+            Step::prompt(
+                PROTOCOL,
+                "Exercise session note Lua pagination",
+                0,
+                lua_call("exercise-note", pagination_program),
+            ),
+            Step::tool_output(
+                PROTOCOL,
+                "exercise-note",
+                "\"singleReads\":1",
+                1,
+                text_reply("Verified", "done"),
+            ),
+        ])
+        .await
+        .unwrap();
+        let target =
+            ModelTarget::openai_with_base_url("fixture-key", MODEL, Some(fixture.base_url()));
+        let mut builder = Agent::builder(target)
+            .register_tool(LuaTool::new().registration().unwrap());
+        for &kind in SessionNoteToolKind::all() {
+            builder = builder.register_tool(registration(kind).unwrap());
+        }
+        let agent = builder.build().await.unwrap();
+        let turn = agent
+            .prompt("Exercise session note Lua pagination")
+            .await
+            .unwrap();
+        assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
+        agent.close().await.unwrap();
+        let requests = fixture.finish().await.unwrap();
+        let delivered = serde_json::to_string(&requests[1].body["input"]).unwrap();
+        assert!(delivered.contains(r#"\"singleReads\":1"#) || delivered.contains(r#""singleReads":1"#), "{delivered}");
+        assert!(delivered.contains(r#"\"multiReads\":3"#) || delivered.contains(r#""multiReads":3"#), "{delivered}");
+        assert!(delivered.contains(r#"\"searchReads\":3"#) || delivered.contains(r#""searchReads":3"#), "{delivered}");
+        assert!(delivered.contains(r#"\"hitCount\":5"#) || delivered.contains(r#""hitCount":5"#), "{delivered}");
+        assert!(delivered.contains(r#"\"unchangedStatus\":\"unchanged\""#) || delivered.contains(r#""unchangedStatus":"unchanged""#), "{delivered}");
+        assert!(delivered.contains(r#"\"readNullPath\":\"startLine\""#) || delivered.contains(r#""readNullPath":"startLine""#), "{delivered}");
+        assert!(delivered.contains(r#"\"searchNullPath\":\"cursor\""#) || delivered.contains(r#""searchNullPath":"cursor""#), "{delivered}");
+    })
+    .await
+    .expect("session note Lua pagination regression timed out");
+}
+
 fn text_reply(text: &str, id: &str) -> Reply {
     Reply::Sse(responses_text(text, id, MODEL))
 }

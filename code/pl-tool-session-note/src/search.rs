@@ -2,12 +2,12 @@ use base64::Engine;
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{SearcherBuilder, sinks::UTF8};
-use pl_protocol::PureError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use any_agent::context::content_hash;
 
-use super::{TOOL_SEARCH_SESSION_NOTE, tool_error};
+use super::SessionNoteError;
 
 const MAX_QUERY_BYTES: usize = 4 * 1024;
 const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
@@ -24,28 +24,30 @@ pub(super) struct SearchRequest {
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SearchResult {
     pub matches: Vec<SessionNoteMatch>,
     pub count: usize,
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionNoteMatch {
-    line: usize,
-    column: usize,
-    text: String,
-    before: Vec<ContextLine>,
-    after: Vec<ContextLine>,
+pub struct SessionNoteMatch {
+    #[schemars(range(min = 1))]
+    pub line: usize,
+    #[schemars(range(min = 1))]
+    pub column: usize,
+    pub text: String,
+    pub before: Vec<ContextLine>,
+    pub after: Vec<ContextLine>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ContextLine {
-    line: usize,
-    text: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ContextLine {
+    #[schemars(range(min = 1))]
+    pub line: usize,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +65,10 @@ struct SearchCursor {
     offset: usize,
 }
 
-pub(super) fn search(content: &str, request: SearchRequest) -> Result<SearchResult, PureError> {
+pub(super) fn search(
+    content: &str,
+    request: SearchRequest,
+) -> Result<SearchResult, SessionNoteError> {
     validate_request(&request)?;
     let key = cursor_key(&request);
     let offset = decode_cursor(request.cursor.as_deref(), request.revision, &key)?;
@@ -77,9 +82,10 @@ pub(super) fn search(content: &str, request: SearchRequest) -> Result<SearchResu
         .size_limit(REGEX_SIZE_LIMIT)
         .dfa_size_limit(REGEX_DFA_SIZE_LIMIT);
     let matcher = matcher_builder.build(&request.query).map_err(|error| {
-        tool_error(
-            TOOL_SEARCH_SESSION_NOTE,
+        SessionNoteError::invalid_argument(
+            "query",
             format!("invalid search query: {error}"),
+            "Fix the regular expression syntax or set literal=true for plain text search.",
         )
     })?;
     let mut searcher = SearcherBuilder::new()
@@ -107,10 +113,7 @@ pub(super) fn search(content: &str, request: SearchRequest) -> Result<SearchResu
             }),
         )
         .map_err(|error| {
-            tool_error(
-                TOOL_SEARCH_SESSION_NOTE,
-                format!("session note search failed: {error}"),
-            )
+            SessionNoteError::execution_failed(format!("session note search failed: {error}"))
         })?;
 
     let end = offset.saturating_add(request.limit).min(raw_matches.len());
@@ -130,17 +133,19 @@ pub(super) fn search(content: &str, request: SearchRequest) -> Result<SearchResu
     })
 }
 
-fn validate_request(request: &SearchRequest) -> Result<(), PureError> {
+fn validate_request(request: &SearchRequest) -> Result<(), SessionNoteError> {
     if request.query.is_empty() {
-        return Err(tool_error(
-            TOOL_SEARCH_SESSION_NOTE,
+        return Err(SessionNoteError::invalid_argument(
+            "query",
             "query must not be empty",
+            "Provide a non-empty literal text or regular expression in query.",
         ));
     }
     if request.query.len() > MAX_QUERY_BYTES {
-        return Err(tool_error(
-            TOOL_SEARCH_SESSION_NOTE,
+        return Err(SessionNoteError::invalid_argument(
+            "query",
             format!("query exceeds {MAX_QUERY_BYTES} bytes"),
+            format!("Shorten query to at most {MAX_QUERY_BYTES} bytes."),
         ));
     }
     Ok(())
@@ -159,37 +164,49 @@ fn cursor_key(request: &SearchRequest) -> String {
     )
 }
 
-fn decode_cursor(cursor: Option<&str>, revision: u64, key: &str) -> Result<usize, PureError> {
-    let Some(cursor) = cursor.map(str::trim).filter(|cursor| !cursor.is_empty()) else {
+fn decode_cursor(
+    cursor: Option<&str>,
+    revision: u64,
+    key: &str,
+) -> Result<usize, SessionNoteError> {
+    let Some(raw) = cursor else {
         return Ok(0);
     };
+    let cursor = raw.trim();
+    if cursor.is_empty() {
+        return Err(SessionNoteError::invalid_argument(
+            "cursor",
+            "cursor must not be empty",
+            "Omit cursor on the first page or pass the exact nextCursor returned by the previous search.",
+        ));
+    }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(cursor)
         .map_err(|_| {
-            tool_error(
-                TOOL_SEARCH_SESSION_NOTE,
-                "invalid session note search cursor; omit cursor on the first page or pass the exact nextCursor returned by the previous search",
+            SessionNoteError::invalid_argument(
+                "cursor",
+                "invalid session note search cursor",
+                "Omit cursor on the first page or pass the exact nextCursor returned by the previous search.",
             )
         })?;
     let cursor: SearchCursor = serde_json::from_slice(&bytes).map_err(|_| {
-        tool_error(
-            TOOL_SEARCH_SESSION_NOTE,
-            "invalid session note search cursor; omit cursor on the first page or pass the exact nextCursor returned by the previous search",
+        SessionNoteError::invalid_argument(
+            "cursor",
+            "invalid session note search cursor",
+            "Omit cursor on the first page or pass the exact nextCursor returned by the previous search.",
         )
     })?;
     if cursor.revision != revision {
-        return Err(tool_error(
-            TOOL_SEARCH_SESSION_NOTE,
-            format!(
-                "session note search cursor is stale: cursor revision {}, current revision {revision}",
-                cursor.revision
-            ),
-        ));
+        return Err(SessionNoteError::stale_cursor(format!(
+            "session note search cursor is stale: cursor revision {}, current revision {revision}",
+            cursor.revision
+        )));
     }
     if cursor.key != key {
-        return Err(tool_error(
-            TOOL_SEARCH_SESSION_NOTE,
+        return Err(SessionNoteError::invalid_argument(
+            "cursor",
             "session note search cursor does not belong to this query",
+            "Omit cursor when changing query, caseSensitive, literal, or contextLines.",
         ));
     }
     Ok(cursor.offset)
