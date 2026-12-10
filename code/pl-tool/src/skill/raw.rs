@@ -8,9 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::Metadata;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pl_protocol::{PureError, Result};
@@ -68,8 +66,9 @@ fn read_document_at(root: &Path, dir_name: &str, policy: DocumentPolicy) -> Resu
     pl_skill_core::validate_document_name(dir_name).map_err(|error| {
         config_error(format!("invalid document directory '{dir_name}': {error}"))
     })?;
+    let root = checked_trusted_root(root)?;
     let path = root.join(dir_name).join(pl_skill_core::SKILL_FILE_NAME);
-    validate_existing_path(root, &path).map_err(|error| config_error(error.to_string()))?;
+    validate_existing_path(&root, &path).map_err(|error| config_error(error.to_string()))?;
     if !require_real_entry(&path, "document")?.is_file() {
         return Err(config_error(format!(
             "not a regular file: {}",
@@ -92,9 +91,9 @@ fn read_document_at(root: &Path, dir_name: &str, policy: DocumentPolicy) -> Resu
 /// entry cannot be inspected, is a link, is neither a regular file nor a
 /// directory, or has a name that is not valid UTF-8.
 pub fn scan_raw_document_dirs(trusted_root: &Path) -> Result<Vec<String>> {
-    require_real_directory(trusted_root, "trusted root")?;
+    let trusted_root = checked_trusted_root(trusted_root)?;
     let mut names = Vec::new();
-    let entries = std::fs::read_dir(trusted_root).map_err(|error| {
+    let entries = std::fs::read_dir(&trusted_root).map_err(|error| {
         config_error(format!(
             "failed to read trusted root {}: {error}",
             trusted_root.display()
@@ -163,6 +162,13 @@ pub fn scan_raw_documents(trusted_root: &Path) -> Result<BTreeMap<String, RawDoc
 /// Returns the lowercase SHA-256 hex digest of the UTF-8 bytes of `content`.
 pub fn content_revision(content: &str) -> String {
     hex::encode(Sha256::digest(content.as_bytes()))
+}
+
+fn checked_trusted_root(root: &Path) -> Result<PathBuf> {
+    // Remove a trailing separator or '/.' before inspecting the root entry itself.
+    let root = root.components().collect::<PathBuf>();
+    require_real_directory(&root, "trusted root")?;
+    Ok(root)
 }
 
 /// Returns the metadata of an existing, unlinked directory at `path`.
@@ -303,8 +309,10 @@ mod tests {
 
         let linked_root = root.path().join("linked-root");
         symlink(outside.path(), &linked_root).unwrap();
-        assert!(read_raw_document_at(&linked_root, "escaped").is_err());
-        assert!(scan_raw_document_dirs(&linked_root).is_err());
+        for path in [&linked_root, &linked_root.join("."), &linked_root.join("")] {
+            assert!(read_raw_document_at(path, "escaped").is_err());
+            assert!(scan_raw_document_dirs(path).is_err());
+        }
 
         symlink(
             outside.path().join("escaped"),
