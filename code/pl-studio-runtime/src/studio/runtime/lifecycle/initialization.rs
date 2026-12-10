@@ -599,10 +599,10 @@ async fn close_startup_resources(
     let store_close = store.close().await;
     let mut cleanup_errors = Vec::new();
     if let Err(close_error) = calls_close {
-        cleanup_errors.push(("close_calls_storage", anyhow::Error::new(close_error)));
+        cleanup_errors.push(("close_calls_storage", close_error));
     }
     if let Err(close_error) = store_close {
-        cleanup_errors.push(("close_storage", anyhow::Error::new(close_error)));
+        cleanup_errors.push(("close_storage", close_error));
     }
     if cleanup_errors.is_empty() {
         return startup_error;
