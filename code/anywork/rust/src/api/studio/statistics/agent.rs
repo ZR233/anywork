@@ -1,31 +1,18 @@
 //! Per-agent statistics read entrance. Queries delegate to the canonical statistics service of
-//! the active runtime; the feed is a managed latest-value subscription retained by the
-//! observation scope until close confirms that its producer and sink tasks have stopped.
-
-use crate::api::studio::types::cost::BridgeCostSummary;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use pl_lifecycle::{Managed, ManagedResource};
-use tokio::sync::{Mutex, MutexGuard, mpsc};
-use tokio_util::sync::CancellationToken;
+//! the active runtime; the latest-value feed is exposed as a managed pull observation.
 
 use super::convert::{
-    bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, history_query,
+    bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, history_query, statistics_error,
 };
 use super::types::agent::{
     BridgeAgentKey, BridgeAgentStatisticsFeedEvent, BridgeAgentStatisticsPage,
     BridgeAgentStatisticsSnapshot, BridgeHistoryCursor,
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::{
-    close_failures::CloseFailures,
-    error::{close_error, open_error},
-    factory::BridgeObservationFactory,
-    send_or_cancel,
-    task::OwnedTaskSlot,
-};
+use crate::api::studio::subscription::factory::BridgeObservationFactory;
+use crate::api::studio::types::cost::BridgeCostSummary;
 use crate::api::studio::types::BridgeError;
-use crate::frb_generated::StreamSink;
+use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_runtime::{AgentStatisticsEvent, AgentStatisticsFeed, StudioRuntime};
 
 /// 按 Agent 的统计快照：已提交材料加可选的最新实时观测，同版本发布。
@@ -107,242 +94,83 @@ impl BridgeObservationFactory {
         agent: pl_studio_statistics::AgentKey,
     ) -> Result<BridgeAgentStatisticsFeed, BridgeError> {
         let source = self.source.clone();
-        let key = agent.clone();
-        let inner = self
-            .scope
-            .open("agentStatisticsFeeds", move |shutdown| async move {
-                let feed = source.open_agent_statistics_feed(key).await?;
-                Ok(BridgeAgentStatisticsFeedInner {
-                    agent,
-                    feed,
-                    shutdown,
-                    close_requested: AtomicBool::new(false),
-                    events_started: AtomicBool::new(false),
-                    producer_cancellation: CancellationToken::new(),
-                    event_start: Mutex::new(()),
-                    producer: Mutex::new(OwnedTaskSlot::default()),
-                    sink: Mutex::new(OwnedTaskSlot::default()),
-                    terminal_failures: std::sync::Mutex::new(CloseFailures::default()),
-                })
-            })
-            .await
-            .map_err(open_error)?;
-        Ok(BridgeAgentStatisticsFeed { inner })
-    }
-}
-
-/// Managed opaque feed handle. The observation scope retains it until close is confirmed.
-pub struct BridgeAgentStatisticsFeed {
-    inner: Managed<BridgeAgentStatisticsFeedInner>,
-}
-
-pub(crate) struct BridgeAgentStatisticsFeedInner {
-    agent: pl_studio_statistics::AgentKey,
-    feed: AgentStatisticsFeed,
-    shutdown: CancellationToken,
-    close_requested: AtomicBool,
-    events_started: AtomicBool,
-    producer_cancellation: CancellationToken,
-    event_start: Mutex<()>,
-    producer: Mutex<OwnedTaskSlot>,
-    sink: Mutex<OwnedTaskSlot>,
-    terminal_failures: std::sync::Mutex<CloseFailures>,
-}
-
-struct EventSlots<'a> {
-    _event_start: MutexGuard<'a, ()>,
-    sink: MutexGuard<'a, OwnedTaskSlot>,
-    producer: MutexGuard<'a, OwnedTaskSlot>,
-}
-
-impl BridgeAgentStatisticsFeedInner {
-    fn ensure_event_admission(&self) -> Result<(), BridgeError> {
-        if self.close_requested.load(Ordering::Acquire) || self.shutdown.is_cancelled() {
-            self.request_close();
-            Err(BridgeError::runtime_stopped())
-        } else {
-            Ok(())
-        }
-    }
-
-    async fn reserve_event_slots(&self) -> Result<EventSlots<'_>, BridgeError> {
-        let event_start = self.event_start.lock().await;
-        self.ensure_event_admission()?;
-        // 先取得两个槽，之后启动和登记之间不能再等待或失去 owner。
-        let sink = self.sink.lock().await;
-        let producer = self.producer.lock().await;
-        self.ensure_event_admission()?;
-        if self.events_started.swap(true, Ordering::AcqRel) {
-            return Err(BridgeError::invalid_argument(
-                "agent statistics event stream can only be opened once",
-            ));
-        }
-        Ok(EventSlots {
-            _event_start: event_start,
-            sink,
-            producer,
+        Ok(BridgeAgentStatisticsFeed {
+            inner: BridgePullObservation::open(
+                &self.scope,
+                "agentStatisticsFeeds",
+                "An agent statistics feed next read is already in flight",
+                move |_| async move {
+                    source
+                        .open_agent_statistics_feed(agent)
+                        .await
+                        .map_err(Into::into)
+                },
+            )
+            .await?,
         })
     }
 }
 
-impl ManagedResource for BridgeAgentStatisticsFeedInner {
-    type Error = BridgeError;
+impl PullObservationSource for AgentStatisticsFeed {
+    type Frame = BridgeAgentStatisticsFeedEvent;
+
+    async fn next(&self) -> Result<Option<Self::Frame>, BridgeError> {
+        Ok(self
+            .next()
+            .await
+            .map_err(statistics_error)?
+            .map(|event| match event {
+                AgentStatisticsEvent::Snapshot(snapshot) => {
+                    BridgeAgentStatisticsFeedEvent::Snapshot {
+                        snapshot: Box::new(bridge_agent_snapshot(&snapshot)),
+                    }
+                }
+                AgentStatisticsEvent::Deleted { agent, revision } => {
+                    BridgeAgentStatisticsFeedEvent::Deleted {
+                        agent: bridge_agent_key(&agent),
+                        revision,
+                    }
+                }
+            }))
+    }
 
     fn request_close(&self) {
-        if self.close_requested.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.producer_cancellation.cancel();
-        self.feed.request_close();
+        self.request_close();
     }
 
     async fn close(&self) -> Result<(), BridgeError> {
-        self.request_close();
-        // 串行化流的创建与关闭：通过此门后不再安装新任务。
-        let event_start = self.event_start.lock().await;
-        drop(event_start);
-        let (_, producer, sink) = tokio::join!(
-            self.feed.close(),
-            async {
-                self.producer
-                    .lock()
-                    .await
-                    .join("agent statistics producer task failed")
-                    .await
-            },
-            async {
-                self.sink
-                    .lock()
-                    .await
-                    .join("agent statistics sink task failed")
-                    .await
-            },
-        );
-        let mut failures = self
-            .terminal_failures
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        if let Err(error) = producer {
-            failures.record("producer", error);
-        }
-        if let Err(error) = sink {
-            failures.record("sink", error);
-        }
-        failures.outcome().map_or(Ok(()), Err)
+        self.close().await;
+        Ok(())
     }
+}
+
+/// Managed opaque pull handle. The observation scope retains the original feed until close is
+/// confirmed, including an explicit deleted frame.
+pub struct BridgeAgentStatisticsFeed {
+    inner: BridgePullObservation<AgentStatisticsFeed>,
 }
 
 impl BridgeAgentStatisticsFeed {
     /// 本订阅观察的 Agent。
     pub fn agent(&self) -> BridgeAgentKey {
-        bridge_agent_key(&self.inner.get().agent)
+        bridge_agent_key(self.inner.source().agent())
     }
 
-    /// 打开该订阅的有序推送流；每个订阅只能打开一次。producer 与 sink 由观察作用域保留，
-    /// 直到 close 确认两个任务都已结束。
-    pub async fn events(
-        &self,
-        sink: StreamSink<BridgeAgentStatisticsFeedEvent>,
-    ) -> Result<(), BridgeError> {
-        let inner = self.inner.get();
-        let mut slots = inner.reserve_event_slots().await?;
-
-        let (sender, mut receiver) = mpsc::channel(1);
-        let feed = inner.feed.clone();
-        let shutdown = inner.shutdown.clone();
-        let cancellation = inner.producer_cancellation.clone();
-        let sink_cancellation = cancellation.clone();
-        slots.sink.task = Some(tokio::spawn(async move {
-            while let Some(event) = receiver.recv().await {
-                if sink.add(event).is_err() {
-                    // Dart 可能先取消订阅再请求原生关闭。
-                    sink_cancellation.cancel();
-                    break;
-                }
-            }
-            Ok(())
-        }));
-
-        slots.producer.task = Some(tokio::spawn(async move {
-            loop {
-                let event = tokio::select! {
-                    _ = cancellation.cancelled() => None,
-                    _ = shutdown.cancelled() => {
-                        feed.request_close();
-                        cancellation.cancel();
-                        None
-                    }
-                    result = feed.next() => match result {
-                        Ok(Some(AgentStatisticsEvent::Snapshot(snapshot))) => {
-                            Some(BridgeAgentStatisticsFeedEvent::Snapshot {
-                                snapshot: Box::new(bridge_agent_snapshot(&snapshot)),
-                            })
-                        }
-                        Ok(Some(AgentStatisticsEvent::Deleted { agent, revision })) => {
-                            Some(BridgeAgentStatisticsFeedEvent::Deleted {
-                                agent: bridge_agent_key(&agent),
-                                revision,
-                            })
-                        }
-                        Ok(None) => None,
-                        Err(error) => {
-                            let event = BridgeAgentStatisticsFeedEvent::Failure {
-                                error: BridgeError::from(pl_studio_runtime::StudioError::from(
-                                    error,
-                                )),
-                            };
-                            if !send_or_cancel(&cancellation, &sender, event).await
-                                && !cancellation.is_cancelled()
-                            {
-                                return Err(agent_statistics_sink_stopped());
-                            }
-                            return Ok(());
-                        }
-                    },
-                };
-                let Some(event) = event else {
-                    let _ = send_or_cancel(
-                        &cancellation,
-                        &sender,
-                        BridgeAgentStatisticsFeedEvent::Closed,
-                    )
-                    .await;
-                    return Ok(());
-                };
-                if !send_or_cancel(&cancellation, &sender, event).await {
-                    return if cancellation.is_cancelled() {
-                        Ok(())
-                    } else {
-                        Err(agent_statistics_sink_stopped())
-                    };
-                }
-            }
-        }));
-        Ok(())
+    /// Pulls the next snapshot or explicit deletion event.
+    pub async fn next(&self) -> Result<Option<BridgeAgentStatisticsFeedEvent>, BridgeError> {
+        self.inner.next().await
     }
 
-    /// 同步封闭本订阅，随后由 `close` 等待任务结束并释放受管 owner。
+    /// Synchronously seals this feed before asynchronous close begins.
+    #[flutter_rust_bridge::frb(sync)]
     pub fn request_close(&self) {
         self.inner.request_close();
     }
 
-    /// 封闭准入、取消等待、join 在途任务，再释放受管 owner。失败时保留原句柄以供重试。
+    /// Seals admission, joins the in-flight read and releases this exact subscription.
     pub async fn close(&self) -> Result<(), BridgeError> {
-        self.inner.retry_close().await.map_err(close_error)
+        self.inner.close().await
     }
-}
-
-fn agent_statistics_sink_stopped() -> BridgeError {
-    use pl_studio_runtime::{StudioError, StudioErrorCode};
-    let mut failure = BridgeError::from(StudioError::new(
-        StudioErrorCode::Unavailable,
-        "agent statistics sink stopped",
-        false,
-    ));
-    failure.details_json =
-        Some(serde_json::json!({"statisticsCloseError": "sinkStopped"}).to_string());
-    failure
 }
 
 #[cfg(test)]
@@ -354,7 +182,7 @@ mod tests {
     };
     use crate::api::studio::subscription::factory::tests::Environment;
     use crate::api::studio::types::BridgeErrorCode;
-    use anyhow::{Context, Result, ensure};
+    use anyhow::{ensure, Context, Result};
     use pl_lifecycle::ScopeOwner;
     use std::time::Duration;
 
@@ -372,8 +200,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_queries_return_the_runtime_statistics_and_reject_unknown_identities()
-    -> Result<()> {
+    async fn agent_queries_return_the_runtime_statistics_and_reject_unknown_identities(
+    ) -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
             let agent = root_agent(&env).await?;
@@ -397,7 +225,7 @@ mod tests {
             ensure!(cost.standard.coverage.native_attempts.unknown_records <= succeeded);
 
             use super::super::costs::{
-                BridgeCostGroupBy, BridgeCostScope, BridgeCostTimeRange, query_usage_costs_on,
+                query_usage_costs_on, BridgeCostGroupBy, BridgeCostScope, BridgeCostTimeRange,
             };
             use crate::api::studio::types::cost::BridgeCostGroupKey;
             let read_costs = |start_utc, end_utc| {
@@ -496,8 +324,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_feed_starts_from_a_baseline_and_close_releases_only_this_subscription()
-    -> Result<()> {
+    async fn agent_feed_starts_from_a_baseline_and_close_releases_only_this_subscription(
+    ) -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
             let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
@@ -511,7 +339,7 @@ mod tests {
                 .await?;
 
             // 首帧是注册时同 revision 的完整基线，而不是增量或空快照。
-            let first = tokio::time::timeout(Duration::from_secs(5), feed.inner.get().feed.next())
+            let first = tokio::time::timeout(Duration::from_secs(5), feed.inner.source().next())
                 .await
                 .context("the agent feed did not deliver its baseline")?
                 .context("agent statistics feed failed")?
@@ -541,10 +369,10 @@ mod tests {
 
             // 关闭一个订阅不影响另一个订阅，也不停止业务运行时。
             feed.request_close();
-            ensure!(feed.inner.get().feed.next().await?.is_none());
+            ensure!(feed.inner.source().next().await?.is_none());
             feed.close().await?;
             let still_open =
-                tokio::time::timeout(Duration::from_secs(5), other.inner.get().feed.next())
+                tokio::time::timeout(Duration::from_secs(5), other.inner.source().next())
                     .await
                     .context("the sibling subscription stopped with the closed one")?
                     .context("sibling agent statistics feed failed")?;
