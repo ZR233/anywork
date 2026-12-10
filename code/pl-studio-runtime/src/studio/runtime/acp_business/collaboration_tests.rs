@@ -2708,7 +2708,8 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
         );
         let saved = reopened
             .store
-            .agent_evaluation_page(&frozen, std::num::NonZeroU32::MIN)
+            .evaluations()
+            .page(&frozen.storage_group(), std::num::NonZeroU32::MIN)
             .await?
             .evaluations;
         assert_eq!(saved, [evaluation]);

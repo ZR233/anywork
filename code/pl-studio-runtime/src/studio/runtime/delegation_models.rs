@@ -184,6 +184,7 @@ mod projection {
                         .iter()
                         .map(|candidate| identity(&candidate.account_id, &candidate.model_id))
                         .collect(),
+                    evaluation_page: None,
                 })
                 .await
                 .unwrap();
@@ -209,6 +210,7 @@ mod projection {
                     identity("inventory", "disabled"),
                     identity("missing", "model-00"),
                 ],
+                evaluation_page: None,
             })
             .await
             .unwrap();
@@ -243,7 +245,10 @@ mod projection {
         }
 
         let rejected = models
-            .get_delegation_models(GetDelegationModelsRequest { models: Vec::new() })
+            .get_delegation_models(GetDelegationModelsRequest {
+                models: Vec::new(),
+                evaluation_page: None,
+            })
             .await
             .unwrap_err();
         assert_eq!(
