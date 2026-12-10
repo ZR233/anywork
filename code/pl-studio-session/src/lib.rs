@@ -72,8 +72,6 @@ pub mod wake_leases;
 pub mod workspace_receipt;
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use any_agent::thread::AgentHost;
@@ -224,7 +222,7 @@ pub trait SessionGeneration: Clone + Send + Sync + 'static {
     fn hosts(&self, thread_id: &str) -> bool;
     fn observed_threads(&self) -> Vec<(String, AgentHost)>;
     /// 汇合该代次自己的关闭任务；表不代它取消或收束。
-    fn close(&self) -> Pin<Box<dyn Future<Output = Vec<(String, Arc<Self::Error>)>> + Send + '_>>;
+    fn close(&self) -> futures::future::BoxFuture<'_, Vec<(String, Arc<Self::Error>)>>;
     /// 表自身拒绝（表正在关闭，或目标代次正在离开）时使用的错误。
     fn closed() -> Self::Error;
 }

@@ -31,13 +31,19 @@ impl Drop for ThreadResidencyPins {
     }
 }
 
-impl ThreadResidency {
-    pub fn new() -> Self {
+impl Default for ThreadResidency {
+    fn default() -> Self {
         Self {
             order: Arc::new(Mutex::new(VecDeque::new())),
             pinned: Arc::new(Mutex::new(HashMap::new())),
             capacity: INACTIVE_RESIDENT_CAPACITY,
         }
+    }
+}
+
+impl ThreadResidency {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// 访问或驻留时移到队尾；不改变容量语义。

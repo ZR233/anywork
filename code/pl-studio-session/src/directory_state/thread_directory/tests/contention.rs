@@ -14,9 +14,10 @@ async fn hot_patch_and_query_do_not_wait_for_the_catalog_write_lock() -> Result<
     let (entered, acquired) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
-        let _document = catalog.test_hold_document();
-        entered.send(()).unwrap();
-        released.recv().unwrap();
+        catalog.test_with_document_locked(|| {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+        });
     });
     acquired.recv()?;
     let worker_events = events.clone();

@@ -35,11 +35,13 @@ pub struct SessionService {
     pub parent_wake_gates: BTreeMap<String, ParentWakeGate>,
 }
 
+type ReleaseReservation = Box<dyn FnOnce(&str) + Send + Sync>;
+
 /// The only continuation of the host's physical factory attempt. Waiters only
 /// observe its result; dropping a waiter does not release the reservation.
 pub struct Reservation {
     pub id: String,
-    release: Option<Box<dyn FnOnce(&str) + Send + Sync>>,
+    release: Option<ReleaseReservation>,
 }
 
 impl Reservation {

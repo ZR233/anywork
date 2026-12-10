@@ -49,6 +49,12 @@ struct Registration {
     owner: usize,
 }
 
+struct RegisteredProjection {
+    registration: HistoryWriterRegistration,
+    native: Arc<dyn NativeHistoryProjection>,
+    retained: Arc<dyn std::fmt::Debug + Send + Sync>,
+}
+
 pub(super) struct Inner {
     pub(super) thread_id: String,
     registration: Option<Registration>,
@@ -219,7 +225,11 @@ impl ThreadStorageSink {
             history,
             channel,
             resources,
-            Some((registration, native_projection, retained_projection)),
+            Some(RegisteredProjection {
+                registration,
+                native: native_projection,
+                retained: retained_projection,
+            }),
             None,
             false,
             None,
@@ -259,19 +269,17 @@ impl ThreadStorageSink {
         history: HistoryStore,
         channel: Arc<HistoryChannel>,
         resources: FileResourceStore,
-        registered: Option<(
-            HistoryWriterRegistration,
-            Arc<dyn NativeHistoryProjection>,
-            Arc<dyn std::fmt::Debug + Send + Sync>,
-        )>,
+        registered: Option<RegisteredProjection>,
         projection: Option<ProjectionWorker>,
         retain_inbox_originals: bool,
         admission_observer: Option<AdmissionObserver>,
     ) -> Result<Self> {
         let (registration, native_projection, retained_projection) = match registered {
-            Some((registration, native, retained)) => {
-                (Some(registration), Some(native), Some(retained))
-            }
+            Some(RegisteredProjection {
+                registration,
+                native,
+                retained,
+            }) => (Some(registration), Some(native), Some(retained)),
             None => (None, None, None),
         };
         let mut workers = channel.workers.lock().await;

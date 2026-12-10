@@ -67,6 +67,7 @@ pub(super) mod provenance;
 
 /// Folds admitted writes for internal report/accounting/archive handoff.
 /// Timeline & live status projections live in `crate::timeline`.
+#[derive(Default)]
 pub struct LiveProjection {
     provenance: ProvenanceLedger,
     placement: PlacementWindow,
@@ -82,17 +83,7 @@ pub struct LiveProjection {
 
 impl LiveProjection {
     pub fn new() -> Self {
-        Self {
-            provenance: Default::default(),
-            placement: Default::default(),
-            previews: Default::default(),
-            results: BTreeMap::new(),
-            turn_failures: BTreeMap::new(),
-            hidden_inputs: BTreeSet::new(),
-            run: None,
-            database_id: None,
-            owner_id: None,
-        }
+        Self::default()
     }
 
     pub(super) fn projection_facts(
