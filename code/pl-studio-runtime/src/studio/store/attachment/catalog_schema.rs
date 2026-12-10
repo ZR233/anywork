@@ -1,13 +1,9 @@
 use anyhow::Result;
-pub(in crate::studio) use pl_studio_migration::attachment::catalog_schema::{
-    ENTITY, VERSION_KEY, decode_v4_table, encode,
-};
+pub(in crate::studio) use pl_studio_storage::attachments::{ENTITY, VERSION_KEY, decode_v4_table};
+#[cfg(test)]
+pub(in crate::studio) use pl_studio_storage::attachments::{decode, encode};
 
 use super::{ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog};
-
-pub(super) fn decode(path: &std::path::Path, content: &str) -> Result<AttachmentCatalog> {
-    pl_studio_migration::attachment::catalog_schema::decode(path, content)
-}
 
 /// Upgrade under the catalog reader/writer gate; only the current decoder is used afterward.
 pub(super) fn prepare_v3(
@@ -71,23 +67,6 @@ pub(super) fn prepare_v3(
         }
     }
     Ok(Some(catalog))
-}
-
-pub(super) fn backup_v3(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let backup = path
-        .with_file_name("migration-backups")
-        .join("attachment-catalog-v3");
-    pl_studio_storage::resource_store::prepare_resource_directory(&backup)?;
-    let backup = backup.join("attachments.original.toml");
-    if backup.try_exists()? {
-        anyhow::ensure!(
-            std::fs::read(backup)? == bytes,
-            "attachment catalog backup differs from source"
-        );
-    } else {
-        pl_tool::workspace::write_file_atomically(&backup, bytes)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

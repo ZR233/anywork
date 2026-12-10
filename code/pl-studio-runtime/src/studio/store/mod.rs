@@ -41,7 +41,7 @@ pub struct StudioStore {
     settings: settings::SettingsStore,
     workspaces: workspaces::WorkspaceStore,
     thread_persistence: ThreadPersistenceCoordinator,
-    attachment_locks: std::sync::Arc<attachment::AttachmentCatalogLocks>,
+    attachment_catalogs: pl_studio_storage::attachments::AttachmentCatalogStore,
     history_admission: std::sync::Arc<tokio::sync::RwLock<()>>,
     paths: StudioPaths,
     session_resource_stores: Arc<Mutex<HashMap<PathBuf, FileResourceStore>>>,

@@ -33,6 +33,29 @@ pub struct HostAttachmentAuthorization {
     file_identity: Option<FileIdentity>,
 }
 
+/// 目录完整性校验只读取授权条目的归属事实；签发与原件校验仍在宿主。
+impl pl_studio_storage::attachments::AttachmentAuthorization for HostAttachmentAuthorization {
+    fn thread_id(&self) -> &str {
+        &self.thread_id
+    }
+
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn attachment_id(&self) -> &str {
+        &self.attachment_id
+    }
+
+    fn authorization_id(&self) -> &str {
+        &self.authorization_id
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum FileIdentity {
