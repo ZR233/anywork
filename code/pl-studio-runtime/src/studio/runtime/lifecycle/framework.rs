@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 
+use super::super::SessionReadOwner;
 use super::super::StudioRuntime;
 use super::super::background_task;
 
@@ -34,11 +35,16 @@ impl StudioRuntime {
         &self,
         thread_id: &str,
     ) -> Result<crate::Thread> {
-        if let Some(thread) = self
-            .agent_facility
-            .directory_state
-            .thread_snapshot(thread_id)?
-        {
+        self.session_reads.read_protocol_thread(thread_id).await
+    }
+}
+
+impl SessionReadOwner {
+    pub(in crate::studio::runtime) async fn read_protocol_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<crate::Thread> {
+        if let Some(thread) = self.directory.thread_snapshot(thread_id)? {
             return Ok(thread);
         }
         // 冷数据回源：未驻留 Thread 的目录元数据只从 `catalog.toml` 读取。
@@ -49,7 +55,9 @@ impl StudioRuntime {
         };
         Ok(crate::Thread::from(record))
     }
+}
 
+impl StudioRuntime {
     /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。
     pub(in crate::studio::runtime) async fn enforce_residency_limit(&self) {
         let candidates = self.residency.over_capacity();

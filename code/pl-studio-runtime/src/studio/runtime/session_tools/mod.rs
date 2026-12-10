@@ -25,6 +25,7 @@ use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+use super::SessionReadOwner;
 use super::StudioRuntime;
 use crate::connectors::manager::ConnectorManager;
 use crate::thread_assembler::ThreadAssemblyError;
@@ -57,6 +58,11 @@ impl Operation {
             Self::Answer => "answer_session_questions",
             Self::DecideApproval => "decide_session_tool_approval",
         }
+    }
+
+    /// Reads resolve the narrow session read owner and never the command host.
+    fn reads(self) -> bool {
+        matches!(self, Self::List | Self::Get | Self::Search | Self::Read)
     }
 }
 
@@ -164,19 +170,36 @@ impl SessionTool {
         );
         let bot = self.bots.connector_config(&self.connector.bot_id).await?;
         ensure!(bot.enabled, "bot is disabled");
+        self.run_admitted(&bot.id, input, context).await
+    }
+
+    /// Reads take only the narrow session read owner. Commands still take the whole runtime
+    /// until their canonical command owners can be injected.
+    async fn run_admitted(
+        &self,
+        bot_id: &str,
+        input: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput> {
+        if self.operation.reads() {
+            let product = self
+                .bots
+                .session_reads()
+                .context("Studio session reads are closed")?;
+            return self.read(&product, input, &context).await;
+        }
         let runtime = self
             .bots
             .studio_host()
             .context("Studio runtime is closed")?;
-        self.run_admitted(&runtime, &bot.id, input, context).await
+        self.command(&runtime, bot_id, input, &context).await
     }
 
-    async fn run_admitted(
+    async fn read(
         &self,
-        runtime: &StudioRuntime,
-        bot_id: &str,
+        product: &SessionReadOwner,
         input: OpaquePayload,
-        context: CallContext,
+        context: &CallContext,
     ) -> Result<ToolOutput> {
         match self.operation {
             Operation::List => {
@@ -186,9 +209,7 @@ impl SessionTool {
                     (1..=100).contains(&args.limit),
                     "limit must be between 1 and 100"
                 );
-                let page = runtime
-                    .agent_facility
-                    .directory_state
+                let page = product
                     .query_threads(&args.query(), args.cursor.as_deref(), args.limit as usize)
                     .await?;
                 output(&DirectoryToolPage {
@@ -208,11 +229,11 @@ impl SessionTool {
             Operation::Get => {
                 let args: GetInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                content::get(runtime, &self.reads, &args.session_id).await
+                content::get(product, &self.reads, &args.session_id).await
             }
             Operation::Read => {
                 content::read(
-                    runtime,
+                    product,
                     &self.reads,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                 )
@@ -220,12 +241,25 @@ impl SessionTool {
             }
             Operation::Search => {
                 content::search(
-                    runtime,
+                    product,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                     &context.cancellation,
                 )
                 .await
             }
+            // `run_admitted` routes every other operation to the command host.
+            _ => unreachable!("read dispatcher received a command operation"),
+        }
+    }
+
+    async fn command(
+        &self,
+        runtime: &StudioRuntime,
+        bot_id: &str,
+        input: OpaquePayload,
+        context: &CallContext,
+    ) -> Result<ToolOutput> {
+        match self.operation {
             Operation::Send => {
                 let args: SendInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
@@ -234,7 +268,7 @@ impl SessionTool {
                         bot_id,
                         &self.source_thread_id,
                         &self.connector,
-                        &context,
+                        context,
                         args,
                     )
                     .await
@@ -254,7 +288,7 @@ impl SessionTool {
                 runtime
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         args,
                         InteractionDecision::ApprovePlan,
                     )
@@ -274,7 +308,7 @@ impl SessionTool {
                 runtime
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         InteractionInput {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
@@ -289,7 +323,7 @@ impl SessionTool {
                 runtime
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         InteractionInput {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
@@ -304,7 +338,7 @@ impl SessionTool {
                 runtime
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         InteractionInput {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
@@ -316,6 +350,8 @@ impl SessionTool {
                     )
                     .await
             }
+            // `run_admitted` routes every other operation to the session read owner.
+            _ => unreachable!("command dispatcher received a read operation"),
         }
     }
 }
@@ -669,7 +705,7 @@ impl StudioRuntime {
                 return output(&receipt(true));
             }
         }
-        let directory = acp::directory_row(self, &args.session_id)?;
+        let directory = acp::directory_row(self.session_reads(), &args.session_id)?;
         let external = directory.as_ref().filter(|row| acp::is_acp(row));
         let archived = match &directory {
             Some(row) => row.archived,
@@ -828,10 +864,10 @@ impl StudioRuntime {
             session_id != source,
             "cannot resolve interactions of the source session itself"
         );
-        if let Some(row) = acp::directory_row(self, session_id)? {
+        if let Some(row) = acp::directory_row(self.session_reads(), session_id)? {
             ensure!(!row.archived, "target session is archived");
             if acp::is_acp(&row) {
-                acp::check_read(self, &row)?;
+                acp::check_read(self.session_reads(), &row)?;
                 return Ok(Some(row));
             }
         } else {

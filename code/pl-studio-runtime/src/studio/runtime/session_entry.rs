@@ -8,11 +8,7 @@ use crate::thread_assembler::ThreadAssemblyError;
 
 impl StudioRuntime {
     pub(super) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
-        locate_session(
-            &self.sessions,
-            &self.agent_facility.directory_state,
-            thread_id,
-        )
+        self.session_reads.session_of(thread_id)
     }
 
     pub(super) fn require_session(
