@@ -351,21 +351,30 @@ impl LiveOwner {
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
-        self.publish_retained()?;
-        self.prepare_parent_report()?;
-        self.prepare_terminal_delivery(services)?;
-        self.prepare_handoff(services, snapshot)?;
-        let newly_admitted = self
+        // 仅 Prepared 阶段执行原四项准备、原资格检查与准入，并记录首次准入事实；其余阶段
+        // 从各自守卫重入，不再重读当前 generation 的显示目录 patch 或 Mode::Ready。
+        if self
             .retained
             .pending
             .as_ref()
-            .is_some_and(|pending| !pending.admitted);
+            .is_some_and(|pending| pending.stage == HandoffStage::Prepared)
+        {
+            self.publish_retained()?;
+            self.prepare_parent_report()?;
+            self.prepare_terminal_delivery(services)?;
+            self.prepare_handoff(services, snapshot)?;
+            let newly_admitted = self
+                .retained
+                .pending
+                .as_ref()
+                .is_some_and(|pending| !pending.admitted);
+            self.binding
+                .conversation
+                .admit_prepared(&self.binding, &mut self.retained)?;
+            self.mark_admitted(newly_admitted);
+        }
         // 可重入顺序：同一 retained handoff 只前进不回退，重入从当前阶段继续；
         // 本批未结清前不会处理下一批（advance 要求 pending 为空）。
-        self.binding
-            .conversation
-            .admit_prepared(&self.binding, &mut self.retained)?;
-        self.mark_admitted(newly_admitted);
         self.freeze_pending(services, snapshot)?;
         self.issue_pending_window().await;
         self.stage_local_handoff();
