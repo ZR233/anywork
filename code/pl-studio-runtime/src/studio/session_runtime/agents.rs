@@ -116,6 +116,43 @@ impl StudioAgentHost {
         self.validate_instance()
     }
 
+    async fn bind_accepted_run(&self, run_ref: &str) -> Result<(), ControlError> {
+        // The Core Owner only trusts bindings made by this authorized dispatch path, not
+        // arbitrary strings supplied by MCP clients or mentioned in an incoming report.
+        let AgentHostResources::Acp(resources) = &self.resources else {
+            return Ok(());
+        };
+        let resources = resources.upgrade().ok_or(ControlError::Closed)?;
+        let owner = resources.program_owner.get().ok_or(ControlError::Closed)?;
+        owner
+            .bind_wake_key(run_ref.to_owned())
+            .await
+            .map_err(ControlError::service)?;
+        tracing::trace!(
+            target: "pl_studio_runtime::acp_host_call_evidence",
+            record_json = %serde_json::json!({
+                "kind": "acp_wait_fact",
+                "version": 1,
+                "fact": "childAccepted",
+                "callerAgentId": self.identity.agent_id.as_str(),
+                "runtimeInstance": resources.instance,
+                "runRef": run_ref,
+            }),
+            "acp_wait_fact"
+        );
+        Ok(())
+    }
+
+    pub(in crate::studio) fn acp_host_resources(
+        &self,
+    ) -> Result<Arc<crate::studio::runtime::acp_business::AcpResources>, ControlError> {
+        self.validate_instance()?;
+        let AgentHostResources::Acp(resources) = &self.resources else {
+            return Err(ControlError::Closed);
+        };
+        resources.upgrade().ok_or(ControlError::Closed)
+    }
+
     /// Program submission is short and returns a task identity, not completion.
     /// Fence it with the same permit as child input before close checks the Program owner.
     pub(in crate::studio) async fn admit_acp_program(
@@ -688,11 +725,9 @@ impl StudioAgentHost {
                 .await
                 .map_err(ControlError::service)?;
             lease.bind_acp_run(run.into());
-            Ok::<_, ControlError>(super::run_ref::acp(
-                &resources.generation,
-                run.instance,
-                run.sequence,
-            ))
+            let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
+            self.bind_accepted_run(&run_ref).await?;
+            Ok::<_, ControlError>(run_ref)
         }
         .await;
         receipt.message_accepted = delivery.is_ok();
@@ -1025,6 +1060,9 @@ impl StudioAgentHost {
         receipt.message_accepted = sequence.is_some();
         receipt.message_sequence = sequence;
         receipt.run_ref = sequence.map(|sequence| super::run_ref::native(&id, sequence));
+        if let Some(run_ref) = &receipt.run_ref {
+            self.bind_accepted_run(run_ref).await?;
+        }
         Ok(AgentSpawnResult {
             receipt,
             message_error,
@@ -1138,12 +1176,13 @@ impl AgentControlHost for StudioAgentHost {
             resources
                 .ensure_input_ready()
                 .map_err(ControlError::service)?;
-            let current = session.snapshot().await.map_err(ControlError::service)?;
             let content = vec![crate::acp_schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
             let lease = owner.acquire_child_wake_lease(caller, &message.target);
             let admission = crate::studio::runtime::acp_business::AcpUnsentPrompt::new();
+            let _prompt_admission = resources.begin_collaboration_prompt().await;
+            let current = session.snapshot().await.map_err(ControlError::service)?;
             let send_result = match current.active_run {
                 Some(run) => {
                     session
@@ -1175,11 +1214,13 @@ impl AgentControlHost for StudioAgentHost {
             // The replaced run is already settled by its own terminal callback; only this run owns
             // the acquisition.
             lease.bind_acp_run(run.into());
+            let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
+            self.bind_accepted_run(&run_ref).await?;
             return Ok(AgentSendResult {
                 target: target_agent,
                 message_id: message.id,
                 sequence: None,
-                run_ref: super::run_ref::acp(&resources.generation, run.instance, run.sequence),
+                run_ref,
             });
         }
         if owner.thread(&message.target).is_none() {
@@ -1256,11 +1297,13 @@ impl AgentControlHost for StudioAgentHost {
             }
         };
         lease.bind_native_message(sequence);
+        let run_ref = super::run_ref::native(&message.target, sequence);
+        self.bind_accepted_run(&run_ref).await?;
         Ok(AgentSendResult {
             target: target_agent,
             message_id: message.id,
             sequence: Some(sequence),
-            run_ref: super::run_ref::native(&message.target, sequence),
+            run_ref,
         })
     }
 

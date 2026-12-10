@@ -6,13 +6,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use tokio::time::Instant;
 
 const MAX_PENDING_EVENTS: usize = 512;
 const MAX_PROGRAMS: usize = 64;
 const MAX_REQUEST_KEYS: usize = 4096;
-const MAX_PAGE_BYTES: usize = 32 * 1024;
-const MAX_PAGE_EVENTS: usize = 32;
+pub(super) const MAX_PAGE_BYTES: usize = 32 * 1024;
+pub(super) const MAX_PAGE_EVENTS: usize = 32;
 const MAX_INLINE_MESSAGE_BYTES: usize = 8 * 1024;
 
 /// A trusted host submits original Program input under its current prompt scope.
@@ -23,6 +24,13 @@ pub struct ExternalProgram {
     pub prompt_id: Option<String>,
 }
 
+/// A trusted host's admission receipt plus the waterline confirmed by that same cut.
+#[derive(Debug, Clone)]
+pub struct ExternalReceipt {
+    pub task: task::TaskReceipt,
+    pub confirmed_cursor: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventBatch {
@@ -30,25 +38,6 @@ pub struct EventBatch {
     pub timed_out: bool,
     pub cursor: String,
     pub has_more: bool,
-}
-
-#[derive(Debug)]
-pub(in crate::thread) struct EventObservation {
-    cursor: Option<String>,
-    deadline: Instant,
-    cancellation: CancellationToken,
-}
-
-impl EventObservation {
-    fn check(&self) -> Result<(), ThreadError> {
-        if self.cancellation.is_cancelled() {
-            return Err(ThreadError::Cancelled);
-        }
-        if Instant::now() >= self.deadline {
-            return Err(ThreadError::EventObservationTimeout);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug)]
@@ -79,11 +68,11 @@ pub(super) struct ExternalDriver {
     stopped_scopes: BTreeSet<String>,
 }
 
-struct OfferedBatch {
-    through: u64,
-    cursor: String,
-    sequences: Vec<u64>,
-    has_more: bool,
+pub(super) struct OfferedBatch {
+    pub(super) through: u64,
+    pub(super) cursor: String,
+    pub(super) sequences: Vec<u64>,
+    pub(super) has_more: bool,
 }
 
 #[derive(Debug)]
@@ -99,15 +88,45 @@ impl AgentHost {
         call: ExternalProgram,
         observer: CancellationToken,
     ) -> Result<task::TaskReceipt, ThreadError> {
+        self.submit_external_with_ack(call, None, observer).await
+    }
+
+    /// Submits one Program and acknowledges the batch the caller last received in the same cut.
+    ///
+    /// The acknowledgement is an observation parameter, not part of the request identity: the
+    /// same key with the same input still returns the original task. A cursor that does not match
+    /// this owner's frontier is refused before the Program runs, so a mismatched cursor never
+    /// produces a side effect first and an error afterwards.
+    pub async fn submit_external_with_ack(
+        &self,
+        call: ExternalProgram,
+        cursor: Option<String>,
+        observer: CancellationToken,
+    ) -> Result<task::TaskReceipt, ThreadError> {
+        self.admit_external_program(call, cursor, observer)
+            .await
+            .map(|admission| admission.task)
+    }
+
+    /// Returns the exact confirmed waterline from the admission cut, so the host
+    /// can report a detached task without another mailbox operation.
+    pub async fn admit_external_program(
+        &self,
+        call: ExternalProgram,
+        cursor: Option<String>,
+        observer: CancellationToken,
+    ) -> Result<ExternalReceipt, ThreadError> {
         let admission = observer.child_token();
         let _cancel_when_dropped = admission.clone().drop_guard();
         let (reply, response) = oneshot::channel();
         let submit = async {
             self.user_commands
-                .send(UserCommand::SubmitExternal(call, admission, reply))
+                .send(UserCommand::SubmitExternal(call, cursor, admission, reply))
                 .await
                 .map_err(|_| ThreadError::Closed)?;
-            match response.await.map_err(|_| ThreadError::Closed)?? {
+            let (admission, confirmed_cursor) =
+                response.await.map_err(|_| ThreadError::Closed)??;
+            let task = match admission {
                 Admission::Receipt(receipt) => Ok(receipt),
                 Admission::ReadOriginal { id, reader } => reader
                     .durable(&id, &observer, || std::future::ready(Ok(())))
@@ -115,7 +134,11 @@ impl AgentHost {
                     .filter(|fact| fact.task.external_epoch == Some(self.runtime_epoch))
                     .map(|fact| (&fact.task).into())
                     .ok_or(ThreadError::TaskNotFound { task_id: id }),
-            }
+            }?;
+            Ok(ExternalReceipt {
+                task,
+                confirmed_cursor,
+            })
         };
         tokio::select! {
             biased;
@@ -235,65 +258,10 @@ impl AgentHost {
             result = read => result,
         }
     }
-
-    /// Each read is serialized with publication and ACK. The mailbox never waits for an event.
-    pub async fn observe_next_event(
-        &self,
-        cursor: Option<String>,
-        deadline: Instant,
-        observer: CancellationToken,
-    ) -> Result<EventBatch, ThreadError> {
-        let mut updates = self.snapshots.clone();
-        let cancellation = observer.child_token();
-        let _cancel_on_drop = cancellation.clone().drop_guard();
-        let mut confirmed = None;
-        loop {
-            if Instant::now() >= deadline {
-                return confirmed.ok_or(ThreadError::EventObservationTimeout);
-            }
-            updates.mark_unchanged();
-            let (reply, response) = oneshot::channel();
-            let observation = EventObservation {
-                cursor: cursor.clone(),
-                deadline,
-                cancellation: cancellation.clone(),
-            };
-            let read = async {
-                self.user_commands
-                    .send(UserCommand::ReadExternalEvents(observation, reply))
-                    .await
-                    .map_err(|_| ThreadError::Closed)?;
-                response.await.map_err(|_| ThreadError::Closed)?
-            };
-            let batch = tokio::select! {
-                biased;
-                _ = observer.cancelled() => return Err(ThreadError::Cancelled),
-                result = read => match result {
-                    Err(ThreadError::EventObservationTimeout) => {
-                        return confirmed.ok_or(ThreadError::EventObservationTimeout);
-                    }
-                    result => result?,
-                },
-                _ = tokio::time::sleep_until(deadline) => {
-                    return confirmed.ok_or(ThreadError::EventObservationTimeout);
-                }
-            };
-            if !batch.events.is_empty() {
-                return Ok(batch);
-            }
-            confirmed = Some(batch);
-            tokio::select! {
-                biased;
-                _ = observer.cancelled() => return Err(ThreadError::Cancelled),
-                change = updates.changed() => change.map_err(|_| ThreadError::Closed)?,
-                _ = tokio::time::sleep_until(deadline) => return confirmed.ok_or(ThreadError::EventObservationTimeout),
-            }
-        }
-    }
 }
 
 impl Owner {
-    fn check_external_open(&self) -> Result<(), ThreadError> {
+    pub(super) fn check_external_open(&self) -> Result<(), ThreadError> {
         if !self.driver_mode.is_external() {
             return Err(ThreadError::InvalidDriver);
         }
@@ -355,12 +323,16 @@ impl Owner {
     pub(super) fn admit_external(
         &mut self,
         request: ExternalProgram,
+        cursor: Option<String>,
         observer: CancellationToken,
-    ) -> Result<Admission, ThreadError> {
+    ) -> Result<(Admission, String), ThreadError> {
         self.check_external_open()?;
         if observer.is_cancelled() {
             return Err(ThreadError::Cancelled);
         }
+        // The carried cursor is validated before any new side effect, so a cursor that does not
+        // match this owner's frontier refuses the request instead of running it first.
+        self.validate_observation_cursor(cursor.as_deref())?;
         let DriverMode::External(driver) = &self.driver_mode else {
             unreachable!()
         };
@@ -390,13 +362,16 @@ impl Owner {
                 if previous != &digest {
                     return Err(ThreadError::InvalidExternalRequestId);
                 }
-                return Ok(self.external_receipt(id).map_or_else(
+                let admission = self.external_receipt(id).map_or_else(
                     || Admission::ReadOriginal {
                         id: id.clone(),
                         reader: task_access::TaskReader::new(self),
                     },
                     Admission::Receipt,
-                ));
+                );
+                // The acknowledgement and the repeated submission are one cut.
+                let confirmed = self.acknowledge_observation_cursor(cursor.as_deref())?;
+                return Ok((admission, confirmed));
             }
             if driver.requests.len() >= MAX_REQUEST_KEYS {
                 return Err(ThreadError::ExternalRequestCapacity);
@@ -452,10 +427,16 @@ impl Owner {
             driver.requests.insert(key, (digest, task_id.clone()));
         }
         self.publish_snapshot();
-        Ok(Admission::Receipt(task::TaskReceipt {
-            id: task_id,
-            status: task::TaskStatus::Running,
-        }))
+        // The acknowledgement and the submission are one cut: the caller confirmed the previous
+        // batch in the same request that started this Program.
+        let confirmed = self.acknowledge_observation_cursor(cursor.as_deref())?;
+        Ok((
+            Admission::Receipt(task::TaskReceipt {
+                id: task_id,
+                status: task::TaskStatus::Running,
+            }),
+            confirmed,
+        ))
     }
 
     pub(super) fn stop_external_scope(&mut self, scope: String) -> Result<(), ThreadError> {
@@ -510,87 +491,144 @@ impl Owner {
             .map(|fact| (&fact.task).into())
     }
 
-    pub(super) fn read_external_events(
-        &mut self,
-        observation: EventObservation,
-    ) -> Result<EventBatch, ThreadError> {
-        observation.check()?;
-        self.check_external_open()?;
-        self.prepare_inbox_delivery()?;
-        observation.check()?;
-        let cursor = observation.cursor;
-        let mut confirmed = self.state.consumed_messages;
-        let epoch = self.runtime_epoch;
-        let initial = format!("{epoch}:0");
-        let DriverMode::External(driver) = &mut self.driver_mode else {
+    /// The confirmed cursor of this owner's acknowledgement frontier.
+    pub(super) fn confirmed_cursor(&self) -> String {
+        let DriverMode::External(driver) = &self.driver_mode else {
             unreachable!()
         };
-        let mut confirmed_cursor = driver.confirmed_cursor.clone().unwrap_or(initial);
-        if cursor.as_ref().is_some_and(|cursor| cursor.len() > 100) {
+        driver
+            .confirmed_cursor
+            .clone()
+            .unwrap_or_else(|| format!("{}:0", self.runtime_epoch))
+    }
+
+    /// The recoverable error a cursor that does not match this owner's frontier deserves.
+    fn cursor_mismatch(&self, cursor: &str) -> ThreadError {
+        let confirmed = self.state.consumed_messages;
+        let epoch = self.runtime_epoch;
+        let confirmed_cursor = self.confirmed_cursor();
+        let old = cursor.split(':').collect::<Vec<_>>();
+        if old.first().is_some_and(|owner| *owner == epoch.to_string())
+            && old
+                .get(1)
+                .and_then(|sequence| sequence.parse::<u64>().ok())
+                .is_some_and(|sequence| sequence < confirmed)
+        {
+            ThreadError::StaleEventCursor {
+                confirmed: confirmed_cursor,
+            }
+        } else {
+            ThreadError::InvalidEventCursor
+        }
+    }
+
+    /// Checks a carried cursor without changing anything.
+    ///
+    /// A cursor this owner never issued is refused, and a cursor that is already confirmed is
+    /// accepted as an idempotent repeat of the same acknowledgement.
+    pub(super) fn validate_observation_cursor(
+        &self,
+        cursor: Option<&str>,
+    ) -> Result<(), ThreadError> {
+        let Some(cursor) = cursor else {
+            return Ok(());
+        };
+        if cursor.len() > 100 {
             return Err(ThreadError::InvalidEventCursor);
         }
-        if let Some(cursor) = cursor
-            && cursor != confirmed_cursor
+        if cursor == self.confirmed_cursor() {
+            return Ok(());
+        }
+        let DriverMode::External(driver) = &self.driver_mode else {
+            unreachable!()
+        };
+        if driver
+            .offered
+            .as_ref()
+            .is_some_and(|offered| offered.cursor == cursor)
         {
-            if let Some(offered) = &driver.offered
-                && offered.cursor == cursor
-            {
-                confirmed = offered.through;
-                let prior = self.state.clone();
-                inbox::consume_through(&mut self.state, confirmed)?;
-                if let Err(error) = self.publish_primary() {
-                    self.state = prior;
-                    return Err(error);
-                }
-                let DriverMode::External(driver) = &mut self.driver_mode else {
-                    unreachable!()
-                };
-                driver.offered = None;
-                driver.confirmed_cursor = Some(cursor.clone());
-                confirmed_cursor = cursor;
-                self.publish_snapshot();
-            } else {
-                let old = cursor.split(':').collect::<Vec<_>>();
-                return Err(
-                    if old.first().is_some_and(|owner| *owner == epoch.to_string())
-                        && old
-                            .get(1)
-                            .and_then(|sequence| sequence.parse::<u64>().ok())
-                            .is_some_and(|sequence| sequence < confirmed)
-                    {
-                        ThreadError::StaleEventCursor {
-                            confirmed: confirmed_cursor,
-                        }
-                    } else {
-                        ThreadError::InvalidEventCursor
-                    },
-                );
-            }
+            return Ok(());
+        }
+        Err(self.cursor_mismatch(cursor))
+    }
+
+    /// Commits the acknowledgement of one offered batch and returns the confirmed cursor.
+    ///
+    /// The acknowledgement uses the epoch and the frontier of the batch that was offered, so a
+    /// confirmed batch is never re-generated and an unconfirmed one keeps its exact projection.
+    pub(super) fn acknowledge_observation_cursor(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<String, ThreadError> {
+        let Some(cursor) = cursor else {
+            return Ok(self.confirmed_cursor());
+        };
+        self.validate_observation_cursor(Some(cursor))?;
+        let confirmed_cursor = self.confirmed_cursor();
+        if cursor == confirmed_cursor {
+            return Ok(confirmed_cursor);
+        }
+        let DriverMode::External(driver) = &self.driver_mode else {
+            unreachable!()
+        };
+        let Some(offered) = driver.offered.as_ref() else {
+            return Err(self.cursor_mismatch(cursor));
+        };
+        let through = offered.through;
+        let prior = self.state.clone();
+        inbox::consume_through(&mut self.state, through)?;
+        if let Err(error) = self.publish_primary() {
+            self.state = prior;
+            return Err(error);
         }
         let DriverMode::External(driver) = &mut self.driver_mode else {
             unreachable!()
         };
-        if let Some(offered) = &driver.offered {
-            let mut events = Vec::with_capacity(offered.sequences.len());
-            for sequence in &offered.sequences {
-                let index = self
-                    .state
-                    .inbox
-                    .binary_search_by_key(sequence, |record| record.sequence)
-                    .map_err(|_| ThreadError::InvalidIdentity)?;
-                events.push(project_event(epoch, &self.state.inbox[index]));
-            }
-            return Ok(EventBatch {
-                events,
-                timed_out: false,
-                cursor: offered.cursor.clone(),
-                has_more: offered.has_more,
-            });
+        driver.offered = None;
+        driver.confirmed_cursor = Some(cursor.to_owned());
+        // The consumed messages can no longer ask for a decision.
+        self.forget_consumed_actionable(through);
+        self.publish_snapshot();
+        // The acknowledgement changes what other observers can see, so it moves the frontier.
+        self.bump_delivery();
+        Ok(cursor.to_owned())
+    }
+
+    /// Replays the outstanding offered batch exactly as it was offered.
+    pub(super) fn replay_offered(&self) -> Option<EventBatch> {
+        let DriverMode::External(driver) = &self.driver_mode else {
+            unreachable!()
+        };
+        let offered = driver.offered.as_ref()?;
+        let mut events = Vec::with_capacity(offered.sequences.len());
+        for sequence in &offered.sequences {
+            let index = self
+                .state
+                .inbox
+                .binary_search_by_key(sequence, |record| record.sequence)
+                .ok()?;
+            events.push(project_event(self.runtime_epoch, &self.state.inbox[index]));
         }
+        Some(EventBatch {
+            events,
+            timed_out: false,
+            cursor: offered.cursor.clone(),
+            has_more: offered.has_more,
+        })
+    }
+
+    /// Offers the bounded unconsumed prefix and remembers it for exact replay.
+    pub(super) fn offer_pending(&mut self) -> Result<EventBatch, ThreadError> {
+        let epoch = self.runtime_epoch;
+        let confirmed = self.state.consumed_messages;
+        let confirmed_cursor = self.confirmed_cursor();
+        let DriverMode::External(driver) = &mut self.driver_mode else {
+            unreachable!()
+        };
         let mut batch = EventBatch {
             events: Vec::new(),
             cursor: confirmed_cursor,
-            timed_out: true,
+            timed_out: false,
             has_more: false,
         };
         let mut sequences = Vec::new();
@@ -613,7 +651,6 @@ impl Owner {
             batch.events.push(event);
         }
         if !batch.events.is_empty() {
-            batch.timed_out = false;
             batch.cursor = format!("{epoch}:{through}:{}", uuid::Uuid::new_v4());
             driver.offered = Some(OfferedBatch {
                 through,
@@ -624,9 +661,14 @@ impl Owner {
         }
         Ok(batch)
     }
+
+    /// Whether the owner holds a record the observer could receive right now.
+    pub(super) fn has_deliverable_pending(&self) -> bool {
+        inbox::pending_delivery(&self.state, None).any(|(_, deliver)| deliver)
+    }
 }
 
-fn project_event(epoch: current::RuntimeEpoch, record: &inbox::InboxRecord) -> Value {
+pub(super) fn project_event(epoch: current::RuntimeEpoch, record: &inbox::InboxRecord) -> Value {
     let message = &record.message;
     let event = if record.is_program_tick() {
         serde_json::from_str::<Value>(message.payload.content()).ok()
@@ -718,9 +760,9 @@ mod tests {
                 Err(ThreadError::EventObservationTimeout)
             ));
             assert_eq!(Instant::now(), deadline);
-            if let Some(UserCommand::ReadExternalEvents(observation, reply)) = command {
+            if let Some(UserCommand::InspectObservation(_, _, cancellation, reply)) = command {
                 assert!(reply.is_closed());
-                assert!(observation.cancellation.is_cancelled());
+                assert!(cancellation.is_cancelled());
             } else {
                 assert!(mailbox_full);
                 assert!(matches!(
@@ -733,6 +775,96 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn delivery_wait_uses_only_owner_facts_not_time_or_snapshot_updates() {
+        use super::super::observe::{
+            JoinCondition, Observation, ObservationReason, ObserveRequest,
+        };
+        use super::super::subscription::OwnerPublication;
+        use std::time::Duration;
+
+        for (milestones, updates) in [(&[60, 120][..], 0), (&[60, 240, 600][..], 10_000)] {
+            let mut owner = AgentHost::start_external("silent-observation".into()).unwrap();
+            let snapshot = Arc::new(owner.snapshot());
+            let (snapshots, receiver) = tokio::sync::watch::channel(OwnerPublication {
+                snapshot: snapshot.clone(),
+                binding: None,
+            });
+            let (frontier, deliveries) = tokio::sync::watch::channel(0);
+            let (mailbox, mut commands) = tokio::sync::mpsc::channel(8);
+            owner.snapshots = receiver;
+            owner.delivery = deliveries;
+            owner.user_commands = mailbox;
+            let expected =
+                serde_json::json!({"type":"task_completed","id":"fixture","status":"succeeded"});
+            let answer = |finished| Observation {
+                batch: EventBatch {
+                    events: if finished {
+                        vec![expected.clone()]
+                    } else {
+                        vec![]
+                    },
+                    timed_out: false,
+                    cursor: "confirmed".into(),
+                    has_more: false,
+                },
+                settled: vec![],
+                satisfied: finished,
+                reason: if finished {
+                    ObservationReason::Condition
+                } else {
+                    ObservationReason::Pending
+                },
+                targets: vec![],
+            };
+            let observed = tokio::spawn(async move {
+                owner
+                    .observe_join(
+                        ObserveRequest::new(JoinCondition::Any),
+                        CancellationToken::new(),
+                    )
+                    .await
+            });
+            let Some(UserCommand::InspectObservation(_, _, _, reply)) = commands.recv().await
+            else {
+                panic!("expected initial owner read");
+            };
+            reply.send(Ok(answer(false))).unwrap();
+
+            for _ in 0..updates {
+                snapshots.send_replace(OwnerPublication {
+                    snapshot: snapshot.clone(),
+                    binding: None,
+                });
+                tokio::task::yield_now().await;
+                assert!(
+                    commands.try_recv().is_err(),
+                    "snapshot caused a new owner read"
+                );
+            }
+            for step in milestones {
+                tokio::time::advance(Duration::from_secs(*step)).await;
+                tokio::task::yield_now().await;
+                assert!(commands.try_recv().is_err(), "time caused a new owner read");
+                assert!(
+                    !observed.is_finished(),
+                    "time ended a wait with no deadline"
+                );
+            }
+
+            frontier.send_replace(1);
+            let last = tokio::time::timeout(Duration::from_secs(1), commands.recv())
+                .await
+                .unwrap();
+            let Some(UserCommand::InspectObservation(_, _, _, reply)) = last else {
+                panic!("expected final owner read after delivery");
+            };
+            reply.send(Ok(answer(true))).unwrap();
+            assert_eq!(observed.await.unwrap().unwrap().batch.events, [expected]);
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn event_deadline_returns_the_last_confirmed_empty_page() {
         let mut owner = AgentHost::start_external("confirmed-deadline".into()).unwrap();
         let (_snapshot_owner, snapshots) =
@@ -741,6 +873,10 @@ mod tests {
                 binding: None,
             });
         owner.snapshots = snapshots;
+        // The reader waits on the delivery frontier, so the fixture keeps that notification
+        // channel open exactly like the snapshot one: the owner is slow here, not closed.
+        let (_delivery_owner, delivery) = tokio::sync::watch::channel(0u64);
+        owner.delivery = delivery;
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         owner.user_commands = sender;
         let deadline = Instant::now() + std::time::Duration::from_millis(50);
@@ -749,15 +885,21 @@ mod tests {
                 .observe_next_event(None, deadline, CancellationToken::new())
                 .await
         });
-        let Some(UserCommand::ReadExternalEvents(_, reply)) = receiver.recv().await else {
+        let Some(UserCommand::InspectObservation(_, _, _, reply)) = receiver.recv().await else {
             panic!("expected original mailbox read");
         };
         reply
-            .send(Ok(EventBatch {
-                events: vec![],
-                timed_out: true,
-                cursor: "confirmed".into(),
-                has_more: false,
+            .send(Ok(super::super::observe::Observation {
+                batch: EventBatch {
+                    events: vec![],
+                    timed_out: true,
+                    cursor: "confirmed".into(),
+                    has_more: false,
+                },
+                settled: vec![],
+                satisfied: false,
+                reason: super::super::observe::ObservationReason::Pending,
+                targets: vec![],
             }))
             .unwrap();
 

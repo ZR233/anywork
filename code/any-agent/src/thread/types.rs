@@ -1578,6 +1578,14 @@ pub enum ThreadError {
     InvalidExternalRequestId,
     #[error("external request retention capacity reached")]
     ExternalRequestCapacity,
+    #[error("wake key {key:?} was not bound to this owner")]
+    UnknownWakeKey { key: String },
+    #[error("wake key retention capacity reached")]
+    WakeKeyCapacity,
+    #[error("observation target {target:?} is unknown to this owner")]
+    UnknownObservationTarget { target: String },
+    #[error("an all-targets observation needs at least one precise target")]
+    InvalidJoinCondition,
     #[error("current owner is paused; user-authorized continuation is required")]
     CurrentPaused,
     #[error("user-authorized Current resume failed: {0}")]

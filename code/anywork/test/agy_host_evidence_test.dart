@@ -115,6 +115,45 @@ Map<String, dynamic> taskRead(
   },
 };
 void main() {
+  test('Host v4 accepts a terminal auto Program without private output', () async {
+    const id =
+        'task:external:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222';
+    final result = {
+      'id': id,
+      'status': 'succeeded',
+      'reason': 'conditionMet',
+      'eventCount': 1,
+      'settledTargetCount': 1,
+      'programEvents': [
+        {'id': id, 'type': 'task_completed', 'status': 'succeeded'},
+      ],
+    };
+    final record = rec('call', 'anywork_run_code', {
+      'sourceBytes': 35,
+      'hasClientRequestId': true,
+      'mode': null,
+      'hasCursor': false,
+    }, result)..['version'] = 4;
+    final h = await home();
+    await log(h).writeAsString(frame(record));
+    final calls = await reader(h)
+        .observePrograms(root, (calls) => calls.isNotEmpty);
+    expect(calls.single.data, result);
+
+    expect(
+      () => AgyHostRecord.parse(
+        {
+          ...record,
+          'data': {...result, 'result': secret},
+        },
+        gui,
+        'studio.log',
+        1,
+      ),
+      throwsStateError,
+    );
+  });
+
   test('original root counter includes its own query and detects lost or foreign returns', () {
     AgyHostCalls counter(int count, {String actor = root}) => AgyHostCalls([
       AgyHostRecord.parse(
@@ -134,6 +173,43 @@ void main() {
     expect(
       () => counter(7, actor: child).verifyCallerCounter(root, 7),
       throwsStateError,
+    );
+  });
+  test('legacy reader ignores independent lifecycle evidence', () {
+    final start = jsonEncode({
+      'kind': 'acp_host_call_start',
+      'version': 4,
+      'correlation': 'opaque-correlation',
+      'origin': root,
+      'instance': gui,
+      'toolId': 'anywork_wait',
+    });
+    final terminal = jsonEncode({
+      'kind': 'acp_host_call_terminal',
+      'version': 4,
+      'correlation': 'opaque-correlation',
+      'origin': root,
+      'instance': gui,
+      'toolId': 'anywork_wait',
+      'outcome': 'result',
+    });
+    expect(
+      AgyHostEvidenceLog.parseLine(
+        'TRACE pl_studio_runtime::acp_host_call_evidence: host_mcp_call_start record_json=$start',
+        gui,
+        'studio.log',
+        1,
+      ),
+      isNull,
+    );
+    expect(
+      AgyHostEvidenceLog.parseLine(
+        'TRACE pl_studio_runtime::acp_host_call_evidence: host_mcp_call_terminal record_json=$terminal',
+        gui,
+        'studio.log',
+        2,
+      ),
+      isNull,
     );
   });
   test('exact logger header and schema only; trusted top caller cannot be forged by args', () {

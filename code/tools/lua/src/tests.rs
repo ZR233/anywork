@@ -99,9 +99,13 @@ fn raw_source_admission_preserves_bytes_and_resolves_directives() {
     let source = "return 1\n--! wake_ms=-1\n";
     let defaults = ValidatedRunCodeInput::parse_source(source).unwrap();
     assert_eq!(defaults.code, source);
-    assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));
+    assert_eq!(defaults.wake_interval(), None);
     assert_eq!(defaults.timeout(), None);
     assert_eq!(defaults.max_output_bytes, 32_768);
+
+    let explicit = ValidatedRunCodeInput::parse_source("--! wake_ms=300000\nreturn 1").unwrap();
+    assert_eq!(explicit.wake_interval(), Some(Duration::from_secs(300)));
+    assert_eq!(explicit.timeout(), None);
 
     // Compilation belongs to the worker, not source admission.
     assert!(ValidatedRunCodeInput::parse_source("local =").is_ok());
@@ -678,7 +682,7 @@ async fn unsupported_lua_globals_report_the_authorized_call_form() {
 #[test]
 fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
     let defaults = ValidatedRunCodeInput::parse(r#"{"code":"return 1"}"#).unwrap();
-    assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));
+    assert_eq!(defaults.wake_interval(), None);
     assert_eq!(defaults.timeout(), None);
     assert_eq!(defaults.max_output_bytes, 32_768);
     assert!(

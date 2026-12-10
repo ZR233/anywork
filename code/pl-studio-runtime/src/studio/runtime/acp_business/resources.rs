@@ -1,4 +1,5 @@
 mod close;
+pub(in crate::studio::runtime) mod continuation;
 #[cfg(test)]
 mod host_context_tests;
 mod interaction_projection;
@@ -32,6 +33,9 @@ use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
 use close::{CloseMachine, CloseStatus};
+pub(crate) use continuation::{
+    ParkRegistration, ParkRegistrationReceipt, ParkRevokeReason, ParkState,
+};
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
 use statistics::AcpStatistics;
@@ -258,6 +262,14 @@ pub(crate) struct AcpResources {
     prompt_publication: Arc<Mutex<()>>,
     pub(super) composer_receipts:
         std::sync::Mutex<std::collections::VecDeque<(String, crate::AcpComposerReceipt)>>,
+    /// The one ephemeral continuation owner for this physical ACP instance.
+    /// It is deliberately not persisted and is driven by the interaction
+    /// wakeup worker below.
+    pub(super) continuation: continuation::ContinuationOwner,
+    /// Serializes ACP prompt admission with park claims and user
+    /// prompt/replacement/Stop invalidation.  It is held only for the SDK
+    /// admission call, never while waiting for readiness or delivery.
+    pub(super) prompt_admission: Mutex<()>,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) retirement_pause: crate::studio::io_pause::IoPause,
     #[cfg(all(test, target_os = "linux"))]
@@ -336,6 +348,8 @@ impl AcpResources {
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
             prompt_publication: Arc::default(),
             composer_receipts: Default::default(),
+            continuation: Default::default(),
+            prompt_admission: Mutex::new(()),
             #[cfg(all(test, target_os = "linux"))]
             retirement_pause: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -438,6 +452,54 @@ impl AcpResources {
             return Err(pl_acp::session::Error::Busy);
         }
         Ok(())
+    }
+
+    /// Registers a park against the currently active, exact origin run.
+    ///
+    /// The Host MCP adapter performs its Owner ACK/readiness work before
+    /// calling this entry point.  The SDK snapshot is still checked here so a
+    /// stale or replaced origin cannot acquire a continuation lease.
+    #[allow(dead_code)]
+    pub(in crate::studio::runtime) async fn register_park(
+        &self,
+        registration: ParkRegistration,
+    ) -> Result<ParkRegistrationReceipt> {
+        let _admission = self.prompt_admission.lock().await;
+        self.ensure_input_ready()
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let snapshot = self.session()?.snapshot().await?;
+        ensure!(
+            snapshot.ready && !snapshot.closing,
+            "ACP session is not ready for a park"
+        );
+        let active = snapshot
+            .active_run
+            .filter(|run| *run == registration.origin)
+            .context("ACP park origin is no longer the active prompt")?;
+        // Studio's instance identity and the ACP SDK's RunId have different allocators.
+        // The resource generation fences Studio ownership; the validated snapshot fences SDK identity.
+        self.continuation
+            .register(registration, &self.generation, active.instance)
+    }
+
+    /// Collaboration input participates in the same prompt-admission gate as user
+    /// input and host continuations. The caller already qualified the direct child.
+    pub(crate) async fn begin_collaboration_prompt(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let guard = self.prompt_admission.lock().await;
+        self.continuation.revoke(ParkRevokeReason::UserInput);
+        guard
+    }
+
+    pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {
+        self.continuation.state()
+    }
+
+    pub(super) fn continuation_changes(&self) -> watch::Receiver<u64> {
+        self.continuation.changes()
+    }
+
+    pub(in crate::studio::runtime) fn revoke_park(&self, reason: ParkRevokeReason) {
+        self.continuation.revoke(reason);
     }
 
     pub(super) async fn association_published(&self) -> bool {
@@ -848,8 +910,17 @@ impl AcpResources {
         run: pl_acp::session::RunId,
     ) -> Result<(), pl_acp::session::Error> {
         use pl_acp::session::Error;
-        self.session()
-            .map_err(|_| Error::NotReady)?
+        let admission = self.prompt_admission.lock().await;
+        let session = self.session().map_err(|_| Error::NotReady)?;
+        let active = session.snapshot().await?.active_run;
+        if active.is_none() && self.continuation.revoke_origin(run) {
+            drop(admission);
+            return stop_external_run_scope(self.program_owner.get().cloned(), run).await;
+        }
+        if active == Some(run) {
+            self.continuation.revoke_origin(run);
+        }
+        session
             .interrupt_with_cleanup(
                 run,
                 Some(Box::pin(stop_external_run_scope(
@@ -883,6 +954,7 @@ impl AcpResources {
 
     fn cancel_admission(&self) {
         self.cancellation.cancel();
+        self.continuation.revoke(ParkRevokeReason::Close);
         self.permission_decisions.clear();
         if let Some(owner) = self.program_owner.get() {
             owner.request_shutdown();

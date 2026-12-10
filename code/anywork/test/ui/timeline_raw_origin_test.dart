@@ -110,13 +110,16 @@ void main() {
         ),
       );
       expect(find.text('模型连接中断，正在重连'), findsOneWidget);
-      expect(find.text('WS'), findsOneWidget);
-      expect(find.text('第 1/5 次重连'), findsOneWidget);
+      expect(find.text('WS'), findsNothing);
+      expect(find.text('第 1 次（上限 5 次）'), findsNothing);
       expect(find.text('peer reset'), findsNothing);
       await tester.tap(
         find.byKey(const ValueKey('connection-strip-toggle-model')),
       );
       await tester.pump();
+      expect(find.text('模型推理通道'), findsOneWidget);
+      expect(find.text('WS'), findsOneWidget);
+      expect(find.text('第 1 次（上限 5 次）'), findsOneWidget);
       expect(find.text('peer reset'), findsOneWidget);
       expect(find.text('SSH 连接已恢复'), findsOneWidget);
       expect(tester.takeException(), isNull);

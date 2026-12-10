@@ -329,6 +329,8 @@ impl Owner {
                     delay_ms,
                     reason: timer.reason,
                 });
+                // An explicit timer is now armed, so the delivery frontier moves.
+                self.bump_delivery();
             }
             Ok(super::execution::InlineOutcome { wake, end_turn })
         } else {

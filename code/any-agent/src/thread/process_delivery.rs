@@ -729,6 +729,8 @@ impl Owner {
             )?;
         }
         self.state = state;
+        // A reliable Inbox fact is published, so the delivery frontier moves.
+        self.bump_delivery();
         let enqueued = ready
             .into_iter()
             .map(|(id, mut disposition)| {

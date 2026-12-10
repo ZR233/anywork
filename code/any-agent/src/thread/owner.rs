@@ -256,6 +256,30 @@ pub(super) struct Owner {
     pub(super) published: ThreadSnapshot,
     pub(super) state: ThreadSnapshot,
     pub(super) publish: watch::Sender<super::subscription::OwnerPublication>,
+    /// Notification-only frontier of the facts another observer can see.
+    ///
+    /// It carries a version, never a payload, and it is not a second business bus: only a
+    /// reliable Inbox fact, an acknowledgement, a precise settlement, a wake source or an
+    /// explicit timer, and the owner's close move it.
+    pub(super) delivery: watch::Sender<u64>,
+    /// Opaque wake keys the host bound to this owner.
+    ///
+    /// The owner never learns what a key names; the binding only makes a later settlement
+    /// precise instead of a guess.
+    pub(super) wake_keys: std::collections::BTreeMap<String, observe::WakeKeyState>,
+    /// The registration order of the wake keys, so the registry can release the oldest one
+    /// that is no longer live.
+    pub(super) wake_key_order: u64,
+    /// Inbox sequences whose message asks for an immediate decision.
+    ///
+    /// Only the host decides this: an ordinary report accumulates in a waiting observation, while
+    /// a real interaction or failure breaks the gate.
+    pub(super) actionable_sequences: std::collections::BTreeSet<u64>,
+    /// The Inbox admission watermark this owner already announced to its observers.
+    ///
+    /// A reliable Inbox fact becomes visible to another observer only once it is published, so
+    /// the frontier moves exactly when that watermark advances.
+    pub(super) announced_inbox_sequence: std::cell::Cell<u64>,
     pub(super) tools: crate::tool::opaque::ToolManager,
     pub(super) pending: std::collections::BTreeMap<String, PendingCall>,
 }
@@ -610,7 +634,11 @@ impl Owner {
                 if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
             },
             () = async { match wake_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
-            changed = io.wake_updates.changed() => if changed.is_ok() { let _ = io.wake_updates.borrow_and_update(); },
+            changed = io.wake_updates.changed() => if changed.is_ok() {
+                let _ = io.wake_updates.borrow_and_update();
+                // A wake source appeared or disappeared, so the delivery frontier moves.
+                self.bump_delivery();
+            },
             Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
             Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
             changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
@@ -701,18 +729,30 @@ impl Owner {
             return;
         }
         match command {
-            UserCommand::SubmitExternal(call, observer, reply) => {
+            UserCommand::SubmitExternal(call, cursor, observer, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(self.admit_external(call, observer));
+                    let _ = reply.send(self.admit_external(call, cursor, observer));
                 }
             }
             UserCommand::DiscoverExternal(input, reply) => {
                 let _ = reply.send(self.discover_external(input));
             }
-            UserCommand::ReadExternalEvents(observation, reply) => {
+            UserCommand::InspectObservation(request, query, cancellation, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(self.read_external_events(observation));
+                    let _ = reply.send(self.inspect_observation(&request, query, &cancellation));
                 }
+            }
+            UserCommand::PublishExternalReport(message, settlements, actionable, reply) => {
+                let _ = reply.send(self.publish_external_report(message, settlements, actionable));
+            }
+            UserCommand::BindWakeKey(key, reply) => {
+                let _ = reply.send(self.bind_wake_key(&key));
+            }
+            UserCommand::ReleaseWakeKey(key, reply) => {
+                let _ = reply.send(self.release_wake_key(&key));
+            }
+            UserCommand::SettleWakeKey(key, status, reference, reply) => {
+                let _ = reply.send(self.settle_wake_key(&key, status, reference));
             }
             UserCommand::ExternalEventOriginal(sequence, reply) => {
                 if !reply.is_closed() {
@@ -1363,6 +1403,13 @@ impl Owner {
     }
 
     pub(super) fn publish_snapshot(&self) {
+        // A reliable Inbox fact is now visible to every observer, so the delivery frontier
+        // moves. A publication that carries no new fact never moves it.
+        let announced = self.announced_inbox_sequence.get();
+        if self.state.inbox_sequence != announced {
+            self.announced_inbox_sequence.set(self.state.inbox_sequence);
+            self.bump_delivery();
+        }
         let mut snapshot = self.state.clone();
         // A synchronous queue refusal is observable as soon as the accepted fact is published.
         // The pressure-watch arm may run later than this publication and its mailbox reply.
@@ -1632,11 +1679,37 @@ impl Owner {
             events::CoreCommitEvent {
                 thread_id: self.id.clone(),
                 sequence,
-                export,
+                export: export.clone(),
             },
         )));
         self.admit_cold();
         self.publish_snapshot();
+        if tracing::enabled!(target: "any_agent::program_terminal_evidence", tracing::Level::TRACE)
+        {
+            for task in export.effect.tasks.iter().filter(|task| {
+                task.kind == task::TaskKind::Program
+                    && task.external_epoch == Some(self.runtime_epoch)
+                    && task.origin_program_id.is_none()
+                    && task.status.is_terminal()
+                    && export
+                        .effect
+                        .deliveries
+                        .iter()
+                        .any(|d| d.call_id == task.call_id)
+            }) {
+                tracing::trace!(
+                    target: "any_agent::program_terminal_evidence",
+                    record_json = %serde_json::json!({
+                        "kind": "acp_wait_fact",
+                        "version": 1,
+                        "fact": "programTerminalPublished",
+                        "taskId": task.id,
+                        "status": task.status,
+                    }),
+                    "external_program_terminal_published"
+                );
+            }
+        }
         Ok(())
     }
 

@@ -931,15 +931,14 @@ void main() {
         }
       }
       if (programOnly) {
-        const source = """--! wake_ms=5000
-local pid = tools.exec({command='sleep 12; printf host-program-682'})
+        const source = """local pid = tools.exec({command='sleep 12; printf host-program-682'})
 return proc.wait(pid)""";
         final input =
             'Use only the anywork Host MCP tools. First discover exec. '
             'Submit the following Lua source exactly once with anywork_run_code '
-            'and clientRequestId program-682. Use anywork_wait with timeoutMs 10 '
-            'once. Continue waiting with the returned cursor until the Program completes. '
-            'Read its original output with anywork_task and reply with the printed marker. '
+            'and clientRequestId program-682. Leave mode unset: the call should '
+            'return the completed Program and its original result. '
+            'Do not call anywork_wait or anywork_task. Reply with the printed marker. '
             'Do not use your own shell.\n\n```lua\n$source\n```';
         final firstCompletion = owner.state.lastCompleted!.completionSequence;
         await tester.enterText(
@@ -1002,10 +1001,11 @@ return proc.wait(pid)""";
         final calls = await hostLog.observePrograms(caller, (calls) {
           return calls.any(
             (call) =>
-                call.toolId == 'anywork_task' &&
-                call.arguments['operation'] == 'read' &&
+                call.toolId == 'anywork_run_code' &&
+                call.arguments['mode'] == null &&
                 call.data?['id'] == program.toolCallId.value &&
-                call.data?['terminal'] == true,
+                call.data?['status'] == 'succeeded' &&
+                call.data?['reason'] == 'conditionMet',
           );
         });
         expect(
@@ -1013,7 +1013,18 @@ return proc.wait(pid)""";
           isTrue,
         );
         evidence['programTaskId'] = program.toolCallId.value;
-        evidence['readOriginalProgram'] = true;
+        expect(
+          calls.where((call) => call.toolId == 'anywork_run_code'),
+          hasLength(1),
+        );
+        expect(
+          calls.where(
+            (call) =>
+                const {'anywork_wait', 'anywork_task'}.contains(call.toolId),
+          ),
+          isEmpty,
+        );
+        evidence['receivedOriginalProgramInOneCall'] = true;
         final group = find.byWidgetPredicate(
           (widget) =>
               widget is AcpTimelineProcessGroupView &&

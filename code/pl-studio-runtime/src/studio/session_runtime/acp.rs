@@ -478,7 +478,20 @@ impl SessionRuntime {
                 } else if let Some(resources) = owner.resident_acp(parent.thread_id.as_str())?
                     && let Some(core) = resources.program_owner.get()
                 {
-                    core.send_message(message).await?;
+                    use any_agent::thread::task::TaskStatus;
+                    use pl_acp::session::schema::StopReason;
+
+                    let status = match &completed.result {
+                        Ok(response) if response.stop_reason == StopReason::EndTurn => TaskStatus::Succeeded,
+                        Ok(response) if response.stop_reason == StopReason::Cancelled => TaskStatus::Cancelled,
+                        _ => TaskStatus::Failed,
+                    };
+                    super::run_ref::publish_report(
+                        core,
+                        message,
+                        [super::run_ref::acp(&generation, completed.run.instance, completed.run.sequence)],
+                        status,
+                    ).await?;
                     owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
                     Ok(())
                 } else {

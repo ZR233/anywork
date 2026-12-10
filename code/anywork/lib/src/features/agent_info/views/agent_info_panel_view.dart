@@ -24,6 +24,8 @@ class AgentInfoPanelView extends StatefulWidget {
     this.errorMessage,
     this.onRefresh,
     this.onRetry,
+    this.onStop,
+    this.stopInProgress = false,
     this.initiallyShowSources = false,
     this.isSafeLink,
     this.onOpenLink,
@@ -40,6 +42,8 @@ class AgentInfoPanelView extends StatefulWidget {
   final String? errorMessage;
   final VoidCallback? onRefresh;
   final VoidCallback? onRetry;
+  final VoidCallback? onStop;
+  final bool stopInProgress;
   final bool initiallyShowSources;
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
@@ -213,6 +217,21 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
                 tooltip: l10n.agentInfoRefresh,
                 onPressed: widget.onRefresh,
                 icon: const Icon(Icons.refresh),
+              ),
+            if (widget.onStop != null)
+              IconButton(
+                key: StudioDriverKeys.agentInfoStopButton,
+                tooltip: widget.stopInProgress
+                    ? l10n.composerStopping
+                    : l10n.composerStop,
+                onPressed: widget.stopInProgress ? null : widget.onStop,
+                icon: widget.stopInProgress
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.stop),
               ),
           ],
         ),

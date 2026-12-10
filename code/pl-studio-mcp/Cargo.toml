@@ -21,7 +21,9 @@ tempfile = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-rmcp = { workspace = true, features = ["client"] }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-server"] }
+axum = { workspace = true }
+reqwest = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }
