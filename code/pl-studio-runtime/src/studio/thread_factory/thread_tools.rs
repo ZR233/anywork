@@ -297,7 +297,7 @@ impl StudioThreadFactory {
         let workspace_lease = crate::thread_assembler::host_workspace_tools::workspace_lease(
             &workspace,
             &execution,
-            identity.execution_key(),
+            crate::studio::worktree::worktree_lease::workspace_execution_key(&identity),
             workspace_authorization.clone(),
             &capabilities,
             environment,

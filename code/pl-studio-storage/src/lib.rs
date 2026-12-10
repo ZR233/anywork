@@ -8,14 +8,26 @@ pub mod current_file;
 pub mod current_writer;
 pub mod history;
 pub mod history_order;
+pub mod host_execution;
 pub mod product_database;
 pub mod records;
 pub mod resource_store;
 pub mod settings;
 pub mod sqlite_file;
+pub mod storage_paths;
 pub mod studio_objects;
+pub mod thread_delete;
+pub mod thread_preparation;
 pub mod toml_store;
+pub mod workspace_identity;
 pub mod workspaces;
+
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
 
 /// Deletion releases the same owners without creating a final preservation obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

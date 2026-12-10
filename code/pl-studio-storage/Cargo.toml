@@ -15,6 +15,7 @@ version-migrate = { workspace = true }
 anyhow = { workspace = true }
 dunce = { workspace = true }
 futures = { workspace = true }
+hex = { workspace = true }
 hmac = { workspace = true }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }

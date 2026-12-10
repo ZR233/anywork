@@ -1,3 +1,4 @@
+use pl_studio_storage::studio_objects::PersistentDataError;
 use sea_orm::{DbErr, RuntimeErr, SqlxError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,10 +94,6 @@ impl StudioStartupError {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("invalid persistent data: {0}")]
-struct PersistentDataError(String);
-
 /// Domain context around the official migrator error; the original cause remains in the chain.
 #[derive(Debug, thiserror::Error)]
 #[error("{storage} SQLite migration step {step} failed; existing data preserved")]
@@ -117,9 +114,7 @@ pub(crate) fn migration_error(
 }
 
 pub(crate) fn data_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
-    let error = error.into();
-    let message = error.to_string();
-    error.context(PersistentDataError(message))
+    PersistentDataError::mark(error.into())
 }
 
 #[derive(Debug, thiserror::Error)]

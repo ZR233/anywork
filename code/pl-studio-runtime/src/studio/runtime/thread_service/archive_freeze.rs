@@ -409,7 +409,7 @@ impl StudioRuntime {
         // threadArchive write. Discover by trusted identity, never by scanning physical paths.
         let mut admitted = admitted.to_vec();
         let preparations = if purpose == ArchivePurpose::Delete {
-            list_deletion_aux(self.store.database()).await?
+            self.store.thread_preparations_for_deletion().await?
         } else {
             self.store.thread_preparations().await?
         };
@@ -548,9 +548,9 @@ impl StudioRuntime {
         }
         for thread in threads {
             let preparation = if purpose == ArchivePurpose::Delete {
-                load_deletion_aux::<crate::studio::store::thread_preparation::ThreadPreparationRecord>(
-                    self.store.database(), &thread.agent.thread_id,
-                ).await?
+                self.store
+                    .thread_preparation_for_deletion(&thread.agent.thread_id)
+                    .await?
             } else {
                 self.store
                     .thread_preparation(&thread.agent.thread_id)
@@ -705,7 +705,9 @@ impl StudioRuntime {
         }
         for identity in private_identities {
             let record = if purpose == ArchivePurpose::Delete {
-                load_deletion_aux(self.store.database(), &identity.thread_id).await?
+                self.store
+                    .thread_preparation_for_deletion(&identity.thread_id)
+                    .await?
             } else {
                 self.store.thread_preparation(&identity.thread_id).await?
             };
