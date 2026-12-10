@@ -100,8 +100,7 @@ impl AcpPreparation {
         }
         let original = state
             .activation
-            .creating
-            .get(id)
+            .preparation(id)
             .and_then(|preparation| match &preparation.resources {
                 PreparedResources::Acp(acp) => Some(acp),
                 PreparedResources::Native(_) => None,
@@ -146,8 +145,7 @@ impl SessionRuntime {
             .chain(
                 state
                     .activation
-                    .creating
-                    .iter()
+                    .preparations()
                     .filter_map(|(id, preparation)| match &preparation.resources {
                         PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
                             Some(id.clone())
@@ -156,14 +154,15 @@ impl SessionRuntime {
                     }),
             )
             .chain(
-                state.activation.failed_preparations.iter().filter_map(
-                    |(id, failed)| match &failed.resources {
+                state
+                    .activation
+                    .failures()
+                    .filter_map(|(id, failed)| match &failed.resources {
                         PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
-                    },
-                ),
+                    }),
             )
             .collect()
     }
@@ -178,15 +177,13 @@ impl SessionRuntime {
             .or_else(|| {
                 state
                     .activation
-                    .creating
-                    .get(thread_id)
+                    .preparation(thread_id)
                     .and_then(|preparation| preparation.identity.clone())
             })
             .or_else(|| {
                 state
                     .activation
-                    .failed_preparations
-                    .get(thread_id)
+                    .failed(thread_id)
                     .and_then(|failed| failed.identity.clone())
             })
     }
@@ -205,14 +202,12 @@ impl SessionRuntime {
         }
         let resources = state
             .activation
-            .creating
-            .get(thread_id)
+            .preparation(thread_id)
             .map(|preparation| &preparation.resources)
             .or_else(|| {
                 state
                     .activation
-                    .failed_preparations
-                    .get(thread_id)
+                    .failed(thread_id)
                     .map(|failed| &failed.resources)
             });
         match resources {
@@ -281,12 +276,12 @@ impl SessionRuntime {
             state.members.retire_entry_retaining_address(id);
             state.child_wake_leases.take_all(id)
         } else if !state.members.entries.contains_key(id)
-            && !state.activation.creating.contains_key(id)
-            && state.activation.failed_preparations.get(id).is_some_and(|failed| {
+            && !state.activation.is_creating(id)
+            && state.activation.failed(id).is_some_and(|failed| {
                 matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
             })
         {
-            state.activation.failed_preparations.remove(id);
+            state.activation.take_failed(id);
             state.child_wake_leases.take_all(id)
         } else {
             Vec::new()
@@ -342,8 +337,7 @@ impl SessionRuntime {
         self.0
             .state()
             .activation
-            .creating
-            .get_mut(identity.thread_id.as_str())
+            .preparation_mut(identity.thread_id.as_str())
             .expect("registered ACP preparation")
             .identity = Some(identity.clone());
         Ok(AcpPreparation {
@@ -361,8 +355,7 @@ impl SessionRuntime {
             || state.close.sealed_agents.contains_key(id)
             || state
                 .activation
-                .preparing_children
-                .get(id)
+                .preparing_child(id)
                 .is_some_and(|child| child.cancellation.is_cancelled())
         {
             return Err(ThreadAssemblyError::Closed);
@@ -373,7 +366,7 @@ impl SessionRuntime {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
         // A cold ACP member has no new-child reservation.
-        let unpublished = state.activation.unpublished_children.remove(id);
+        let unpublished = state.activation.take_unpublished_child(id);
         drop(state);
         drop(unpublished);
         Ok(())
@@ -515,7 +508,7 @@ impl SessionRuntime {
             return Err(ThreadAssemblyError::Closed);
         }
         let entry = state.members.entries.get(thread_id).ok_or_else(|| {
-            if state.activation.creating.contains_key(thread_id) {
+            if state.activation.is_creating(thread_id) {
                 ThreadAssemblyError::Preparing(thread_id.into())
             } else {
                 ThreadAssemblyError::Closed

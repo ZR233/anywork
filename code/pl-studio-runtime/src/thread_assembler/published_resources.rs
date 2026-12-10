@@ -99,13 +99,13 @@ impl SessionRuntime {
             for (id, entry) in &state.members.entries {
                 observe(id, state.members.membership_parent(entry))?;
             }
-            for (id, entry) in &state.activation.creating {
+            for (id, entry) in state.activation.preparations() {
                 observe(id, entry.parent_id.as_deref())?;
             }
-            for (id, entry) in &state.activation.preparing_children {
+            for (id, entry) in state.activation.preparing_children() {
                 observe(id, Some(&entry.parent))?;
             }
-            for (id, entry) in &state.activation.unpublished_children {
+            for (id, entry) in state.activation.unpublished_children() {
                 observe(id, Some(&entry.parent))?;
             }
             let roots = roots.iter().cloned().collect::<BTreeSet<_>>();
@@ -143,16 +143,15 @@ impl SessionRuntime {
                 .filter(|id| {
                     state
                         .activation
-                        .creating
-                        .get(*id)
+                        .preparation(*id)
                         .is_some_and(|preparation| {
                             matches!(
                                 preparation.resources,
                                 crate::session::PreparedResources::Native(_)
                             )
                         })
-                        || state.activation.preparing_children.contains_key(*id)
-                        || state.activation.unpublished_children.contains_key(*id)
+                        || state.activation.is_preparing_child(*id)
+                        || state.activation.is_unpublished_child(*id)
                 })
                 .cloned()
                 .collect();
@@ -168,7 +167,7 @@ impl SessionRuntime {
                 identities.push((id.clone(), parents.get(id).cloned().flatten(), root.clone()));
             }
             for id in &ids {
-                if let Some(pending) = state.activation.unpublished_children.get(id)
+                if let Some(pending) = state.activation.unpublished_child(id)
                     && *pending
                         .retirement
                         .lock()
@@ -179,7 +178,7 @@ impl SessionRuntime {
                 }
             }
             for id in &ids {
-                if let Some(pending) = state.activation.unpublished_children.get(id) {
+                if let Some(pending) = state.activation.unpublished_child(id) {
                     *pending
                         .retirement
                         .lock()
@@ -189,15 +188,13 @@ impl SessionRuntime {
             }
             let cancellation = state
                 .activation
-                .creating
-                .iter()
+                .preparations()
                 .filter(|(id, _)| depths.contains_key(*id))
                 .map(|(_, entry)| entry.cancellation.clone())
                 .chain(
                     state
                         .activation
-                        .preparing_children
-                        .iter()
+                        .preparing_children()
                         .filter(|(id, _)| depths.contains_key(*id))
                         .map(|(_, entry)| entry.cancellation.clone()),
                 )
@@ -246,8 +243,7 @@ impl SessionRuntime {
             let preparing = {
                 let state = self.0.state();
                 scope.members.iter().any(|(_, id)| {
-                    state.activation.creating.contains_key(id)
-                        || state.activation.preparing_children.contains_key(id)
+                    state.activation.is_creating(id) || state.activation.is_preparing_child(id)
                 })
             };
             if !preparing {
@@ -257,15 +253,9 @@ impl SessionRuntime {
         }
         for (_, id) in &scope.members {
             self.discard_unpublished_child(id).await?;
-            let acp = self
-                .0
-                .state()
-                .activation
-                .failed_preparations
-                .get(id)
-                .is_some_and(|failed| {
-                    matches!(failed.resources, crate::session::PreparedResources::Acp(_))
-                });
+            let acp = self.0.state().activation.failed(id).is_some_and(|failed| {
+                matches!(failed.resources, crate::session::PreparedResources::Acp(_))
+            });
             if acp {
                 self.close_failed_preparation(id, super::AcpCloseWait::Bounded)
                     .await?;
@@ -379,7 +369,7 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         let cleanup = {
             let state = self.0.state();
-            if state.activation.unpublished_children.contains_key(id) {
+            if state.activation.is_unpublished_child(id) {
                 return Ok(());
             }
             state

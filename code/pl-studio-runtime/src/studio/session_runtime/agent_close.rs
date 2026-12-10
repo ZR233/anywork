@@ -287,10 +287,7 @@ impl StudioSessionOwner {
     ) -> Result<()> {
         let state = owner.0.state();
         ensure!(
-            !state.activation.creating.contains_key(id)
-                && !state.activation.failed_preparations.contains_key(id)
-                && !state.activation.preparing_children.contains_key(id)
-                && !state.activation.unpublished_children.contains_key(id),
+            !(state.activation.is_held(id) || state.activation.is_failed(id)),
             "child worktree preparation is still settling; wait before closing"
         );
         drop(state);
@@ -603,8 +600,7 @@ impl StudioSessionOwner {
         let mut state = owner.0.state();
         if state
             .activation
-            .creating
-            .get(&record.id)
+            .preparation(&record.id)
             .is_some_and(|preparation| preparation.settlement.is_none())
         {
             return Err(ThreadAssemblyError::Preparing(record.id.clone()));

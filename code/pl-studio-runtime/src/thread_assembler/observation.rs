@@ -201,7 +201,7 @@ impl SessionRuntime {
         let mut state = self.0.state();
         if state.close.closing
             || !state.members.entries.is_empty()
-            || !state.activation.creating.is_empty()
+            || state.activation.has_root_preparations()
             || state.observation.is_some()
         {
             return Err(ThreadAssemblyError::Closed);

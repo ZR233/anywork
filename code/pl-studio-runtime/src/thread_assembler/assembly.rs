@@ -62,8 +62,7 @@ impl SessionRuntime {
             .0
             .state()
             .activation
-            .creating
-            .get(&spec.id)
+            .preparation(&spec.id)
             .expect("reserved preparation")
             .resources
             .require_native()?
@@ -224,7 +223,7 @@ impl SessionRuntime {
         if state.close.closing {
             return Err(ThreadAssemblyError::Thread(ThreadError::Closed));
         }
-        let ready = !state.activation.unpublished_children.contains_key(&spec.id);
+        let ready = !state.activation.is_unpublished_child(&spec.id);
         let entry = state
             .members
             .entries
@@ -263,8 +262,7 @@ impl SessionRuntime {
                 .0
                 .state()
                 .activation
-                .creating
-                .get(&spec.id)
+                .preparation(&spec.id)
                 .ok_or(ThreadAssemblyError::Closed)?
                 .resources
                 .require_native()?
@@ -368,10 +366,10 @@ impl SessionRuntime {
         {
             return Err(ThreadAssemblyError::Closed);
         }
-        if state.activation.failed_preparations.contains_key(id) {
+        if state.activation.is_failed(id) {
             return Err(ThreadAssemblyError::Unpublished(id.into()));
         }
-        if state.activation.creating.contains_key(id) || state.members.entries.contains_key(id) {
+        if state.activation.is_creating(id) || state.members.entries.contains_key(id) {
             return Err(ThreadAssemblyError::Identity(id.to_owned()));
         }
         if let Some(parent) = parent {
@@ -402,8 +400,7 @@ impl SessionRuntime {
                 .or_else(|| {
                     state
                         .activation
-                        .creating
-                        .get(parent)
+                        .preparation(parent)
                         .and_then(|preparation| preparation.parent_id.as_deref())
                 });
         }
@@ -411,8 +408,7 @@ impl SessionRuntime {
             crate::session::PreparedResources::Native(
                 state
                     .activation
-                    .unpublished_children
-                    .get(id)
+                    .unpublished_child(id)
                     .map(|child| child.workspace.native_resources())
                     .unwrap_or_default(),
             )
@@ -421,8 +417,8 @@ impl SessionRuntime {
             crate::session::PreparedResources::Native(_) => Default::default(),
             crate::session::PreparedResources::Acp(acp) => acp.cancellation.clone(),
         };
-        state.activation.creating.insert(
-            id.to_owned(),
+        state.activation.reserve(
+            id,
             Preparation {
                 resources,
                 identity: None,

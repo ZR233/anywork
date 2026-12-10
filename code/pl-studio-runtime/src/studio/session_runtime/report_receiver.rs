@@ -386,13 +386,12 @@ impl StudioSessionOwner {
                 // admitted report. This private storage write never resumes it.
                 let closing_inbox = matches!(write, StorageWrite::Pending(_))
                     && (state.close.sealed_agents.contains_key(parent) || state.close.closing)
-                    && !state.activation.unpublished_children.contains_key(parent)
-                    && !state.activation.preparing_children.contains_key(parent);
+                    && !state.activation.is_unpublished_child(parent)
+                    && !state.activation.is_preparing_child(parent);
                 let source_write = !matches!(write, StorageWrite::Pending(_));
                 if state
                     .activation
-                    .creating
-                    .get(parent)
+                    .preparation(parent)
                     .is_some_and(|preparation| preparation.settlement.is_none())
                 {
                     Recipient::Preparing

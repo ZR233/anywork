@@ -405,7 +405,7 @@ impl AssignmentGuard<'_> {
     fn reject_reason(&self, assignment: &SessionAssignment) -> Option<ThreadAssemblyError> {
         let busy = self.state.close.closing
             || !self.state.members.entries.is_empty()
-            || !self.state.activation.creating.is_empty();
+            || self.state.activation.has_root_preparations();
         let rejected = match assignment.kind() {
             AssignmentKind::Installation { services, .. } => {
                 busy || (services.is_some() && self.state.agent_services.is_some())
@@ -467,10 +467,10 @@ impl Drop for Registry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.close.closing = true;
-        for preparation in state.activation.creating.values() {
+        for (_, preparation) in state.activation.preparations() {
             preparation.cancellation.cancel();
         }
-        for child in state.activation.preparing_children.values() {
+        for (_, child) in state.activation.preparing_children() {
             child.cancellation.cancel();
         }
         for entry in state.members.entries.values() {
@@ -489,7 +489,7 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         let mut state = self.registry.state();
         let registered_owner = state.members.entries.contains_key(&self.id)
-            || state.activation.unpublished_children.contains_key(&self.id);
+            || state.activation.is_unpublished_child(&self.id);
         state
             .activation
             .release_reservation(&self.id, registered_owner);
@@ -585,13 +585,7 @@ impl SessionRuntime {
         id: &str,
         wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
-        let failed = self
-            .0
-            .state()
-            .activation
-            .failed_preparations
-            .get(id)
-            .cloned();
+        let failed = self.0.state().activation.failed(id).cloned();
         let Some(failed) = failed else {
             return Ok(());
         };
@@ -617,8 +611,7 @@ impl SessionRuntime {
             .0
             .state()
             .activation
-            .failed_preparations
-            .get(id)
+            .failed(id)
             .is_some_and(|current| Arc::ptr_eq(current, &failed))
         {
             return Ok(());
@@ -632,11 +625,10 @@ impl SessionRuntime {
         let mut state = self.0.state();
         if state
             .activation
-            .failed_preparations
-            .get(id)
+            .failed(id)
             .is_some_and(|current| Arc::ptr_eq(current, &failed))
         {
-            state.activation.failed_preparations.remove(id);
+            state.activation.take_failed(id);
         }
         Ok(())
     }
@@ -654,36 +646,28 @@ impl SessionRuntime {
             .chain(
                 state
                     .activation
-                    .creating
-                    .values()
-                    .filter_map(|preparing| preparing.resources.native().cloned()),
+                    .preparations()
+                    .filter_map(|(_, preparing)| preparing.resources.native().cloned()),
             )
             .chain(
                 state
                     .activation
-                    .unpublished_children
-                    .values()
-                    .map(|child| child.workspace.native_resources()),
+                    .unpublished_children()
+                    .map(|(_, child)| child.workspace.native_resources()),
             )
             .chain(
                 state
                     .activation
-                    .failed_preparations
-                    .values()
-                    .filter_map(|failed| failed.resources.native().cloned()),
+                    .failures()
+                    .filter_map(|(_, failed)| failed.resources.native().cloned()),
             )
             .collect()
     }
     pub(crate) fn hosts(&self, thread_id: &str) -> bool {
         let state = self.0.state();
         state.members.entries.contains_key(thread_id)
-            || state.activation.creating.contains_key(thread_id)
-            || state.activation.preparing_children.contains_key(thread_id)
-            || state
-                .activation
-                .unpublished_children
-                .contains_key(thread_id)
-            || state.activation.failed_preparations.contains_key(thread_id)
+            || state.activation.is_held(thread_id)
+            || state.activation.is_failed(thread_id)
     }
 
     #[cfg(test)]
@@ -696,8 +680,7 @@ impl SessionRuntime {
                 .0
                 .state()
                 .activation
-                .creating
-                .get(id)
+                .preparation(id)
                 .is_some_and(|preparation| preparation.result.is_some())
             {
                 return;
@@ -709,7 +692,7 @@ impl SessionRuntime {
     /// 取出本次装配预先放入的目录身份。没有目录身份就拒绝，不从 ThreadId 合成 AgentId。
     fn consume_activation(&self, thread_id: &str) -> Result<ThreadActivation, ThreadAssemblyError> {
         let mut state = self.0.state();
-        let activation = match state.activation.pending_activation.remove(thread_id) {
+        let activation = match state.activation.end_publication(thread_id) {
             Some(activation) => activation,
             None => {
                 let services = state
@@ -739,8 +722,7 @@ impl SessionRuntime {
         self.0
             .state()
             .activation
-            .pending_activation
-            .insert(activation.id().to_owned(), activation);
+            .begin_publication(activation.id(), activation);
     }
 
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
@@ -795,7 +777,7 @@ impl SessionRuntime {
         let mut installation = self.lock_assignment();
         if installation.state.close.closing
             || !installation.state.members.entries.is_empty()
-            || !installation.state.activation.creating.is_empty()
+            || installation.state.activation.has_root_preparations()
         {
             return Err(ThreadAssemblyError::Closed);
         }
