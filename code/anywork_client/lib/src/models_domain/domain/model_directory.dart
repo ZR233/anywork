@@ -94,12 +94,14 @@ final class ModelSelectionAccount {
     required this.name,
     this.brandKey,
     required this.billingKind,
+    this.enabled = true,
     required Iterable<AccountModelView> models,
   }) : models = List.unmodifiable(models);
   final String id;
   final String name;
   final String? brandKey;
   final BillingKind? billingKind;
+  final bool enabled;
   final List<AccountModelView> models;
   Iterable<AccountModelView> modelsFor({ModelType? type}) => models.where(
     (model) => model.enabled && (type == null || model.matchesType(type)),
@@ -118,6 +120,7 @@ List<ModelSelectionAccount> modelSelectionAccounts(
         name: account.name,
         brandKey: account.brandKey,
         billingKind: account.billingKind,
+        enabled: account.nativeEnabled != false,
         models:
             account.nativeEnabled != false &&
                 !accounts.stale &&

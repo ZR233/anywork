@@ -61,16 +61,19 @@ final class ComposerStorageBlocker extends ComposerBlocker {
 
 /// 会话模型路由不可用。
 final class ComposerModelBlocker extends ComposerBlocker {
-  const ComposerModelBlocker();
+  const ComposerModelBlocker({this.accountDisabled = false});
+
+  final bool accountDisabled;
 
   @override
   bool get blocksSubmission => true;
 
   @override
-  bool operator ==(Object other) => other is ComposerModelBlocker;
+  bool operator ==(Object other) =>
+      other is ComposerModelBlocker && accountDisabled == other.accountDisabled;
 
   @override
-  int get hashCode => (ComposerModelBlocker).hashCode;
+  int get hashCode => Object.hash(ComposerModelBlocker, accountDisabled);
 }
 
 /// Studio Recovery 明确阻止该目标访问或执行。

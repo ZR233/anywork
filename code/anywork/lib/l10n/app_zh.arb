@@ -2429,6 +2429,7 @@
   "composerContinueReasonUnknown": "执行已中断",
   "composerBlockedStorage": "保存尚未完成，暂时不能继续。",
   "composerBlockedModel": "当前模型不可用，暂时不能继续。",
+  "composerBlockedAccountDisabled": "当前模型账号已禁用。请重新启用账号或选择其他模型。",
   "composerBlockedWorkspace": "会话工作区不可用，暂时不能继续。",
   "composerBlockedArchived": "该会话已归档，不能继续。",
   "composerBlockerUnknown": "上一次操作未能确认，请先核对会话状态再重试。",
