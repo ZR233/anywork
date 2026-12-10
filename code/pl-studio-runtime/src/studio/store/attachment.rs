@@ -7,8 +7,7 @@ use image::GenericImageView;
 use crate::studio::records::AttachmentRecord;
 use crate::studio::store::StudioStore;
 use pl_studio_storage::attachments::{
-    AttachmentCatalogHost, AttachmentCatalogLocation, AttachmentPublication, MAX_PREVIEW_BYTES,
-    is_common_image_media_type,
+    AttachmentPublication, MAX_PREVIEW_BYTES, is_common_image_media_type,
 };
 
 pub(in crate::studio) mod authority;
@@ -21,31 +20,10 @@ pub(in crate::studio) use pl_studio_storage::attachments::{
 pub(in crate::studio) type AttachmentCatalog =
     pl_studio_storage::attachments::AttachmentCatalog<crate::HostAttachmentAuthorization>;
 
-impl AttachmentCatalogHost for StudioStore {
-    fn catalog_location(&self, thread_id: &str) -> Result<AttachmentCatalogLocation> {
-        let session = self.registered_session_paths(thread_id)?;
-        Ok(AttachmentCatalogLocation {
-            thread_id: session.thread_id().to_owned(),
-            root: session.root().to_path_buf(),
-            path: session.attachments_catalog(),
-            resources: session.resources_dir(),
-            data_home: self.paths.home().to_path_buf(),
-        })
-    }
-
-    fn catalog_session_id(&self, thread_id: &str) -> Result<String> {
-        Ok(self
-            .catalog()
-            .agent_by_thread(thread_id)
-            .context("unknown Thread")?
-            .session_id)
-    }
-}
-
 impl StudioStore {
     async fn load_attachment_catalog(&self, thread_id: &str) -> Result<AttachmentCatalog> {
-        self.attachment_catalogs
-            .load(self, thread_id, &catalog_schema::prepare_v3)
+        self.product
+            .load_attachment_catalog(thread_id, &catalog_schema::prepare_v3)
             .await
     }
 
@@ -128,9 +106,8 @@ impl StudioStore {
         records: Vec<AttachmentRecord>,
         authorizations: Vec<crate::HostAttachmentAuthorization>,
     ) -> Result<Option<AttachmentPublication<'a, crate::HostAttachmentAuthorization>>> {
-        self.attachment_catalogs
-            .publish(
-                self,
+        self.product
+            .publish_attachments(
                 thread_id,
                 &catalog_schema::prepare_v3,
                 records,

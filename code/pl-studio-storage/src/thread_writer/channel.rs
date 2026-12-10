@@ -10,7 +10,7 @@ pub(super) const PENDING_AGE_METADATA_BYTES: u64 = std::mem::size_of::<(i64, u64
 /// The serial projection owner's charged residents. The pending batch is named so
 /// that handing its same Arc to the reliable queue transfers its existing charge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ProjectionRetention {
+pub struct ProjectionRetention {
     /// Projection/activity state and pending live events; excludes the prepared batch.
     pub resident_bytes: u64,
     pub pending: Option<PendingProjectionRetention>,
@@ -24,7 +24,7 @@ impl ProjectionRetention {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PendingProjectionRetention {
+pub struct PendingProjectionRetention {
     pub sequence: u64,
     pub prepared_bytes: u64,
 }
@@ -32,7 +32,7 @@ pub(crate) struct PendingProjectionRetention {
 /// Moves already charged report content from the pending batch into the managed
 /// terminal owner. Source validation and the net new charge share one boundary.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ProjectionTransfer {
+pub struct ProjectionTransfer {
     pub source: PendingProjectionRetention,
     pub after: ProjectionRetention,
 }
@@ -40,7 +40,7 @@ pub(crate) struct ProjectionTransfer {
 /// One admitted effect waiting for its ordered durable write.
 #[derive(Debug)]
 pub(super) struct QueuedEffect {
-    pub(super) _conversation: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
+    pub(super) _projection: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
     pub(super) sequence: u64,
     /// Starts the private batching deadline; later arrivals never reset it.
     pub(super) admitted_at: Instant,
@@ -52,7 +52,7 @@ pub(super) struct QueuedEffect {
     /// `None` until the projection owner took the fact over. The writer never projects an effect
     /// itself, so a fact whose reliable handoff is still unfinished stays queued instead of being
     /// written out of the projection's order.
-    pub(super) prepared: Option<Arc<PreparedEffect>>,
+    pub(super) prepared: Option<Arc<PreparedHistoryFacts>>,
     /// Retained bytes of `prepared`, charged to the reliable budget while this entry holds it.
     pub(super) prepared_bytes: u64,
 }
@@ -126,7 +126,7 @@ pub(super) struct Progress {
     /// Whether the newest admitted state paused inference admission under storage pressure.
     pub(super) pressure_paused: bool,
     pub(super) error: Option<String>,
-    pub(super) fault: Option<crate::HistoryFault>,
+    pub(super) fault: Option<HistoryFault>,
     pub(super) fault_generation: u64,
     /// Whether the newest fault generation's retry has been verified as really landed.
     ///
@@ -231,20 +231,20 @@ impl OperationOutput {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct HistoryStatus {
-    pub(crate) fault_generation: u64,
-    pub(crate) fault: Option<crate::HistoryFault>,
-    pub(crate) error: Option<String>,
-    pub(crate) admitted_sequence: u64,
-    pub(crate) committed_sequence: u64,
-    pub(crate) queued_records: u64,
-    pub(crate) queued_bytes: u64,
+pub struct HistoryStatus {
+    pub fault_generation: u64,
+    pub fault: Option<HistoryFault>,
+    pub error: Option<String>,
+    pub admitted_sequence: u64,
+    pub committed_sequence: u64,
+    pub queued_records: u64,
+    pub queued_bytes: u64,
     isolated_projection_failed: bool,
 }
 
 /// What the writer loop has to do next.
 /// Reliable admission state owned by the session manager, not by a writer incarnation.
-pub(crate) struct HistoryChannel {
+pub struct HistoryChannel {
     pub(super) order_index: Arc<ExecutionOrderIndex>,
     pub(super) progress: Mutex<Progress>,
     pub(super) changed: Arc<tokio::sync::Notify>,
@@ -254,7 +254,7 @@ pub(crate) struct HistoryChannel {
     pub(super) workers: tokio::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     worker_failure: Mutex<Option<Arc<tokio::task::JoinError>>>,
     deletion_joined: std::sync::atomic::AtomicBool,
-    pub(in crate::studio::storage) stopping: tokio_util::sync::CancellationToken,
+    pub(super) stopping: tokio_util::sync::CancellationToken,
     /// The process-wide reliable budget, shared by every Thread's channel.
     ///
     /// It charges the effects the channels hold (their admission encoding plus bounded queue
@@ -279,17 +279,17 @@ pub(crate) struct HistoryChannel {
 }
 
 /// A managed producer releases its additional resident copy on success, error or cancellation.
-pub(crate) struct ReviewDeliveryRetention {
+pub struct ReviewDeliveryRetention {
     channel: Arc<HistoryChannel>,
     bytes: u64,
-    coordinator: crate::studio::storage::coordinator::ThreadPersistenceCoordinator,
+    coordinator: crate::coordinator::ThreadPersistenceCoordinator,
     thread_id: String,
 }
 
 /// Keeps the registry row alive while channel accounting runs outside its lock.
-pub(crate) struct ReviewDeliveryAdmission {
+pub struct ReviewDeliveryAdmission {
     channel: Arc<HistoryChannel>,
-    coordinator: crate::studio::storage::coordinator::ThreadPersistenceCoordinator,
+    coordinator: crate::coordinator::ThreadPersistenceCoordinator,
     thread_id: String,
 }
 
@@ -326,7 +326,7 @@ impl HistoryChannel {
     /// and never acquires progress or index.
     pub(crate) fn pin_review_delivery(
         self: &Arc<Self>,
-        coordinator: crate::studio::storage::coordinator::ThreadPersistenceCoordinator,
+        coordinator: crate::coordinator::ThreadPersistenceCoordinator,
         thread_id: String,
     ) -> ReviewDeliveryAdmission {
         self.delivery_admissions.fetch_add(1, Ordering::AcqRel);
@@ -387,7 +387,7 @@ impl HistoryChannel {
         }
     }
     #[cfg(test)]
-    pub(crate) fn retained_delivery_bytes(&self) -> u64 {
+    pub fn retained_delivery_bytes(&self) -> u64 {
         self.delivery_bytes.load(Ordering::Acquire)
     }
     pub(crate) fn with_capacity(
@@ -401,7 +401,7 @@ impl HistoryChannel {
         channel.capacity_changed = Some(capacity);
         channel
     }
-    pub(in crate::studio::storage) fn retain_terminal_bytes(
+    pub(crate) fn retain_terminal_bytes(
         &self,
         bytes: u64,
         transfer: ProjectionTransfer,
@@ -455,22 +455,19 @@ impl HistoryChannel {
 
     /// Cold enumeration owns newly loaded authority, without a live pending batch
     /// whose existing charge could be transferred.
-    pub(in crate::studio::storage) fn retain_cold_terminal_bytes(
-        &self,
-        bytes: u64,
-    ) -> Result<Arc<AtomicU64>> {
+    pub(crate) fn retain_cold_terminal_bytes(&self, bytes: u64) -> Result<Arc<AtomicU64>> {
         self.charge_review_delivery(bytes)?;
         Ok(self.delivery_bytes.clone())
     }
 
-    pub(in crate::studio::storage) fn refresh_terminal_bytes(&self) {
+    pub(crate) fn refresh_terminal_bytes(&self) {
         let progress = self
             .progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.report(&progress);
     }
-    pub(crate) fn delivery_retry_mark(&self) -> (u64, u64, bool, u64, u64) {
+    pub fn delivery_retry_mark(&self) -> (u64, u64, bool, u64, u64) {
         let status = self.status.borrow();
         (
             status.committed_sequence,
@@ -480,49 +477,22 @@ impl HistoryChannel {
             self.process_bytes.load(Ordering::Acquire),
         )
     }
-    pub(in crate::studio) fn terminal_material_bytes(
-        &self,
-        authority: &crate::thread_assembler::review_dispatch::TerminalAuthority,
-        original: &any_agent::thread::inbox::ThreadMessage,
-        finish: Option<&pl_tool::finish_turn::SavedFinishTurn>,
-    ) -> u64 {
-        // The producer retains these materials only, not an effect, prepared items or checkpoint.
-        // The queue's normal prepared/effect accounting owns those until its durable ACK.
-        (original.payload.content().len() as u64)
-            .saturating_mul(2)
-            .saturating_add(original.id.len() as u64)
-            .saturating_add(original.source_id.len() as u64)
-            .saturating_add(authority.retained_bytes())
-            .saturating_add(finish.map_or(
-                0,
-                crate::thread_assembler::review_dispatch::finish_material_bytes,
-            ))
-            .saturating_add(4096)
-    }
     /// The caller holds a logical-source admission pin, without the registry lock.
     /// The pin prevents idle-row cleanup while channel accounting takes progress -> index.
     pub(crate) fn charge_review_delivery(&self, bytes: u64) -> Result<()> {
         anyhow::ensure!(
             bytes <= MAX_HISTORY_THREAD_BYTES.min(MAX_HISTORY_PROCESS_BYTES),
-            crate::thread_assembler::review_dispatch::TerminalIntegrityError(
-                "terminal material exceeds the reliable byte ceiling"
-            )
+            super::TerminalIntegrityError("terminal material exceeds the reliable byte ceiling")
         );
         let progress = self
             .progress
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let index = self.order_index.lock_state();
-        anyhow::ensure!(
-            !index.resident_blocked,
-            crate::thread_assembler::review_dispatch::TerminalBudgetBlocked
-        );
+        anyhow::ensure!(!index.resident_blocked, super::TerminalBudgetBlocked);
         self.check_residents(Self::other_resident_bytes(&progress), bytes)
-            .map_err(|_| crate::thread_assembler::review_dispatch::TerminalBudgetBlocked)?;
-        anyhow::ensure!(
-            self.reserve(bytes),
-            crate::thread_assembler::review_dispatch::TerminalBudgetBlocked
-        );
+            .map_err(|_| super::TerminalBudgetBlocked)?;
+        anyhow::ensure!(self.reserve(bytes), super::TerminalBudgetBlocked);
         self.delivery_bytes.fetch_add(bytes, Ordering::AcqRel);
         drop(index);
         self.report(&progress);
@@ -532,7 +502,7 @@ impl HistoryChannel {
     pub(crate) fn retain_charged_review_delivery(
         self: &Arc<Self>,
         bytes: u64,
-        coordinator: crate::studio::storage::coordinator::ThreadPersistenceCoordinator,
+        coordinator: crate::coordinator::ThreadPersistenceCoordinator,
         thread_id: String,
     ) -> Result<ReviewDeliveryRetention> {
         let retained = ReviewDeliveryRetention {
@@ -550,10 +520,7 @@ impl HistoryChannel {
         drop(index);
         self.report(&progress);
         drop(progress);
-        anyhow::ensure!(
-            result.is_ok(),
-            crate::thread_assembler::review_dispatch::TerminalBudgetBlocked
-        );
+        anyhow::ensure!(result.is_ok(), super::TerminalBudgetBlocked);
         Ok(retained)
     }
 
@@ -567,7 +534,7 @@ impl HistoryChannel {
 
     /// The old physical workers were joined by the storage-only owner. Carry only the logical
     /// producer budget/wakeup, never an old queue, core sequence or writer incarnation.
-    pub(crate) fn next_storage_channel(&self) -> Self {
+    pub fn next_storage_channel(&self) -> Self {
         let mut channel = Self::new(self.process_bytes.clone());
         // A stopped storage-only writer may still have a live producer holding reservations.
         // A resident ConversationStore must keep that same allocator across writer replacement.
@@ -592,7 +559,7 @@ impl HistoryChannel {
         channel
     }
     /// Wait only for an already handed-over effect, never for a producer's future projection.
-    pub(crate) async fn await_handoff_durable(&self, id: &str, sequence: u64) -> Result<()> {
+    pub async fn await_handoff_durable(&self, id: &str, sequence: u64) -> Result<()> {
         ensure!(
             sequence <= self.handoff_ticket(),
             "history wait precedes reliable handoff"
@@ -601,7 +568,7 @@ impl HistoryChannel {
     }
 
     /// Wait for a fixed prefix already owned by this channel, including unprepared effects.
-    pub(crate) async fn await_admitted_durable(&self, id: &str, sequence: u64) -> Result<()> {
+    pub async fn await_admitted_durable(&self, id: &str, sequence: u64) -> Result<()> {
         self.request_flush(sequence);
         let mut status = self.subscribe();
         loop {
@@ -626,7 +593,7 @@ impl HistoryChannel {
         }
     }
 
-    pub(crate) fn can_retry_close(&self) -> bool {
+    pub fn can_retry_close(&self) -> bool {
         let progress = self
             .progress
             .lock()
@@ -634,7 +601,7 @@ impl HistoryChannel {
         !progress.isolated_projection_failed && !progress.stopped
     }
 
-    pub(crate) async fn drain_isolated_for_close(&self, id: &str) -> Result<()> {
+    pub async fn drain_isolated_for_close(&self, id: &str) -> Result<()> {
         tokio::time::timeout(NO_PROGRESS_WINDOW, self.drain_isolated(id))
             .await
             .with_context(|| {
@@ -644,7 +611,7 @@ impl HistoryChannel {
 
     /// Close the original ACP History owner. Delete may supersede an in-flight
     /// durability wait, but never cancels the actual writer join.
-    pub(crate) async fn close_isolated(
+    pub async fn close_isolated(
         &self,
         id: &str,
         delete: &tokio_util::sync::CancellationToken,
@@ -658,11 +625,8 @@ impl HistoryChannel {
                 }
             }
         }
-        self.stop_and_join_with_purpose(
-            crate::thread_assembler::ClosePurpose::Preserve,
-            Some(delete),
-        )
-        .await
+        self.stop_and_join_with_purpose(crate::ClosePurpose::Preserve, Some(delete))
+            .await
     }
 
     /// A persistent closer waits for a durable fence or a confirmed writer fault;
@@ -710,11 +674,15 @@ impl HistoryChannel {
         self.changed.notify_one();
     }
 
-    pub(crate) fn is_stopping(&self) -> bool {
+    pub async fn stopping(&self) {
+        self.stopping.cancelled().await;
+    }
+
+    pub fn is_stopping(&self) -> bool {
         self.stopping.is_cancelled()
     }
 
-    pub(crate) fn new(process_bytes: Arc<AtomicU64>) -> Self {
+    pub fn new(process_bytes: Arc<AtomicU64>) -> Self {
         let (status, _) = tokio::sync::watch::channel(HistoryStatus::default());
         let (pressure_changed, _) = tokio::sync::watch::channel(());
         let order_index = Arc::new(ExecutionOrderIndex::new(process_bytes.clone(), 0));
@@ -843,11 +811,11 @@ impl HistoryChannel {
         self.release_process_bytes(retained);
     }
 
-    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<HistoryStatus> {
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<HistoryStatus> {
         self.status.subscribe()
     }
 
-    pub(in crate::studio) fn order_index(&self) -> Arc<ExecutionOrderIndex> {
+    pub fn order_index(&self) -> Arc<ExecutionOrderIndex> {
         self.order_index.clone()
     }
 
@@ -858,10 +826,7 @@ impl HistoryChannel {
     /// cumulative estimate twice. It is reported through the same status the reliable queue uses,
     /// so a Thread whose projection still holds its Turn's bodies reads as pending work — which is
     /// what pauses new model/tool admission at a safe gap instead of growing unseen memory.
-    pub(in crate::studio) fn set_projection_retention(
-        &self,
-        retention: ProjectionRetention,
-    ) -> Result<()> {
+    pub fn set_projection_retention(&self, retention: ProjectionRetention) -> Result<()> {
         let mut progress = self
             .progress
             .lock()
@@ -901,7 +866,7 @@ impl HistoryChannel {
         result
     }
 
-    pub(in crate::studio) fn release_projection_retention(&self) {
+    pub fn release_projection_retention(&self) {
         let mut progress = self
             .progress
             .lock()
@@ -922,7 +887,7 @@ impl HistoryChannel {
     /// The projection owner waits on the writer's watermark only for facts it handed over itself, so
     /// this ticket — not an absolute commit sequence — is what its durability barrier targets. It is
     /// `0` while nothing was handed over, which is already durable.
-    pub(crate) fn handoff_ticket(&self) -> u64 {
+    pub fn handoff_ticket(&self) -> u64 {
         self.progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -936,19 +901,14 @@ impl HistoryChannel {
     /// this channel already admitted can be handed over — the projection owner reads its work from
     /// this same queue — so an unknown or already durable sequence is refused rather than stored in a
     /// second, unordered slot. Returns whether the batch was attached.
-    #[cfg(any(test, feature = "benchmarks"))]
-    pub(in crate::studio) fn prepare(&self, prepared: Arc<PreparedEffect>) -> bool {
-        self.accept_prepared(None, prepared).is_ok()
-    }
-
     /// 在唯一可靠记录上校验原批次及预算，再同步发布并接收同一原件。
-    pub(in crate::studio) fn accept_prepared(
+    pub fn accept_prepared(
         &self,
-        original: Option<&Arc<HistoryExport>>,
-        prepared: Arc<PreparedEffect>,
+        original: &Arc<HistoryExport>,
+        prepared: Arc<PreparedHistoryFacts>,
     ) -> Result<()> {
         // Measure before taking the lock: the batch is immutable, and the owner's one estimate
-        // (see `PreparedEffect::retained_bytes`) walks text lengths instead of encoding a payload
+        // (see `PreparedHistoryFacts::retained_bytes`) walks text lengths instead of encoding a payload
         // inside the critical section.
         let bytes = prepared.retained_bytes();
         let sequence = prepared.sequence;
@@ -962,12 +922,10 @@ impl HistoryChannel {
         let Some(index) = progress.queue_offset(sequence) else {
             anyhow::bail!("reliable channel refused prepared effect");
         };
-        if let Some(original) = original {
-            ensure!(
-                Arc::ptr_eq(&progress.effects[index].write, original),
-                "original effect is not this channel's accepted write"
-            );
-        }
+        ensure!(
+            Arc::ptr_eq(&progress.effects[index].write, original),
+            "original effect is not this channel's accepted write"
+        );
         if let Some(existing) = &progress.effects[index].prepared {
             // Retries hand over the original frozen batch; replacing it could lose a published
             // completion or change the bytes behind an unchanged reliable-budget charge.
@@ -1026,7 +984,7 @@ impl HistoryChannel {
     /// admission order: this is the next fact it owes a projection, and `None` while every admitted
     /// effect is already prepared. Nothing waits for a GUI — a Thread without subscribers still
     /// drains the queue, because the writer cannot save a fact no projection holds.
-    pub(in crate::studio) fn next_unprojected(&self) -> Option<Arc<HistoryExport>> {
+    pub fn next_unprojected(&self) -> Option<Arc<HistoryExport>> {
         let progress = self
             .progress
             .lock()
@@ -1047,11 +1005,11 @@ impl HistoryChannel {
     /// An unchanged fault is published once. The projection owner re-observes the same pending fact
     /// on every owner snapshot, so re-publishing the identical status would wake its own status
     /// watcher and turn the failure into a busy loop instead of a paused, fail-closed Thread.
-    pub(crate) fn fail_projection(&self, sequence: u64, message: String) {
+    pub fn fail_projection(&self, sequence: u64, message: String) {
         self.record_projection_failure(sequence, message, false);
     }
 
-    pub(super) fn fail_isolated_projection(&self, sequence: u64, message: String) {
+    pub fn fail_isolated_projection(&self, sequence: u64, message: String) {
         self.record_projection_failure(sequence, message, true);
     }
 
@@ -1069,7 +1027,7 @@ impl HistoryChannel {
                 progress.retry_requested = false;
             }
             progress.fault_target = progress.fault_target.max(sequence);
-            progress.fault = Some(crate::HistoryFault::WriteFailed);
+            progress.fault = Some(HistoryFault::WriteFailed);
             progress.error = Some(message);
             progress.fault_recovered = false;
             if published {
@@ -1077,7 +1035,7 @@ impl HistoryChannel {
                     &progress,
                     Instant::now(),
                     "projection_prepare",
-                    crate::HistoryFault::WriteFailed,
+                    HistoryFault::WriteFailed,
                     &["projection_failed"],
                 );
                 self.report(&progress);
@@ -1127,7 +1085,7 @@ impl HistoryChannel {
         changed
     }
 
-    pub(crate) fn retry(&self, generation: u64) -> Result<()> {
+    pub fn retry(&self, generation: u64) -> Result<()> {
         let mut progress = self
             .progress
             .lock()
@@ -1163,7 +1121,7 @@ impl HistoryChannel {
         if progress.error.is_none() {
             progress.fault_generation = progress.fault_generation.saturating_add(1);
         }
-        progress.fault = Some(crate::HistoryFault::WriterUnavailable);
+        progress.fault = Some(HistoryFault::WriterUnavailable);
         progress.error = Some("history writer unavailable; queued facts retained".to_owned());
         progress.fault_recovered = false;
         progress.retry_requested = false;
@@ -1174,7 +1132,7 @@ impl HistoryChannel {
         self.report(&progress);
     }
 
-    pub(crate) fn is_clean(&self) -> bool {
+    pub fn is_clean(&self) -> bool {
         let progress = self
             .progress
             .lock()
@@ -1184,13 +1142,13 @@ impl HistoryChannel {
 
     /// Called only after the producer stopped and the observation's handoff became durable.
     /// Cancelling the waiter leaves the workers in this owner for a subsequent join.
-    pub(crate) async fn stop_and_join(&self) -> Result<()> {
-        self.stop_and_join_with_purpose(crate::thread_assembler::ClosePurpose::Preserve, None)
+    pub async fn stop_and_join(&self) -> Result<()> {
+        self.stop_and_join_with_purpose(crate::ClosePurpose::Preserve, None)
             .await
     }
 
-    pub(crate) async fn stop_and_join_for_deletion(&self) -> Result<()> {
-        self.stop_and_join_with_purpose(crate::thread_assembler::ClosePurpose::Delete, None)
+    pub async fn stop_and_join_for_deletion(&self) -> Result<()> {
+        self.stop_and_join_with_purpose(crate::ClosePurpose::Delete, None)
             .await
     }
 
@@ -1200,10 +1158,10 @@ impl HistoryChannel {
 
     async fn stop_and_join_with_purpose(
         &self,
-        purpose: crate::thread_assembler::ClosePurpose,
+        purpose: crate::ClosePurpose,
         upgrade: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<()> {
-        use crate::thread_assembler::ClosePurpose;
+        use crate::ClosePurpose;
         let delete_requested = || {
             purpose == ClosePurpose::Delete
                 || upgrade.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
@@ -1306,7 +1264,7 @@ impl HistoryChannel {
             return;
         }
         progress.fault_generation = progress.fault_generation.saturating_add(1);
-        progress.fault = Some(crate::HistoryFault::NoProgress);
+        progress.fault = Some(HistoryFault::NoProgress);
         progress.fault_target = progress
             .effects
             .back()
@@ -1318,7 +1276,7 @@ impl HistoryChannel {
             &progress,
             now,
             "watchdog",
-            crate::HistoryFault::NoProgress,
+            HistoryFault::NoProgress,
             &["no_progress"],
         );
         self.report(&progress);
@@ -1331,7 +1289,7 @@ impl HistoryChannel {
         progress: &Progress,
         now: Instant,
         source: &str,
-        kind: crate::HistoryFault,
+        kind: HistoryFault,
         reasons: &[&str],
     ) {
         let head = progress.effects.front();

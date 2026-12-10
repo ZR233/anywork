@@ -17,33 +17,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-/// One shared prepared-material charge. The callback captures only weak owners, so an admitted
-/// batch cannot create an owner -> queue -> batch -> owner cycle.
-pub(crate) struct TerminalMaterialRetention(Option<Box<dyn FnOnce() + Send + Sync>>);
-impl TerminalMaterialRetention {
-    pub(crate) fn new(release: impl FnOnce() + Send + Sync + 'static) -> Self {
-        Self(Some(Box::new(release)))
-    }
-}
-impl std::fmt::Debug for TerminalMaterialRetention {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TerminalMaterialRetention")
-    }
-}
-impl Drop for TerminalMaterialRetention {
-    fn drop(&mut self) {
-        if let Some(release) = self.0.take() {
-            release();
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("terminal material byte reservation is unavailable")]
-pub(crate) struct TerminalBudgetBlocked;
-#[derive(Debug, thiserror::Error)]
-#[error("terminal delivery integrity blocked: {0}")]
-pub(crate) struct TerminalIntegrityError(pub(crate) &'static str);
+pub(crate) use pl_studio_storage::thread_writer::{
+    TerminalBudgetBlocked, TerminalIntegrityError, TerminalMaterialRetention, finish_material_bytes,
+};
 
 #[derive(Clone)]
 pub(crate) struct TerminalDelivery {
@@ -60,20 +36,6 @@ pub(crate) struct TerminalDelivery {
     pub settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
     pub _material: Option<Arc<TerminalMaterialRetention>>,
 }
-pub(crate) fn finish_material_bytes(finish: &SavedFinishTurn) -> u64 {
-    (std::mem::size_of::<SavedFinishTurn>() as u64)
-        .saturating_add(finish.message.len() as u64)
-        .saturating_add(
-            finish
-                .feedback_message
-                .as_ref()
-                .map_or(0, |text| text.len()) as u64,
-        )
-        .saturating_add(finish.review.as_ref().map_or(0, |review| {
-            review.summary.len() + review.reviewed_version.len()
-        }) as u64)
-}
-
 /// Frozen authority, not a partial ThreadSnapshot masquerading as a complete core state. The
 /// workspace opaque record shares its original payload; the only Profile fact used by dispatch
 /// is its validated workspace mode. Context, inbox, inputs and unrelated extensions never enter.
@@ -112,6 +74,22 @@ impl TerminalAuthority {
             .map(|record| crate::studio::workspace_receipt::from_payload(&record.payload))
             .transpose()
     }
+}
+
+pub(in crate::studio) fn terminal_material_bytes(
+    authority: &TerminalAuthority,
+    original: &any_agent::thread::inbox::ThreadMessage,
+    finish: Option<&pl_tool::finish_turn::SavedFinishTurn>,
+) -> u64 {
+    // The producer retains these materials only, not an effect, prepared items or checkpoint.
+    // The queue's normal prepared/effect accounting owns those until its durable ACK.
+    (original.payload.content().len() as u64)
+        .saturating_mul(2)
+        .saturating_add(original.id.len() as u64)
+        .saturating_add(original.source_id.len() as u64)
+        .saturating_add(authority.retained_bytes())
+        .saturating_add(finish.map_or(0, finish_material_bytes))
+        .saturating_add(4096)
 }
 
 pub(crate) struct ReviewDispatch {

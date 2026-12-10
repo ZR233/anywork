@@ -1,10 +1,7 @@
 //! A permanent deletion owns its frozen scope until the canonical directory commit.
 use anyhow::{Context, Result, ensure};
 
-use super::{
-    StudioStore,
-    object::{PersistedStudioObject, list_objects, put_object},
-};
+use super::{StudioStore, object::PersistedStudioObject};
 
 pub(in crate::studio) use pl_studio_storage::thread_delete::{
     DeleteMember, DeletePhase, ThreadDeleteOperation,
@@ -19,7 +16,6 @@ impl StudioStore {
         deletion: &ThreadDeleteOperation,
     ) -> Result<()> {
         use super::thread_archive::{ArchiveScope, ThreadArchiveOperation};
-        use sea_orm::TransactionTrait;
         archive.validate_owner(&archive.scope.key())?;
         deletion.validate_owner(&deletion.root_id)?;
         ensure!(
@@ -48,10 +44,10 @@ impl StudioStore {
             "delete scope crosses workspaces"
         );
         let scope = ArchiveScope::Workspace(workspace.clone());
-        let tx = self.database().begin().await?;
-        let now = crate::studio::unix_seconds();
-        if let Some(mut source) =
-            super::object::load_deletion_aux::<ThreadArchiveOperation>(&tx, &scope.key()).await?
+        let tx = self.begin_thread_removal().await?;
+        if let Some(mut source) = tx
+            .load_deletion_archive::<ThreadArchiveOperation>(&scope.key())
+            .await?
         {
             let before = source.thread_ids();
             source
@@ -77,21 +73,19 @@ impl StudioStore {
                     .retain(|entry| !transferred.contains(&&entry.lease.owner_thread_id));
                 source.changed()?;
                 source.validate_owner(&scope.key())?;
-                put_object(&tx, &scope.key(), &source, now).await?;
+                tx.save_archive(&scope.key(), &source).await?;
             }
         }
-        let original =
-            super::object::load_object_row::<ThreadArchiveOperation>(&tx, &archive.scope.key())
-                .await?;
-        let writable = original.is_none()
-            || super::object::load_deletion_aux::<ThreadArchiveOperation>(
-                &tx,
-                &archive.scope.key(),
-            )
-            .await?
-            .is_some();
+        let original = tx
+            .has_archive::<ThreadArchiveOperation>(&archive.scope.key())
+            .await?;
+        let writable = !original
+            || tx
+                .load_deletion_archive::<ThreadArchiveOperation>(&archive.scope.key())
+                .await?
+                .is_some();
         if writable {
-            put_object(&tx, &archive.scope.key(), archive, now).await?;
+            tx.save_archive(&archive.scope.key(), archive).await?;
         } else {
             // Unknown auxiliary bytes remain untouched. A known worktree requires its own
             // durable removal fence, which cannot be written over an undecodable owner.
@@ -100,7 +94,7 @@ impl StudioStore {
                 "deletion worktree progress has no writable original owner"
             );
         }
-        put_object(&tx, &deletion.root_id, deletion, now).await?;
+        tx.save_deletion(deletion).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -109,8 +103,6 @@ impl StudioStore {
         &self,
         operation: &ThreadDeleteOperation,
     ) -> Result<()> {
-        use super::thread_archive::ArchiveScope;
-        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
         ensure!(
             operation
                 .members
@@ -123,15 +115,15 @@ impl StudioStore {
                         .is_none_or(|entry| entry.cleaned)),
             "delete phase precedes independent execution cleanup"
         );
-        let tx = self.database().begin().await?;
+        let tx = self.begin_thread_removal().await?;
         // A deletion already in Removing when this build starts may predate the
         // transfer transaction. Its published project projection still needs retirement.
         if let Some(member) = operation.members.first() {
-            use super::thread_archive::{ArchivePhase, ThreadArchiveOperation};
+            use super::thread_archive::{ArchivePhase, ArchiveScope, ThreadArchiveOperation};
             let scope = ArchiveScope::Workspace(member.identity.workspace_id.clone());
-            if let Some(mut source) =
-                super::object::load_deletion_aux::<ThreadArchiveOperation>(&tx, &scope.key())
-                    .await?
+            if let Some(mut source) = tx
+                .load_deletion_archive::<ThreadArchiveOperation>(&scope.key())
+                .await?
             {
                 let before = source.thread_ids().len();
                 source
@@ -150,85 +142,12 @@ impl StudioStore {
                     });
                     source.changed()?;
                     source.validate_owner(&scope.key())?;
-                    put_object(&tx, &scope.key(), &source, crate::studio::unix_seconds()).await?;
+                    tx.save_archive(&scope.key(), &source).await?;
                 }
             }
         }
-        // ACP skips Native physical storage, not its local product records. Keep the
-        // Thread and Agent namespaces separate even when their raw IDs happen to match.
-        for id in &operation.thread_ids {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Sqlite,
-                // WorktreeLease's persisted category is `agent`, but its validated owner
-                // is explicitly owner_thread_id. Do not extend that to other Agent objects.
-                "DELETE FROM studio_objects WHERE owner_id=? AND
-                 (owner_kind='thread' OR (owner_kind='agent' AND object_kind='worktreeLease'))",
-                [id.clone().into()],
-            ))
-            .await?;
-            // Product retirement precedes directory deletion. Missing directory members on
-            // recovery cannot authorize deletion of an Agent guessed from a Thread ID.
-            let Some(agent) = self.catalog().agent_by_thread(id) else {
-                continue;
-            };
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Sqlite,
-                "DELETE FROM agent_evaluations WHERE agent_id=? OR parent_agent_id=?",
-                [agent.agent_id.clone().into(), agent.agent_id.into()],
-            ))
-            .await?;
-        }
-        tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
-            "DELETE FROM studio_objects WHERE owner_kind='archive' AND owner_id=? AND object_kind='threadArchive'",
-            [ArchiveScope::Thread(operation.root_id.clone()).key().into()])).await?;
+        tx.retire_thread_product_facts(operation).await?;
         tx.commit().await?;
-        Ok(())
-    }
-    pub(in crate::studio) async fn thread_delete(
-        &self,
-        root: &str,
-    ) -> Result<Option<ThreadDeleteOperation>> {
-        self.db.thread_delete(root).await
-    }
-    pub(in crate::studio) async fn thread_deletes(&self) -> Result<Vec<ThreadDeleteOperation>> {
-        Self::thread_deletes_on(self.database()).await
-    }
-    pub(in crate::studio) async fn thread_deletes_on(
-        db: &impl sea_orm::ConnectionTrait,
-    ) -> Result<Vec<ThreadDeleteOperation>> {
-        list_objects(db).await
-    }
-    pub(in crate::studio) async fn save_thread_delete(
-        &self,
-        operation: &ThreadDeleteOperation,
-    ) -> Result<()> {
-        operation.validate_owner(&operation.root_id)?;
-        put_object(
-            self.database(),
-            &operation.root_id,
-            operation,
-            crate::studio::unix_seconds(),
-        )
-        .await
-    }
-
-    pub(in crate::studio) async fn ensure_delete_read_allowed(
-        &self,
-        thread_id: &str,
-    ) -> Result<()> {
-        ensure!(
-            !self
-                .thread_deletes()
-                .await?
-                .iter()
-                .any(|operation| operation.phase != DeletePhase::Sealed
-                    && operation.thread_ids.iter().any(|id| id == thread_id)),
-            crate::StudioError::new(
-                crate::StudioErrorCode::Conflict,
-                "会话正在永久删除，历史读取已停止；若删除未完成，请从侧栏重试删除",
-                false,
-            )
-        );
         Ok(())
     }
 }

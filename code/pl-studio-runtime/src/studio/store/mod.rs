@@ -1,30 +1,25 @@
-use pl_studio_storage::product_database::ProductDatabase;
-use sea_orm::DatabaseConnection;
+use pl_studio_storage::studio_store::StudioStorage;
+use std::path::PathBuf;
 use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
 };
 
-use crate::history::{HistoryLimits, HistoryStore};
-use crate::studio::paths::StudioPaths;
-use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+use crate::history::HistoryStore;
 use crate::studio::storage::history_migration::prepare_history;
 use crate::studio::storage::state::StateStore;
-use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) mod acp_file_display;
 pub(crate) mod agent_close;
-pub(crate) mod agent_evaluations;
+
 pub(crate) mod attachment;
-pub(in crate::studio) mod catalog;
+
 pub(in crate::studio) mod directory;
 mod error;
 pub(in crate::studio) mod host_execution;
 mod lifecycle;
 pub(in crate::studio) mod object;
-mod project;
-pub(in crate::studio) use project::ProjectRow;
+pub(in crate::studio) use pl_studio_storage::studio_store::ProjectRow;
 pub(super) mod schema;
 pub(in crate::studio) mod session_layout;
 pub(in crate::studio) mod settings;
@@ -34,21 +29,22 @@ pub(in crate::studio) mod thread_delete;
 pub(crate) mod thread_preparation;
 pub(in crate::studio) mod workspaces;
 
+// Session's weak projection registry remains local. The product state and all its write gates
+// are held by StudioStorage, never duplicated here.
+use crate::studio::conversation_store::ConversationStore;
+
 #[derive(Clone)]
 pub struct StudioStore {
-    db: ProductDatabase,
-    catalog: crate::studio::catalog::CatalogStore,
-    settings: settings::SettingsStore,
-    workspaces: workspaces::WorkspaceStore,
-    thread_persistence: ThreadPersistenceCoordinator,
-    attachment_catalogs: pl_studio_storage::attachments::AttachmentCatalogStore,
-    history_admission: std::sync::Arc<tokio::sync::RwLock<()>>,
-    paths: StudioPaths,
-    session_resource_stores: Arc<Mutex<HashMap<PathBuf, FileResourceStore>>>,
-    legacy_retirements: std::sync::Arc<std::collections::BTreeSet<String>>,
-    // Only the in-memory test store owns a temporary home. Drop recycles it after the
-    // database fields above have closed their files.
-    _memory_home: Option<std::sync::Arc<tempfile::TempDir>>,
+    product: StudioStorage,
+    conversations: Arc<Mutex<BTreeMap<String, Weak<ConversationStore>>>>,
+}
+
+impl std::ops::Deref for StudioStore {
+    type Target = StudioStorage;
+
+    fn deref(&self) -> &Self::Target {
+        &self.product
+    }
 }
 
 pub use error::{SessionLayoutMigrationFailed, StudioDatabaseError};
@@ -63,21 +59,40 @@ impl StudioStore {
             .await
     }
 
-    pub(crate) fn database(&self) -> &DatabaseConnection {
-        self.db.connection()
+    fn from_product(product: StudioStorage) -> Self {
+        Self {
+            product,
+            conversations: Default::default(),
+        }
     }
 
-    pub(crate) fn paths(&self) -> &StudioPaths {
-        &self.paths
+    #[cfg(test)]
+    pub(crate) fn database(&self) -> &sea_orm::DatabaseConnection {
+        self.product.database_for_test()
     }
 
-    /// 轻量会话目录摘要事实源；首屏/分页/搜索只读取这里。
-    pub(in crate::studio) fn catalog(&self) -> &crate::studio::catalog::CatalogStore {
-        &self.catalog
+    fn active_conversation(&self, thread_id: &str) -> Option<Arc<ConversationStore>> {
+        let mut conversations = self
+            .conversations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = conversations.get(thread_id).and_then(Weak::upgrade);
+        if active.is_none() {
+            conversations.remove(thread_id);
+        }
+        active
     }
 
-    pub(in crate::studio) fn settings_store(&self) -> &settings::SettingsStore {
-        &self.settings
+    pub(in crate::studio) fn forget_deleted_persistence(
+        &self,
+        thread_id: &str,
+    ) -> anyhow::Result<()> {
+        self.thread_persistence().forget_deleted(thread_id, || {
+            self.conversations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(thread_id);
+        })
     }
 
     /// Admits or reuses a history writer. Cold queries must use `open_history_reader`.
@@ -92,29 +107,25 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<HistoryStore> {
-        self.ensure_delete_read_allowed(thread_id).await?;
-        if let Some(shared) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(shared);
-        }
-        let _maintenance = self.history_admission.write().await;
-        self.ensure_delete_read_allowed(thread_id).await?;
-        if let Some(shared) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(shared);
-        }
-        let session = self.session_paths(workspace_id, thread_id)?;
-        let path = session.history_database();
-        Box::pin(prepare_history(
-            &path,
-            session.root(),
-            thread_id,
-            #[cfg(feature = "history-migration")]
-            &self.thread_persistence,
-        ))
-        .await?;
-        let opened = HistoryStore::open(&path, thread_id, HistoryLimits::default()).await?;
-        Ok(self
-            .thread_persistence
-            .install_shared_history(thread_id, &opened))
+        self.thread_persistence()
+            .open_history_writer(
+                thread_id,
+                || self.ensure_delete_read_allowed(thread_id),
+                async {
+                    let session = self.session_paths(workspace_id, thread_id)?;
+                    let path = session.history_database();
+                    Box::pin(prepare_history(
+                        &path,
+                        session.root(),
+                        thread_id,
+                        #[cfg(feature = "history-migration")]
+                        self.thread_persistence(),
+                    ))
+                    .await?;
+                    Ok(path)
+                },
+            )
+            .await
     }
 
     /// Recovery only enters writer admission if there is a saved History.
@@ -152,7 +163,7 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<()> {
-        let _maintenance = self.history_admission.write().await;
+        let _maintenance = self.thread_persistence().history_maintenance().await;
         self.ensure_delete_read_allowed(thread_id).await?;
         let session = self.session_paths(workspace_id, thread_id)?;
         prepare_history(&session.history_database(), session.root(), thread_id).await
@@ -160,7 +171,7 @@ impl StudioStore {
 
     /// Runs maintenance for a saved conversation without opening a history writer.
     pub(crate) async fn prepare_conversation_history(&self, thread_id: &str) -> anyhow::Result<()> {
-        let _maintenance = self.history_admission.write().await;
+        let _maintenance = self.thread_persistence().history_maintenance().await;
         self.ensure_delete_read_allowed(thread_id).await?;
         let session = self.registered_session_paths(thread_id)?;
         // A History-disabled build must reject before Current maintenance can write.
@@ -168,16 +179,20 @@ impl StudioStore {
         prepare_history(&session.history_database(), session.root(), thread_id).await?;
         // Cold metadata reads Current even when History is already current or absent.
         // Prepare it under its own writer admission before exposing the read-only feed.
-        self.thread_persistence
+        self.thread_persistence()
             .upgrade_current_for_recovery(thread_id, session.root().to_path_buf())
             .await?;
         #[cfg(feature = "history-migration")]
-        if self.thread_persistence.shared_history(thread_id).is_none() {
+        if self
+            .thread_persistence()
+            .shared_history(thread_id)
+            .is_none()
+        {
             Box::pin(prepare_history(
                 &session.history_database(),
                 session.root(),
                 thread_id,
-                &self.thread_persistence,
+                self.thread_persistence(),
             ))
             .await?;
         }
@@ -189,23 +204,28 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        self.ensure_delete_read_allowed(thread_id).await?;
-        if let Some(history) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(history.reader());
-        }
-        let _maintenance = self.history_admission.write().await;
-        if let Some(history) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(history.reader());
-        }
-        self.open_history_database_read_only(thread_id).await
+        self.thread_persistence()
+            .open_history_reader(
+                thread_id,
+                false,
+                self.ensure_delete_read_allowed(thread_id),
+                self.open_history_database_read_only(thread_id),
+            )
+            .await
     }
 
     pub(crate) async fn open_committed_history_reader(
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        let _maintenance = self.history_admission.write().await;
-        self.open_history_database_read_only(thread_id).await
+        self.thread_persistence()
+            .open_history_reader(
+                thread_id,
+                true,
+                self.ensure_delete_read_allowed(thread_id),
+                self.open_history_database_read_only(thread_id),
+            )
+            .await
     }
 
     async fn open_history_database_read_only(
@@ -239,7 +259,7 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> anyhow::Result<std::sync::Arc<crate::studio::conversation_store::ConversationStore>> {
-        if let Some(active) = self.thread_persistence.conversation_store(thread_id) {
+        if let Some(active) = self.active_conversation(thread_id) {
             return Ok(active);
         }
         let paths = self.registered_session_paths(thread_id)?;
@@ -252,18 +272,25 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<std::sync::Arc<crate::studio::conversation_store::ConversationStore>> {
-        if let Some(active) = self.thread_persistence.conversation_store(thread_id) {
+        if let Some(active) = self.active_conversation(thread_id) {
             return Ok(active);
         }
         let state = self.state_for(workspace_id, thread_id)?;
         let session = crate::studio::conversation_store::ConversationStore::new(
             self.history_for(workspace_id, thread_id).await?,
             state,
-            self.thread_persistence.clone(),
+            self.thread_persistence().clone(),
         )?;
-        Ok(self
-            .thread_persistence
-            .install_conversation_store(thread_id, session))
+        let mut conversations = self
+            .conversations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(active) = conversations.get(thread_id).and_then(Weak::upgrade) {
+            return Ok(active);
+        }
+        conversations.retain(|_, session| session.strong_count() > 0);
+        conversations.insert(thread_id.to_owned(), Arc::downgrade(&session));
+        Ok(session)
     }
 
     pub(crate) fn state_for(
@@ -279,68 +306,19 @@ impl StudioStore {
         ))
     }
 
-    pub(crate) fn thread_persistence(&self) -> &ThreadPersistenceCoordinator {
-        &self.thread_persistence
-    }
-
     pub(in crate::studio) async fn deletion_storage_admission(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, ()> {
-        self.history_admission.write().await
+        self.thread_persistence().history_maintenance().await
     }
 
     /// 一条 ACP 接入专属的空探测工作目录；只由稳定接入 ID 派生，不使用用户项目。
     pub(crate) fn acp_probe_dir(&self, account_id: &str) -> anyhow::Result<PathBuf> {
-        self.paths.acp_probe_dir(account_id)
+        self.paths().acp_probe_dir(account_id)
     }
 
     /// 官方 ACP server 安装根；下载/staging/已发布安装共用同一产品路径入口。
     pub(crate) fn acp_servers_root(&self) -> PathBuf {
-        self.paths.acp_servers_root()
-    }
-
-    /// 每会话资源（工具持久化媒体等）根目录；与附件 blob 根同属一个会话目录。
-    pub(crate) fn session_resources(&self, thread_id: &str) -> anyhow::Result<FileResourceStore> {
-        Ok(self.resources_at(self.session_resources_dir(thread_id)?))
-    }
-
-    pub(crate) fn resources_at(&self, root: PathBuf) -> FileResourceStore {
-        let mut stores = self
-            .session_resource_stores
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        stores
-            .entry(root.clone())
-            .or_insert_with(|| FileResourceStore::new(root))
-            .clone()
-    }
-
-    pub(crate) fn forget_resources_at(&self, root: &std::path::Path) {
-        self.session_resource_stores
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(root);
-    }
-
-    pub(crate) fn session_resources_dir(&self, thread_id: &str) -> anyhow::Result<PathBuf> {
-        Ok(self.registered_session_paths(thread_id)?.resources_dir())
-    }
-
-    pub(crate) fn session_resources_dir_for(
-        &self,
-        workspace_id: &str,
-        thread_id: &str,
-    ) -> anyhow::Result<PathBuf> {
-        Ok(self.session_paths(workspace_id, thread_id)?.resources_dir())
-    }
-
-    pub(crate) fn session_scratch_dir_for(
-        &self,
-        workspace_id: &str,
-        thread_id: &str,
-    ) -> anyhow::Result<PathBuf> {
-        Ok(self.session_paths(workspace_id, thread_id)?.temp_dir())
+        self.paths().acp_servers_root()
     }
 }
-
-// Legacy Task persistence tests were removed with the fixed Task runtime.

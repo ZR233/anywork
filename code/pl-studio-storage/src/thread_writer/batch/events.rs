@@ -3,19 +3,19 @@
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use crate::studio::{
-    storage::tool_task,
-    thread_projection::{live::PreparedEffect, order::tool_id},
+use crate::thread_writer::{
+    PreparedHistoryFacts, delivery, order::tool_id, resources as history_resources, tool_task,
 };
+use pl_studio_protocol::{ChatSourceLifecycle, HistorySource, Turn};
 
 use crate::history::{
     BusinessFactEnvelope, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
     HistoryTimelineRole, HistoryTurnHead,
 };
-use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
+use crate::resource_store::{FileResourceStore, ResourceReference};
 use serde_json::{Value, json};
 
-pub(crate) async fn store_json(
+pub async fn store_json(
     resources: &FileResourceStore,
     bytes: Vec<u8>,
 ) -> Result<ResourceReference> {
@@ -28,7 +28,7 @@ pub(crate) async fn store_json(
     .await?
 }
 
-pub(crate) fn millis(at: i64) -> Result<i64> {
+pub(super) fn millis(at: i64) -> Result<i64> {
     crate::history::milliseconds_from_seconds(at)
         .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
@@ -36,7 +36,7 @@ pub(crate) fn millis(at: i64) -> Result<i64> {
 async fn turn_event(
     event_id: String,
     turn: &HistoryTurnHead,
-    detail: Option<&crate::Turn>,
+    detail: Option<&Turn>,
     recorded_at: i64,
     anchor: bool,
     resources: &FileResourceStore,
@@ -108,7 +108,7 @@ async fn source_event(
         resources,
     } = context;
     let identity = serde_json::to_string(&source.source)?;
-    let ended = matches!(&source.lifecycle, crate::ChatSourceLifecycle::Ended { .. });
+    let ended = matches!(&source.lifecycle, ChatSourceLifecycle::Ended { .. });
     let mut event = HistoryEvent::new(
         event_id,
         if ended {
@@ -178,7 +178,7 @@ async fn delivery_event(
     );
     event.run_id = Some(run.to_string());
     event.message_id = Some(message_id.to_owned());
-    event.source = Some(crate::studio::history_delivery::source(thread_id, prefix));
+    event.source = Some(delivery::source(thread_id, prefix));
     let payload = any_agent::context::OpaquePayload::new(
         match prefix {
             "parent_report" => "pl.studio.parent-report",
@@ -237,7 +237,7 @@ pub(super) struct EffectPreparationContext<'a> {
 /// Builds storage-owned rows that precede the effect’s already prepared completion events.
 pub(super) async fn prepare_effect_events(
     context: EffectPreparationContext<'_>,
-    prepared: &PreparedEffect,
+    prepared: &PreparedHistoryFacts,
     effect: &any_agent::thread::ThreadEffectBatch,
     recorded_at: i64,
     run: &str,
@@ -342,7 +342,7 @@ pub(super) async fn prepare_effect_events(
             })
             .collect::<Vec<_>>();
         events.push(
-            crate::studio::history_resources::observed_event(
+            history_resources::observed_event(
                 (&fact.reference, &captures),
                 run,
                 &fact.call_id,
@@ -373,7 +373,7 @@ pub(super) async fn prepare_effect_events(
         .enumerate()
     {
         let (continuation_payload, entity_override, run_override, turn_override) =
-            if let crate::HistorySource::Operation { operation_id } = &source.source
+            if let HistorySource::Operation { operation_id } = &source.source
                 && let Some(operation) = effect
                     .continuations
                     .iter()
@@ -431,7 +431,7 @@ pub(super) async fn prepare_effect_events(
                         &resources, task, delivery,
                     )?)?;
                 }
-                pl_studio_storage::history::publish_event_resources(
+                crate::history::publish_event_resources(
                     &resources,
                     event.tool_name.as_deref().unwrap_or_default(),
                     &mut payload,

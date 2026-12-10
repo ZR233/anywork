@@ -1,6 +1,6 @@
 //! Immutable material and resource proofs captured for reliable History admission.
-use super::{ProjectionError, memory_budget::*};
-use crate::history::{HistoryEvent, HistorySourceHead, HistoryTurnHead, HistoryTurnState};
+use super::ProjectionError;
+use crate::history::{HistorySourceHead, HistoryTurnHead, HistoryTurnState};
 use crate::studio::runtime::chat_item::{BodyKey, TOOL_RESULT_FIELD};
 use crate::{ExecutionItem, ExecutionShape, ThreadToolState};
 use any_agent::{
@@ -10,43 +10,24 @@ use any_agent::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The product content one committed effect contributes, projected exactly once.
-///
-/// It is the output of the Thread's single live projection owner: the same projection that
-/// freezes the effect's completion batch and broadcasts its typed changes. The reliable
-/// admission queue carries it to the history writer, which commits this exact identity/revision
-/// set instead of projecting the effect a second time.
-///
-/// Every item carries its own **content version** (never the effect sequence that happens to
-/// commit it). The writer stores that exact version and confirms it back by identity/version, so a
-/// save receipt can never acknowledge a payload it did not write.
+pub(in crate::studio) use pl_studio_storage::thread_writer::{
+    PreparedHistoryFacts, RetainedResourceFact,
+};
+
+/// Session's retained batch pairs one immutable History handoff with its separate wake settlement.
 #[derive(Debug, Clone)]
 pub(in crate::studio) struct PreparedEffect {
-    /// Effect sequence this batch belongs to; the writer matches it against its admission queue.
-    pub(in crate::studio) sequence: u64,
-    /// Original journal timestamp in Unix seconds, retained across publication/ACK retries.
-    pub(in crate::studio) committed_at: i64,
-    pub(in crate::studio) run_id: RuntimeEpoch,
-    /// Stateless atomic History events produced by the projection for this effect.
-    pub(in crate::studio) history_events: Arc<[HistoryEvent]>,
-    pub(in crate::studio) history_turns: Arc<[HistoryTurnHead]>,
-    pub(in crate::studio) history_turn_details: Arc<BTreeMap<String, crate::Turn>>,
-    pub(in crate::studio) history_sources: Arc<[HistorySourceHead]>,
-    /// Input admissions and transitions frozen from this effect's original observation cut.
-    pub(in crate::studio) retained_resources: Arc<[RetainedResourceFact]>,
-    /// Turn ID transitioned to a terminal state by this exact effect (`effect.turn`), if any.
-    pub(in crate::studio) terminal_turn_id: Option<String>,
-    /// Exact terminal handoff, committed in the same history transaction as its terminal effect.
-    pub(in crate::studio) parent_report: Option<Arc<any_agent::thread::inbox::ThreadMessage>>,
-    /// Child wake leases the same terminal Turn settles, frozen with its report.
+    pub(in crate::studio) history: Arc<PreparedHistoryFacts>,
     pub(in crate::studio) parent_settlement:
         crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
-    pub(in crate::studio) parent_finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
-    pub(in crate::studio) terminal_retention:
-        Option<std::sync::Arc<crate::thread_assembler::review_dispatch::TerminalMaterialRetention>>,
-    /// Immutable diagnostics produced by application CAS changes in this very effect.
-    pub(in crate::studio) review_delivery:
-        Arc<[crate::thread_assembler::review_delivery::ReviewDeliveryFact]>,
+}
+
+impl std::ops::Deref for PreparedEffect {
+    type Target = PreparedHistoryFacts;
+
+    fn deref(&self) -> &Self::Target {
+        &self.history
+    }
 }
 
 pub(crate) fn prepared_turns(
@@ -179,7 +160,9 @@ pub(crate) fn review_delivery_facts(
     thread_id: &str,
     effect: &ThreadEffectBatch,
 ) -> anyhow::Result<Vec<crate::thread_assembler::review_delivery::ReviewDeliveryFact>> {
-    use crate::thread_assembler::review_delivery::{EXTENSION_PREFIX, ReviewDeliveryFact};
+    use crate::thread_assembler::review_delivery::{
+        EXTENSION_PREFIX, ReviewDeliveryFact, ReviewDeliveryFactExt,
+    };
     let mut facts = Vec::new();
     for change in effect.extensions.iter() {
         if let any_agent::thread::extensions::ExtensionChange::Put { id, record } = change
@@ -223,89 +206,4 @@ pub(crate) fn original_tool_result_body(
     })?;
     let progress = state.tool_progress.get(&task_id)?;
     (!progress.is_empty()).then(|| (BodyKey::host(TOOL_RESULT_FIELD), progress.content()))
-}
-
-impl PreparedEffect {
-    /// The report's current share of this batch's charge, before terminal transfer.
-    pub(in crate::studio) fn parent_report_retained_bytes(&self) -> u64 {
-        self.parent_report.as_ref().map_or(0, |message| {
-            if self.terminal_retention.is_some() {
-                0
-            } else {
-                (message.payload.content().len() as u64)
-                    .saturating_mul(2)
-                    .saturating_add(message.id.len() as u64)
-                    .saturating_add(self.parent_finish.as_deref().map_or(
-                        0,
-                        crate::thread_assembler::review_dispatch::finish_material_bytes,
-                    ))
-                    .saturating_add(256)
-            }
-        })
-    }
-
-    /// Cheap retained-memory estimate of this prepared batch, owner-provided for the reliable
-    /// budget.
-    ///
-    /// This is the batch's one estimate — the very value the writer's reliable queue has always
-    /// charged at handoff — moved next to the content it sizes, so the projection owner that
-    /// builds a batch and the writer that budgets it can never drift into two formulas for one
-    /// fact. It stays the established conservative estimate rather than a claim of exact physical
-    /// memory: resident item bodies use `charged_item_bytes` below (every
-    /// variable-length body plus each item's fixed shell), and each report-like message is charged as
-    /// `content * 2 + id + 256` — its context carries a second copy of the same content text, and the
-    /// fixed term covers the message shell and short identity fields. A parent report already held by
-    /// `terminal_retention` is excluded here because that managed owner carries its one charge.
-    /// Nothing is serialized, no second budget account is created, and the arithmetic saturates.
-    ///
-    /// 条目使用共享的 Arc 切片，本估算已包含条目与报告本身的外壳；没有 Vec 预留容量。
-    /// 即使内容批次为空，也保留准备好的记账资料及其对应预算。
-    pub(in crate::studio) fn retained_bytes(&self) -> u64 {
-        let parent_report = self.parent_report_retained_bytes();
-        let review_delivery = self.review_delivery.iter().fold(0_u64, |bytes, fact| {
-            bytes
-                .saturating_add((fact.message.payload.content().len() as u64).saturating_mul(2))
-                .saturating_add(fact.message.id.len() as u64)
-                .saturating_add(256)
-        });
-        self.history_events
-            .iter()
-            .fold(0_u64, |bytes, event| {
-                bytes
-                    .saturating_add(RETAINED_ITEM_OVERHEAD)
-                    .saturating_add(event.payload_json.len() as u64)
-            })
-            .saturating_add(
-                (self.history_turns.len() as u64)
-                    .saturating_mul(std::mem::size_of::<HistoryTurnHead>() as u64),
-            )
-            .saturating_add(
-                serde_json::to_vec(self.history_turn_details.as_ref())
-                    .map_or(u64::MAX, |bytes| bytes.len() as u64),
-            )
-            .saturating_add(
-                (self.history_sources.len() as u64)
-                    .saturating_mul(std::mem::size_of::<HistorySourceHead>() as u64),
-            )
-            .saturating_add(
-                serde_json::to_vec(self.retained_resources.as_ref())
-                    .map_or(u64::MAX, |bytes| bytes.len() as u64),
-            )
-            .saturating_add(
-                self.terminal_turn_id
-                    .as_ref()
-                    .map_or(0, |id| id.len() as u64),
-            )
-            .saturating_add(parent_report)
-            .saturating_add(review_delivery)
-    }
-}
-
-/// Original ownership proof for a resource actually delivered or repaired in this effect.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RetainedResourceFact {
-    pub call_id: String,
-    pub turn_id: Option<String>,
-    pub reference: any_agent::context::ResourceReference,
 }

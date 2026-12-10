@@ -165,7 +165,7 @@ impl StudioRuntime {
                     attachments: Vec::new(),
                     active_start: None,
                 };
-                let root = paths.draft_session_dir(&draft.identity.thread_id)?;
+                let root = paths.draft_session_dir(draft.identity.thread_id.as_str())?;
                 validate_path(&paths, &root)?;
                 let parent = root.parent().context("draft directory has no parent")?;
                 std::fs::create_dir_all(parent)?;
@@ -251,7 +251,7 @@ impl StudioRuntime {
                 StudioError::invalid_argument("too many draft attachments")
             );
             let root = paths
-                .draft_session_dir(&draft.identity.thread_id)?
+                .draft_session_dir(draft.identity.thread_id.as_str())?
                 .join("resources");
             draft.attachments.extend(
                 retain_draft_attachments(&paths, root, &sources, operation.cancellation()).await?,
@@ -314,7 +314,7 @@ impl StudioRuntime {
                     }) => DraftStart::bind(read_paths.clone(), request)?
                         .root()?
                         .to_owned(),
-                    Some(_) => read_paths.draft_session_dir(&thread_id)?,
+                    Some(_) => read_paths.draft_session_dir(thread_id.as_str())?,
                     None => store
                         .registered_session_paths(thread_id.as_str())?
                         .root()
@@ -424,7 +424,7 @@ impl StudioRuntime {
                 let mut draft = draft.context("rejected draft is missing")?;
                 let original = FileResourceStore::new(start.root()?.join("resources"));
                 draft.identity = new_root_identity()?;
-                let root = paths.draft_session_dir(&draft.identity.thread_id)?;
+                let root = paths.draft_session_dir(draft.identity.thread_id.as_str())?;
                 crate::studio::store::session_layout::safe_path(&paths, &root).await?;
                 let resources = FileResourceStore::new(root.join("resources"));
                 let cancellation = tokio_util::sync::CancellationToken::new();
@@ -628,7 +628,7 @@ fn remove_if_present(path: &Path) -> Result<()> {
 }
 
 fn finish_discard(paths: &StudioPaths, scope: &Path, thread_id: &ThreadId) -> Result<()> {
-    let root = paths.draft_session_dir(thread_id)?;
+    let root = paths.draft_session_dir(thread_id.as_str())?;
     validate_path(paths, &root)?;
     match std::fs::remove_dir_all(&root) {
         Ok(()) => {}
@@ -728,7 +728,9 @@ fn write_json<T: Serialize>(paths: &StudioPaths, path: &Path, value: &T) -> Resu
 }
 
 fn read_draft(paths: &StudioPaths, thread_id: &ThreadId) -> Result<SessionDraft> {
-    let path = paths.draft_session_dir(thread_id)?.join("draft.json");
+    let path = paths
+        .draft_session_dir(thread_id.as_str())?
+        .join("draft.json");
     read_draft_at(paths, &path, thread_id)
 }
 
@@ -751,7 +753,7 @@ fn write_draft(paths: &StudioPaths, draft: &SessionDraft) -> Result<()> {
     write_draft_at(
         paths,
         &paths
-            .draft_session_dir(&draft.identity.thread_id)?
+            .draft_session_dir(draft.identity.thread_id.as_str())?
             .join("draft.json"),
         draft,
     )

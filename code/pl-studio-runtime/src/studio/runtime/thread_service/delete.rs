@@ -265,7 +265,7 @@ impl StudioRuntime {
                 history.close().await?;
             }
             for id in &ids {
-                self.store.thread_persistence().forget_deleted(id)?;
+                self.store.forget_deleted_persistence(id)?;
             }
             self.agent_facility
                 .directory_state
@@ -275,9 +275,9 @@ impl StudioRuntime {
             let mut blocked_worktrees = Vec::new();
             // Worktree progress is retained by its original archive owner. Removing means all
             // producers have joined, not that each independent physical target has disappeared.
-            if let Some(mut archive) =
-                crate::studio::store::object::load_deletion_aux::<ThreadArchiveOperation>(
-                    self.store.database(),
+            if let Some(mut archive) = self
+                .store
+                .load_deletion_archive::<ThreadArchiveOperation>(
                     &ArchiveScope::Thread(root_id.clone()).key(),
                 )
                 .await?
@@ -392,7 +392,10 @@ impl StudioRuntime {
             && let Some(root) = root.as_ref().filter(|root| !root.session.archived)
         {
             // The durable deletion can remove the anchor before directory publication.
-            roots.push(root.row());
+            roots.push(crate::studio::records::row_projection(
+                &root.session,
+                &root.agent,
+            ));
         }
         sort_project_roots(&mut roots);
         let next_root = next_project_root(&roots, &root_id);

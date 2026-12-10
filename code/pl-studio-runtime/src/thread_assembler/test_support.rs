@@ -417,7 +417,7 @@ impl Fixture {
         let sink = ThreadStorageSink::new(self.store.clone(), protocol.clone()).await?;
         let thread = AgentHost::start_current(id.into(), None)?;
         thread
-            .attach_history(HistorySinkHandle::new(sink.clone()))
+            .attach_history(HistorySinkHandle::new(sink.clone().into_storage()))
             .await?;
         let channel = self.store.thread_persistence().history_channel(id);
         let conversation = self

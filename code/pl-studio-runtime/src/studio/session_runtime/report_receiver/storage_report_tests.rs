@@ -178,7 +178,9 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
     let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
     let channel = store.thread_persistence().history_channel(&protocol.id);
     let thread = AgentHost::start_current(protocol.id.clone(), None)?;
-    thread.attach_history(HistorySinkHandle::new(sink)).await?;
+    thread
+        .attach_history(HistorySinkHandle::new(sink.into_storage()))
+        .await?;
     let epoch = thread.runtime_epoch();
     let mut current_store = store.state_for(&protocol.workspace_id, &protocol.id)?;
     current_store
@@ -314,7 +316,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
         let saved = save_pending_close(&store).await?;
         let resources = crate::test_support::storage::close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         let active = activate_parent(&fixture).await?;
         let before = active.snapshot();
         fixture
@@ -450,7 +452,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
             .begin_child_close(&child, Some(&current_snapshot), false)
             .await?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         assert!(fixture.owner.0.state().members.entries.is_empty());
         assert!(
             current_message_identity(&store, "parent", &message.id)
@@ -742,7 +744,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
         .begin_child_close(&saved.child, Some(&current_snapshot), false)
         .await?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     assert!(fixture.owner.0.state().members.entries.is_empty());
     fixture
         .fail_drain_after_writer
@@ -829,7 +831,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         .begin_child_close(&saved.child, Some(&current_snapshot), false)
         .await?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     assert!(fixture.owner.0.state().members.entries.is_empty());
     // Install only the production cold receiver's retained Pending responsibility. It is not an
     // executable Fixture::add owner; normal activation must settle this very same pending owner.
@@ -949,7 +951,7 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
         .begin_child_close(&child, Some(&current_snapshot), false)
         .await?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     let services = fixture
         .owner
         .0

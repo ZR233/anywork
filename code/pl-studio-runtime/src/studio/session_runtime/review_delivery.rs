@@ -70,13 +70,7 @@ pub(crate) enum WorkspaceFailureCertainty {
     Unconfirmed,
 }
 
-/// The extension is only the CAS carrier. The history receipt retains these exact bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReviewDeliveryFact {
-    pub terminal_sequence: u64,
-    pub message: ThreadMessage,
-}
+pub(crate) use pl_studio_storage::thread_writer::ReviewDeliveryFact;
 
 impl ReviewDeliveryException {
     pub(crate) fn from_forward(
@@ -150,18 +144,24 @@ impl ReviewDeliveryException {
     }
 }
 
-impl ReviewDeliveryFact {
-    pub(crate) fn extension_id(&self) -> String {
+pub(crate) trait ReviewDeliveryFactExt: Sized {
+    fn extension_id(&self) -> String;
+    fn encode(&self) -> Result<OpaquePayload>;
+    fn decode(payload: &OpaquePayload) -> Result<Self>;
+}
+
+impl ReviewDeliveryFactExt for ReviewDeliveryFact {
+    fn extension_id(&self) -> String {
         format!("{EXTENSION_PREFIX}{}", self.message.id)
     }
-    pub(crate) fn encode(&self) -> Result<OpaquePayload> {
+    fn encode(&self) -> Result<OpaquePayload> {
         Ok(OpaquePayload::new(
             FACT_FORMAT,
             1,
             serde_json::to_string(self)?,
         )?)
     }
-    pub(crate) fn decode(payload: &OpaquePayload) -> Result<Self> {
+    fn decode(payload: &OpaquePayload) -> Result<Self> {
         ensure!(
             payload.format() == FACT_FORMAT && payload.version() == 1,
             "unsupported review delivery fact"

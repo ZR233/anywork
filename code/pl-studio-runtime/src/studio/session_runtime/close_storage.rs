@@ -120,7 +120,7 @@ impl StorageAttachment for NativeStorageAttachment {
         Box::pin(async move {
             thread
                 .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
-                    storage,
+                    storage.into_storage(),
                 ))
                 .await
                 .map_err(Arc::new)?;

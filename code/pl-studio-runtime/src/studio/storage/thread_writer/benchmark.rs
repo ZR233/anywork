@@ -5,8 +5,9 @@ use super::*;
 use crate::studio::storage::calls::CallsStore;
 use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 use crate::studio::thread_projection::LiveProjection;
+use any_agent::thread::HistoryExport;
 use any_agent::thread::{ThreadSnapshot, history_sink::HistorySink};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 struct ActiveThread {
     sink: ThreadStorageSink,
@@ -70,7 +71,7 @@ impl WriterFixture {
                 let sink = ThreadStorageSink::new(fixture.store.clone(), thread.clone()).await?;
                 let mut projection = LiveProjection::new();
                 projection.bind_execution(
-                    sink.0.channel.order_index(),
+                    sink.channel().order_index(),
                     any_agent::thread::current::RuntimeEpoch::new(),
                     fixture
                         .store
@@ -106,7 +107,7 @@ impl WriterFixture {
         let (working, idle_threads) = self.threads.split_at_mut(1);
         let active = &mut working[0];
         let sequence = active.sequence + 1;
-        let id = active.sink.0.thread_id.clone();
+        let id = active.sink.thread_id().to_owned();
         let write = Arc::new(HistoryExport {
             effect: Arc::new(any_agent::thread::ThreadEffectBatch {
                 thread_id: id.clone(),
@@ -121,25 +122,25 @@ impl WriterFixture {
             output_claim: None,
         });
         let started = std::time::Instant::now();
+        self.calls.observation().record_history_effect_encoding();
         active.sink.admit(&id, write)?;
         let write = active
             .sink
-            .0
-            .channel
+            .channel()
             .next_unprojected()
             .context("admitted benchmark effect is owed a live projection")?;
         let prepared = active.projection.prepare_committed(
-            (&active.sink.0.desktop().thread).into(),
+            (&active.sink.thread).into(),
             &write.effect,
             &write.state,
         )?;
-        ensure!(
-            active.sink.0.channel.prepare(prepared),
-            "benchmark projection handoff rejected"
-        );
+        active
+            .sink
+            .channel()
+            .accept_prepared(&write, prepared.history.clone())?;
         tokio::time::timeout(
             Duration::from_secs(30),
-            active.sink.0.channel.await_handoff_durable(&id, sequence),
+            active.sink.channel().await_handoff_durable(&id, sequence),
         )
         .await??;
         active.sequence = sequence;
@@ -151,12 +152,18 @@ impl WriterFixture {
         );
         for idle in idle_threads {
             ensure!(
-                lock_progress(&idle.sink.0).durable == 0,
+                idle.sink.channel().subscribe().borrow().committed_sequence == 0,
                 "an idle benchmark Thread acquired another Thread's progress"
             );
         }
         ensure!(
-            lock_progress(&active.sink.0).durable == sequence,
+            active
+                .sink
+                .channel()
+                .subscribe()
+                .borrow()
+                .committed_sequence
+                == sequence,
             "benchmark effect did not advance its reliable history watermark"
         );
         Ok(elapsed)
@@ -165,8 +172,8 @@ impl WriterFixture {
     /// Read back the authoritative reliable facts outside the per-effect latency samples.
     pub(crate) async fn verify_reliable(&self) -> Result<u64> {
         let active = &self.threads[0];
-        let history = self.store.history(&active.sink.0.thread_id).await?;
-        let status = active.sink.0.channel.subscribe().borrow().clone();
+        let history = self.store.history(active.sink.thread_id()).await?;
+        let status = active.sink.channel().subscribe().borrow().clone();
         ensure!(
             history.reader().head().await? == u64::from(active.sequence != 0)
                 && status.committed_sequence == active.sequence,
@@ -178,13 +185,16 @@ impl WriterFixture {
     pub(crate) async fn close(self) -> Result<()> {
         let mut failures = Vec::new();
         for active in &self.threads {
-            if let Err(error) = active.sink.0.channel.stop_and_join().await {
+            if let Err(error) = active.sink.channel().stop_and_join().await {
                 failures.push(error.to_string());
             }
         }
         if let Err(error) =
             crate::studio::benchmark::wait_calls(&self.calls, self.calls.admitted_ticket()).await
         {
+            failures.push(error.to_string());
+        }
+        if let Err(error) = self.calls.close().await {
             failures.push(error.to_string());
         }
         if let Err(error) = self.store.close().await {

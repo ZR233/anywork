@@ -30,6 +30,15 @@ pub enum StudioDatabaseError {
     CorruptDatabase { reason: String },
 }
 
+/// A failed close changes startup failure classification, regardless of the original error.
+#[derive(Debug, thiserror::Error)]
+#[error("startup resource cleanup failed")]
+pub struct CleanupFailure;
+
+pub fn cleanup_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
+    error.into().context(CleanupFailure)
+}
+
 /// Named schema migration for this one product file. The adapter has no database of its own.
 pub trait ProductSchema {
     const VERSION: i64;
@@ -98,7 +107,7 @@ impl ProductDatabase {
     }
 }
 
-async fn connect_memory() -> Result<DatabaseConnection> {
+pub(crate) async fn connect_memory() -> Result<DatabaseConnection> {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.map_sqlx_sqlite_opts(|options| configure_sqlite(options, SqliteSynchronous::Normal));
     connect_sqlite(options, /* max_connections */ 1).await
@@ -171,7 +180,7 @@ async fn inspect_database<S: ProductSchema>(path: &Path) -> Result<()> {
     }
 }
 
-async fn validate_database<S: ProductSchema>(db: &DatabaseConnection) -> Result<()> {
+pub(crate) async fn validate_database<S: ProductSchema>(db: &DatabaseConnection) -> Result<()> {
     let expected_version = S::VERSION;
     let version = database_schema_version(db).await?;
     if version != expected_version {
@@ -193,7 +202,7 @@ async fn validate_database<S: ProductSchema>(db: &DatabaseConnection) -> Result<
     Ok(())
 }
 
-async fn database_schema_version(db: &impl sea_orm::ConnectionTrait) -> Result<i64> {
+pub(crate) async fn database_schema_version(db: &impl sea_orm::ConnectionTrait) -> Result<i64> {
     let row = db
         .query_one_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
@@ -221,11 +230,14 @@ async fn expected_schema_fingerprint<S: ProductSchema>() -> Result<&'static Stri
         .await
 }
 
-async fn schema_fingerprint(db: &DatabaseConnection) -> Result<String> {
+pub(crate) async fn schema_fingerprint(db: &DatabaseConnection) -> Result<String> {
     schema_fingerprint_where(db, "1 = 1").await
 }
 
-async fn schema_fingerprint_where(db: &DatabaseConnection, predicate: &str) -> Result<String> {
+pub(crate) async fn schema_fingerprint_where(
+    db: &DatabaseConnection,
+    predicate: &str,
+) -> Result<String> {
     let rows = db
         .query_all_raw(Statement::from_string(
             DatabaseBackend::Sqlite,

@@ -11,7 +11,6 @@ use anyhow::{Context, Result, ensure};
 
 use super::super::StudioRuntime;
 use super::archive::ArchivePurpose;
-use crate::studio::store::object::{list_deletion_aux, load_deletion_aux};
 use crate::studio::{
     records::DirectoryMember,
     store::thread_archive::{
@@ -262,7 +261,7 @@ impl StudioRuntime {
         purpose: ArchivePurpose,
     ) -> Result<ArchivePredecessor> {
         let mut previous = if purpose == ArchivePurpose::Delete {
-            load_deletion_aux(self.store.database(), &scope.key()).await?
+            self.store.load_deletion_archive(&scope.key()).await?
         } else {
             self.store.thread_archive(scope).await?
         };
@@ -275,7 +274,7 @@ impl StudioRuntime {
         };
         let missing_delete_progress = deletion.is_some() && previous.is_none();
         let archives = if purpose == ArchivePurpose::Delete {
-            list_deletion_aux(self.store.database()).await?
+            self.store.list_deletion_archives().await?
         } else {
             self.store.thread_archives().await?
         };

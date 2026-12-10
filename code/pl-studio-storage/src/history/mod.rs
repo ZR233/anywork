@@ -35,3 +35,9 @@ pub use work_window::{
     WorkContentField, WorkEndpoint, WorkFact, WorkInterval, WorkMemberAnchor, WorkMemberWindow,
     WorkRevision, WorkRevisionWindow,
 };
+
+pub fn milliseconds_from_seconds(seconds: i64) -> Result<i64> {
+    seconds.checked_mul(1000).ok_or_else(|| {
+        HistoryError::InvalidEvent("native timestamp exceeds the history millisecond range".into())
+    })
+}

@@ -86,6 +86,11 @@ impl Default for Observation {
 }
 
 impl Observation {
+    /// History's benchmark fixture records a real effect admission attempt alongside Calls diagnostics.
+    pub fn record_history_effect_encoding(&self) {
+        self.increment(Metric::EffectEncode);
+    }
+
     pub(crate) fn increment(&self, metric: Metric) {
         self.counters[metric as usize].fetch_add(1, Ordering::Relaxed);
     }

@@ -559,9 +559,11 @@ impl LiveOwner {
             )?,
         );
         let finish = pending.prepared.parent_finish.clone();
-        let bytes = self
-            .channel
-            .terminal_material_bytes(&authority, &original, finish.as_deref());
+        let bytes = crate::thread_assembler::review_dispatch::terminal_material_bytes(
+            &authority,
+            &original,
+            finish.as_deref(),
+        );
         let source = before
             .pending
             .context("terminal batch has no charged identity")?;
@@ -585,11 +587,13 @@ impl LiveOwner {
                 "live Thread pending batch of commit {sequence} is unexpectedly shared before terminal retention"
             );
         };
+        let history = Arc::get_mut(&mut prepared.history)
+            .context("terminal History facts are unexpectedly shared before retention")?;
         let retention = services
             .store
             .thread_persistence()
             .retain_terminal_material(&self.thread.id, &self.channel, bytes, Some(transfer))?;
-        prepared.terminal_retention = Some(retention.clone());
+        history.terminal_retention = Some(retention.clone());
         pending.terminal = Some(Arc::new(
             crate::thread_assembler::review_dispatch::TerminalDelivery {
                 thread: self.thread.clone(),
@@ -720,8 +724,11 @@ impl LiveOwner {
             let settlement = reports::native_terminal_settlement(&write.state, &turn);
             match Arc::get_mut(&mut pending.prepared) {
                 Some(batch) => {
-                    batch.parent_report = Some(Arc::new(report));
-                    batch.parent_finish = result.finish.map(Arc::new);
+                    let history = Arc::get_mut(&mut batch.history).context(
+                        "terminal History facts are unexpectedly shared before report preparation",
+                    )?;
+                    history.parent_report = Some(Arc::new(report));
+                    history.parent_finish = result.finish.map(Arc::new);
                     batch.parent_settlement = settlement;
                     None
                 }

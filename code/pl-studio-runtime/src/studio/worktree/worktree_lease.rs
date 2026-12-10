@@ -165,7 +165,10 @@ impl PersistedStudioObject for WorktreeLease {
 }
 
 pub(in crate::studio) async fn load_leases(store: &StudioStore) -> Result<Vec<WorktreeLease>> {
-    pl_studio_migration::worktree_lease::load(store.database())
+    store
+        .load_worktree_leases(
+            pl_studio_migration::worktree_lease::normalize_historical_row::<WorktreeLease>,
+        )
         .await
         .map_err(|error| error.context(WorktreeLeaseMigrationFailed))
 }

@@ -68,11 +68,9 @@ pub(crate) async fn obligation_event(
         authority: Arc::new(TerminalAuthority::capture(snapshot)?),
         finish,
     };
-    let reference = crate::studio::storage::thread_writer::batch::events::store_json(
-        resources,
-        serde_json::to_vec(&frozen)?,
-    )
-    .await?;
+    let reference =
+        pl_studio_storage::thread_writer::store_json(resources, serde_json::to_vec(&frozen)?)
+            .await?;
     let mut event = HistoryEvent::new(
         obligation_id(&original.id),
         HistoryEventKind::Other(KIND.into()),

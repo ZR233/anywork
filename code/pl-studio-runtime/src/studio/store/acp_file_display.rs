@@ -12,11 +12,7 @@ impl StudioStore {
         let rewrite = Some(pl_studio_migration::resource::rewrite_tree as _);
         #[cfg(not(feature = "product-state-migration"))]
         let rewrite = None;
-        AcpFileDisplays::new(
-            self.database(),
-            |id| self.session_resources_dir(id),
-            rewrite,
-        )
+        self.product.acp_file_displays(rewrite)
     }
 }
 

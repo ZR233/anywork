@@ -565,7 +565,7 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     let path = runtime
         .store
         .paths()
-        .draft_session_dir(&original.thread_id)?;
+        .draft_session_dir(original.thread_id.as_str())?;
     assert_eq!(std::fs::read_dir(path.parent().unwrap())?.count(), 1);
     assert!(fixture.business_sessions()?.is_empty());
     assert!(runtime.sessions.get(&original.session_id).is_none());
@@ -740,7 +740,7 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
     let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
     let request = draft_request(&fixture, &draft, "acp-first-manifest-conflict");
     let paths = runtime.store.paths();
-    let source = paths.draft_session_dir(&request.thread_id)?;
+    let source = paths.draft_session_dir(request.thread_id.as_str())?;
     let manifest = paths
         .session_paths(&request.workspace_id, request.thread_id.as_str())?
         .session_manifest();
@@ -1350,7 +1350,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
             )?;
             pl_tool::workspace::write_file_atomically(&scope, &serde_json::to_vec(&value)?)?;
             let session = paths.session_paths(&request.workspace_id, request.thread_id.as_str())?;
-            let source = paths.draft_session_dir(&request.thread_id)?;
+            let source = paths.draft_session_dir(request.thread_id.as_str())?;
             pl_tool::workspace::move_owned_path(session.root(), &source)?;
             runtime.shutdown_runtime().await?;
             let reopened = restart_fixture(&fixture).await?;
@@ -1818,7 +1818,7 @@ async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_own
     let source = runtime
         .store
         .paths()
-        .draft_session_dir(&draft.identity.thread_id)?;
+        .draft_session_dir(draft.identity.thread_id.as_str())?;
     runtime.shutdown_runtime().await?;
     let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
         studio_home: Some(fixture.home.path().join("studio")),
@@ -1896,7 +1896,11 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
         .await?;
     let attachment_id = draft.attachments[0].id.clone();
     let id = draft.identity.thread_id.clone();
-    let source = fixture.runtime.store.paths().draft_session_dir(&id)?;
+    let source = fixture
+        .runtime
+        .store
+        .paths()
+        .draft_session_dir(id.as_str())?;
     use std::os::unix::fs::MetadataExt;
     let original_inode = source.metadata()?.ino();
     assert!(source.is_dir());

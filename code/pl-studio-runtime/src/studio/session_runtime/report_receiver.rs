@@ -1,4 +1,5 @@
 //! Temporary, storage-only report reception shares the ordinary identity/Entry owner.
+use super::review_delivery::ReviewDeliveryFactExt;
 use super::{
     EntryPurpose, SessionRuntime, ThreadAssemblyError,
     agent_review::{ReviewFeedbackSettlement, review_feedback_receipt_extension_id},

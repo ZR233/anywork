@@ -24,7 +24,7 @@ impl StudioStore {
         &self,
         id: &str,
     ) -> Result<Option<ThreadPreparationRecord>> {
-        self.db
+        self.product
             .thread_preparation(id)
             .await
             .map_err(adapt_preparation_error)
@@ -34,7 +34,7 @@ impl StudioStore {
         &self,
         id: &str,
     ) -> Result<Option<ThreadPreparationRecord>> {
-        self.db.thread_preparation_for_deletion(id).await
+        self.product.thread_preparation_for_deletion(id).await
     }
 
     pub(in crate::studio) async fn begin_deletion_preparation(
@@ -42,20 +42,20 @@ impl StudioStore {
         identity: PreparationIdentity,
         published: bool,
     ) -> Result<()> {
-        self.db
+        self.product
             .begin_deletion_preparation(identity, published)
             .await
             .map_err(adapt_preparation_error)
     }
 
     pub(crate) async fn thread_preparations(&self) -> Result<Vec<ThreadPreparationRecord>> {
-        self.db.thread_preparations().await
+        self.product.thread_preparations().await
     }
 
     pub(in crate::studio) async fn thread_preparations_for_deletion(
         &self,
     ) -> Result<Vec<ThreadPreparationRecord>> {
-        self.db.thread_preparations_for_deletion().await
+        self.product.thread_preparations_for_deletion().await
     }
 
     pub(crate) async fn begin_thread_preparation(
@@ -86,7 +86,7 @@ impl StudioStore {
         identity: PreparationIdentity,
         published: bool,
     ) -> Result<()> {
-        self.db
+        self.product
             .record_thread_preparation(identity, published)
             .await
             .map_err(adapt_preparation_error)
@@ -97,7 +97,7 @@ impl StudioStore {
         id: &str,
         identity: &WorkspaceIdentity,
     ) -> Result<()> {
-        self.db
+        self.product
             .bind_thread_preparation(id, identity)
             .await
             .map_err(adapt_preparation_error)
@@ -109,7 +109,7 @@ impl StudioStore {
         incarnation: &str,
         through: u64,
     ) -> Result<()> {
-        self.db
+        self.product
             .require_preparation_save(id, incarnation, through)
             .await
             .map_err(adapt_preparation_error)
@@ -121,7 +121,7 @@ impl StudioStore {
         incarnation: &str,
         through: u64,
     ) -> Result<()> {
-        self.db
+        self.product
             .target_preparation_save(id, incarnation, through)
             .await
             .map_err(adapt_preparation_error)
@@ -133,14 +133,14 @@ impl StudioStore {
         incarnation: &str,
         through: u64,
     ) -> Result<()> {
-        self.db
+        self.product
             .confirm_preparation_save(id, incarnation, through)
             .await
             .map_err(adapt_preparation_error)
     }
 
     pub(crate) async fn revoke_preparation_save(&self, id: &str, incarnation: &str) -> Result<()> {
-        self.db
+        self.product
             .revoke_preparation_save(id, incarnation)
             .await
             .map_err(adapt_preparation_error)
@@ -151,7 +151,7 @@ impl StudioStore {
         id: &str,
         disposition: PreparationDisposition,
     ) -> Result<()> {
-        self.db
+        self.product
             .set_preparation_disposition(id, disposition)
             .await
             .map_err(adapt_preparation_error)
@@ -162,14 +162,14 @@ impl StudioStore {
         identity: &PreparationIdentity,
         binding: &PreparationBinding,
     ) -> Result<()> {
-        self.db
+        self.product
             .confirm_preparation_temp_cleanup(identity, binding)
             .await
             .map_err(adapt_preparation_error)
     }
 
     pub(crate) async fn confirm_preparation_stop(&self, id: &str) -> Result<()> {
-        self.db
+        self.product
             .confirm_preparation_stop(id)
             .await
             .map_err(adapt_preparation_error)
@@ -179,18 +179,18 @@ impl StudioStore {
         &self,
         record: &ThreadPreparationRecord,
     ) -> Result<()> {
-        self.db.require_preparation_deletion(record).await
+        self.product.require_preparation_deletion(record).await
     }
 
     pub(crate) async fn confirm_preparation_stop_for_deletion(&self, id: &str) -> Result<()> {
-        self.db
+        self.product
             .confirm_preparation_stop_for_deletion(id)
             .await
             .map_err(adapt_preparation_error)
     }
 
     pub(crate) async fn confirm_preparation_retirement(&self, id: &str) -> Result<()> {
-        self.db
+        self.product
             .confirm_preparation_retirement(id)
             .await
             .map_err(adapt_preparation_error)
@@ -201,7 +201,7 @@ impl StudioStore {
         id: &str,
         identity: &WorkspaceIdentity,
     ) -> Result<Option<PreparationRemovalProgress>> {
-        self.db
+        self.product
             .preparation_workspace_cleanup(id, identity)
             .await
             .map_err(adapt_preparation_error)
@@ -212,7 +212,7 @@ impl StudioStore {
         id: &str,
         identity: &WorkspaceIdentity,
     ) -> Result<()> {
-        self.db
+        self.product
             .begin_preparation_workspace_removal(id, identity)
             .await
             .map_err(adapt_preparation_error)
@@ -223,14 +223,14 @@ impl StudioStore {
         id: &str,
         identity: &WorkspaceIdentity,
     ) -> Result<()> {
-        self.db
+        self.product
             .confirm_preparation_workspace_cleanup(id, identity)
             .await
             .map_err(adapt_preparation_error)
     }
 
     pub(crate) async fn publish_preparation(&self, id: &str) -> Result<()> {
-        self.db
+        self.product
             .publish_preparation(id)
             .await
             .map_err(adapt_preparation_error)

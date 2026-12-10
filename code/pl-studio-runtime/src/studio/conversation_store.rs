@@ -328,7 +328,7 @@ impl ConversationStore {
         if pending.batch.stage() == pl_studio_session::execution_commit::BatchStage::Prepared {
             binding
                 .channel
-                .accept_prepared(Some(&pending.write), pending.prepared.clone())?;
+                .accept_prepared(&pending.write, pending.prepared.history.clone())?;
             pending.batch.accepted_by_writer();
         }
         Ok(())

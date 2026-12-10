@@ -491,7 +491,7 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     )?;
     runtime
         .store
-        .prepare_root_session_manifest(&request.thread_id, &session)
+        .prepare_root_session_manifest(request.thread_id.as_str(), &session)
         .await?;
     let manifest = runtime
         .store

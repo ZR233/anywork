@@ -85,6 +85,12 @@ impl WorkspaceStore {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn revision_for_test(&self) -> u64 {
+        self.store.lock().revision
+    }
+
     pub fn entries(&self) -> Vec<WorkspaceEntry> {
         self.store.lock().workspaces.clone()
     }

@@ -8,6 +8,9 @@ publish = false
 [lib]
 doctest = false
 
+[features]
+test-support = []
+
 [dependencies]
 pl-studio-config = { workspace = true }
 pl-studio-db-support = { workspace = true }

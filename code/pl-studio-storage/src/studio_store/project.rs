@@ -1,9 +1,9 @@
 use anyhow::Result;
 
-use super::StudioStore;
-use crate::studio::records::WorkspaceRecord;
+use super::StudioStorage;
+use pl_studio_protocol::{WorkspaceKind, WorkspaceRecord};
 
-impl StudioStore {
+impl StudioStorage {
     pub async fn list_projects(&self) -> Result<Vec<WorkspaceRecord>> {
         let mut entries = self
             .workspaces()
@@ -22,7 +22,7 @@ impl StudioStore {
     }
 
     /// 聚合冷加载：按 path 找到既有 Project 行身份事实。
-    pub(in crate::studio) async fn find_project_by_path(
+    pub async fn find_project_by_path(
         &self,
         path: &str,
         ssh_alias: Option<&str>,
@@ -48,9 +48,9 @@ impl StudioStore {
 
 /// `find_project_by_path` 返回的持久身份事实。
 #[derive(Debug, Clone)]
-pub(in crate::studio) struct ProjectRow {
-    pub(in crate::studio) id: String,
-    pub(in crate::studio) kind: crate::WorkspaceKind,
-    pub(in crate::studio) name: String,
-    pub(in crate::studio) created_at: i64,
+pub struct ProjectRow {
+    pub id: String,
+    pub kind: WorkspaceKind,
+    pub name: String,
+    pub created_at: i64,
 }

@@ -21,7 +21,12 @@ impl StudioThreadFactory {
             .await?;
         Ok(members
             .into_iter()
-            .map(|member| (member.row(), member.agent.explicitly_closed))
+            .map(|member| {
+                (
+                    crate::studio::records::row_projection(&member.session, &member.agent),
+                    member.agent.explicitly_closed,
+                )
+            })
             .collect())
     }
 
