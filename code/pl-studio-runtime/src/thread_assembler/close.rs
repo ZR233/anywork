@@ -1,24 +1,7 @@
 //! Close admission and operation serialization; guarded by the session transaction lock.
+
 use super::*;
-
-#[derive(Debug)]
-pub(crate) struct CloseCoordinator {
-    pub(crate) operation_gates: pl_studio_session::OperationGates,
-    pub(crate) sealed_agents: BTreeMap<String, usize>,
-    pub(crate) closing: bool,
-    pub(crate) attachment: Arc<dyn close_storage::StorageAttachment>,
-}
-
-impl Default for CloseCoordinator {
-    fn default() -> Self {
-        Self {
-            operation_gates: Default::default(),
-            sealed_agents: Default::default(),
-            closing: false,
-            attachment: Arc::new(close_storage::NativeStorageAttachment),
-        }
-    }
-}
+use crate::session::{AcpHostExt, NativeHostExt};
 
 impl SessionRuntime {
     /// Evicts a leaf only after core atomically seals idle admission and saves its final facts.
@@ -387,13 +370,7 @@ impl SessionRuntime {
         {
             return Err(ThreadAssemblyError::Preparing(child.clone()));
         }
-        Ok(state.members.entries.get_mut(id).and_then(|entry| {
-            let native = entry.native_mut().ok()?;
-            Some({
-                native.ready = false;
-                (native.incarnation.clone(), native.thread.clone())
-            })
-        }))
+        Ok(state.members.unpublish_native(id))
     }
 
     pub(crate) async fn cancel_and_drain_child_preparations(
@@ -533,7 +510,7 @@ impl SessionRuntime {
                 .entries
                 .get(id)
                 .and_then(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Acp(acp) => Some(acp.clone()),
+                    crate::session::AgentRuntime::Acp(acp) => Some(acp.host_arc()),
                     crate::session::AgentRuntime::Native(_) => None,
                 });
             (thread, acp)
@@ -543,17 +520,7 @@ impl SessionRuntime {
             Self::close_acp_resources(&acp, purpose, wait).await?;
             let _operation = self.agent_operation(id).await;
             let mut state = self.0.state();
-            if state
-                .members
-                .entries
-                .get(id)
-                .is_some_and(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Acp(current) => Arc::ptr_eq(current, &acp),
-                    crate::session::AgentRuntime::Native(_) => false,
-                })
-            {
-                state.members.remove_entry(id);
-            }
+            state.members.finish_acp_retirement(id, acp.as_ref(), false);
             return Ok(());
         }
         let Some((incarnation, thread)) = thread else {
@@ -612,18 +579,11 @@ impl SessionRuntime {
         let resources = self.native_resources(&thread)?;
         self.finish_native_retirement(id, &thread, &resources, &incarnation, purpose)
             .await?;
-        let removed = {
-            let mut state = self.0.state();
-            if state.members.entries.get(id).is_some_and(|entry| {
-                entry
-                    .native()
-                    .is_ok_and(|native| Arc::ptr_eq(&native.incarnation, &incarnation))
-            }) {
-                state.members.remove_entry(id)
-            } else {
-                None
-            }
-        };
+        let removed = self
+            .0
+            .state()
+            .members
+            .finish_native_retirement(id, &incarnation);
         drop(removed);
         Ok(())
     }
@@ -713,7 +673,7 @@ impl SessionRuntime {
                 .values()
                 .filter_map(|entry| {
                     let native = entry.native().ok()?;
-                    Some(native.resources.clone())
+                    Some(native.host().resources.clone())
                 })
                 .chain(
                     state

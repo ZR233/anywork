@@ -52,34 +52,25 @@ impl SessionRuntime {
         // Retain the exact binding now, without polling its History/Current attachment.
         let close_storage = spec.history_sink.as_ref().map(|storage| {
             CloseStorage::execution(
-                state.close.attachment.clone(),
+                state.storage_attachment.clone(),
                 thread.clone(),
                 storage.clone(),
                 state.agent_services.is_some(),
             )
         });
-        state.members.insert_entry(
+        state.members.register_paused_native(
             spec.id.clone(),
-            crate::session::AgentInstance {
-                identity: activation.agent,
-                binding: activation.binding,
-                runtime: crate::session::AgentRuntime::Native(Box::new(
-                    crate::session::NativeThreadRuntime {
-                        resources: resources.clone(),
-                        purpose: EntryPurpose::Execution,
-                        workspace_usage: spec.workspace_usage.take(),
-                        close_storage,
-                        published_resources_closed: false,
-                        workspace_disposition: None,
-                        cleanup: Arc::new(child_resources::CleanupGate::default()),
-                        execution: spec.execution,
-                        incarnation: Arc::new(()),
-                        parent_id: spec.parent_id.clone(),
-                        ready: false,
-                        thread: thread.clone(),
-                    },
-                )),
-            },
+            activation,
+            thread.clone(),
+            spec.execution,
+            spec.parent_id.clone(),
+            pl_studio_session::members::NativeMemberAttachment::new(
+                crate::session::NativeHostResources {
+                    resources: resources.clone(),
+                    workspace_usage: spec.workspace_usage.take(),
+                    close_storage,
+                },
+            ),
         );
         Ok((thread, resources))
     }
@@ -150,16 +141,9 @@ impl SessionRuntime {
             guard.disarm();
         }
         let mut state = self.0.state();
-        if state.close.closing {
-            return Err(ThreadAssemblyError::Thread(ThreadError::Closed));
-        }
         let ready = !state.activation.is_unpublished_child(&spec.id);
-        let entry = state
-            .members
-            .entries
-            .get_mut(&spec.id)
-            .ok_or(ThreadError::Closed)?;
-        entry.native_mut()?.ready = ready;
+        let State { close, members, .. } = &mut *state;
+        close.finish_native_installation(members, &spec.id, ready)?;
         if ready && let Some(services) = &state.agent_services {
             services.factory.publish_native_tool_admission(&spec.id);
         }
@@ -290,50 +274,19 @@ impl SessionRuntime {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
         let mut state = self.0.state();
-        if state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || parent.is_some_and(|parent| state.close.sealed_agents.contains_key(parent))
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        if state.activation.is_failed(id) {
-            return Err(ThreadAssemblyError::Unpublished(id.into()));
-        }
-        if state.activation.is_creating(id) || state.members.entries.contains_key(id) {
-            return Err(ThreadAssemblyError::Identity(id.to_owned()));
-        }
-        if let Some(parent) = parent {
-            let admitted = match state.members.entries.get(parent) {
-                Some(entry) => match &entry.runtime {
-                    crate::session::AgentRuntime::Native(native) => {
-                        native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
-                    }
-                    crate::session::AgentRuntime::Acp(acp) => !acp.cancellation.is_cancelled(),
-                },
-                None => state.members.retains_address_of(parent),
-            };
-            if !admitted {
-                return Err(ThreadAssemblyError::Identity(parent.to_owned()));
-            }
-        }
-        let mut cursor = parent;
-        let mut visited = BTreeSet::new();
-        while let Some(parent) = cursor {
-            if parent == id || !visited.insert(parent) {
-                return Err(ThreadAssemblyError::Identity(id.to_owned()));
-            }
-            cursor = state
-                .members
-                .entries
-                .get(parent)
-                .and_then(|entry| state.members.membership_parent(entry))
-                .or_else(|| {
-                    state
-                        .activation
-                        .preparation(parent)
-                        .and_then(|preparation| preparation.parent_id.as_deref())
-                });
-        }
+        state.close.check_reservation(
+            &state.members,
+            id,
+            parent,
+            state.activation.is_failed(id),
+            state.activation.is_creating(id),
+            |parent| {
+                state
+                    .activation
+                    .preparation(parent)
+                    .and_then(|entry| entry.parent_id.as_deref())
+            },
+        )?;
         let resources = resources.unwrap_or_else(|| {
             crate::session::PreparedResources::Native(
                 state

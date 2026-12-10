@@ -1,6 +1,8 @@
 //! Product-owned relationship checks and descendant shutdown over generic Thread handles.
+
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
+use crate::session::{AcpHostExt, NativeHostExt};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
@@ -76,7 +78,7 @@ impl StudioAgentHost {
             (
                 AgentHostResources::Native(resources),
                 crate::session::AgentRuntime::Native(native),
-            ) if resources.ptr_eq(&Arc::downgrade(&native.resources))
+            ) if resources.ptr_eq(&Arc::downgrade(&native.host().resources))
                 && native.ready
                 && native.purpose == super::EntryPurpose::Execution
                 && native.workspace_disposition.is_none()
@@ -89,7 +91,7 @@ impl StudioAgentHost {
                 }
             }
             (AgentHostResources::Acp(resources), crate::session::AgentRuntime::Acp(acp))
-                if resources.ptr_eq(&Arc::downgrade(acp)) && !acp.cancellation.is_cancelled() => {}
+                if resources.ptr_eq(&Arc::downgrade(&acp.host_arc())) && !acp.is_cancelled() => {}
             _ => return Err(ControlError::Closed),
         }
         Ok(())
@@ -306,7 +308,12 @@ fn ancestry(state: &State, id: &str) -> Result<Vec<String>, ControlError> {
 }
 
 fn descendant(state: &State, caller: &str, target: &str) -> Result<(), ControlError> {
-    if !state.members.entries.get(caller).is_some_and(member_open) {
+    if !state
+        .members
+        .entries
+        .get(caller)
+        .is_some_and(|entry| entry.is_open())
+    {
         return Err(ControlError::Missing(caller.into()));
     }
     ancestry(state, caller)?;
@@ -322,15 +329,6 @@ fn descendant(state: &State, caller: &str, target: &str) -> Result<(), ControlEr
         });
     }
     Ok(())
-}
-
-pub(crate) fn member_open(entry: &crate::session::AgentInstance) -> bool {
-    match &entry.runtime {
-        crate::session::AgentRuntime::Native(native) => {
-            native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
-        }
-        crate::session::AgentRuntime::Acp(acp) => !acp.cancellation.is_cancelled(),
-    }
 }
 
 /// Lists one in-flight tree member that holds capacity but has no published Thread snapshot.
@@ -1320,7 +1318,12 @@ impl AgentControlHost for StudioAgentHost {
             if state.close.closing {
                 return Err(ControlError::Closed);
             }
-            if !state.members.entries.get(caller).is_some_and(member_open) {
+            if !state
+                .members
+                .entries
+                .get(caller)
+                .is_some_and(|entry| entry.is_open())
+            {
                 return Err(ControlError::Missing(caller.into()));
             }
             let path = ancestry(&state, caller)?;
@@ -1348,7 +1351,7 @@ impl AgentControlHost for StudioAgentHost {
                 let native = match &entry.runtime {
                     crate::session::AgentRuntime::Native(native) => native,
                     crate::session::AgentRuntime::Acp(acp) => {
-                        acp_members.push((entry.identity.clone(), acp.clone()));
+                        acp_members.push((entry.identity.clone(), acp.host_arc()));
                         continue;
                     }
                 };
@@ -1457,7 +1460,7 @@ impl AgentControlHost for StudioAgentHost {
                 .entries
                 .get(target)
                 .and_then(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Acp(acp) => Some(acp.clone()),
+                    crate::session::AgentRuntime::Acp(acp) => Some(acp.host_arc()),
                     _ => None,
                 })
         };
@@ -1703,7 +1706,10 @@ impl SessionRuntime {
                     .is_ok_and(|native| native.thread.same_instance(thread))
             })
             .ok_or(ThreadAssemblyError::Closed)?;
-        Ok((entry.identity.clone(), entry.native()?.resources.clone()))
+        Ok((
+            entry.identity.clone(),
+            entry.native()?.host().resources.clone(),
+        ))
     }
 
     pub(crate) fn agent_control_tools_for_thread(
@@ -1795,7 +1801,7 @@ pub(crate) mod archive_tests {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(
-                &entry.native().unwrap().resources,
+                &entry.native().unwrap().host().resources,
             )),
             catalog: Default::default(),
             selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
@@ -2187,6 +2193,7 @@ pub(crate) mod archive_tests {
                 .unwrap()
                 .native_mut()
                 .unwrap()
+                .host_mut()
                 .close_storage = Some(if execution {
                 CloseStorage::Execution {
                     completion: completion.clone(),
@@ -2252,6 +2259,7 @@ pub(crate) mod archive_tests {
                         owner.0.state().members.entries[&protocol.id]
                             .native()
                             .unwrap()
+                            .host()
                             .close_storage,
                         Some(CloseStorage::Attaching { .. })
                     ),
@@ -2359,6 +2367,7 @@ pub(crate) mod archive_tests {
                 state.members.entries[&protocol.id]
                     .native()
                     .unwrap()
+                    .host()
                     .close_storage,
                 Some(crate::thread_assembler::CloseStorage::Execution {
                     observation_installed: false,
@@ -2441,7 +2450,7 @@ mod control_tests {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(
-                &entry.native().unwrap().resources,
+                &entry.native().unwrap().host().resources,
             )),
             catalog: Default::default(),
             selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())

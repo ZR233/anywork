@@ -211,7 +211,7 @@ impl super::State {
             .members
             .entries
             .get(&caller)
-            .filter(|entry| super::agents::member_open(entry))
+            .filter(|entry| entry.is_open())
             .ok_or_else(|| ThreadAssemblyError::Identity(caller.clone()))?;
         if parent.identity.parent_agent_id.is_some() {
             return Err(ThreadAssemblyError::ChildDepth);

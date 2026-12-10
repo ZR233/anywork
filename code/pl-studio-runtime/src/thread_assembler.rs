@@ -5,7 +5,6 @@ pub(crate) use crate::studio::session_runtime::agents;
 pub(crate) use crate::studio::session_runtime::owner as agent_services;
 pub(crate) mod assembly;
 pub(crate) mod close;
-pub(crate) mod entry_registry;
 pub(crate) use crate::studio::session_runtime::host_agent_tools;
 pub(crate) use crate::studio::session_runtime::host_workspace_tools;
 pub(crate) use agents::StudioAgentHost;
@@ -32,7 +31,6 @@ pub use child_resources::WorkspacePreparationOwner;
 pub(crate) mod children;
 pub(crate) use crate::studio::session_runtime::close_storage;
 pub(crate) use agent_services::WorkspaceRecoveryPublisher;
-pub(crate) use child_resources::CleanupGate;
 pub(crate) use close_storage::CloseStorage;
 
 pub(crate) use pl_studio_storage::ClosePurpose;
@@ -129,15 +127,6 @@ impl std::fmt::Debug for StudioThreadSpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryPurpose {
-    Execution,
-    CloseStorage,
-    ReportReceiver,
-}
-
-use crate::session::AgentInstance;
-
 type ActivationOutcome = Result<AgentHost, Arc<ThreadAssemblyError>>;
 #[derive(Debug)]
 pub(crate) struct Preparation {
@@ -160,11 +149,12 @@ pub(crate) struct FailedPreparation {
 
 /// One transaction boundary for registration, activation publication and close admission.
 /// Sub-owners never acquire independent locks: a commit spanning them remains atomic.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct State {
     pub(crate) members: EntryRegistry,
     pub(crate) activation: ActivationCoordinator,
-    pub(crate) close: CloseCoordinator,
+    pub(crate) close: MemberAdmission,
+    pub(crate) storage_attachment: Arc<dyn close_storage::StorageAttachment>,
     pub(crate) dispatch: agent_operations::ReviewDispatcher,
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
@@ -173,9 +163,26 @@ pub(crate) struct State {
     pub(crate) parent_wake_gates: BTreeMap<String, pl_studio_session::wake_gate::ParentWakeGate>,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            members: Default::default(),
+            activation: Default::default(),
+            close: Default::default(),
+            storage_attachment: Arc::new(close_storage::NativeStorageAttachment),
+            dispatch: Default::default(),
+            agent_services: None,
+            observation: None,
+            child_factory: None,
+            child_wake_leases: Default::default(),
+            parent_wake_gates: Default::default(),
+        }
+    }
+}
+
 pub(crate) use activation::ActivationCoordinator;
-pub(crate) use close::CloseCoordinator;
-pub(crate) use entry_registry::{EntryRegistry, MemberClosing};
+
+pub(crate) use pl_studio_session::members::{EntryPurpose, EntryRegistry, MemberAdmission};
 
 pub(crate) type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 

@@ -30,55 +30,7 @@ impl pl_studio_session::PreparationAdmission for Preparation {
 use futures::FutureExt;
 use std::future::Future;
 
-/// Product identity selected before allocating physical resources.
-#[derive(Debug, Clone)]
-pub struct ThreadActivation {
-    pub agent: crate::AgentThreadIdentity,
-    pub parent_thread_id: Option<crate::ThreadId>,
-    pub binding: crate::AgentBinding,
-}
-
-impl ThreadActivation {
-    pub fn id(&self) -> &str {
-        self.agent.thread_id.as_str()
-    }
-
-    pub fn parent_id(&self) -> Option<&str> {
-        self.parent_thread_id.as_ref().map(crate::ThreadId::as_str)
-    }
-
-    pub(crate) fn ensure_native(&self) -> Result<(), ThreadAssemblyError> {
-        match &self.binding {
-            crate::AgentBinding::Native(_) => Ok(()),
-            crate::AgentBinding::Acp(_) => Err(ThreadAssemblyError::UnsupportedBackend {
-                backend: crate::AgentBackendKind::Acp,
-            }),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn native_test(id: &str, parent_id: Option<&str>) -> Self {
-        Self {
-            agent: crate::AgentThreadIdentity {
-                session_id: crate::SessionId::new("test-session").expect("valid test session"),
-                agent_id: crate::AgentId::new(id).expect("valid test agent"),
-                parent_agent_id: parent_id
-                    .map(crate::AgentId::new)
-                    .transpose()
-                    .expect("valid test parent agent"),
-                thread_id: crate::ThreadId::new(id).expect("valid test Thread"),
-            },
-            parent_thread_id: parent_id
-                .map(crate::ThreadId::new)
-                .transpose()
-                .expect("valid test parent Thread"),
-            binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
-                route: None,
-                system_instructions: None,
-            }),
-        }
-    }
-}
+pub use pl_studio_session::members::ThreadActivation;
 
 /// Preparation cancellation belongs to the assembler, independently of individual waiting clients.
 #[derive(Debug)]

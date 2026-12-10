@@ -139,27 +139,13 @@ pub(crate) struct UnpublishedChild {
 impl super::SessionRuntime {
     pub(crate) fn publish_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        if state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || state
-                .activation
-                .preparing_child(id)
-                .is_some_and(|child| child.cancellation.is_cancelled())
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        if !state.activation.is_unpublished_child(id) {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
-        let entry = state
-            .members
-            .entries
-            .get_mut(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
-        if entry.native()?.thread.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Open {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        entry.native_mut()?.ready = true;
+        let cancelled = state
+            .activation
+            .preparing_child(id)
+            .is_some_and(|child| child.cancellation.is_cancelled());
+        let unpublished = state.activation.is_unpublished_child(id);
+        let super::State { close, members, .. } = &mut *state;
+        close.publish_native_child(members, id, cancelled, unpublished)?;
         let unpublished = state.activation.take_unpublished_child(id);
         if let Some(services) = &state.agent_services {
             services.factory.publish_native_tool_admission(id);

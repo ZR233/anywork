@@ -3,9 +3,11 @@
 //! `SessionRuntime` is one generation of the application-wide `SessionTable`. The
 //! generation state and its assembly payload types stay with `crate::thread_assembler`;
 //! this module owns the generation's own behavior.
+
+use crate::session::NativeHostExt;
 use std::sync::Arc;
 
-use any_agent::thread::{AgentHost, ThreadLifecycle};
+use any_agent::thread::AgentHost;
 use pl_studio_session::ThreadAssemblyError;
 
 use super::SessionRuntime;
@@ -39,19 +41,9 @@ impl SessionRuntime {
         &self,
         identity: &crate::AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError> {
-        if &identity.session_id != self.id() {
-            return Err(ThreadAssemblyError::Identity(
-                identity.thread_id.to_string(),
-            ));
-        }
         let mut state = self.0.state();
-        if state.close.closing {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        state
-            .members
-            .reserve_address(&identity.agent_id, identity.thread_id.as_str())
-            .map_err(|_| ThreadAssemblyError::Identity(identity.thread_id.to_string()))
+        let crate::thread_assembler::State { close, members, .. } = &mut *state;
+        close.retain_directory_identity(members, self.id(), identity)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -108,7 +100,7 @@ impl SessionRuntime {
             })
             .and_then(|entry| {
                 let native = entry.native().ok()?;
-                Some(native.resources.clone())
+                Some(native.host().resources.clone())
             })
             .ok_or(ThreadAssemblyError::Closed)
     }
@@ -174,7 +166,7 @@ impl SessionRuntime {
             .values()
             .filter_map(|entry| {
                 let native = entry.native().ok()?;
-                Some(native.resources.clone())
+                Some(native.host().resources.clone())
             })
             .chain(
                 state
@@ -228,29 +220,16 @@ impl SessionRuntime {
         thread_id: &str,
     ) -> Result<ThreadActivation, ThreadAssemblyError> {
         let mut state = self.0.state();
-        let activation = match state.activation.end_publication(thread_id) {
-            Some(activation) => activation,
-            None => {
-                let services = state
-                    .agent_services
-                    .as_ref()
-                    .ok_or_else(|| ThreadAssemblyError::Identity(thread_id.to_owned()))?;
-                let (agent, binding, parent_thread_id) = services
-                    .events
-                    .agent_execution_identity(thread_id)
-                    .ok_or_else(|| ThreadAssemblyError::Identity(thread_id.to_owned()))?;
-                ThreadActivation {
-                    agent,
-                    binding,
-                    parent_thread_id,
-                }
-            }
-        };
-        activation.ensure_native()?;
-        if &activation.agent.session_id != self.id() || activation.id() != thread_id {
-            return Err(ThreadAssemblyError::Identity(thread_id.to_owned()));
-        }
-        Ok(activation)
+        let explicit = state.activation.end_publication(thread_id);
+        ThreadActivation::resolve_native(
+            explicit,
+            state
+                .agent_services
+                .as_ref()
+                .map(|services| &*services.events),
+            self.id(),
+            thread_id,
+        )
     }
 
     #[cfg(test)]
@@ -270,35 +249,7 @@ impl SessionRuntime {
 
     pub(crate) fn ensure_agent_admission_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let state = self.0.state();
-        if let Some(entry) = state.members.entries.get(id)
-            && let crate::session::AgentRuntime::Native(native) = &entry.runtime
-            && crate::studio::agent_close::is_explicitly_closed(&native.thread.snapshot()).map_err(
-                |source| ThreadAssemblyError::Resource {
-                    operation: "read child close intent",
-                    source: source.into(),
-                },
-            )?
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        if state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || !state
-                .members
-                .entries
-                .get(id)
-                .is_some_and(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Native(native) => {
-                        native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
-                    }
-                    crate::session::AgentRuntime::Acp(acp) => {
-                        !acp.cancellation.is_cancelled() && acp.session().is_ok()
-                    }
-                })
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        Ok(())
+        state.close.ensure_execution_open(&state.members, id)
     }
     /// Installs the product factory before publishing any Thread that can create descendants.
     ///
@@ -343,44 +294,17 @@ impl SessionRuntime {
     /// Returns only fully assembled owners, never partially initialized resources.
     pub fn thread(&self, id: &str) -> Option<AgentHost> {
         let state = self.0.state();
-        if state.close.closing {
-            return None;
-        }
-        state
-            .members
-            .entries
-            .get(id)
-            .filter(|entry| {
-                entry.native().is_ok_and(|native| {
-                    native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
-                })
-            })
-            .and_then(|entry| {
-                let native = entry.native().ok()?;
-                Some(native.thread.clone())
-            })
+        state.close.native_for_execution(&state.members, id)
     }
 
     /// A resident owner's real state, including an unpublished or retryable closing owner.
     /// Reading this never activates a cold Thread or opens its history.
     pub(crate) fn observed_thread(&self, id: &str) -> Option<AgentHost> {
-        self.0.state().members.entries.get(id).and_then(|entry| {
-            let native = entry.native().ok()?;
-            Some(native.thread.clone())
-        })
+        self.0.state().members.observed_thread(id)
     }
 
     /// Returns read-only handles for all published or closing owners, including failed shutdowns.
     pub fn observed_threads(&self) -> Vec<(String, AgentHost)> {
-        self.0
-            .state()
-            .members
-            .entries
-            .iter()
-            .filter_map(|(id, entry)| {
-                let native = entry.native().ok()?;
-                Some((id.clone(), native.thread.clone()))
-            })
-            .collect()
+        self.0.state().members.observed_threads()
     }
 }

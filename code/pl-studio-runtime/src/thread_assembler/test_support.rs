@@ -434,9 +434,13 @@ impl Fixture {
                 binding: activation.binding,
                 runtime: crate::session::AgentRuntime::Native(Box::new(
                     crate::session::NativeThreadRuntime {
-                        resources: Arc::new(crate::session::NativeResources::default()),
-                        purpose: EntryPurpose::Execution,
-                        workspace_usage: None,
+                        attachment: pl_studio_session::members::NativeMemberAttachment::new(
+                            crate::session::NativeHostResources {
+                                resources: Arc::new(crate::session::NativeResources::default()),
+                                workspace_usage: None,
+                                close_storage: Some(CloseStorage::Attached(binding)),
+                            },
+                        ),
                         thread: thread.clone(),
                         parent_id: parent.map(str::to_owned),
                         ready: true,
@@ -447,7 +451,7 @@ impl Fixture {
                             ),
                         },
                         cleanup: Default::default(),
-                        close_storage: Some(CloseStorage::Attached(binding)),
+                        purpose: EntryPurpose::Execution,
                         published_resources_closed: false,
                         workspace_disposition: None,
                     },

@@ -3,17 +3,16 @@
 //! 应用持有活动 [`SessionTable`]。每个 [`SessionRuntime`] 是一个会话代次，内部
 //! [`crate::thread_assembler::Registry`] 是该代次的成员登记，不是应用级成员表。
 //! 代次只沿 Open → Closing → Closed 前进；失败留在 Closing，旧对象不能 reopen。
-mod agent;
 mod agent_runtime;
 mod generation;
 
 mod table;
 
-pub(crate) use agent::{AgentInstance, AgentRuntime};
 pub(crate) use agent_runtime::NativeResources;
-pub(crate) use agent_runtime::NativeThreadRuntime;
 pub(crate) use agent_runtime::PreparedResources;
+pub(crate) use agent_runtime::{AcpHostExt, NativeHostExt, NativeHostResources};
 pub(crate) use generation::Reservation;
+pub(crate) use pl_studio_session::members::{AgentInstance, AgentRuntime, NativeThreadRuntime};
 pub(crate) use table::SessionTable;
 pub(crate) use table::WeakSessionTable;
 

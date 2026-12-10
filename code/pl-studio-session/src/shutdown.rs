@@ -8,7 +8,7 @@ use std::{
 use futures::future::BoxFuture;
 use pl_studio_storage::ClosePurpose;
 
-use crate::{MemberIdentity, MemberIndex};
+use crate::members::EntryRegistry;
 
 /// The caller owns this observation choice; the generation phase cannot change it.
 #[derive(Clone, Copy)]
@@ -56,11 +56,7 @@ pub struct CloseBatch {
 
 impl CloseBatch {
     /// Mark the roots and all currently reachable descendants before joining the batch.
-    pub fn mark_covered<E: MemberIdentity>(
-        &self,
-        members: &MemberIndex<E>,
-        covered: &mut BTreeSet<String>,
-    ) {
+    pub fn mark_covered(&self, members: &EntryRegistry, covered: &mut BTreeSet<String>) {
         let mut stack = self.roots.clone();
         while let Some(id) = stack.pop() {
             if !covered.insert(id.clone()) {
@@ -78,8 +74,8 @@ impl CloseBatch {
 
 /// Select the current independent roots. A late member whose parent is covered must be closed in
 /// a later batch: the earlier close no longer owns that dependency.
-pub fn select_uncovered<'a, E: MemberIdentity>(
-    members: &MemberIndex<E>,
+pub fn select_uncovered<'a>(
+    members: &EntryRegistry,
     unpublished: impl Iterator<Item = (&'a String, &'a str)>,
     covered: &BTreeSet<String>,
 ) -> CloseBatch {

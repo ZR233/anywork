@@ -2,7 +2,7 @@
 //!
 //! 应用只持有唯一的 [`SessionTable`]；每个代次实现 [`SessionGeneration`]，表只负责代次
 //! 生命周期、计划登记与「先检查、后提交」的安装顺序，不运行任何回调，也不持有成员资源。
-//! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`MemberIndex`]）、成员操作门
+//! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`members::EntryRegistry`]）、成员操作门
 //! （[`OperationGates`]）与激活准入状态机（[`ActivationCoordinator`]）也只保存状态，不运行、
 //! 不取消、不解释业务结果。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
 //! 时间线从同一事件契约交付冷读和增量，资源授权由装配方负责。
@@ -55,6 +55,7 @@ pub mod interaction_command;
 pub mod interaction_key;
 pub mod interaction_projection;
 pub mod media_host;
+pub mod members;
 pub mod model_route;
 pub mod native_report;
 pub mod native_resources;
@@ -69,7 +70,6 @@ pub mod wake_leases;
 pub mod workspace_receipt;
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -86,86 +86,6 @@ pub enum SessionPhase {
     Open,
     Closing,
     Closed,
-}
-
-/// 成员索引唯一依赖的成员身份合同。
-pub trait MemberIdentity {
-    fn agent_id(&self) -> &AgentId;
-    fn parent_agent_id(&self) -> Option<&AgentId>;
-}
-
-/// 一个代次内成员的唯一索引：按 Thread id 的成员条目，以及按 Agent id 保留的规范
-/// Thread 地址（活动成员或尚未物化的冷目录成员）。只保存索引、保留/移除与冻结父解析；
-/// 成员的生命周期、资源与关闭图都不在这里。两个索引的写入只经过本类型的方法：
-/// `entries` 暂供直读，Agent id 索引不对调用者开放。
-#[derive(Debug)]
-pub struct MemberIndex<E> {
-    pub entries: BTreeMap<String, E>,
-    by_agent: BTreeMap<AgentId, String>,
-}
-
-impl<E> Default for MemberIndex<E> {
-    fn default() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            by_agent: BTreeMap::new(),
-        }
-    }
-}
-
-impl<E> MemberIndex<E> {
-    /// 该 Agent id 当前保留的规范 Thread 地址。
-    pub fn thread_of(&self, agent: &AgentId) -> Option<&str> {
-        self.by_agent.get(agent).map(String::as_str)
-    }
-
-    /// 是否有 Agent id 保留的规范地址指向 `thread`。
-    pub fn retains_address_of(&self, thread: &str) -> bool {
-        self.by_agent.values().any(|current| current == thread)
-    }
-
-    /// 为尚未物化的成员保留规范 Thread 地址，不写入任何条目。同一 Agent id 已保留其它
-    /// 地址时不写入并返回该地址；地址相同则保持不变。检查与写入在同一次 entry 匹配内
-    /// 完成，返回的借用不与插入交叠。
-    pub fn reserve_address(&mut self, agent: &AgentId, thread: &str) -> Result<(), &str> {
-        match self.by_agent.entry(agent.clone()) {
-            Entry::Occupied(current) if current.get() != thread => Err(current.into_mut()),
-            Entry::Occupied(_) => Ok(()),
-            Entry::Vacant(vacant) => {
-                vacant.insert(thread.to_owned());
-                Ok(())
-            }
-        }
-    }
-
-    /// 只退役成员条目并保留其规范地址，让已物化的后代仍能解析父 Thread。
-    pub fn retire_entry_retaining_address(&mut self, id: &str) -> Option<E> {
-        self.entries.remove(id)
-    }
-}
-
-impl<E: MemberIdentity> MemberIndex<E> {
-    pub fn insert_entry(&mut self, id: String, entry: E) {
-        self.by_agent.insert(entry.agent_id().clone(), id.clone());
-        self.entries.insert(id, entry);
-    }
-
-    /// 移除成员条目及其规范地址；地址已被其它 Thread 保留时不动它。
-    pub fn remove_entry(&mut self, id: &str) -> Option<E> {
-        let entry = self.entries.remove(id)?;
-        if self.thread_of(entry.agent_id()) == Some(id) {
-            self.by_agent.remove(entry.agent_id());
-        }
-        Some(entry)
-    }
-
-    /// 成员树父 Thread。只用冻结 `parent_agent_id` 解析，不从运行时字段回退。
-    pub fn membership_parent(&self, entry: &E) -> Option<&str> {
-        entry
-            .parent_agent_id()
-            .and_then(|parent| self.by_agent.get(parent))
-            .map(String::as_str)
-    }
 }
 
 /// 成员操作许可：每个 Thread id 一把真实的互斥门，让评估、冷激活、输入与关闭按成员串行。

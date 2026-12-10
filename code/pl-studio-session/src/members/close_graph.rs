@@ -1,41 +1,14 @@
-//! Canonical live member index and frozen membership lookup.
-use super::*;
-use pl_studio_session::{MemberIdentity, MemberIndex};
+//! Close order frozen from the original live index and canonical Storage identities.
+use super::EntryRegistry;
+use crate::ThreadAssemblyError;
+use pl_studio_storage::{ClosePurpose, thread_preparation::PreparationIdentity};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// 索引本身属于 `pl-studio-session`；runtime 只给它配上成员身份与关闭图。
-pub(crate) type EntryRegistry = MemberIndex<AgentInstance>;
-
-impl MemberIdentity for AgentInstance {
-    fn agent_id(&self) -> &crate::AgentId {
-        &self.identity.agent_id
-    }
-
-    fn parent_agent_id(&self) -> Option<&crate::AgentId> {
-        self.identity.parent_agent_id.as_ref()
-    }
-}
-
-/// 关闭图只属于 runtime：冻结成员、关闭目的与错误类型都在这里。
-pub(crate) trait MemberClosing {
-    fn close_targets(
+impl EntryRegistry {
+    pub fn close_targets(
         &self,
         root: &str,
-        members: &[crate::studio::store::thread_preparation::PreparationIdentity],
-    ) -> Result<Vec<(usize, String)>, ThreadAssemblyError>;
-    fn close_dependencies(
-        &self,
-        root: &str,
-        targets: &[(usize, String)],
-        members: &[crate::studio::store::thread_preparation::PreparationIdentity],
-        purpose: ClosePurpose,
-    ) -> Result<BTreeMap<String, Vec<String>>, ThreadAssemblyError>;
-}
-
-impl MemberClosing for EntryRegistry {
-    fn close_targets(
-        &self,
-        root: &str,
-        members: &[crate::studio::store::thread_preparation::PreparationIdentity],
+        members: &[PreparationIdentity],
     ) -> Result<Vec<(usize, String)>, ThreadAssemblyError> {
         let mut targets = Vec::new();
         let identities = self
@@ -71,11 +44,11 @@ impl MemberClosing for EntryRegistry {
         Ok(targets)
     }
 
-    fn close_dependencies(
+    pub fn close_dependencies(
         &self,
         root: &str,
         targets: &[(usize, String)],
-        members: &[crate::studio::store::thread_preparation::PreparationIdentity],
+        members: &[PreparationIdentity],
         purpose: ClosePurpose,
     ) -> Result<BTreeMap<String, Vec<String>>, ThreadAssemblyError> {
         let live = targets
