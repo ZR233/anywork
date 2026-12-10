@@ -8,8 +8,6 @@ pub use pl_studio_storage::history::{
 };
 
 #[cfg(test)]
-pub(crate) use pl_studio_storage::history::event;
-#[cfg(test)]
 mod run_capture_tests;
 
 pub(crate) use pl_studio_storage::history::milliseconds_from_seconds;

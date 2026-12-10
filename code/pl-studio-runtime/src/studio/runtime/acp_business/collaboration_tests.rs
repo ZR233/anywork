@@ -1389,7 +1389,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
                 if turn_page.entries.iter().any(|entry| {
                     entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
                         && matches!(
-                            crate::history::event::decode_business_head_from_record(entry),
+                            pl_studio_storage::history::event::decode_business_head_from_record(entry),
                             Ok(crate::history::HistoryBusinessRowHead::Turn(
                                 crate::history::HistoryTurnHead {
                                     state: crate::history::HistoryTurnState::Failed,
@@ -1570,7 +1570,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
                 if turn_page.entries.iter().any(|entry| {
                     entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
                         && matches!(
-                            crate::history::event::decode_business_head_from_record(entry),
+                            pl_studio_storage::history::event::decode_business_head_from_record(entry),
                             Ok(crate::history::HistoryBusinessRowHead::Turn(
                                 crate::history::HistoryTurnHead {
                                     state: crate::history::HistoryTurnState::Failed,

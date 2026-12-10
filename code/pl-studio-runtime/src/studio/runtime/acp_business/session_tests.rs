@@ -759,7 +759,7 @@ async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> 
 async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::studio::store::session_layout::{SESSION_MANIFEST_SCHEMA_VERSION, SessionManifest};
+    use pl_studio_storage::session_layout::{SESSION_MANIFEST_SCHEMA_VERSION, SessionManifest};
 
     let fixture = Fixture::new("config").await?;
     let runtime = &fixture.runtime;
@@ -1149,7 +1149,7 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
                 .is_none()
         );
         let first_manifest = std::fs::read(&manifest)?;
-        let frozen: crate::studio::store::session_layout::SessionManifest =
+        let frozen: pl_studio_storage::session_layout::SessionManifest =
             toml::from_str(std::str::from_utf8(&first_manifest)?)?;
         let created = frozen.created_at;
         let worktree_file = if worktree {
