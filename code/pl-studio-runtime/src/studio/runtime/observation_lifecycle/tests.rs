@@ -182,6 +182,7 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
     tools?;
     recovery?;
     catalogs?;
+    #[cfg(feature = "bot")]
     host.runtime
         .bots
         .shutdown()

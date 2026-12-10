@@ -528,6 +528,7 @@ mod migration_tests {
     use super::*;
     use any_agent::context::OpaquePayload;
 
+    #[cfg(feature = "current-migration")]
     #[test]
     fn version_one_legacy_shape_migrates_once_and_hot_decode_rejects_it() {
         let hash = any_agent::context::content_hash(b"keep");
@@ -560,6 +561,7 @@ mod migration_tests {
         assert!(migrate_plan_payload(&current).unwrap().is_none());
     }
 
+    #[cfg(feature = "current-migration")]
     #[test]
     fn version_one_current_shape_is_rewrapped_without_changing_fields() {
         let state = AgentSessionPlanState::with_document(PlanState::Drafting, 3, "body", 1_000);

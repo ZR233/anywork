@@ -5,12 +5,14 @@ use pl_provider_fixture::FixtureServer;
 
 use super::*;
 use crate::config::{ConfigPaths, ConfigStore};
-use crate::studio::bot_archive_test_host::BotArchiveTestHost;
+use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::discovery_fixture::{self, Probe};
 use crate::studio::runtime::thread_service::test_support::options;
 use crate::thread_assembler::ThreadAssemblyError;
+#[cfg(feature = "bot")]
 use crate::{BotSecretUpdate, SaveBotRequest};
 
+#[cfg(feature = "bot")]
 const BOT_TOOL_IDS: [&str; 4] = [
     "list_bots",
     "list_bot_conversations",
@@ -184,6 +186,7 @@ fn cancelled_or_superseded_catalog_refresh_does_not_settle_the_attempt() {
     }
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
@@ -243,6 +246,7 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
 -> anyhow::Result<()> {
@@ -389,6 +393,7 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
@@ -457,6 +462,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 async fn save_fixture_bot(
     runtime: &StudioRuntime,
     workspace_id: &str,
@@ -492,6 +498,7 @@ async fn discovery_host(home: &std::path::Path) -> anyhow::Result<(StudioRuntime
     Ok((StudioRuntime::initialize(options(home)).await?, provider))
 }
 
+#[cfg(feature = "bot")]
 async fn assert_bot_tools(
     provider: &mut FixtureServer,
     thread: &AgentHost,
@@ -507,6 +514,7 @@ async fn assert_bot_tools(
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 #[ignore = "scale test; run via rust-scale-checks"]
 async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale()

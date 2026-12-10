@@ -152,6 +152,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         mode_registry,
     )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
+    #[cfg(feature = "bot")]
     let bots = pl_studio_connectors::manager::ConnectorManager::new(
         crate::connectors::connector_assembly(store.paths(), &config),
     )?;
@@ -175,6 +176,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         ),
         thread_modes,
         ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
+        #[cfg(feature = "bot")]
         bots,
         run_export: None,
         non_interactive: false,

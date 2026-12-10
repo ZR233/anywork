@@ -797,7 +797,7 @@ impl StudioRuntime {
 
 // Legacy Task orchestration tests were removed with the fixed Task runtime.
 
-#[cfg(all(test, feature = "bot"))]
+#[cfg(test)]
 pub(crate) mod bot_archive_test_host {
     //! Test-only Studio-private fixture, registered by studio::runtime.
     use std::path::Path;
@@ -871,10 +871,12 @@ pub(crate) mod bot_archive_test_host {
             })
         }
 
+        #[cfg(feature = "bot")]
         pub(crate) fn connector_resources_for_test(&self) -> &Arc<super::ConnectorTurnResources> {
             self.runtime.connector_turn_backend.resources_for_test()
         }
 
+        #[cfg(feature = "bot")]
         pub(crate) fn bots(&self) -> pl_studio_connectors::manager::ConnectorManager {
             self.runtime.bots.clone()
         }

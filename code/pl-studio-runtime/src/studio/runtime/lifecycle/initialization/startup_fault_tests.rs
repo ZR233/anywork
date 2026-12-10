@@ -165,9 +165,9 @@ async fn cli_startup_leaves_existing_bot_directories_dormant() -> Result<()> {
         crate::StudioConfig::default_config()?,
     ));
     let runtime = StudioRuntime::initialize(options).await?;
-    let bots = runtime.read_bots().await?;
+    #[cfg(feature = "bot")]
+    assert!(runtime.read_bots().await?.bots.is_empty());
     runtime.shutdown_runtime().await?;
-    assert!(bots.bots.is_empty());
     assert_eq!(std::fs::read(directory.join("config.toml"))?, original);
     Ok(())
 }
@@ -379,6 +379,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
