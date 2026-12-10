@@ -89,7 +89,7 @@ impl std::fmt::Debug for CurrentFile {
 }
 
 /// The explicit upgrade owner supplies only decoding of a historically retained version.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct LegacyCurrentCodec {
     pub schema_version: fn(&[u8]) -> Result<u32>,
     pub recognizes: fn(u32) -> bool,

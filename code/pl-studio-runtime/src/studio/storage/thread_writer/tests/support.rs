@@ -1,13 +1,15 @@
 use super::*;
+use crate::studio::thread_projection::PreparedEffect;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
-        ThreadEffectBatch, ThreadSnapshot, TurnOutcome, TurnRecord, TurnState,
+        HistoryExport, ThreadEffectBatch, ThreadSnapshot, TurnOutcome, TurnRecord, TurnState,
         current::RuntimeEpoch,
-        history_sink::HistorySink,
         input::{InputChange, InputRecord, InputState, ThreadInput},
     },
 };
+use pl_studio_storage::thread_writer::PreparedHistoryFacts;
+use std::time::Duration;
 
 pub(crate) fn ticket(thread_id: &str, sequence: u64) -> Arc<HistoryExport> {
     Arc::new(HistoryExport {
@@ -212,7 +214,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
         let mut failed = std::collections::BTreeSet::new();
         let mut updates = channel.subscribe();
         loop {
-            if channel.stopping.is_cancelled() {
+            if channel.is_stopping() {
                 return;
             }
             if let Some(write) = channel.next_unprojected() {
@@ -223,7 +225,9 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
                 }
                 match projection.prepare_committed((&thread).into(), &write.effect, &write.state) {
                     Ok(prepared) => {
-                        if let Err(error) = channel.accept_prepared(Some(&write), prepared) {
+                        if let Err(error) =
+                            channel.accept_prepared(&write, prepared.history.clone())
+                        {
                             failed.insert(sequence);
                             channel.fail_projection(
                                 sequence,
@@ -240,7 +244,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
             }
             tokio::select! {
                 changed = updates.changed() => if changed.is_err() { return; },
-                () = channel.stopping.cancelled() => return,
+                () = channel.stopping() => return,
             }
         }
     })
@@ -258,21 +262,21 @@ async fn saved_current(
 }
 
 pub(super) async fn live_projection(
+    store: &StudioStore,
+    thread: &crate::Thread,
     sink: &ThreadStorageSink,
 ) -> Result<crate::studio::thread_projection::LiveProjection> {
-    let current = saved_current(&sink.0.desktop().store, &sink.0.desktop().thread).await?;
+    let current = saved_current(store, thread).await?;
     let epoch = match current {
         Some(current) => current.saved_runtime_epoch,
         None => RuntimeEpoch::new(),
     };
     let mut projection = crate::studio::thread_projection::LiveProjection::new();
     projection.bind_execution(
-        sink.0.channel.order_index(),
+        sink.channel().order_index(),
         epoch,
-        sink.0
-            .desktop()
-            .store
-            .history(&sink.0.thread_id)
+        store
+            .history(sink.thread_id())
             .await?
             .database_id()
             .to_owned(),
@@ -296,13 +300,12 @@ pub(crate) async fn save_terminal_report_with_finish(
 ) -> Result<()> {
     let (sink, terminal, handed) = stage_terminal_report(store, thread, message, finish).await?;
     let sequence = terminal.effect.sequence;
-    sink.admit(&thread.id, terminal)?;
-    sink.0.channel.accept_prepared(None, handed)?;
-    sink.0
-        .channel
+    sink.admit_export(&thread.id, terminal.clone())?;
+    sink.channel().accept_prepared(&terminal, handed)?;
+    sink.channel()
         .await_handoff_durable(&thread.id, sequence)
         .await?;
-    sink.0.channel.stop_and_join().await
+    sink.channel().stop_and_join().await
 }
 
 /// Freeze a real writer batch without admitting its prepared handoff yet.
@@ -311,7 +314,11 @@ pub(in crate::studio) async fn stage_terminal_report(
     thread: &crate::Thread,
     message: any_agent::thread::inbox::ThreadMessage,
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
-) -> Result<(ThreadStorageSink, Arc<HistoryExport>, Arc<PreparedEffect>)> {
+) -> Result<(
+    ThreadStorageSink,
+    Arc<HistoryExport>,
+    Arc<PreparedHistoryFacts>,
+)> {
     let saved = saved_current(store, thread).await?;
     // This is a new History producer incarnation. Its handoff sequence starts at one;
     // an independent Current revision cannot seed History admission or durability.
@@ -345,13 +352,13 @@ pub(in crate::studio) async fn stage_terminal_report(
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
     let mut projection = crate::studio::thread_projection::LiveProjection::new();
     projection.bind_execution(
-        sink.0.channel.order_index(),
+        sink.channel().order_index(),
         RuntimeEpoch::new(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
     let prepared =
         projection.prepare_committed(thread.into(), &terminal.effect, &terminal.state)?;
-    let mut handed = (*prepared).clone();
+    let mut handed = (*prepared.history).clone();
     handed.parent_report = Some(Arc::new(message));
     handed.parent_finish = finish;
     let handed = Arc::new(handed);
@@ -399,6 +406,7 @@ pub(super) struct Fixture {
     _temp: tempfile::TempDir,
     pub(super) store: StudioStore,
     pub(super) sink: ThreadStorageSink,
+    pub(super) thread: crate::Thread,
     pub(super) projection: crate::studio::thread_projection::LiveProjection,
 }
 
@@ -407,12 +415,14 @@ impl Fixture {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         register_test_thread(&store, &test_thread(id)).await?;
-        let sink = ThreadStorageSink::new(store.clone(), test_thread(id)).await?;
-        let projection = live_projection(&sink).await?;
+        let thread = test_thread(id);
+        let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
+        let projection = live_projection(&store, &thread, &sink).await?;
         Ok(Self {
             _temp: temp,
             store,
             sink,
+            thread,
             projection,
         })
     }
@@ -421,41 +431,28 @@ impl Fixture {
         &mut self,
         write: &Arc<HistoryExport>,
     ) -> Result<Arc<PreparedEffect>> {
-        let id = self.sink.0.thread_id.clone();
-        self.sink.admit(&id, write.clone())?;
+        self.sink
+            .admit_export(self.sink.thread_id(), write.clone())?;
         self.project(write)
     }
 
     pub(super) fn project(&mut self, write: &Arc<HistoryExport>) -> Result<Arc<PreparedEffect>> {
         let prepared = self.projection.prepare_committed(
-            (&self.sink.0.desktop().thread).into(),
+            (&self.thread).into(),
             &write.effect,
             &write.state,
         )?;
-        ensure!(
-            self.sink.0.channel.prepare(prepared.clone()),
-            "handoff refused"
-        );
+        self.sink
+            .channel()
+            .accept_prepared(write, prepared.history.clone())?;
         Ok(prepared)
-    }
-
-    pub(super) fn select(&self, now: Instant) -> batch::Selection {
-        batch::select(&mut lock_progress(&self.sink.0), now, 0, false)
     }
 
     pub(super) async fn finish(&self, sequence: u64) -> Result<()> {
         self.sink
-            .0
-            .channel
-            .await_handoff_durable(&self.sink.0.thread_id, sequence)
+            .channel()
+            .await_handoff_durable(self.sink.thread_id(), sequence)
             .await?;
-        self.sink.0.channel.stop_and_join().await
-    }
-}
-
-pub(super) fn ready(selection: batch::Selection) -> Vec<batch::Effect> {
-    match selection {
-        batch::Selection::Ready(effects) => effects,
-        _ => panic!("expected a frozen prepared prefix"),
+        self.sink.channel().stop_and_join().await
     }
 }

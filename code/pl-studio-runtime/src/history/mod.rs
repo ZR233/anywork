@@ -15,8 +15,4 @@ pub(crate) use pl_studio_storage::history::event;
 #[cfg(test)]
 mod run_capture_tests;
 
-pub(crate) fn milliseconds_from_seconds(seconds: i64) -> Result<i64> {
-    seconds.checked_mul(1000).ok_or_else(|| {
-        HistoryError::InvalidEvent("native timestamp exceeds the history millisecond range".into())
-    })
-}
+pub(crate) use pl_studio_storage::history::milliseconds_from_seconds;

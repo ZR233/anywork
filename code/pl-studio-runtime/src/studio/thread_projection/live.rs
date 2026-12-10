@@ -242,7 +242,7 @@ impl LiveProjection {
             .as_ref()
             .filter(|record| record.state != any_agent::thread::TurnState::Running)
             .map(|record| record.turn_id.clone());
-        let prepared = Arc::new(PreparedEffect {
+        let history = Arc::new(prepared::PreparedHistoryFacts {
             sequence: effect.sequence,
             committed_at: effect.committed_at,
             run_id: run,
@@ -253,15 +253,17 @@ impl LiveProjection {
             retained_resources: retained_resources.into(),
             terminal_turn_id,
             parent_report: None,
-            parent_settlement:
-                crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::none(),
             parent_finish: None,
             terminal_retention: None,
             review_delivery: review_delivery.into(),
         });
         self.mark_completed_drafts(&completion_drafts);
         self.retain(state);
-        Ok(prepared)
+        Ok(Arc::new(PreparedEffect {
+            history,
+            parent_settlement:
+                crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::none(),
+        }))
     }
 
     fn mark_completed_drafts(&self, drafts: &[CompletionDraft]) {

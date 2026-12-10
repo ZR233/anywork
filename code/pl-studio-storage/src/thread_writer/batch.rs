@@ -8,7 +8,7 @@ use super::*;
 use crate::history::HistoryEvent;
 use std::collections::BTreeSet;
 
-pub(crate) mod events;
+pub(super) mod events;
 
 use events::{EffectPreparationContext, millis, run_event};
 
@@ -28,7 +28,7 @@ pub(super) struct FrozenBatch {
 pub(super) struct Effect {
     pub(super) sequence: u64,
     pub(super) write: Arc<HistoryExport>,
-    pub(super) prepared: Arc<PreparedEffect>,
+    pub(super) prepared: Arc<PreparedHistoryFacts>,
     bytes: u64,
 }
 
@@ -79,7 +79,7 @@ pub(super) fn select(
         let deadline = head.admitted_at + WINDOW;
         let pressure = resident_pressure
             || progress.pressure_paused
-            || progress.fault == Some(crate::HistoryFault::QueueFull)
+            || progress.fault == Some(HistoryFault::QueueFull)
             || progress.effects.len() >= MAX_HISTORY_BATCHES
             || progress.effect_bytes >= MAX_HISTORY_THREAD_BYTES
             || process_bytes >= MAX_HISTORY_PROCESS_BYTES;
@@ -157,36 +157,21 @@ async fn freeze_batch(
         if !effect_events.is_empty() {
             events.push(Arc::from(effect_events));
         }
-        let native_recipient = inner.desktop.as_ref().is_some_and(|desktop| {
-            desktop
-                .thread
-                .parent_thread_id
-                .as_deref()
-                .is_some_and(|parent| {
-                    desktop
-                        .store
-                        .catalog()
-                        .agent_by_thread(parent)
-                        .is_some_and(|agent| {
-                            !matches!(agent.backend, crate::AgentBackend::Acp { .. })
-                        })
-                })
-        });
-        if native_recipient
+        if let Some(projection) = &inner.native_projection
             && let Some(original) = &effect.prepared.parent_report
             && original.payload.format() == "pl.studio.turn-report"
             && original.payload.version() == 3
-        {
-            events.push(Arc::from([
-                crate::studio::session_runtime::native_terminal::obligation_event(
+            && let Some(obligation) = projection
+                .terminal_obligation(
                     original,
                     &effect.write.state,
                     effect.prepared.parent_finish.clone(),
                     &inner.resources,
                     recorded_at,
                 )
-                .await?,
-            ]));
+                .await?
+        {
+            events.push(Arc::from([obligation]));
         }
         validate_capture_repairs(
             history,
@@ -206,7 +191,7 @@ async fn freeze_batch(
                 .filter(|record| !record.is_program_tick() && !record.is_task_completion())
             {
                 originals.push(
-                    crate::studio::history_delivery::inbox_event(
+                    super::delivery::inbox_event(
                         history,
                         &inner.resources,
                         effect.prepared.run_id,
@@ -233,7 +218,7 @@ async fn freeze_batch(
 /// Check the true frozen original, including originals earlier in this SQLite prefix.
 async fn validate_capture_repairs(
     history: &HistoryStore,
-    resources: &pl_studio_storage::resource_store::FileResourceStore,
+    resources: &crate::resource_store::FileResourceStore,
     effect: &Effect,
     prefix: &[Effect],
     frozen: &[Arc<[HistoryEvent]>],
@@ -270,22 +255,22 @@ async fn validate_capture_repairs(
                         || other == repair),
                 "conflicting process capture repairs in one History transaction"
             );
-            let original_id = crate::studio::thread_projection::order::tool_id(&repair.call_id);
+            let original_id = super::order::tool_id(&repair.call_id);
             let frozen_original = frozen
                 .iter()
                 .flat_map(|segment| segment.iter())
                 .find(|event| event.event_id == original_id);
             let original = match frozen_original {
                 Some(event) => {
-                    super::super::tool_task::read_frozen_original(event, resources, &repair.call_id)
+                    super::tool_task::read_frozen_original(event, resources, &repair.call_id)
                         .await?
                 }
-                None => super::super::tool_task::read_by_call(&reader, resources, &repair.call_id)
+                None => super::tool_task::read_by_call(&reader, resources, &repair.call_id)
                     .await?
                     .context("process capture repair lacks its committed original")?,
             };
             repair.validate_saved(&original)?;
-            let previous = crate::studio::history_resources::read_capture_repair(
+            let previous = super::resources::read_capture_repair(
                 &reader,
                 resources,
                 &repair.call_id,
@@ -337,7 +322,7 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<()> {
                 &progress,
                 Instant::now(),
                 "history_store",
-                crate::HistoryFault::WriteFailed,
+                HistoryFault::WriteFailed,
                 &safe_error_reasons(error),
             );
         }

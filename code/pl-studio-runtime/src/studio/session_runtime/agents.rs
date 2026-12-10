@@ -2172,7 +2172,7 @@ pub(crate) mod archive_tests {
             let storage = binding.storage.clone();
             let completion = async move {
                 completing_thread
-                    .attach_history(HistorySinkHandle::new(storage))
+                    .attach_history(HistorySinkHandle::new(storage.into_storage()))
                     .await
                     .map_err(Arc::new)
             }

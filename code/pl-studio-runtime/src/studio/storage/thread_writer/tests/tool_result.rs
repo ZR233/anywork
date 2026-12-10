@@ -274,7 +274,7 @@ fn query_page(owner: &AgentHost, turn: &str) -> Result<Value> {
 }
 
 async fn finish_history(sink: &ThreadStorageSink, id: &str, sequence: u64) -> Result<()> {
-    let channel = &sink.0.channel;
+    let channel = sink.channel();
     let mut updates = channel.subscribe();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -323,7 +323,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let owner =
         AgentHost::start_current(id.into(), Some(DynModelSession::new(Script { cursor: 0 })))?;
     owner
-        .attach_history(HistorySinkHandle::new(fixture.sink.clone()))
+        .attach_history(HistorySinkHandle::new(fixture.sink.clone().into_storage()))
         .await?;
     let projector = spawn_live_projection_for_thread(fixture.store.clone(), id);
     let command = any_agent::tool::opaque::RuntimeTool::new(CommandResult {
@@ -368,7 +368,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let current = owner.capture_current(CancellationToken::new()).await?;
     assert!(current.state.deliveries.is_empty());
     let current_file =
-        crate::agent_host::current_file::CurrentFile::new(paths.root().to_owned(), id.into());
+        crate::agent_host::current_file::current_file(paths.root().to_owned(), id.into());
     current_file.save(current).await?;
     finish_history(&fixture.sink, id, owner.snapshot().commit_sequence).await?;
     projector.await?;
@@ -438,11 +438,11 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
 
     let cold_sink = ThreadStorageSink::new(fixture.store.clone(), test_thread(id)).await?;
     let current = current_file
-        .load()
+        .read(crate::agent_host::current_file::CurrentRead::Strict)
         .await?
         .context("cold Current is absent")?;
     let cold = AgentHost::restore_current(current, Some(DynModelSession::new(Script { cursor })))?;
-    cold.attach_history(HistorySinkHandle::new(cold_sink.clone()))
+    cold.attach_history(HistorySinkHandle::new(cold_sink.clone().into_storage()))
         .await?;
     let reprojector = spawn_live_projection_for_thread(fixture.store.clone(), id);
     cold.register_tools(crate::test_fixture_binding_host::native_tools(
@@ -493,8 +493,8 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     let paths = fixture.store.registered_session_paths(id)?;
     let resources =
         pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
-    let channel = fixture.sink.0.channel.clone();
-    let history = fixture.sink.0.history.clone();
+    let channel = fixture.sink.channel().clone();
+    let history = fixture.store.history(id).await?;
     let frozen_task =
         |call_id: &str, tool_id: &str, kind, started_sequence| -> Result<TaskRecord> {
             Ok(TaskRecord {
@@ -725,7 +725,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             call_id: process.call_id.clone(),
             reference: reference.clone(),
         }]);
-        fixture.sink.admit(id, repair.clone())?;
+        fixture.sink.admit_export(id, repair.clone())?;
         assert!(channel.subscribe().borrow().committed_sequence < sequence);
         let prepared = fixture.project(&repair)?;
         assert!(prepared.history_events.is_empty());

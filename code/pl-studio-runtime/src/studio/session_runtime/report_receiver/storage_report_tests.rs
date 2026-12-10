@@ -178,7 +178,9 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
     let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
     let channel = store.thread_persistence().history_channel(&protocol.id);
     let thread = AgentHost::start_current(protocol.id.clone(), None)?;
-    thread.attach_history(HistorySinkHandle::new(sink)).await?;
+    thread
+        .attach_history(HistorySinkHandle::new(sink.into_storage()))
+        .await?;
     let epoch = thread.runtime_epoch();
     let mut current_store = store.state_for(&protocol.workspace_id, &protocol.id)?;
     current_store

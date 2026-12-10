@@ -3,7 +3,6 @@ use crate::studio::session_runtime::pending_delivery::{
     PENDING_NATIVE_DELIVERY_FORMAT, PENDING_NATIVE_DELIVERY_VERSION, PendingNativeDelivery,
 };
 use any_agent::thread::extensions::ExtensionMutation;
-use any_agent::thread::history_sink::HistorySink;
 
 fn report(evidence: &str) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let child = Fixture::protocol("child", Some("parent"));
@@ -474,7 +473,7 @@ async fn live_terminal_waits_for_exact_source_history_handoff_before_recipient_a
         .await?;
     let channel = store.thread_persistence().history_channel(&child.id);
     let authority = Arc::new(TerminalAuthority::capture(&write.state)?);
-    sink.admit(&child.id, write)?;
+    sink.admit_export(&child.id, write.clone())?;
     let database = store
         .session_paths(&child.workspace_id, &child.id)?
         .history_database();
@@ -494,7 +493,7 @@ async fn live_terminal_waits_for_exact_source_history_handoff_before_recipient_a
         })
         .await?;
     // The reliable handoff is accepted, but its actual source SQLite transaction cannot commit.
-    channel.accept_prepared(None, prepared)?;
+    channel.accept_prepared(&write, prepared)?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner)?;

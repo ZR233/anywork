@@ -5,16 +5,16 @@ use pl_studio_storage::current_file::{CurrentFile, LegacyCurrentCodec};
 
 /// The persisted writer is storage-owned; only historical decoding is injected.
 pub(crate) fn current_file(directory: PathBuf, thread_id: String) -> CurrentFile {
+    CurrentFile::new(directory, thread_id, legacy_codec())
+}
+
+pub(crate) fn legacy_codec() -> LegacyCurrentCodec {
     use pl_studio_migration::current;
-    CurrentFile::new(
-        directory,
-        thread_id,
-        LegacyCurrentCodec {
-            schema_version: current::schema_version,
-            recognizes: current::is_legacy,
-            decode: current::decode_legacy,
-        },
-    )
+    LegacyCurrentCodec {
+        schema_version: current::schema_version,
+        recognizes: current::is_legacy,
+        decode: current::decode_legacy,
+    }
 }
 
 /// Explicit history-upgrade read boundary. Verify the decoded Current and preserve its exact bytes.

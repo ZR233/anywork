@@ -40,7 +40,7 @@ pub(super) async fn run(
     loop {
         let committed = changes.borrow_and_update().committed_sequence;
         projection.confirm_sources(committed);
-        if channel.stopping.is_cancelled() {
+        if channel.is_stopping() {
             break;
         }
         if let Some(write) = channel.next_unprojected() {
@@ -76,7 +76,7 @@ pub(super) async fn run(
                         }
                     }
                 }
-                channel.accept_prepared(Some(&write), prepared)
+                channel.accept_prepared(&write, prepared.history.clone())
             })();
             if let Err(error) = result {
                 channel.fail_isolated_projection(write.effect.sequence, error.to_string());
@@ -93,7 +93,7 @@ pub(super) async fn run(
                     break;
                 }
             }
-            () = channel.stopping.cancelled() => break,
+            () = channel.stopping() => break,
         }
     }
     channel.release_projection_retention();

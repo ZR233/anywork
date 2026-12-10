@@ -1,12 +1,8 @@
 use pl_studio_storage::product_database::ProductDatabase;
 use sea_orm::DatabaseConnection;
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::path::PathBuf;
 
-use crate::history::{HistoryLimits, HistoryStore};
+use crate::history::HistoryStore;
 use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
 use crate::studio::storage::history_migration::prepare_history;
@@ -43,9 +39,7 @@ pub struct StudioStore {
     workspaces: workspaces::WorkspaceStore,
     thread_persistence: ThreadPersistenceCoordinator,
     attachment_catalogs: pl_studio_storage::attachments::AttachmentCatalogStore,
-    history_admission: std::sync::Arc<tokio::sync::RwLock<()>>,
     paths: StudioPaths,
-    session_resource_stores: Arc<Mutex<HashMap<PathBuf, FileResourceStore>>>,
     legacy_retirements: std::sync::Arc<std::collections::BTreeSet<String>>,
     // Only the in-memory test store owns a temporary home. Drop recycles it after the
     // database fields above have closed their files.
@@ -93,29 +87,25 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<HistoryStore> {
-        self.ensure_delete_read_allowed(thread_id).await?;
-        if let Some(shared) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(shared);
-        }
-        let _maintenance = self.history_admission.write().await;
-        self.ensure_delete_read_allowed(thread_id).await?;
-        if let Some(shared) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(shared);
-        }
-        let session = self.session_paths(workspace_id, thread_id)?;
-        let path = session.history_database();
-        Box::pin(prepare_history(
-            &path,
-            session.root(),
-            thread_id,
-            #[cfg(feature = "history-migration")]
-            &self.thread_persistence,
-        ))
-        .await?;
-        let opened = HistoryStore::open(&path, thread_id, HistoryLimits::default()).await?;
-        Ok(self
-            .thread_persistence
-            .install_shared_history(thread_id, &opened))
+        self.thread_persistence
+            .open_history_writer(
+                thread_id,
+                || self.ensure_delete_read_allowed(thread_id),
+                async {
+                    let session = self.session_paths(workspace_id, thread_id)?;
+                    let path = session.history_database();
+                    Box::pin(prepare_history(
+                        &path,
+                        session.root(),
+                        thread_id,
+                        #[cfg(feature = "history-migration")]
+                        &self.thread_persistence,
+                    ))
+                    .await?;
+                    Ok(path)
+                },
+            )
+            .await
     }
 
     /// Recovery only enters writer admission if there is a saved History.
@@ -153,7 +143,7 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<()> {
-        let _maintenance = self.history_admission.write().await;
+        let _maintenance = self.thread_persistence.history_maintenance().await;
         self.ensure_delete_read_allowed(thread_id).await?;
         let session = self.session_paths(workspace_id, thread_id)?;
         prepare_history(&session.history_database(), session.root(), thread_id).await
@@ -161,7 +151,7 @@ impl StudioStore {
 
     /// Runs maintenance for a saved conversation without opening a history writer.
     pub(crate) async fn prepare_conversation_history(&self, thread_id: &str) -> anyhow::Result<()> {
-        let _maintenance = self.history_admission.write().await;
+        let _maintenance = self.thread_persistence.history_maintenance().await;
         self.ensure_delete_read_allowed(thread_id).await?;
         let session = self.registered_session_paths(thread_id)?;
         // A History-disabled build must reject before Current maintenance can write.
@@ -190,23 +180,28 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        self.ensure_delete_read_allowed(thread_id).await?;
-        if let Some(history) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(history.reader());
-        }
-        let _maintenance = self.history_admission.write().await;
-        if let Some(history) = self.thread_persistence.shared_history(thread_id) {
-            return Ok(history.reader());
-        }
-        self.open_history_database_read_only(thread_id).await
+        self.thread_persistence
+            .open_history_reader(
+                thread_id,
+                false,
+                self.ensure_delete_read_allowed(thread_id),
+                self.open_history_database_read_only(thread_id),
+            )
+            .await
     }
 
     pub(crate) async fn open_committed_history_reader(
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        let _maintenance = self.history_admission.write().await;
-        self.open_history_database_read_only(thread_id).await
+        self.thread_persistence
+            .open_history_reader(
+                thread_id,
+                true,
+                self.ensure_delete_read_allowed(thread_id),
+                self.open_history_database_read_only(thread_id),
+            )
+            .await
     }
 
     async fn open_history_database_read_only(
@@ -291,7 +286,7 @@ impl StudioStore {
     pub(in crate::studio) async fn deletion_storage_admission(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, ()> {
-        self.history_admission.write().await
+        self.thread_persistence.history_maintenance().await
     }
 
     /// 一条 ACP 接入专属的空探测工作目录；只由稳定接入 ID 派生，不使用用户项目。
@@ -310,21 +305,11 @@ impl StudioStore {
     }
 
     pub(crate) fn resources_at(&self, root: PathBuf) -> FileResourceStore {
-        let mut stores = self
-            .session_resource_stores
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        stores
-            .entry(root.clone())
-            .or_insert_with(|| FileResourceStore::new(root))
-            .clone()
+        self.thread_persistence.resources_at(root)
     }
 
     pub(crate) fn forget_resources_at(&self, root: &std::path::Path) {
-        self.session_resource_stores
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(root);
+        self.thread_persistence.forget_resources_at(root);
     }
 
     pub(crate) fn session_resources_dir(&self, thread_id: &str) -> anyhow::Result<PathBuf> {
