@@ -11,7 +11,11 @@ use any_agent::tool::opaque::{CallContext, ToolError};
 use anyhow::{Context, Result, bail};
 #[cfg(test)]
 use pl_agent_tool::Tool;
-use query::*;
+use pl_studio_session::history_query::{
+    ReportStatus, SessionInput, SessionQueryResult, report_from_frozen_context, unavailable_report,
+    validate_report_input,
+};
+use query::directory_snapshot;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -168,14 +172,14 @@ impl super::agents::StudioAgentHost {
             .authorize(self.identity.thread_id.as_str(), &resolved_thread)
             .await?;
         if matches!(target_binding, crate::AgentBinding::Acp(_)) {
-            let (reference, offset, max_bytes) = query::validate_report_input(&input)?;
+            let (reference, offset, max_bytes) = validate_report_input(&input)?;
             let completed = tokio::select! {
                 biased;
                 _ = context.cancellation.cancelled() => anyhow::bail!("report query cancelled"),
                 result = super::acp::read_resident_report(&owner, &target, &reference) => result?,
             };
             let Some(completed) = completed else {
-                return Ok(SessionQueryResult::Report(query::unavailable_report(
+                return Ok(SessionQueryResult::Report(unavailable_report(
                     &reference, offset,
                 )));
             };
@@ -184,7 +188,7 @@ impl super::agents::StudioAgentHost {
             } else {
                 "ACP terminal report"
             };
-            let mut report = query::report_from_frozen_context(
+            let mut report = report_from_frozen_context(
                 &reference,
                 heading,
                 &completed.summary,
@@ -192,7 +196,7 @@ impl super::agents::StudioAgentHost {
                 max_bytes,
             )?;
             if completed.truncated {
-                report.status = query::ReportStatus::Incomplete;
+                report.status = ReportStatus::Incomplete;
                 report.truncated = true;
             }
             return Ok(SessionQueryResult::Report(report));

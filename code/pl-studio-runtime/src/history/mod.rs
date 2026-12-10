@@ -2,8 +2,7 @@
 
 pub use pl_studio_storage::history::types::*;
 pub(crate) use pl_studio_storage::history::{
-    BusinessFactEnvelope, HistorySessionWindowFilter, RunHistoryLease, capture_lifecycle,
-    public_event,
+    BusinessFactEnvelope, RunHistoryLease, capture_lifecycle, public_event,
 };
 pub use pl_studio_storage::history::{
     EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope, HistoryReader, HistoryStore,

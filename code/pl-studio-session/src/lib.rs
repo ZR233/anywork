@@ -8,6 +8,7 @@
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
 pub mod execution_commit;
+pub mod history_query;
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;

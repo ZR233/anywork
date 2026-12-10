@@ -4725,8 +4725,15 @@ name = "pl-studio-session"
 version = "0.1.0"
 dependencies = [
  "any-agent",
+ "anyhow",
+ "base64 0.23.1",
  "futures",
  "pl-protocol",
+ "pl-studio-protocol",
+ "pl-studio-storage",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
