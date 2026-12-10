@@ -889,7 +889,10 @@ mod tests {
                 )
                 .await?;
             seed.database()
-                .execute_unprepared(include_str!("../store/agent_evaluations.sql"))
+                .execute_unprepared(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../pl-studio-storage/src/studio_store/agent_evaluations.sql"
+                )))
                 .await?;
             seed.database().execute_unprepared(
                 "INSERT INTO agent_evaluations
