@@ -149,7 +149,8 @@ mod tests {
         .await?;
 
         let receipt = store
-            .load_acp_file_display(&thread.id, display)
+            .acp_file_displays()
+            .load_receipt(&thread.id, display)
             .await?
             .expect("upgraded display receipt");
         let [FileDisplayResult::Ready { resource, .. }] = receipt.files.as_slice() else {
@@ -158,7 +159,8 @@ mod tests {
         let key = pl_studio_storage::resource_store::resource_key(resource.id())?;
         assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
         let resolved = store
-            .find_acp_file_display_resource(&thread.id, resource.id())
+            .acp_file_displays()
+            .find_resource(&thread.id, resource.id())
             .await?
             .expect("owned resource");
         assert_eq!(
@@ -220,30 +222,35 @@ mod tests {
 
         assert!(
             store
-                .load_acp_file_display("acp-thread-1", "../bad")
+                .acp_file_displays()
+                .load_receipt("acp-thread-1", "../bad")
                 .await
                 .is_err()
         );
         assert!(
             store
-                .load_acp_file_display("other-thread", "disp-abc_123")
+                .acp_file_displays()
+                .load_receipt("other-thread", "disp-abc_123")
                 .await?
                 .is_none()
         );
         let loaded = store
-            .load_acp_file_display("acp-thread-1", "disp-abc_123")
+            .acp_file_displays()
+            .load_receipt("acp-thread-1", "disp-abc_123")
             .await?
             .expect("saved receipt");
         assert_eq!(loaded.caption.as_deref(), Some("Charts"));
         assert_eq!(loaded.files.len(), 2);
 
         let found = store
-            .find_acp_file_display_resource("acp-thread-1", resource.id())
+            .acp_file_displays()
+            .find_resource("acp-thread-1", resource.id())
             .await?;
         assert_eq!(found, Some(resource.clone()));
         assert_eq!(
             store
-                .find_acp_file_display_resource("other-thread", resource.id())
+                .acp_file_displays()
+                .find_resource("other-thread", resource.id())
                 .await?,
             None
         );

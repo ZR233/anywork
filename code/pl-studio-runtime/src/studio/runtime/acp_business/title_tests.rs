@@ -522,12 +522,11 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
             ("catalog-error", AcpBusinessFailureKind::Preparation),
             ("rollback-error", AcpBusinessFailureKind::Publication),
         ] {
-            let pause = if expected == AcpBusinessFailureKind::Preparation {
-                runtime.store.attachment_write_pause()
+            let (entered, release) = if expected == AcpBusinessFailureKind::Preparation {
+                runtime.store.pause_attachment_write(&target.thread_id)
             } else {
-                &resources.composer_submit_pause
+                resources.composer_submit_pause.arm(&target.thread_id)
             };
-            let (entered, release) = pause.arm(&target.thread_id);
             let block_catalog = expected == AcpBusinessFailureKind::Publication;
             let cancel = async {
                 timeout(DEADLINE, entered).await??;
@@ -1220,10 +1219,7 @@ async fn acp_catalog_write_allows_another_session_and_cancelled_input_never_reac
         Fixture::ready(&mut b).await?;
         a.completion.wait().await?;
         b.completion.wait().await?;
-        let (reached, release) = runtime
-            .store
-            .attachment_write_pause()
-            .arm(&a.target.thread_id);
+        let (reached, release) = runtime.store.pause_attachment_write(&a.target.thread_id);
         let request = |target, id: &str| {
             runtime.acp_submit_composer(
                 target,
