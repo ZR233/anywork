@@ -15,9 +15,9 @@ pub mod history_query;
 pub mod interaction_command;
 pub mod interaction_key;
 pub mod interaction_projection;
-pub mod user_input;
 pub mod native_report;
 pub mod shutdown;
+pub mod user_input;
 pub mod wake_gate;
 pub mod wake_leases;
 

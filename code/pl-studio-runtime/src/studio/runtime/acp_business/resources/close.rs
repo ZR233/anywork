@@ -500,17 +500,15 @@ impl AcpResources {
                         && self
                             .stage("hostTools", tools.is_some(), async {
                                 if let Some(tools) = tools {
-                                    tools.await.map_err(
-                                        |error| {
-                                            Failure::operation(
-                                                "hostTools",
-                                                Kind::Unavailable,
-                                                true,
-                                                "a Host tool could not close",
-                                                &error,
-                                            )
-                                        },
-                                    )?;
+                                    tools.await.map_err(|error| {
+                                        Failure::operation(
+                                            "hostTools",
+                                            Kind::Unavailable,
+                                            true,
+                                            "a Host tool could not close",
+                                            &error,
+                                        )
+                                    })?;
                                 }
                                 Ok(())
                             })
