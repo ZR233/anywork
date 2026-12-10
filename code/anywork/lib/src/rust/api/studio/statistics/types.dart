@@ -4,16 +4,13 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
-import '../types/error.dart';
 import '../types/thread_stream.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
-import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 
 import 'types/agent.dart';
-part 'types.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class BridgeStatisticsEffortPage {
   final String ownerEpoch;
@@ -127,23 +124,6 @@ class BridgeStatisticsEffortSummary {
           tokensPerSecond == other.tokensPerSecond &&
           averageTtftMillis == other.averageTtftMillis &&
           averageResponseMillis == other.averageResponseMillis;
-}
-
-@freezed
-sealed class BridgeStatisticsFeedEvent with _$BridgeStatisticsFeedEvent {
-  const BridgeStatisticsFeedEvent._();
-
-  const factory BridgeStatisticsFeedEvent.baseline({
-    required BridgeStatisticsFeedHeader publication,
-  }) = BridgeStatisticsFeedEvent_Baseline;
-  const factory BridgeStatisticsFeedEvent.data({
-    required BridgeStatisticsFeedHeader publication,
-  }) = BridgeStatisticsFeedEvent_Data;
-  const factory BridgeStatisticsFeedEvent.failure({
-    required BridgeError error,
-  }) = BridgeStatisticsFeedEvent_Failure;
-  const factory BridgeStatisticsFeedEvent.closed() =
-      BridgeStatisticsFeedEvent_Closed;
 }
 
 /// Identity and status of one delivered latest-value publication.

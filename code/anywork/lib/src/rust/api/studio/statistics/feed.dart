@@ -12,9 +12,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'types.dart';
 import 'types/agent.dart';
 
-// These functions are ignored because they are not marked as `pub`: `ensure_event_admission`, `open_statistics`, `reserve_event_slots`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeStatisticsFeedInner`, `StatisticsEventSlots`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `close`, `request_close`
+// These functions are ignored because they are not marked as `pub`: `open_statistics`
+// These functions are ignored (category: IgnoreBecauseNotAllowedOwner): `close`, `next`, `request_close`
 
 /// Opens one independent latest-value statistics feed from the canonical runtime owner.
 Future<BridgeStatisticsFeed> openStatisticsFeed() =>
@@ -25,13 +24,12 @@ abstract class BridgeStatisticsFeed implements RustOpaqueInterface {
   /// Confirms the next contiguous delivery prefix; repeated old ACKs are idempotent.
   Future<void> acknowledge({required BigInt deliverySequence});
 
-  /// Seals admission, cancels waits, joins in-flight calls and scopes, then releases the managed
-  /// owner. A failed/abandoned wait leaves the original feed available for retry.
+  /// Seals admission, joins in-flight reads and immutable scopes, then releases the owner.
+  /// A failed/abandoned wait leaves this exact handle available for retry.
   Future<void> close();
 
-  /// Opens the ordered typed push stream for this feed. Its producer and sink remain owned by
-  /// the observation scope until close confirms that both tasks have stopped.
-  Stream<BridgeStatisticsFeedEvent> events();
+  /// Pulls the next latest-value publication. The first returned publication is the baseline.
+  Future<BridgeStatisticsFeedHeader?> next();
 
   /// Opens a scope fixed to a publication previously returned by this feed.
   Future<BridgeStatisticsReadScope> openScope({
@@ -39,7 +37,7 @@ abstract class BridgeStatisticsFeed implements RustOpaqueInterface {
   });
 
   /// Synchronously seals this feed before asynchronous close/join begins.
-  Future<void> requestClose();
+  void requestClose();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeStatisticsReadScope>>

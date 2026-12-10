@@ -56,14 +56,12 @@ extension BridgeAgentStatisticsFeedEventPatterns on BridgeAgentStatisticsFeedEve
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAgentStatisticsFeedEvent_Snapshot value)?  snapshot,TResult Function( BridgeAgentStatisticsFeedEvent_Deleted value)?  deleted,TResult Function( BridgeAgentStatisticsFeedEvent_Failure value)?  failure,TResult Function( BridgeAgentStatisticsFeedEvent_Closed value)?  closed,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAgentStatisticsFeedEvent_Snapshot value)?  snapshot,TResult Function( BridgeAgentStatisticsFeedEvent_Deleted value)?  deleted,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeAgentStatisticsFeedEvent_Snapshot() when snapshot != null:
 return snapshot(_that);case BridgeAgentStatisticsFeedEvent_Deleted() when deleted != null:
-return deleted(_that);case BridgeAgentStatisticsFeedEvent_Failure() when failure != null:
-return failure(_that);case BridgeAgentStatisticsFeedEvent_Closed() when closed != null:
-return closed(_that);case _:
+return deleted(_that);case _:
   return orElse();
 
 }
@@ -81,14 +79,12 @@ return closed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAgentStatisticsFeedEvent_Snapshot value)  snapshot,required TResult Function( BridgeAgentStatisticsFeedEvent_Deleted value)  deleted,required TResult Function( BridgeAgentStatisticsFeedEvent_Failure value)  failure,required TResult Function( BridgeAgentStatisticsFeedEvent_Closed value)  closed,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAgentStatisticsFeedEvent_Snapshot value)  snapshot,required TResult Function( BridgeAgentStatisticsFeedEvent_Deleted value)  deleted,}){
 final _that = this;
 switch (_that) {
 case BridgeAgentStatisticsFeedEvent_Snapshot():
 return snapshot(_that);case BridgeAgentStatisticsFeedEvent_Deleted():
-return deleted(_that);case BridgeAgentStatisticsFeedEvent_Failure():
-return failure(_that);case BridgeAgentStatisticsFeedEvent_Closed():
-return closed(_that);}
+return deleted(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -102,14 +98,12 @@ return closed(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAgentStatisticsFeedEvent_Snapshot value)?  snapshot,TResult? Function( BridgeAgentStatisticsFeedEvent_Deleted value)?  deleted,TResult? Function( BridgeAgentStatisticsFeedEvent_Failure value)?  failure,TResult? Function( BridgeAgentStatisticsFeedEvent_Closed value)?  closed,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAgentStatisticsFeedEvent_Snapshot value)?  snapshot,TResult? Function( BridgeAgentStatisticsFeedEvent_Deleted value)?  deleted,}){
 final _that = this;
 switch (_that) {
 case BridgeAgentStatisticsFeedEvent_Snapshot() when snapshot != null:
 return snapshot(_that);case BridgeAgentStatisticsFeedEvent_Deleted() when deleted != null:
-return deleted(_that);case BridgeAgentStatisticsFeedEvent_Failure() when failure != null:
-return failure(_that);case BridgeAgentStatisticsFeedEvent_Closed() when closed != null:
-return closed(_that);case _:
+return deleted(_that);case _:
   return null;
 
 }
@@ -126,13 +120,11 @@ return closed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentStatisticsSnapshot snapshot)?  snapshot,TResult Function( BridgeAgentKey agent,  BigInt revision)?  deleted,TResult Function( BridgeError error)?  failure,TResult Function()?  closed,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentStatisticsSnapshot snapshot)?  snapshot,TResult Function( BridgeAgentKey agent,  BigInt revision)?  deleted,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAgentStatisticsFeedEvent_Snapshot() when snapshot != null:
 return snapshot(_that.snapshot);case BridgeAgentStatisticsFeedEvent_Deleted() when deleted != null:
-return deleted(_that.agent,_that.revision);case BridgeAgentStatisticsFeedEvent_Failure() when failure != null:
-return failure(_that.error);case BridgeAgentStatisticsFeedEvent_Closed() when closed != null:
-return closed();case _:
+return deleted(_that.agent,_that.revision);case _:
   return orElse();
 
 }
@@ -150,13 +142,11 @@ return closed();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentStatisticsSnapshot snapshot)  snapshot,required TResult Function( BridgeAgentKey agent,  BigInt revision)  deleted,required TResult Function( BridgeError error)  failure,required TResult Function()  closed,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentStatisticsSnapshot snapshot)  snapshot,required TResult Function( BridgeAgentKey agent,  BigInt revision)  deleted,}) {final _that = this;
 switch (_that) {
 case BridgeAgentStatisticsFeedEvent_Snapshot():
 return snapshot(_that.snapshot);case BridgeAgentStatisticsFeedEvent_Deleted():
-return deleted(_that.agent,_that.revision);case BridgeAgentStatisticsFeedEvent_Failure():
-return failure(_that.error);case BridgeAgentStatisticsFeedEvent_Closed():
-return closed();}
+return deleted(_that.agent,_that.revision);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -170,13 +160,11 @@ return closed();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentStatisticsSnapshot snapshot)?  snapshot,TResult? Function( BridgeAgentKey agent,  BigInt revision)?  deleted,TResult? Function( BridgeError error)?  failure,TResult? Function()?  closed,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentStatisticsSnapshot snapshot)?  snapshot,TResult? Function( BridgeAgentKey agent,  BigInt revision)?  deleted,}) {final _that = this;
 switch (_that) {
 case BridgeAgentStatisticsFeedEvent_Snapshot() when snapshot != null:
 return snapshot(_that.snapshot);case BridgeAgentStatisticsFeedEvent_Deleted() when deleted != null:
-return deleted(_that.agent,_that.revision);case BridgeAgentStatisticsFeedEvent_Failure() when failure != null:
-return failure(_that.error);case BridgeAgentStatisticsFeedEvent_Closed() when closed != null:
-return closed();case _:
+return deleted(_that.agent,_that.revision);case _:
   return null;
 
 }
@@ -321,105 +309,5 @@ as BigInt,
 
 
 }
-
-/// @nodoc
-
-
-class BridgeAgentStatisticsFeedEvent_Failure extends BridgeAgentStatisticsFeedEvent {
-  const BridgeAgentStatisticsFeedEvent_Failure({required this.error}): super._();
-
-
- final  BridgeError error;
-
-/// Create a copy of BridgeAgentStatisticsFeedEvent
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$BridgeAgentStatisticsFeedEvent_FailureCopyWith<BridgeAgentStatisticsFeedEvent_Failure> get copyWith => _$BridgeAgentStatisticsFeedEvent_FailureCopyWithImpl<BridgeAgentStatisticsFeedEvent_Failure>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAgentStatisticsFeedEvent_Failure&&(identical(other.error, error) || other.error == error));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,error);
-}
-
-@override
-String toString() {
-    return 'BridgeAgentStatisticsFeedEvent.failure(error: $error)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $BridgeAgentStatisticsFeedEvent_FailureCopyWith<$Res> implements $BridgeAgentStatisticsFeedEventCopyWith<$Res> {
-  factory $BridgeAgentStatisticsFeedEvent_FailureCopyWith(BridgeAgentStatisticsFeedEvent_Failure value, $Res Function(BridgeAgentStatisticsFeedEvent_Failure) _then) = _$BridgeAgentStatisticsFeedEvent_FailureCopyWithImpl;
-@useResult
-$Res call({
- BridgeError error
-});
-
-
-
-
-}
-/// @nodoc
-class _$BridgeAgentStatisticsFeedEvent_FailureCopyWithImpl<$Res>
-    implements $BridgeAgentStatisticsFeedEvent_FailureCopyWith<$Res> {
-  _$BridgeAgentStatisticsFeedEvent_FailureCopyWithImpl(this._self, this._then);
-
-  final BridgeAgentStatisticsFeedEvent_Failure _self;
-  final $Res Function(BridgeAgentStatisticsFeedEvent_Failure) _then;
-
-/// Create a copy of BridgeAgentStatisticsFeedEvent
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? error = null,}) {
-  return _then(BridgeAgentStatisticsFeedEvent_Failure(
-error: null == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
-as BridgeError,
-  ));
-}
-
-
-}
-
-/// @nodoc
-
-
-class BridgeAgentStatisticsFeedEvent_Closed extends BridgeAgentStatisticsFeedEvent {
-  const BridgeAgentStatisticsFeedEvent_Closed(): super._();
-
-
-
-
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAgentStatisticsFeedEvent_Closed);
-}
-
-
-@override
-int get hashCode => runtimeType.hashCode;
-
-@override
-String toString() {
-    return 'BridgeAgentStatisticsFeedEvent.closed()';
-}
-
-
-}
-
-
-
 
 // dart format on
