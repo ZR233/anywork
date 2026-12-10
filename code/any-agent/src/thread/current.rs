@@ -625,8 +625,14 @@ impl ThreadCurrent {
     /// The continuation basis visible from this exact saved checkpoint, without activation.
     pub fn recovery_continuation(&self) -> Option<ContinuationPoint> {
         self.state.continuation.clone().or_else(|| {
+            // A clean close can retain the last applied call as historical checkpoint
+            // metadata. The call alone does not make that closed thread resumable.
+            let unfinished_call = self.model_call.as_ref().is_some_and(|call| {
+                self.state.lifecycle != ThreadLifecycle::Closed
+                    || !matches!(call.phase, SavedModelPhase::Applied)
+            });
             (self.state.execution.is_some()
-                || self.model_call.is_some()
+                || unfinished_call
                 || self.state.inputs.iter().any(|input| {
                     input.input.purpose.is_message()
                         && input.state == super::input::InputState::Pending
