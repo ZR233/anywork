@@ -63,13 +63,22 @@ impl<R> CloseLife<R> {
             self.phase = SessionPhase::Closing;
         }
     }
+
+    /// 登记调用者启动的关闭任务的 completion。
+    pub fn install(&mut self, completion: CloseCompletion<R>) {
+        self.current = Some(completion);
+    }
+
+    /// 发布一次关闭的终态报告。成功进入 Closed；失败留在 Closing 供重试。
+    pub fn publish(&mut self, report: R, succeeded: bool) {
+        self.last = Some(report);
+        if succeeded {
+            self.phase = SessionPhase::Closed;
+        }
+    }
 }
 
 impl<R: Clone> CloseLife<R> {
-    pub fn last(&self) -> Option<&R> {
-        self.last.as_ref()
-    }
-
     /// 裁决一次关闭调用：运行中的关闭被加入，已 Closed 的返回成功报告，否则进入 Closing
     /// 并要求调用者启动本次关闭。上一次失败的任务只有真正结束后才允许新的运行。
     pub fn admit(&mut self) -> CloseAdmission<R> {
@@ -89,19 +98,6 @@ impl<R: Clone> CloseLife<R> {
         }
         self.phase = SessionPhase::Closing;
         CloseAdmission::Start
-    }
-
-    /// 登记调用者启动的关闭任务的 completion。
-    pub fn install(&mut self, completion: CloseCompletion<R>) {
-        self.current = Some(completion);
-    }
-
-    /// 发布一次关闭的终态报告。成功进入 Closed；失败留在 Closing 供重试。
-    pub fn publish(&mut self, report: R, succeeded: bool) {
-        self.last = Some(report);
-        if succeeded {
-            self.phase = SessionPhase::Closed;
-        }
     }
 }
 

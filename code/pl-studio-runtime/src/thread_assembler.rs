@@ -461,7 +461,7 @@ impl Registry {
     }
 
     pub(crate) fn phase(&self) -> crate::session::SessionPhase {
-        self.life().phase
+        self.life().phase()
     }
 }
 
