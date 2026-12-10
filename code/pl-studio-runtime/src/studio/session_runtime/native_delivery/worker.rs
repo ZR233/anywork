@@ -637,7 +637,6 @@ impl ProjectionWorker {
         let live = live
             .as_mut()
             .expect("live projection owner was just installed");
-        live.publish_display(snapshot, display);
         live.first_send &= *continuous;
         // The projection owner is the single producer of realtime content: it folds every admitted
         // fact exactly once, publishes it into the shared session and broadcasts the typed change,
@@ -709,9 +708,7 @@ impl ProjectionWorker {
         live.retained
             .projection
             .confirm_sources(display.history.committed_sequence);
-        if live.terminal_display_is_dirty() {
-            live.publish_display(snapshot, display);
-        }
+        live.publish_display(snapshot, display);
         if !products {
             return Ok(());
         }

@@ -8,8 +8,8 @@ pub enum BatchStage {
     Frozen,
     Staged,
     Transferred,
-    Displayed,
     Exported,
+    Displayed,
 }
 
 pub struct CommitBatch<F> {
@@ -44,15 +44,6 @@ impl<F> CommitBatch<F> {
         self.frozen.as_ref()
     }
 
-    /// Attach the original fixed History window before staging the terminal obligation.
-    pub fn facts_before_staging(&mut self) -> Option<&mut F> {
-        if self.stage == BatchStage::Frozen {
-            self.frozen.as_mut()
-        } else {
-            None
-        }
-    }
-
     pub fn stage_terminal(&mut self) {
         self.advance(BatchStage::Frozen, BatchStage::Staged);
     }
@@ -62,11 +53,11 @@ impl<F> CommitBatch<F> {
     }
 
     pub fn presented(&mut self) {
-        self.advance(BatchStage::Transferred, BatchStage::Displayed);
+        self.advance(BatchStage::Exported, BatchStage::Displayed);
     }
 
     pub fn exported(&mut self) {
-        self.advance(BatchStage::Displayed, BatchStage::Exported);
+        self.advance(BatchStage::Transferred, BatchStage::Exported);
     }
 
     fn advance(&mut self, previous: BatchStage, next: BatchStage) {

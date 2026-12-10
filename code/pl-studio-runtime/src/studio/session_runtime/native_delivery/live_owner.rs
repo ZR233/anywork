@@ -115,7 +115,7 @@ pub(in crate::studio) struct PendingHandoff {
 
 /// 一笔批次的原 effect 事实与独立的覆盖快照，均只冻结一次。
 pub(in crate::studio) struct FrozenFacts {
-    recorded_at: i64,
+    committed_at: i64,
     export: bool,
     coverage: FrozenCoverage,
     window: Option<Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>>,
@@ -129,10 +129,6 @@ struct FrozenCoverage {
 }
 
 impl LiveOwner {
-    pub(super) fn terminal_display_is_dirty(&self) -> bool {
-        self.terminal_display_dirty
-    }
-
     pub(super) async fn open(
         projector: &ObservationServices,
         handle: &AgentHost,
@@ -326,7 +322,7 @@ impl LiveOwner {
         execution_commit::finish_pending(self, (services, snapshot)).await
     }
 
-    /// 阶段一：冻结本批事实（只一次）。时间戳换算失败时阶段仍为 `Admitted`，下一遍重试。
+    /// 阶段一：冻结本批事实和 writer 已发布的固定切点（只一次）。
     fn freeze_pending(
         &mut self,
         services: &ObservationServices,
@@ -338,7 +334,6 @@ impl LiveOwner {
         if pending.batch.stage() != BatchStage::Admitted {
             return Ok(());
         }
-        let recorded_at = crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?;
         let export = self.export_history.is_some()
             && services.run_export.as_ref().is_some_and(|exporter| {
                 exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
@@ -350,14 +345,20 @@ impl LiveOwner {
             .unwrap_or(&self.thread.id)
             .to_owned();
         let facts = FrozenFacts {
-            recorded_at,
+            committed_at: pending.write.effect.committed_at,
             export,
             coverage: FrozenCoverage {
                 usage: snapshot.usage_summary.clone(),
                 current_revision: snapshot.commit_sequence,
                 owner_id,
             },
-            window: None,
+            window: if export {
+                self.export_history
+                    .as_ref()
+                    .map(|history| history.issue_published_window())
+            } else {
+                None
+            },
         };
         if let Some(pending) = self.retained.pending.as_mut() {
             pending.batch.freeze(facts);
@@ -365,49 +366,13 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// 阶段一（续）：按原合同签发固定窗口；已签发则跳过。await 前不移走唯一状态。
-    async fn issue_pending_window(&mut self) {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return;
-        };
-        if pending.batch.stage() != BatchStage::Frozen {
-            return;
-        }
-        let Some(frozen) = pending.batch.facts() else {
-            return;
-        };
-        if !frozen.export || frozen.window.is_some() {
-            return;
-        }
-        let Some(history) = self.export_history.as_ref() else {
-            return;
-        };
-        let window = history.issue_window().await;
-        if let Some(pending) = self.retained.pending.as_mut()
-            && let Some(frozen) = pending.batch.facts_before_staging()
-        {
-            frozen.window = Some(window);
-        }
-    }
-
-    /// 阶段二：原批本地 handoff；窗口未签发时不推进阶段。
+    /// 阶段二：原批本地 terminal handoff。
     fn stage_local_handoff(&mut self) {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
         if pending.batch.stage() != BatchStage::Frozen {
             return;
-        }
-        let Some(frozen) = pending.batch.facts() else {
-            return;
-        };
-        if frozen.export && frozen.window.is_none() {
-            return;
-        }
-        if let Some(turn) =
-            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
-        {
-            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
         }
         let terminal = pending.terminal.clone();
         if let Some(terminal) = terminal {
@@ -433,33 +398,47 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// 阶段四：显示 feed；已过本阶段不重发。
+    /// 阶段五：显示 feed；可靠交付完成后发布，已过本阶段不重发。
     fn publish_pending_display(&mut self) {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
-        if pending.batch.stage() != BatchStage::Transferred {
+        if pending.batch.stage() != BatchStage::Exported {
             return;
         }
         let Some(frozen) = pending.batch.facts() else {
             return;
         };
-        self.bus.observe_effect(
-            pending.write.effect.turn.as_ref(),
-            &pending.prepared.history_events,
-            frozen.recorded_at,
-        );
+        if let Some(turn) =
+            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
+        {
+            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
+        }
+        match crate::history::milliseconds_from_seconds(frozen.committed_at) {
+            Ok(recorded_at) => self.bus.observe_effect(
+                pending.write.effect.turn.as_ref(),
+                &pending.prepared.history_events,
+                recorded_at,
+            ),
+            Err(error) => {
+                tracing::warn!(thread_id = self.thread.id, %error, "could not publish effect display");
+                let requested = *self.state.display_request.borrow();
+                self.state
+                    .display_failure
+                    .send_replace(Some((requested, Arc::new(error.into()))));
+            }
+        }
         if let Some(pending) = self.retained.pending.as_mut() {
             pending.batch.presented();
         }
     }
 
-    /// 阶段五：RunCapture；原 sink 返回后才推进，取消时留在 `Displayed` 由下一遍重试。
+    /// 阶段四：RunCapture；原 sink 返回后才推进，取消时留在 `Transferred` 重试。
     async fn export_pending(&mut self, services: &ObservationServices) {
         let Some(pending) = self.retained.pending.as_ref() else {
             return;
         };
-        if pending.batch.stage() != BatchStage::Displayed {
+        if pending.batch.stage() != BatchStage::Transferred {
             return;
         }
         let Some(frozen) = pending.batch.facts() else {
@@ -508,7 +487,7 @@ impl LiveOwner {
             .retained
             .pending
             .as_ref()
-            .is_some_and(|pending| pending.batch.stage() == BatchStage::Exported)
+            .is_some_and(|pending| pending.batch.stage() == BatchStage::Displayed)
         {
             self.retained.pending = None;
         }
@@ -1058,14 +1037,11 @@ impl<'a> ExecutionCommitEffects<(&'a ObservationServices, &'a ThreadSnapshot)> f
                     .admit_prepared(&self.binding, &mut self.retained)?;
             }
             BatchStage::Admitted => self.freeze_pending(services, snapshot)?,
-            BatchStage::Frozen => {
-                self.issue_pending_window().await;
-                self.stage_local_handoff();
-            }
+            BatchStage::Frozen => self.stage_local_handoff(),
             BatchStage::Staged => self.transfer_pending_terminal(services).await?,
-            BatchStage::Transferred => self.publish_pending_display(),
-            BatchStage::Displayed => self.export_pending(services).await,
-            BatchStage::Exported => self.finish_pending_handoff(),
+            BatchStage::Transferred => self.export_pending(services).await,
+            BatchStage::Exported => self.publish_pending_display(),
+            BatchStage::Displayed => self.finish_pending_handoff(),
         }
         Ok(())
     }
