@@ -39,6 +39,7 @@ use crate::{
     config::ConfigRuntime,
     instruction::{
         AcpHostToolSlot, BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog,
+        append_instruction,
     },
     thread_assembler::{SessionRuntime, StudioAgentHost},
 };
@@ -170,15 +171,12 @@ fn instruction_base(
     // ACP 只尊重非空 config.base_override > base.default；绝不注入 Native 模型模板。
     let base_override =
         (!config.base_override.trim().is_empty()).then_some(config.base_override.as_str());
-    text.push_str(&catalog.render_base(
-        BackendKind::Acp,
-        None,
-        base_override,
-        delegation_available,
-    ));
+    append_instruction(
+        &mut text,
+        &catalog.render_base(BackendKind::Acp, None, base_override, delegation_available),
+    );
     if identity.parent_agent_id.is_none() {
-        text.push_str("\n\n");
-        text.push_str(&catalog.role_body(BuiltinRoleKey::RootMain));
+        append_instruction(&mut text, &catalog.role_body(BuiltinRoleKey::RootMain));
         let model_can_invoke = |name: &str| {
             skill_catalog
                 .and_then(|catalog| catalog.find(name))
@@ -195,26 +193,25 @@ fn instruction_base(
         };
         if let Some(guidance) = catalog.render_role_guidance(BackendKind::Acp, STUDIO_ROOT_ID, caps)
         {
-            text.push_str("\n\n");
-            text.push_str(&guidance);
+            append_instruction(&mut text, &guidance);
         }
     }
     for block in [&config.developer, &config.user] {
-        if !block.trim().is_empty() {
-            text.push_str("\n\n");
-            text.push_str(block);
-        }
+        append_instruction(&mut text, block);
     }
     text
 }
 
 fn append_documents(text: &mut String, documents: pl_tool::workspace::WorkspaceInstructions) {
     for document in documents.documents {
-        text.push_str(&format!(
-            "\nProject instructions · domain=workspace · {}:\n",
-            document.path.display()
-        ));
-        text.push_str(&document.content);
+        append_instruction(
+            text,
+            &format!(
+                "Project instructions · domain=workspace · {}:\n{}",
+                document.path.display(),
+                document.content
+            ),
+        );
     }
 }
 
@@ -245,8 +242,10 @@ async fn workspace_instructions(
         .workspace()
         .session_files()
         .context("missing session files")?;
-    text.push_str(&format!(
-        "\nACP and its login state run on the Studio host.\n\
+    append_instruction(
+        &mut text,
+        &format!(
+            "ACP and its login state run on the Studio host.\n\
          Business execution domain: workspace (the only registered domain; host is unavailable).\n\
          Business execution target: {}; OS: {}; arch: {}; shell dialect: {}; shell executable: {}\n\
          Business workspace root: {}\n\
@@ -259,16 +258,30 @@ async fn workspace_instructions(
          For an SSH workspace, a remote image path is not a local path. If transfer_file is enabled and authorized, first transfer the image to an authorized Studio host session directory, then inspect the transferred file using your own capabilities. \
          Use tools.exec and the Lua proc functions for directory listing, file reading, and search when enabled. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance.\n",
-        if binding.remote.is_some() { "SSH" } else { "local" },
-        environment.os.as_str(), binding.execution.executor().target_info().arch,
-        environment.shell.as_str(), environment.shell_path_display(),
-        binding.workspace.root().display(), files.scratch().display(), files.artifacts().display(),
-        files.commands().display(), files.uploads().display(), files.python_environment().display(),
-    ));
-    text.push_str(&crate::repo_source_evidence::instruction(
-        binding.workspace.workspace().root(),
-        binding.workspace.workspace().project_root(),
-    ));
+            if binding.remote.is_some() {
+                "SSH"
+            } else {
+                "local"
+            },
+            environment.os.as_str(),
+            binding.execution.executor().target_info().arch,
+            environment.shell.as_str(),
+            environment.shell_path_display(),
+            binding.workspace.root().display(),
+            files.scratch().display(),
+            files.artifacts().display(),
+            files.commands().display(),
+            files.uploads().display(),
+            files.python_environment().display(),
+        ),
+    );
+    append_instruction(
+        &mut text,
+        &crate::repo_source_evidence::instruction(
+            binding.workspace.workspace().root(),
+            binding.workspace.workspace().project_root(),
+        ),
+    );
     let documents = pl_tool::workspace_file::load_workspace_instructions(
         &binding.execution.files(),
         config.project_doc_max_bytes,
@@ -277,11 +290,12 @@ async fn workspace_instructions(
     .await?;
     append_documents(&mut text, documents);
     if skill_catalog.is_some() {
-        text.push_str(
-            "\nDiscover skills_list and skill_view for host skills, including support files. \
+        append_instruction(
+            &mut text,
+            "Discover skills_list and skill_view for host skills, including support files. \
             Use skill_manage in Lua only when present.\n",
         );
-        text.push_str(&catalog.skills_usage());
+        append_instruction(&mut text, &catalog.skills_usage());
     }
     Ok(text)
 }
@@ -694,15 +708,25 @@ impl HostMcp {
     }
 
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
-        instructions.push_str(&self.instructions.acp_host_tool(AcpHostToolSlot::RunCode));
+        append_instruction(
+            instructions,
+            &self.instructions.acp_host_tool(AcpHostToolSlot::RunCode),
+        );
         if self.tools.contains_key("anywork_plan_current") {
-            instructions.push_str(&self.instructions.acp_host_tool(AcpHostToolSlot::PlanRead));
+            append_instruction(
+                instructions,
+                &self.instructions.acp_host_tool(AcpHostToolSlot::PlanRead),
+            );
         }
         if self.tools.contains_key("anywork_refresh_mcp") {
-            instructions.push_str(&self.instructions.acp_host_tool(AcpHostToolSlot::Mcp));
+            append_instruction(
+                instructions,
+                &self.instructions.acp_host_tool(AcpHostToolSlot::Mcp),
+            );
         }
         if self.tools.contains_key("anywork_request_user_input") {
-            instructions.push_str(
+            append_instruction(
+                instructions,
                 &self
                     .instructions
                     .acp_host_tool(AcpHostToolSlot::PlanInteraction),
@@ -711,7 +735,7 @@ impl HostMcp {
         if let Some(preference) =
             crate::studio::delegation::preference_prompt(&self.instructions, self.host.delegation())
         {
-            instructions.push_str(&preference);
+            append_instruction(instructions, &preference);
         }
     }
 

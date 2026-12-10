@@ -84,6 +84,30 @@ pub struct InstructionCapabilities {
     pub non_interactive: bool,
 }
 
+impl InstructionCapabilities {
+    pub(crate) fn for_native(
+        has_tool: impl Fn(&str) -> bool,
+        catalog: Option<&pl_tool::skill::SkillCatalog>,
+        non_interactive: bool,
+    ) -> Self {
+        let skills_enabled = has_tool("skill_view") && has_tool("skills_list");
+        let model_can_invoke = |name: &str| {
+            skills_enabled
+                && catalog
+                    .and_then(|catalog| catalog.find(name))
+                    .is_some_and(|skill| skill.invocation.model_invocable)
+        };
+        Self {
+            delegation_available: has_tool("spawn_agent"),
+            skills_enabled,
+            main_native_skill: skills_enabled,
+            main_subagent_skill: model_can_invoke("subagent-workflow"),
+            main_communication_skill: model_can_invoke("project-communication"),
+            non_interactive,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstructionDocument {
     pub name: String,
@@ -145,9 +169,9 @@ impl InstructionCatalog {
             let doc = read_raw_document_at(instructions_dir, name)
                 .map_err(|error| load_error(&instructions_dir.join(name), error))?;
             documents.insert(
-                doc.name.clone(),
+                doc.metadata.name.clone(),
                 InstructionDocument {
-                    name: doc.name,
+                    name: doc.metadata.name,
                     description: doc.metadata.description,
                     body: doc.body,
                     revision: doc.revision,
@@ -214,7 +238,7 @@ impl InstructionCatalog {
         };
 
         let mut seen = BTreeSet::new();
-        let mut blocks = manifest
+        let blocks = manifest
             .base
             .required
             .iter()
@@ -226,15 +250,19 @@ impl InstructionCatalog {
             .chain(default)
             .filter(|name| seen.insert(name.as_str()))
             .map(|name| self.documents[name].body.as_ref())
-            .chain(general_override)
-            .collect::<Vec<_>>();
-        blocks.extend(
-            delegation
-                .iter()
-                .filter(|name| seen.insert(name.as_str()))
-                .map(|name| self.documents[name].body.as_ref()),
-        );
-        blocks.join("\n\n")
+            .chain(general_override);
+        let mut text = String::new();
+        for block in blocks {
+            super::append_instruction(&mut text, block);
+        }
+        for block in delegation
+            .iter()
+            .filter(|name| seen.insert(name.as_str()))
+            .map(|name| self.documents[name].body.as_ref())
+        {
+            super::append_instruction(&mut text, block);
+        }
+        text
     }
 
     pub fn role_body(&self, role: BuiltinRoleKey) -> String {
@@ -333,11 +361,11 @@ impl InstructionCatalog {
     }
 
     fn render<'a>(&self, names: impl IntoIterator<Item = &'a String>) -> String {
-        names
-            .into_iter()
-            .map(|name| self.documents[name].body.as_ref())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        let mut text = String::new();
+        for name in names {
+            super::append_instruction(&mut text, &self.documents[name].body);
+        }
+        text
     }
 }
 

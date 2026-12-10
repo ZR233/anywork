@@ -3,7 +3,7 @@
 //! One bundle carries both trees (`assets/instructions` and `assets/skills`). `Refresh` mirrors
 //! the complete bundle into `<home>/studio/builtin` through a validated staging directory and an
 //! atomic swap; `Preserve` never writes and only reads what is already published. Both policies
-//! end on the same disk read (`InstructionCatalog::load_from_dir`), so the catalog revision always
+//! end on the same candidate validation (`InstructionCatalog::load_from_dir`), so the catalog revision always
 //! describes the files that are actually on disk.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,7 +102,7 @@ pub enum BuiltinResourceError {
     #[error("invalid embedded builtin resource '{path}': {reason}")]
     InvalidBundle { path: String, reason: String },
     #[error(
-        "the bundled builtin instruction catalog staged at '{}' is invalid: {source}",
+        "the bundled builtin documents staged at '{}' is invalid: {source}",
         .path.display()
     )]
     BundledCatalog {
@@ -111,7 +111,7 @@ pub enum BuiltinResourceError {
         source: crate::PureError,
     },
     #[error(
-        "the published builtin instruction catalog at '{}' is invalid: {source}",
+        "the builtin documents at '{}' is invalid: {source}",
         .path.display()
     )]
     PublishedCatalog {
@@ -130,7 +130,7 @@ pub enum BuiltinResourceError {
     )]
     PreserveRejected { path: PathBuf, reason: String },
     #[error(
-        "--keep-builtin-resources rejected the builtin instruction catalog at '{}': {source}; repair the referenced files or start without --keep-builtin-resources to restore the bundled resources",
+        "--keep-builtin-resources rejected the builtin documents at '{}': {source}; repair the referenced files or start without --keep-builtin-resources to restore the bundled resources",
         .path.display()
     )]
     PreserveCatalog {
@@ -163,11 +163,8 @@ impl BuiltinResources {
         let instructions_dir = paths.builtin_instructions_dir();
         let skills_dir = paths.system_skills_dir();
         let instructions = match policy {
-            BuiltinResourcePolicy::Refresh => {
-                refresh(paths, &root_dir, &instructions_dir)?;
-                load_published_catalog(&instructions_dir)?
-            }
-            BuiltinResourcePolicy::Preserve => preserve(&root_dir, &instructions_dir, &skills_dir)?,
+            BuiltinResourcePolicy::Refresh => refresh(paths, &root_dir, Bundle::load()?)?,
+            BuiltinResourcePolicy::Preserve => preserve(&root_dir)?,
         };
         tracing::info!(
             policy = policy.label(),
@@ -487,15 +484,18 @@ fn read_directory(
     Ok(())
 }
 
-fn load_published_catalog(
-    instructions_dir: &Path,
+fn validate_candidate(
+    root: &Path,
 ) -> std::result::Result<Arc<crate::InstructionCatalog>, BuiltinResourceError> {
-    crate::InstructionCatalog::load_from_dir(instructions_dir)
-        .map(Arc::new)
-        .map_err(|source| BuiltinResourceError::PublishedCatalog {
-            path: instructions_dir.to_path_buf(),
-            source,
-        })
+    read_tree(root, false)?;
+    let load = || {
+        pl_tool::skill::validate_builtin_skill_tree(&root.join(SKILLS_TREE))?;
+        crate::InstructionCatalog::load_from_dir(&root.join(INSTRUCTIONS_TREE)).map(Arc::new)
+    };
+    load().map_err(|source| BuiltinResourceError::PublishedCatalog {
+        path: root.to_path_buf(),
+        source,
+    })
 }
 
 fn unique_suffix() -> String {
@@ -672,8 +672,8 @@ fn cleanup_legacy_system_skills(
 fn refresh(
     paths: &StudioPaths,
     root: &Path,
-    instructions_dir: &Path,
-) -> std::result::Result<(), BuiltinResourceError> {
+    bundle: Bundle,
+) -> std::result::Result<Arc<crate::InstructionCatalog>, BuiltinResourceError> {
     let home = paths.home();
     if inspect(home)?.is_none() {
         fs::create_dir_all(home).map_err(|source| BuiltinResourceError::Io {
@@ -688,11 +688,10 @@ fn refresh(
     ensure_real_directory(parent)?;
     recover_leftovers(parent, root)?;
 
-    let bundle = Bundle::load()?;
     let expected = bundle.expected_tree();
     if published_tree_matches(root, &expected)? {
-        match load_published_catalog(instructions_dir) {
-            Ok(_) => {
+        match validate_candidate(root) {
+            Ok(catalog) => {
                 tracing::info!(
                     cache_hit = true,
                     root = %root.display(),
@@ -701,11 +700,11 @@ fn refresh(
                 // The tree is already the bundled generation, so this startup is still a
                 // successful Refresh; the pre-#848 discovery directory must not survive it.
                 cleanup_legacy_system_skills(paths)?;
-                return Ok(());
+                return Ok(catalog);
             }
             Err(error) => tracing::warn!(
                 %error,
-                "the published builtin instruction catalog is unusable; republishing the bundle"
+                "the published builtin documents are unusable; republishing the bundle"
             ),
         }
     }
@@ -713,21 +712,21 @@ fn refresh(
     let staging = create_staging(parent)?;
     let published = (|| {
         bundle.write_into(&staging)?;
-        let staged_instructions = staging.join(INSTRUCTIONS_TREE);
-        crate::InstructionCatalog::load_from_dir(&staged_instructions).map_err(|source| {
-            BuiltinResourceError::BundledCatalog {
-                path: staged_instructions.clone(),
-                source,
+        let catalog = validate_candidate(&staging).map_err(|error| match error {
+            BuiltinResourceError::PublishedCatalog { path, source } => {
+                BuiltinResourceError::BundledCatalog { path, source }
             }
+            other => other,
         })?;
-        publish(parent, root, &staging)
+        publish(parent, root, &staging)?;
+        Ok(catalog)
     })();
     if published.is_err() {
         let _ = remove_tree(parent, &staging);
     }
-    published?;
+    let catalog = published?;
     cleanup_legacy_system_skills(paths)?;
-    Ok(())
+    Ok(catalog)
 }
 
 fn published_tree_matches(
@@ -753,16 +752,13 @@ fn published_tree_matches(
 /// Reads the already published tree; nothing is created, repaired or removed.
 fn preserve(
     root: &Path,
-    instructions_dir: &Path,
-    skills_dir: &Path,
 ) -> std::result::Result<Arc<crate::InstructionCatalog>, BuiltinResourceError> {
-    for directory in [root, instructions_dir, skills_dir] {
-        if inspect(directory)?.is_none() {
+    for directory in [root, &root.join(INSTRUCTIONS_TREE), &root.join(SKILLS_TREE)] {
+        let Some(metadata) = inspect(directory)? else {
             return Err(BuiltinResourceError::PreserveMissing {
                 path: directory.to_path_buf(),
             });
-        }
-        let metadata = inspect(directory)?.expect("inspected above");
+        };
         if is_link_or_reparse(&metadata) {
             return Err(BuiltinResourceError::PreserveRejected {
                 path: directory.to_path_buf(),
@@ -776,7 +772,7 @@ fn preserve(
             });
         }
     }
-    read_tree(root, false).map_err(|error| match error {
+    validate_candidate(root).map_err(|error| match error {
         BuiltinResourceError::UnsafePath { path } => BuiltinResourceError::PreserveRejected {
             path,
             reason: "symbolic links and reparse points are not allowed".to_owned(),
@@ -785,12 +781,9 @@ fn preserve(
             path,
             reason: "the entry is neither a regular file nor a directory".to_owned(),
         },
+        BuiltinResourceError::PublishedCatalog { path, source } => {
+            BuiltinResourceError::PreserveCatalog { path, source }
+        }
         other => other,
-    })?;
-    crate::InstructionCatalog::load_from_dir(instructions_dir)
-        .map(Arc::new)
-        .map_err(|source| BuiltinResourceError::PreserveCatalog {
-            path: instructions_dir.to_path_buf(),
-            source,
-        })
+    })
 }

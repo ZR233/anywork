@@ -420,3 +420,66 @@ fn a_symlinked_legacy_system_skills_directory_is_left_untouched() {
     assert!(fs::symlink_metadata(&legacy).is_ok());
     assert!(outside.is_dir());
 }
+
+#[test]
+fn preserve_rejects_invalid_builtin_skills_without_writing() {
+    const DOCUMENT: &str = "skills/test-quality/SKILL.md";
+    let cases: &[(&str, Option<&[u8]>)] = &[
+        ("missing", None),
+        ("frontmatter", Some(b"---\nname: [\n---\nbody")),
+        (
+            "wrong directory",
+            Some(b"---\nname: another-skill\ndescription: valid\n---\nbody"),
+        ),
+        (
+            "missing description",
+            Some(b"---\nname: test-quality\ndescription: '   '\n---\nbody"),
+        ),
+        ("non UTF-8", Some(b"\xff")),
+    ];
+    for (case, content) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let paths = isolated_paths(home.path());
+        BuiltinResources::prepare(&paths, BuiltinResourcePolicy::Refresh).unwrap();
+        let root = paths.builtin_resources_dir();
+        let document = root.join(DOCUMENT);
+        match content {
+            Some(content) => fs::write(document, content).unwrap(),
+            None => fs::remove_file(document).unwrap(),
+        }
+        let before = published_files(&root);
+        let error = BuiltinResources::prepare(&paths, BuiltinResourcePolicy::Preserve);
+        assert!(
+            matches!(error, Err(BuiltinResourceError::PreserveCatalog { .. })),
+            "{case}: {}",
+            error
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+        );
+        assert_eq!(published_files(&root), before, "{case}");
+        assert!(leftovers(root.parent().unwrap()).is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn refresh_validates_both_trees_before_replacing_an_existing_generation() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = isolated_paths(home.path());
+    BuiltinResources::prepare(&paths, BuiltinResourcePolicy::Refresh).unwrap();
+    let root = paths.builtin_resources_dir();
+    let before = published_files(&root);
+    let mut invalid = Bundle::load().unwrap();
+    *invalid
+        .files
+        .get_mut("skills/test-quality/SKILL.md")
+        .unwrap() = b"invalid skill".to_vec();
+
+    let result = super::refresh(&paths, &root, invalid);
+    assert!(matches!(
+        result,
+        Err(BuiltinResourceError::BundledCatalog { .. })
+    ));
+    assert_eq!(published_files(&root), before);
+    assert!(leftovers(root.parent().unwrap()).is_empty());
+}

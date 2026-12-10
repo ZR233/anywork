@@ -128,7 +128,7 @@ Studio 数据根目录（默认 `~/.anywork/`）的目录结构如下：
         └── skills/                 # 构建期预置的系统技能（System Skill，与 instructions 同代发布）
 ```
 
-> 旧版 `<studio_home>/studio/skills/.system/` 仅作为历史产品缓存，在 `Refresh` 成功发布新版 `studio/builtin/` 后自动清理；清理严格限定于 `.system` 自身，不触碰父目录 `studio/skills/` 或其中用户兄弟项。`Preserve`（`--keep-builtin-resources`）模式不执行写入或清理。
+> 旧版 `<studio_home>/studio/skills/.system/` 仅作为历史产品缓存，在 `Refresh` 成功发布新版 `studio/builtin/` 后自动清理；清理严格限定于 `.system` 自身，不触碰父目录 `studio/skills/` 或其中用户兄弟项。`Preserve`（`--keep-builtin-resources`）模式不执行写入或清理。刷新候选、镜像命中和保留模式均校验整棵树的文件类型与路径、普通内置 Skill 主文档以及指令目录和 manifest。候选校验通过后才替换旧一代资源。
 
 权威会话、产品数据库、调用诊断与模型目录缓存统一位于 `data/`；锁、诊断和内置系统技能仍位于 `studio/`。进程锁位置不因数据布局升级改变，以防新旧实例并发操作同一 home。目录不包含数据代际，文件和数据库内部格式仍独立版本化；helper 与 ACP 二进制安装的版本/摘要目录不属于会话布局代际。
 

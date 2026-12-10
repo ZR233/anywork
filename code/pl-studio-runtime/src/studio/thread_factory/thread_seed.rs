@@ -56,10 +56,17 @@ pub(super) async fn capture(
     let mode = seed
         .mode
         .map(|mode| (mode.label.to_owned(), mode.instructions.to_owned()));
-    let catalog = seed.resources.catalog.clone();
-    let skills = seed.config.skills.clone();
-    let non_interactive = seed.non_interactive;
-    let delegation_available = seed.delegation_available;
+    let capabilities = crate::instruction::InstructionCapabilities::for_native(
+        |id| match id {
+            "spawn_agent" => seed.delegation_available,
+            id => seed.resources.tools.has_tool(id),
+        },
+        seed.resources
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.snapshot()),
+        seed.non_interactive,
+    );
     let instructions = seed.instructions;
     let delegation_preference = seed.delegation.and_then(|selection| {
         crate::studio::delegation::preference_prompt(&instructions, selection)
@@ -74,8 +81,7 @@ pub(super) async fn capture(
         InstructionAssembler::assemble(InstructionAssemblyRequest {
             catalog: &instructions,
             instructions: Some(&config),
-            skills: catalog.as_ref().map(|_| &skills),
-            skill_catalog: catalog.as_ref().map(|catalog| catalog.snapshot()),
+            capabilities,
             agent: &agent,
             mode,
             model: &model,
@@ -83,8 +89,6 @@ pub(super) async fn capture(
             current_dir: &root,
             workspace_documents: Some(&documents),
             delegation_preference: delegation_preference.as_deref(),
-            non_interactive,
-            delegation_available,
         })
     })
     .await??;

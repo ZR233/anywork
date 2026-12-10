@@ -45,8 +45,8 @@ pub use agent::definition::{
 };
 pub use builtin_resources::{BuiltinResourceError, BuiltinResourcePolicy, BuiltinResources};
 pub use instruction::{
-    AcpHostToolSlot, BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog,
-    InstructionDocument, RoleGuidanceSlot, StandalonePurpose,
+    AcpHostToolSlot, BackendKind, BuiltinRoleKey, ExplicitBaseOverride, InstructionCapabilities,
+    InstructionCatalog, InstructionDocument, RoleGuidanceSlot, StandalonePurpose,
 };
 pub use studio::HostAttachmentAuthorization;
 pub use studio::StudioPaths;

@@ -27,7 +27,8 @@ pub use provider::{
     local_skill_registry,
 };
 pub use raw::{
-    RawDocument, content_revision, read_raw_document_at, scan_raw_document_dirs, scan_raw_documents,
+    RawDocument, content_revision, read_raw_document_at, scan_raw_document_dirs,
+    scan_raw_documents, validate_builtin_skill_tree,
 };
 pub use scanning::{
     list_support_files, project_skill_dir_for_create, read_skill_file, support_file_path,

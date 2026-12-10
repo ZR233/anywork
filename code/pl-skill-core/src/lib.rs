@@ -116,35 +116,68 @@ pub fn validate_document_name(name: &str) -> SkillCoreResult<()> {
     Ok(())
 }
 
-/// Parses one `SKILL.md` document and validates it as a complete raw document.
-///
-/// On top of [`parse_skill_document`] this requires a valid
-/// [`validate_document_name`], an exact `expected_name` match when one is
-/// given, a non-empty `description` and a non-empty body. The returned
-/// `description` and `body` are trimmed. This is pure validation; it carries no
-/// filesystem, activation or permission semantics.
-pub fn parse_validated_document(
-    content: &str,
-    expected_name: Option<&str>,
-) -> SkillCoreResult<SkillDocument> {
-    let mut document = parse_skill_document(content)?;
-    validate_document_name(&document.frontmatter.name)?;
-    if let Some(expected) = expected_name
-        && document.frontmatter.name != expected
-    {
+pub fn category_path(category: &str) -> Result<PathBuf, SkillCoreError> {
+    let path = safe_relative_path(category.trim())?;
+    if path.components().any(|part| {
+        !part.as_os_str().to_str().is_some_and(|part| {
+            part.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        })
+    }) {
         return Err(SkillCoreError::new(format!(
-            "skill frontmatter name '{}' does not match target '{expected}'",
-            document.frontmatter.name
+            "skill category contains unsupported characters: {category}"
         )));
     }
-    if document.frontmatter.description.trim().is_empty() {
+    Ok(path)
+}
+/// Selects format constraints without imposing discovery or invocation policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentPolicy {
+    /// Ordinary Skills allow an empty body and case-insensitive expected names.
+    Skill,
+    /// Builtin Skills also require exact directory identity.
+    BuiltinSkill,
+    /// Internal instructions require exact identity and nonempty markdown.
+    Instruction,
+}
+
+/// Decodes and validates a Skill-format document using the caller's format policy.
+pub fn decode_document(
+    content: &str,
+    expected_name: Option<&str>,
+    policy: DocumentPolicy,
+) -> SkillCoreResult<SkillDocument> {
+    let mut document = parse_skill_document(content)?;
+    let metadata = &mut document.frontmatter;
+    validate_document_name(&metadata.name)?;
+    if let Some(expected) = expected_name {
+        let matches = match policy {
+            DocumentPolicy::Skill => metadata.name.eq_ignore_ascii_case(expected),
+            DocumentPolicy::BuiltinSkill | DocumentPolicy::Instruction => metadata.name == expected,
+        };
+        if !matches {
+            return Err(SkillCoreError::new(format!(
+                "skill frontmatter name '{}' does not match target '{expected}'",
+                metadata.name
+            )));
+        }
+    }
+    metadata.description = metadata.description.trim().into();
+    if metadata.description.is_empty() {
         return Err(SkillCoreError::new("skill description must not be empty"));
     }
-    if document.body.trim().is_empty() {
-        return Err(SkillCoreError::new("skill body must not be empty"));
+    if policy == DocumentPolicy::Instruction {
+        if document.body.trim().is_empty() {
+            return Err(SkillCoreError::new("skill body must not be empty"));
+        }
+    } else {
+        validate_char_len(&metadata.description, 1024, "skill description")?;
+        if let Some(category) = &mut metadata.category {
+            category_path(category)?;
+            *category = category.trim().into();
+        }
     }
-    document.frontmatter.description = document.frontmatter.description.trim().to_string();
-    document.body = document.body.trim().to_string();
+    document.body = document.body.trim().into();
     Ok(document)
 }
 
@@ -275,6 +308,10 @@ fn normalize_platform(platform: &str) -> String {
 mod tests {
     use super::*;
 
+    fn decode_instruction(content: &str, name: Option<&str>) -> SkillCoreResult<SkillDocument> {
+        decode_document(content, name, DocumentPolicy::Instruction)
+    }
+
     const DOCUMENT: &str =
         "---\nname: host-contract\ndescription:  Host contract  \n---\n\n# Host\n\nBody.\n\n";
 
@@ -297,33 +334,30 @@ mod tests {
 
     #[test]
     fn validated_document_trims_description_and_body() {
-        let document = parse_validated_document(DOCUMENT, Some("host-contract")).unwrap();
+        let document = decode_instruction(DOCUMENT, Some("host-contract")).unwrap();
         assert_eq!(document.frontmatter.name, "host-contract");
         assert_eq!(document.frontmatter.description, "Host contract");
         assert_eq!(document.body, "# Host\n\nBody.");
         let bom = format!("\u{feff}{DOCUMENT}");
-        let document = parse_validated_document(&bom, Some("host-contract")).unwrap();
+        let document = decode_instruction(&bom, Some("host-contract")).unwrap();
         assert_eq!(document.frontmatter.name, "host-contract");
     }
 
     #[test]
     fn validated_document_requires_exact_expected_name() {
-        parse_validated_document(DOCUMENT, None).unwrap();
-        parse_validated_document(DOCUMENT, Some("host-contract")).unwrap();
-        assert!(parse_validated_document(DOCUMENT, Some("Host-Contract")).is_err());
-        assert!(parse_validated_document(DOCUMENT, Some("other")).is_err());
+        decode_instruction(DOCUMENT, None).unwrap();
+        decode_instruction(DOCUMENT, Some("host-contract")).unwrap();
+        assert!(decode_instruction(DOCUMENT, Some("Host-Contract")).is_err());
+        assert!(decode_instruction(DOCUMENT, Some("other")).is_err());
     }
 
     #[test]
     fn validated_document_rejects_invalid_name_description_and_body() {
         assert!(
-            parse_validated_document("---\nname: Bad Name\ndescription: d\n---\nbody\n", None)
-                .is_err()
+            decode_instruction("---\nname: Bad Name\ndescription: d\n---\nbody\n", None).is_err()
         );
-        assert!(
-            parse_validated_document("---\nname: ok\ndescription:   \n---\nbody\n", None).is_err()
-        );
-        assert!(parse_validated_document("---\nname: ok\ndescription: d\n---\n \n", None).is_err());
-        assert!(parse_validated_document("# no frontmatter\n", None).is_err());
+        assert!(decode_instruction("---\nname: ok\ndescription:   \n---\nbody\n", None).is_err());
+        assert!(decode_instruction("---\nname: ok\ndescription: d\n---\n \n", None).is_err());
+        assert!(decode_instruction("# no frontmatter\n", None).is_err());
     }
 }

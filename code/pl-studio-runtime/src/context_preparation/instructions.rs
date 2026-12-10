@@ -76,16 +76,38 @@ pub(super) fn restore_current_instructions(
             "invalid current instruction snapshot authority",
         )));
     }
-    // Only the Mode-owned instruction source is refreshed here. The frozen Agent definition and
-    // its identity stay untouched, so context preparation can never rewrite the session's role.
     let mut snapshot =
         crate::instruction::decode_snapshot(&record.payload).map_err(receipt_error)?;
-    let profile_changed = match mode {
-        Some(mode) => snapshot
+    let previous_snapshot = snapshot.clone();
+    if let Some(mode) = mode {
+        snapshot
             .set_mode_instruction(&mode.descriptor().display_name, mode.prompt())
-            .map_err(receipt_error)?,
-        None => false,
-    };
+            .map_err(receipt_error)?;
+    }
+    let catalog = request
+        .runtime_binding::<crate::studio::thread_factory::tool_bindings::ToolBinding>()
+        .and_then(|binding| binding.catalog.as_ref())
+        .map(|catalog| catalog.snapshot());
+    let capabilities = crate::instruction::InstructionCapabilities::for_native(
+        |tool| request.has_tool(tool),
+        catalog,
+        snapshot.developer.iter().any(|block| {
+            block.source.kind == crate::instruction::InstructionSourceKind::SessionInteractivity
+        }),
+    );
+    let delegation = request
+        .extensions
+        .get(crate::studio::delegation::EXTENSION)
+        .map(|record| crate::studio::delegation::decode(&record.payload))
+        .transpose()
+        .map_err(|error| receipt_error(std::io::Error::other(error)))?;
+    snapshot.reconcile_native_tools(
+        instructions,
+        base_instructions,
+        wire_api,
+        capabilities,
+        delegation,
+    );
     let previous_binding = request.extensions.get("studio.instructions.binding");
     let binding_changed = previous_binding
         .map(decode_instruction_binding)
@@ -104,9 +126,7 @@ pub(super) fn restore_current_instructions(
             .map_err(receipt_error)?,
         });
     }
-    let changed_instruction =
-        snapshot.rebind_model_base(instructions, base_instructions, wire_api) | profile_changed;
-    if changed_instruction {
+    if snapshot != previous_snapshot {
         let expected_revision = record.revision;
         record.payload = crate::instruction::encode_snapshot(&snapshot).map_err(receipt_error)?;
         mutations.push(ExtensionMutation::Put {

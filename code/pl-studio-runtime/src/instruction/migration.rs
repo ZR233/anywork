@@ -320,9 +320,16 @@ fn migrated_base_metadata(
     delegation_available: bool,
 ) -> InstructionBaseMetadata {
     InstructionBaseMetadata {
-        config_base_override: (base.source.kind == InstructionSourceKind::ConfigBaseOverride
-            && !base.content.trim().is_empty())
-        .then(|| base.content.clone()),
+        explicit_override: match base.source.kind {
+            InstructionSourceKind::ConfigBaseOverride if !base.content.trim().is_empty() => {
+                Some(super::ExplicitBaseOverride::Config(base.content.clone()))
+            }
+            InstructionSourceKind::ProfileBaseOverride if !base.content.trim().is_empty() => Some(
+                super::ExplicitBaseOverride::LegacyProfile(base.content.clone()),
+            ),
+            _ => None,
+        },
+        legacy_role_guidance: true,
         delegation_available,
         backend: BackendKind::Native,
         protocol: None,

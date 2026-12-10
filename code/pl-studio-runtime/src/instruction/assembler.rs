@@ -1,12 +1,11 @@
 use crate::Result;
-use crate::agent::definition::AgentDefinitionOrigin;
 use crate::config::InstructionsConfig;
 use pl_model::protocol::WireApi;
 use pl_tool::workspace::{WorkspaceInstructions, load_workspace_instruction_documents};
 
 use super::{
-    AgentInstructionShape, BackendKind, InstructionAssemblyRequest, InstructionBaseMetadata,
-    InstructionBlock, InstructionCapabilities, InstructionCatalog, InstructionSnapshot,
+    AgentInstructionShape, BackendKind, ExplicitBaseOverride, InstructionAssemblyRequest,
+    InstructionBaseMetadata, InstructionBlock, InstructionCatalog, InstructionSnapshot,
     InstructionSource, InstructionSourceKind,
 };
 
@@ -22,23 +21,25 @@ impl InstructionAssembler {
         let config_instructions = request.instructions;
         let agent = request.agent;
         let wire_api = request.model.extra.binding.transport.protocol;
-        let config_base_override = config_instructions
+        let explicit_override = config_instructions
             .map(|config| config.base_override.trim())
-            .filter(|content| !content.is_empty());
+            .filter(|content| !content.is_empty())
+            .map(|body| ExplicitBaseOverride::Config(body.to_owned()));
         let base = render_native_base(
             catalog,
-            config_base_override,
+            explicit_override.as_ref(),
             &request.model.base.model_messages.instructions_template,
             wire_api,
-            request.delegation_available,
+            request.capabilities.delegation_available,
         );
         let mut snapshot = InstructionSnapshot {
             agent: agent.identity().clone(),
             agent_shape: AgentInstructionShape::Absent,
             base,
             base_meta: InstructionBaseMetadata {
-                config_base_override: config_base_override.map(str::to_owned),
-                delegation_available: request.delegation_available,
+                explicit_override,
+                legacy_role_guidance: false,
+                delegation_available: request.capabilities.delegation_available,
                 backend: BackendKind::Native,
                 protocol: Some(wire_api),
                 catalog_revision: Some(catalog.revision().to_owned()),
@@ -59,48 +60,13 @@ impl InstructionAssembler {
         }
         snapshot.agent_shape = AgentInstructionShape::from_agent_blocks(&snapshot.developer)?;
 
-        let skills_enabled = request.skills.is_some_and(|skills| skills.enabled);
-        let model_can_invoke = |name: &str| {
-            request
-                .skill_catalog
-                .and_then(|catalog| catalog.find(name))
-                .is_some_and(|skill| skill.invocation.model_invocable)
-        };
-        if agent.identity().origin == AgentDefinitionOrigin::Builtin
-            && let Some(guidance) = catalog.render_role_guidance(
-                BackendKind::Native,
-                &agent.identity().id,
-                InstructionCapabilities {
-                    delegation_available: request.delegation_available,
-                    skills_enabled,
-                    main_native_skill: skills_enabled,
-                    main_subagent_skill: model_can_invoke("subagent-workflow"),
-                    main_communication_skill: model_can_invoke("project-communication"),
-                    non_interactive: request.non_interactive,
-                },
-            )
-        {
-            snapshot.push_developer(
-                InstructionSource::new(InstructionSourceKind::RoleGuidance, "role guidance"),
-                &guidance,
-            );
-        }
         if let Some(mode) = request.mode {
             snapshot.push_developer(
                 InstructionSource::new(InstructionSourceKind::ModeDefinition, mode.label),
                 mode.instructions,
             );
         }
-        if let Some(preference) = request.delegation_preference {
-            snapshot.push_developer(
-                InstructionSource::new(
-                    InstructionSourceKind::DelegationPreference,
-                    "delegation preference",
-                ),
-                preference,
-            );
-        }
-        if request.non_interactive {
+        if request.capabilities.non_interactive {
             snapshot.push_developer(
                 InstructionSource::new(
                     InstructionSourceKind::SessionInteractivity,
@@ -109,12 +75,11 @@ impl InstructionAssembler {
                 &catalog.session_non_interactive(),
             );
         }
-        if skills_enabled {
-            snapshot.push_developer(
-                InstructionSource::new(InstructionSourceKind::Skills, "skills"),
-                &catalog.skills_usage(),
-            );
-        }
+        snapshot.apply_capability_instructions(
+            catalog,
+            request.capabilities,
+            request.delegation_preference,
+        );
         if let Some(config) = config_instructions {
             snapshot.push_developer(
                 InstructionSource::new(InstructionSourceKind::ConfigDeveloper, "config developer"),
@@ -139,18 +104,24 @@ impl InstructionAssembler {
 
 pub(super) fn render_native_base(
     catalog: &InstructionCatalog,
-    config_base_override: Option<&str>,
+    explicit_override: Option<&ExplicitBaseOverride>,
     model_instructions_template: &str,
     wire_api: WireApi,
     delegation_available: bool,
 ) -> InstructionBlock {
-    use InstructionSourceKind::{BuiltInBase, ConfigBaseOverride, ModelBase};
+    use InstructionSourceKind::{BuiltInBase, ConfigBaseOverride, ModelBase, ProfileBaseOverride};
     let model_template = model_instructions_template.trim();
-    let (kind, label, general_override) = match config_base_override
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        Some(text) => (ConfigBaseOverride, "config base override", Some(text)),
+    let (kind, label, general_override) = match explicit_override {
+        Some(ExplicitBaseOverride::Config(body)) => (
+            ConfigBaseOverride,
+            "config base override",
+            Some(body.as_str()),
+        ),
+        Some(ExplicitBaseOverride::LegacyProfile(body)) => (
+            ProfileBaseOverride,
+            "profile base override",
+            Some(body.as_str()),
+        ),
         None if !model_template.is_empty() => (ModelBase, "model base", Some(model_template)),
         None => (BuiltInBase, "built-in base", None),
     };
@@ -200,11 +171,12 @@ mod tests {
     use super::*;
     use crate::agent::catalog::BuiltinAgentCatalog;
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
+    use crate::instruction::InstructionCapabilities;
     use crate::instruction::{ModeInstructionProfile, RoleGuidanceSlot, load_builtin_catalog};
     use pl_model::model::ModelDefinition;
     use pl_tool::skill::{
         SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
-        SkillSourceKind, SkillsConfig,
+        SkillSourceKind,
     };
 
     #[test]
@@ -214,13 +186,15 @@ mod tests {
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let enabled = SkillsConfig::default();
         let assemble = |skill_catalog| {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
                 catalog: &instructions,
                 instructions: None,
-                skills: Some(&enabled),
-                skill_catalog,
+                capabilities: InstructionCapabilities::for_native(
+                    |id| matches!(id, "skill_view" | "skills_list" | "spawn_agent"),
+                    skill_catalog,
+                    false,
+                ),
                 agent: &agent,
                 mode: None,
                 model: &model,
@@ -228,8 +202,6 @@ mod tests {
                 current_dir: dir.path(),
                 workspace_documents: None,
                 delegation_preference: None,
-                non_interactive: false,
-                delegation_available: true,
             })
             .unwrap()
             .trusted_text()
@@ -283,8 +255,10 @@ mod tests {
         let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
             catalog: &instructions,
             instructions: None,
-            skills: None,
-            skill_catalog: None,
+            capabilities: InstructionCapabilities {
+                non_interactive: true,
+                ..Default::default()
+            },
             agent: &agent,
             mode: None,
             model: &model,
@@ -292,8 +266,6 @@ mod tests {
             current_dir: dir.path(),
             workspace_documents: None,
             delegation_preference: None,
-            non_interactive: true,
-            delegation_available: false,
         })
         .unwrap();
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
@@ -331,8 +303,11 @@ mod tests {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
                 catalog: &instructions,
                 instructions: None,
-                skills: Some(&SkillsConfig::default()),
-                skill_catalog: Some(catalog),
+                capabilities: InstructionCapabilities::for_native(
+                    |id| matches!(id, "skill_view" | "skills_list" | "spawn_agent"),
+                    Some(catalog),
+                    false,
+                ),
                 agent: &agent,
                 mode: None,
                 model: &model,
@@ -340,8 +315,6 @@ mod tests {
                 current_dir: dir.path(),
                 workspace_documents: None,
                 delegation_preference: None,
-                non_interactive: false,
-                delegation_available: true,
             })
             .unwrap()
         };
@@ -424,8 +397,7 @@ mod tests {
         let mut snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
             catalog: &instructions,
             instructions: None,
-            skills: None,
-            skill_catalog: None,
+            capabilities: InstructionCapabilities::default(),
             agent: &agent,
             mode: None,
             model: &responses_model,
@@ -433,8 +405,6 @@ mod tests {
             current_dir: dir.path(),
             workspace_documents: None,
             delegation_preference: None,
-            non_interactive: false,
-            delegation_available: false,
         })
         .unwrap();
 
@@ -453,7 +423,7 @@ mod tests {
         );
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
 
-        assert!(snapshot.rebind_model_base(&instructions, "", WireApi::ChatCompletions));
+        assert!(snapshot.rebind_model_base(&instructions, "", WireApi::ChatCompletions, false));
         assert!(
             snapshot
                 .base
@@ -468,8 +438,13 @@ mod tests {
         );
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
 
-        assert!(!snapshot.rebind_model_base(&instructions, "", WireApi::GeminiGenerateContent));
-        assert!(snapshot.rebind_model_base(&instructions, "", WireApi::Responses));
+        assert!(!snapshot.rebind_model_base(
+            &instructions,
+            "",
+            WireApi::GeminiGenerateContent,
+            false
+        ));
+        assert!(snapshot.rebind_model_base(&instructions, "", WireApi::Responses, false));
         assert!(
             snapshot
                 .base
@@ -497,8 +472,13 @@ mod tests {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
                 catalog: &instructions,
                 instructions: Some(config),
-                skills: Some(&SkillsConfig::default()),
-                skill_catalog: None,
+                capabilities: InstructionCapabilities {
+                    skills_enabled: true,
+                    main_native_skill: true,
+                    non_interactive: true,
+                    delegation_available: true,
+                    ..Default::default()
+                },
                 agent: &agent,
                 mode: Some(ModeInstructionProfile {
                     label: "auto",
@@ -509,8 +489,6 @@ mod tests {
                 current_dir: dir.path(),
                 workspace_documents: None,
                 delegation_preference: Some("delegation preference"),
-                non_interactive: true,
-                delegation_available: true,
             })
             .unwrap()
         };
@@ -537,7 +515,11 @@ mod tests {
             expected_base(body("native-channels"), "configured general")
         );
         assert_eq!(
-            configured.base_meta.config_base_override.as_deref(),
+            configured
+                .base_meta
+                .explicit_override
+                .as_ref()
+                .map(ExplicitBaseOverride::body),
             Some("configured general")
         );
         assert_eq!(
@@ -565,7 +547,8 @@ mod tests {
         assert!(configured.rebind_model_base(
             &instructions,
             "other model prompt",
-            WireApi::ChatCompletions
+            WireApi::ChatCompletions,
+            true
         ));
         assert_eq!(
             configured.base.content,
@@ -575,7 +558,8 @@ mod tests {
         assert!(!configured.rebind_model_base(
             &instructions,
             "ignored template",
-            WireApi::GeminiGenerateContent
+            WireApi::GeminiGenerateContent,
+            true
         ));
 
         config.base_override = " \n ".into();
@@ -585,7 +569,7 @@ mod tests {
             model_override.base.content,
             expected_base(body("native-channels"), "model general")
         );
-        assert!(model_override.base_meta.config_base_override.is_none());
+        assert!(model_override.base_meta.explicit_override.is_none());
 
         model.base.model_messages.instructions_template = "\n ".into();
         let default = assemble(&config, &model);

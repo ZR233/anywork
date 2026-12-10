@@ -71,14 +71,9 @@ impl StudioThreadFactory {
                 "root preparation is missing its frozen delegation".into(),
             )
         })?;
-        let delegation_available = self
-            .services
-            .config_runtime
-            .agent_profiles_snapshot()
-            .ok()
-            .and_then(|snapshot| snapshot.catalog.executable(delegation.mode).ok())
-            .map(|catalog| !catalog.profiles.is_empty())
-            .unwrap_or(true);
+        let delegation_available = agent_controls
+            .iter()
+            .any(|tool| tool.tool_id() == "spawn_agent");
         let saved_identity = VerifiedAgentIdentity::GenericRoot;
         let is_new = current.is_none();
         let mut saved = saved_snapshot.unwrap_or_default();

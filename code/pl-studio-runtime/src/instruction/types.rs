@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::definition::{AgentDefinitionIdentity, ResolvedAgentDefinition};
 use crate::config::InstructionsConfig;
-use pl_tool::skill::SkillsConfig;
 use pl_tool::workspace::WorkspaceInstructions;
 
 use super::{BackendKind, InstructionCatalog};
@@ -23,8 +22,6 @@ pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 pub struct InstructionAssemblyRequest<'a> {
     pub catalog: &'a InstructionCatalog,
     pub instructions: Option<&'a InstructionsConfig>,
-    pub skills: Option<&'a SkillsConfig>,
-    pub skill_catalog: Option<&'a pl_tool::skill::SkillCatalog>,
     /// 已解析的 Agent 定义；普通 root、飞书 root 与 child 都必须提供。
     pub agent: &'a ResolvedAgentDefinition,
     /// 当前根会话 Mode 的执行方式指令；child 没有。
@@ -38,8 +35,7 @@ pub struct InstructionAssemblyRequest<'a> {
     /// 宿主若已完成读取，应通过此字段传入 canonical 文档集合。
     pub workspace_documents: Option<&'a WorkspaceInstructions>,
     pub delegation_preference: Option<&'a str>,
-    pub non_interactive: bool,
-    pub delegation_available: bool,
+    pub capabilities: super::InstructionCapabilities,
 }
 
 /// 产品层为一次 Turn 提供的 Mode 执行方式指令。
@@ -67,18 +63,37 @@ pub struct InstructionSnapshot {
     pub user: Vec<InstructionBlock>,
 }
 
-/// Frozen inputs for re-rendering the base without deriving capabilities from prompt text.
+/// Frozen overrides and facts from the most recent rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstructionBaseMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config_base_override: Option<String>,
+    pub explicit_override: Option<ExplicitBaseOverride>,
     pub delegation_available: bool,
+    #[serde(default)]
+    /// Older schemas baked the role guidance into the immutable Agent block.
+    pub legacy_role_guidance: bool,
     pub backend: BackendKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<WireApi>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_revision: Option<String>,
+}
+
+/// The origin and original body of a user-supplied base override.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "body", rename_all = "camelCase")]
+pub enum ExplicitBaseOverride {
+    Config(String),
+    LegacyProfile(String),
+}
+
+impl ExplicitBaseOverride {
+    pub fn body(&self) -> &str {
+        match self {
+            Self::Config(body) | Self::LegacyProfile(body) => body,
+        }
+    }
 }
 
 /// Agent block shape is frozen independently of its body, which remains owned only by `developer`.
@@ -218,7 +233,7 @@ pub enum InstructionSourceKind {
     BuiltInBase,
     ModelBase,
     ConfigBaseOverride,
-    /// 历史快照中的 base override 来源；当前没有生产者。
+    /// 只由历史快照迁移恢复的显式 base override 来源。
     ProfileBaseOverride,
     /// 由 Agent 定义提供的角色指令。
     AgentDefinition,

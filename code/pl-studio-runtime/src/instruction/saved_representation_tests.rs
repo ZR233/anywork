@@ -58,8 +58,10 @@ fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> R
     let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
         catalog: &instructions,
         instructions: Some(&config),
-        skills: None,
-        skill_catalog: None,
+        capabilities: super::InstructionCapabilities {
+            non_interactive: true,
+            ..Default::default()
+        },
         agent: &agent,
         mode: None,
         model: &model,
@@ -67,15 +69,17 @@ fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> R
         current_dir: dir.path(),
         workspace_documents: None,
         delegation_preference: None,
-        non_interactive: true,
-        delegation_available: false,
     })?;
     assert_eq!(
         snapshot.base.source.kind,
         InstructionSourceKind::ConfigBaseOverride
     );
     assert_eq!(
-        snapshot.base_meta.config_base_override.as_deref(),
+        snapshot
+            .base_meta
+            .explicit_override
+            .as_ref()
+            .map(super::ExplicitBaseOverride::body),
         Some(config.base_override.as_str())
     );
     assert!(
@@ -221,7 +225,8 @@ fn compliant_snapshot(
         agent_shape,
         base: base_block(),
         base_meta: crate::instruction::InstructionBaseMetadata {
-            config_base_override: None,
+            explicit_override: None,
+            legacy_role_guidance: false,
             delegation_available: false,
             backend: crate::instruction::BackendKind::Native,
             protocol: None,
@@ -709,7 +714,11 @@ fn v4_migration_freezes_only_explicit_base_metadata_and_preserves_role_and_user_
         assert_eq!(migrated.base, snapshot.base);
         assert_eq!(state.context.records, original_records);
         assert_eq!(
-            migrated.base_meta.config_base_override.as_deref(),
+            migrated
+                .base_meta
+                .explicit_override
+                .as_ref()
+                .map(super::ExplicitBaseOverride::body),
             expected_override
         );
         assert_eq!(
@@ -719,7 +728,12 @@ fn v4_migration_freezes_only_explicit_base_metadata_and_preserves_role_and_user_
         assert_eq!(migrated.base_meta.backend, super::BackendKind::Native);
         assert!(migrated.base_meta.protocol.is_none());
         assert!(migrated.base_meta.catalog_revision.is_none());
-        assert!(migrated.rebind_model_base(&catalog, "current model", WireApi::Responses));
+        assert!(migrated.rebind_model_base(
+            &catalog,
+            "current model",
+            WireApi::Responses,
+            delegation_available
+        ));
         assert_eq!(
             migrated.base.content,
             catalog.render_base(
@@ -730,6 +744,105 @@ fn v4_migration_freezes_only_explicit_base_metadata_and_preserves_role_and_user_
             )
         );
         assert_eq!(migrated.developer, snapshot.developer);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_explicit_base_survives_cold_rebind_on_all_native_protocols() -> Result<()> {
+    use super::{ExplicitBaseOverride, InstructionSourceKind as Kind};
+    use pl_model::protocol::WireApi;
+
+    let catalog = super::load_builtin_catalog();
+    let mut saved = compliant_snapshot(agent_identity(
+        "root:main",
+        AgentDefinitionScope::Root,
+        "1",
+        AgentDefinitionOrigin::Builtin,
+    ));
+    saved
+        .user
+        .push(instruction_block(Kind::ConfigUser, "User", "Frozen user"));
+    saved.user.push(instruction_block(
+        Kind::ProjectDoc,
+        "Project",
+        "Frozen project",
+    ));
+    let mode = saved
+        .developer
+        .iter()
+        .find(|block| block.source.kind == Kind::ModeDefinition)
+        .unwrap();
+    let mode = mode.clone();
+    const BODY: &str = " \n historical-explicit-base-592  ";
+    for version in 1..=4 {
+        for kind in [Kind::ProfileBaseOverride, Kind::ConfigBaseOverride] {
+            saved.base = instruction_block(kind, "Old base", BODY);
+            let mut json = serde_json::to_value(&saved)?;
+            let object = json.as_object_mut().unwrap();
+            object.remove("baseMeta");
+            if version <= 2 {
+                object.remove("agentShape");
+                object
+                    .get_mut("agent")
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("usageBinding");
+            }
+            if version == 1 {
+                object.remove("agent");
+                let mut legacy_mode = serde_json::to_value(&mode)?;
+                legacy_mode["source"]["kind"] = "executionProfile".into();
+                object.insert("developer".into(), serde_json::json!([legacy_mode]));
+            } else if version == 2 {
+                object.insert("developer".into(), serde_json::json!([mode]));
+            }
+            let payload = OpaquePayload::new(super::SNAPSHOT_FORMAT, version, json.to_string())?;
+            let mut state = instruction_state(payload);
+            super::migrate_saved_representation(
+                &mut state,
+                &VerifiedAgentIdentity::GenericRoot,
+                false,
+            )?;
+            let migrated =
+                super::decode_snapshot(&state.extensions[super::INSTRUCTIONS_EXTENSION].payload)?;
+            let expected = if kind == Kind::ProfileBaseOverride {
+                ExplicitBaseOverride::LegacyProfile(BODY.into())
+            } else {
+                ExplicitBaseOverride::Config(BODY.into())
+            };
+            assert_eq!(migrated.base_meta.explicit_override, Some(expected));
+            assert_eq!(migrated.user, saved.user);
+            if version <= 2 {
+                assert_eq!(migrated.developer, vec![mode.clone()]);
+                assert_eq!(migrated.agent_shape, super::AgentInstructionShape::Absent);
+            } else {
+                assert_eq!(migrated.developer, saved.developer);
+                assert_eq!(migrated.agent_shape, saved.agent_shape);
+            }
+            let mut cold = migrated.clone();
+            for protocol in [
+                WireApi::Responses,
+                WireApi::ChatCompletions,
+                WireApi::GeminiGenerateContent,
+            ] {
+                cold = super::decode_snapshot(&super::encode_snapshot(&cold)?)?;
+                cold.rebind_model_base(&catalog, "replacement template", protocol, false);
+                let text = cold.trusted_text();
+                assert_eq!(
+                    text.matches(BODY.trim()).count(),
+                    1,
+                    "v{version} {protocol:?}"
+                );
+                assert!(!text.contains("replacement template"));
+                assert_eq!(cold.base.source.kind, kind);
+                assert_eq!(cold.agent, migrated.agent);
+                assert_eq!(cold.agent_shape, migrated.agent_shape);
+                assert_eq!(cold.developer, migrated.developer);
+                assert_eq!(cold.user, migrated.user);
+            }
+        }
     }
     Ok(())
 }

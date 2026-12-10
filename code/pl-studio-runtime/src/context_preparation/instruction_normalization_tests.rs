@@ -135,7 +135,8 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             ),
         ),
         base_meta: crate::instruction::InstructionBaseMetadata {
-            config_base_override: None,
+            explicit_override: None,
+            legacy_role_guidance: false,
             delegation_available: false,
             backend,
             protocol: Some(protocol),
@@ -380,6 +381,45 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             .is_err()
     );
     assert_eq!(thread.snapshot().context, normalized);
+
+    let extension = crate::instruction::INSTRUCTIONS_EXTENSION;
+    let before = thread.snapshot();
+    let original = &before.extensions[extension];
+    let mut stale = crate::instruction::decode_snapshot(&original.payload)?;
+    let current_revision = stale
+        .base_meta
+        .catalog_revision
+        .replace("past-catalog".into());
+    thread
+        .mutate_extensions(vec![
+            any_agent::thread::extensions::ExtensionMutation::Put {
+                id: extension.into(),
+                expected_revision: Some(original.revision),
+                payload: snapshot_payload(&stale)?,
+            },
+        ])
+        .await?;
+    let stale_revision = thread.snapshot().extensions[extension].revision;
+    assert!(
+        thread
+            .resume_current(
+                "repair-metadata".into(),
+                any_agent::thread::ModelStepLimit::Limited(std::num::NonZeroU32::new(1).unwrap()),
+                Default::default(),
+            )
+            .await
+            .is_err()
+    );
+    let after = thread.snapshot();
+    assert_eq!(after.context, normalized);
+    let repaired = &after.extensions[extension];
+    assert!(repaired.revision > stale_revision);
+    let repaired_snapshot = crate::instruction::decode_snapshot(&repaired.payload)?;
+    assert_eq!(
+        repaired_snapshot.base_meta.catalog_revision,
+        current_revision
+    );
+    assert_eq!(repaired_snapshot.trusted_text(), stale.trusted_text());
     thread.close().await?;
     Ok(())
 }

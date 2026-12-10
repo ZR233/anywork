@@ -1,4 +1,4 @@
-//! Shared loader for host-owned `<name>/SKILL.md` document trees.
+//! Shared decoder for Skill-format documents and strict readers for product-owned roots.
 //!
 //! Instruction documents reuse the Skill document format without any Skill
 //! catalog, activation, permission or invocation semantics. Callers pass a
@@ -8,93 +8,76 @@
 
 use std::collections::BTreeMap;
 use std::fs::Metadata;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pl_protocol::{PureError, Result};
 use sha2::{Digest, Sha256};
 
-use crate::workspace::path_safety::is_link_or_reparse;
+use crate::workspace::path_safety::{is_link_or_reparse, validate_existing_path};
+use pl_skill_core::DocumentPolicy;
 
 /// One validated document loaded from `<trusted_root>/<name>/SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawDocument {
-    pub name: String,
     pub metadata: pl_skill_core::SkillFrontmatter,
     /// Trimmed markdown body without frontmatter.
     pub body: Arc<str>,
     /// Exact file content, including frontmatter, that `revision` hashes.
-    pub raw_content: Arc<str>,
+    pub raw_content: String,
     /// Lowercase SHA-256 hex of the `raw_content` bytes.
     pub revision: String,
-    pub directory: PathBuf,
-    pub file_path: PathBuf,
 }
 
-/// Reads and validates `<trusted_root>/<dir_name>/SKILL.md`.
-///
-/// # Errors
-///
-/// Returns an error when `dir_name` is not a safe single-segment name, the
-/// trusted root, the document directory or the file is missing, a symbolic
-/// link or Windows reparse point, a canonical path escapes the trusted root,
-/// the file is not UTF-8, or the document fails
-/// [`pl_skill_core::parse_validated_document`].
-pub fn read_raw_document_at(trusted_root: &Path, dir_name: &str) -> Result<RawDocument> {
-    pl_skill_core::validate_document_name(dir_name).map_err(|error| {
-        config_error(format!(
-            "invalid raw document name '{dir_name}': {}",
-            error.message()
-        ))
-    })?;
-    let canonical_root = canonical_trusted_root(trusted_root)?;
-    let directory = trusted_root.join(dir_name);
-    let file_path = directory.join(pl_skill_core::SKILL_FILE_NAME);
-
-    let directory_metadata = require_real_entry(&directory, "raw document directory")?;
-    if !directory_metadata.is_dir() {
-        return Err(config_error(format!(
-            "raw document directory is not a directory: {}",
-            directory.display()
-        )));
-    }
-    let file_metadata = require_real_entry(&file_path, "raw document file")?;
-    if !file_metadata.is_file() {
-        return Err(config_error(format!(
-            "raw document file is not a regular file: {}",
-            file_path.display()
-        )));
-    }
-
-    let canonical_directory = canonicalize(&directory)?;
-    let canonical_file = canonicalize(&file_path)?;
-    ensure_within(&canonical_root, &canonical_directory, &directory)?;
-    ensure_within(&canonical_directory, &canonical_file, &file_path)?;
-
-    let raw_content = Arc::<str>::from(std::fs::read_to_string(&file_path).map_err(|error| {
-        config_error(format!(
-            "failed to read raw document {}: {error}",
-            file_path.display()
-        ))
-    })?);
-    let revision = content_revision(&raw_content);
-    let document =
-        pl_skill_core::parse_validated_document(&raw_content, Some(dir_name)).map_err(|error| {
-            config_error(format!(
-                "invalid raw document {}: {}",
-                file_path.display(),
-                error.message()
-            ))
-        })?;
+pub(super) fn decode_document(
+    raw_content: String,
+    expected_name: Option<&str>,
+    policy: DocumentPolicy,
+) -> Result<RawDocument> {
+    let document = pl_skill_core::decode_document(&raw_content, expected_name, policy)
+        .map_err(|error| config_error(error.message()))?;
     Ok(RawDocument {
-        name: document.frontmatter.name.clone(),
         metadata: document.frontmatter,
-        body: Arc::from(document.body.trim()),
+        body: Arc::from(document.body),
+        revision: content_revision(&raw_content),
         raw_content,
-        revision,
-        directory,
-        file_path,
     })
+}
+
+pub(super) fn read_utf8(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| config_error(format!("failed to read Skill {}: {error}", path.display())))
+}
+
+/// Reads an Instruction from a trusted product-owned directory.
+pub fn read_raw_document_at(trusted_root: &Path, dir_name: &str) -> Result<RawDocument> {
+    read_document_at(trusted_root, dir_name, DocumentPolicy::Instruction)
+}
+
+/// Validates each ordinary builtin Skill's main document before publication.
+pub fn validate_builtin_skill_tree(root: &Path) -> Result<()> {
+    for name in scan_raw_document_dirs(root)? {
+        read_document_at(root, &name, DocumentPolicy::BuiltinSkill)?;
+    }
+    Ok(())
+}
+
+fn read_document_at(root: &Path, dir_name: &str, policy: DocumentPolicy) -> Result<RawDocument> {
+    pl_skill_core::validate_document_name(dir_name).map_err(|error| {
+        config_error(format!("invalid document directory '{dir_name}': {error}"))
+    })?;
+    let path = root.join(dir_name).join(pl_skill_core::SKILL_FILE_NAME);
+    validate_existing_path(root, &path).map_err(|error| config_error(error.to_string()))?;
+    if !require_real_entry(&path, "document")?.is_file() {
+        return Err(config_error(format!(
+            "not a regular file: {}",
+            path.display()
+        )));
+    }
+    decode_document(read_utf8(&path)?, Some(dir_name), policy)
+        .map_err(|error| config_error(format!("invalid document {}: {error}", path.display())))
 }
 
 /// Lists the immediate subdirectory names of `trusted_root` in sorted order.
@@ -172,7 +155,7 @@ pub fn scan_raw_documents(trusted_root: &Path) -> Result<BTreeMap<String, RawDoc
         .into_iter()
         .map(|dir_name| {
             let document = read_raw_document_at(trusted_root, &dir_name)?;
-            Ok((document.name.clone(), document))
+            Ok((document.metadata.name.clone(), document))
         })
         .collect()
 }
@@ -194,11 +177,6 @@ pub(crate) fn require_real_directory(path: &Path, label: &str) -> Result<Metadat
     Ok(metadata)
 }
 
-fn canonical_trusted_root(trusted_root: &Path) -> Result<PathBuf> {
-    require_real_directory(trusted_root, "trusted root")?;
-    canonicalize(trusted_root)
-}
-
 fn require_real_entry(path: &Path, label: &str) -> Result<Metadata> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if is_link_or_reparse(&metadata) => Err(config_error(format!(
@@ -214,27 +192,6 @@ fn require_real_entry(path: &Path, label: &str) -> Result<Metadata> {
             "failed to inspect {label} '{}': {error}",
             path.display()
         ))),
-    }
-}
-
-fn canonicalize(path: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(path).map_err(|error| {
-        config_error(format!(
-            "failed to canonicalize '{}': {error}",
-            path.display()
-        ))
-    })
-}
-
-fn ensure_within(root: &Path, candidate: &Path, display: &Path) -> Result<()> {
-    if candidate.starts_with(root) {
-        Ok(())
-    } else {
-        Err(config_error(format!(
-            "path '{}' escapes its trusted root '{}'",
-            display.display(),
-            root.display()
-        )))
     }
 }
 
@@ -259,14 +216,16 @@ mod tests {
     #[test]
     fn read_raw_document_returns_validated_fields_and_revision() {
         let root = tempfile::tempdir().unwrap();
-        let file_path = write_document(root.path(), "host-contract", "host-contract");
+        write_document(root.path(), "host-contract", "host-contract");
         let document = read_raw_document_at(root.path(), "host-contract").unwrap();
-        assert_eq!(document.name, "host-contract");
         assert_eq!(document.metadata.name, "host-contract");
         assert_eq!(document.metadata.description, "host-contract description");
-        assert_eq!(&*document.body, "# host-contract\n\nBody of host-contract.");
         assert_eq!(
-            &*document.raw_content,
+            document.body.as_ref(),
+            "# host-contract\n\nBody of host-contract."
+        );
+        assert_eq!(
+            document.raw_content.as_str(),
             TEMPLATE.replace("{name}", "host-contract").as_str()
         );
         assert_eq!(document.revision, content_revision(&document.raw_content));
@@ -277,8 +236,6 @@ mod tests {
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         );
-        assert_eq!(document.directory, root.path().join("host-contract"));
-        assert_eq!(document.file_path, file_path);
     }
 
     #[test]
