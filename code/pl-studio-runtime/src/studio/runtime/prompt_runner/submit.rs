@@ -1,6 +1,7 @@
 //! 输入提交入口：内容校验、持久资源准备与 core 的原子路由受理。
 
 use anyhow::{Context, Result, bail};
+use pl_studio_session::prompt_input::validate_prompt_content;
 use std::sync::Arc;
 
 use crate::studio::ThreadRecord;
@@ -65,7 +66,7 @@ impl StudioRuntime {
         start: &Arc<DraftStart>,
     ) -> Result<StudioSubmitPromptResponse> {
         self.session_commands
-            .submit_owned_prompt(request, Some(&start.cancellation), Some(start))
+            .submit_owned_prompt(request, Some(start.cancellation()), Some(start))
             .await
     }
 
@@ -87,7 +88,8 @@ impl SessionCommandOwner {
                 input,
                 options,
             } = request;
-            self.ensure_first_input_admission(&thread_id, first.map(Arc::as_ref))?;
+            self.draft_start
+                .ensure_first_input_admission(&thread_id, first.map(Arc::as_ref))?;
             validate_prompt_content(&input)?;
             let by_value = input.clone();
             let fingerprint = tokio::task::spawn_blocking(move || {
@@ -170,9 +172,12 @@ impl SessionCommandOwner {
                 if let Some(start) = first {
                     // The retry copy belongs to the session, while admission keeps the
                     // original host locations and upload sources supplied by the caller.
-                    start
-                        .retain_direct_native_input(&sources, operation.cancellation())
-                        .await?;
+                    super::super::session_draft::retain_direct_native_input(
+                        start,
+                        &sources,
+                        operation.cancellation(),
+                    )
+                    .await?;
                 }
                 let route = tokio::select! {
                     biased;
@@ -642,16 +647,6 @@ fn submission_step_limit(
             ModelStepLimit::Limited(policy.min(limit))
         }
     }
-}
-
-pub(in crate::studio::runtime) fn validate_prompt_content(
-    input: &crate::StudioPromptInput,
-) -> Result<()> {
-    super::super::composer::staging::validate_operation_id(&input.input_id)?;
-    if input.text.trim().is_empty() && input.attachments.is_empty() {
-        bail!("prompt is empty");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

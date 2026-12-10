@@ -1,9 +1,6 @@
 //! Retained unpublished product resources and serialized cleanup outside registry locks.
 use super::{ThreadAssemblyError, children::ChildFactory};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 /// The actual preparation/unpublished owner retains its physical use independently of a caller
 /// waiting for preparation. A published Entry takes over before this owner is released.
@@ -123,36 +120,7 @@ impl WorkspacePreparationOwner {
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct CleanupGate {
-    busy: AtomicBool,
-    changed: tokio::sync::Notify,
-}
-
-pub(crate) struct CleanupPermit(Arc<CleanupGate>);
-impl Drop for CleanupPermit {
-    fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::Release);
-        self.0.changed.notify_waiters();
-    }
-}
-impl CleanupGate {
-    pub(crate) async fn acquire(self: &Arc<Self>) -> CleanupPermit {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self
-                .busy
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return CleanupPermit(self.clone());
-            }
-            changed.await;
-        }
-    }
-}
+pub(crate) use pl_studio_session::native_resources::CleanupGate;
 
 type DisposalTask =
     Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<(), ThreadAssemblyError>>>>>;

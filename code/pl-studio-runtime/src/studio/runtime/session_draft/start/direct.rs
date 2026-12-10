@@ -2,45 +2,39 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::studio::runtime::composer::source::PreparedSource;
+use pl_studio_session::session_draft::{DirectStartInput, bind_direct_start};
 
-struct DirectStartInput {
-    draft: SessionDraft,
-    fingerprint: String,
-}
-
-impl DraftStart {
-    pub(in crate::studio::runtime) async fn retain_direct_native_input(
-        self: &Arc<Self>,
-        sources: &[PreparedSource],
-        cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<()> {
-        if sources.is_empty() {
-            return Ok(());
-        }
-        let start = self.clone();
-        let Some(mut draft) = tokio::task::spawn_blocking(move || {
-            if start.direct_request()?.is_none() {
-                return Ok::<_, anyhow::Error>(None);
-            }
-            Ok(Some(start.read_draft()?))
-        })
-        .await??
-        else {
-            return Ok(());
-        };
-        draft.attachments = retain_draft_attachments(
-            &self.paths,
-            self.target.join("resources"),
-            sources,
-            cancellation,
-        )
-        .await?;
-        let start = self.clone();
-        tokio::task::spawn_blocking(move || {
-            write_draft_at(&start.paths, &start.target.join("draft.json"), &draft)
-        })
-        .await?
+pub(in crate::studio::runtime) async fn retain_direct_native_input(
+    start: &Arc<DraftStart>,
+    sources: &[PreparedSource],
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    if sources.is_empty() {
+        return Ok(());
     }
+    let draft_reader = start.clone();
+    let Some(mut draft) = tokio::task::spawn_blocking(move || {
+        if draft_reader.direct_request()?.is_none() {
+            return Ok::<_, anyhow::Error>(None);
+        }
+        Ok(Some(draft_reader.read_draft()?))
+    })
+    .await??
+    else {
+        return Ok(());
+    };
+    draft.attachments = retain_draft_attachments(
+        start.paths(),
+        start.target().join("resources"),
+        sources,
+        cancellation,
+    )
+    .await?;
+    let start = start.clone();
+    tokio::task::spawn_blocking(move || {
+        write_draft_at(start.paths(), &start.target().join("draft.json"), &draft)
+    })
+    .await?
 }
 
 impl StudioRuntime {
@@ -61,8 +55,12 @@ impl StudioRuntime {
             },
             text: request.input.text.clone(),
         };
-        let (start, seed) =
-            self.bind_direct_start(content, &request.input, request_fingerprint(&request)?)?;
+        let (start, seed) = bind_direct_start(
+            self.store.paths().clone(),
+            content,
+            &request.input,
+            request_fingerprint(&request)?,
+        )?;
         let start = Arc::new(start);
         let studio = self.clone();
         self.run_first_input(start.clone(), async move {
@@ -104,9 +102,13 @@ impl StudioRuntime {
             attachment_fingerprint(&request.input),
             &request.config,
         ))?;
-        let (mut start, seed) =
-            self.bind_direct_start(content, &request.input, hex::encode(Sha256::digest(frozen)))?;
-        start.cancellation = request.cancellation;
+        let (mut start, seed) = bind_direct_start(
+            self.store.paths().clone(),
+            content,
+            &request.input,
+            hex::encode(Sha256::digest(frozen)),
+        )?;
+        start.set_cancellation(request.cancellation);
         let start = Arc::new(start);
         let studio = self.clone();
         self.run_first_input(start.clone(), async move {
@@ -129,95 +131,13 @@ impl StudioRuntime {
         .await
     }
 
-    fn bind_direct_start(
-        &self,
-        content: SessionDraftContent,
-        input: &crate::StudioPromptInput,
-        fingerprint: String,
-    ) -> Result<(DraftStart, DirectStartInput)> {
-        crate::studio::runtime::prompt_runner::validate_prompt_content(input)?;
-        let workspace_id = content
-            .workspace_id
-            .clone()
-            .context("direct first input workspace is missing")?;
-        let owner = serde_json::to_vec(&(&workspace_id, &input.input_id))?;
-        let id = format!("thread-direct-{}", hex::encode(Sha256::digest(owner)));
-        let identity = AgentThreadIdentity {
-            // Direct CLI history and run exports retain their existing root identity contract.
-            session_id: crate::SessionId::new(&id)?,
-            agent_id: crate::AgentId::new(&id)?,
-            parent_agent_id: None,
-            thread_id: ThreadId::new(id)?,
-        };
-        let mut start = DraftStart::bind(
-            self.store.paths().clone(),
-            DraftStartRequest {
-                thread_id: identity.thread_id.clone(),
-                workspace_id,
-                expected_revision: 0,
-                operation_id: input.input_id.clone(),
-            },
-        )?;
-        start.fingerprint = Some(fingerprint.clone());
-        Ok((
-            start,
-            DirectStartInput {
-                fingerprint,
-                draft: SessionDraft {
-                    identity,
-                    revision: 0,
-                    content,
-                    attachments: Vec::new(),
-                    active_start: None,
-                },
-            },
-        ))
-    }
-
     async fn load_direct_start(
         &self,
         start: &Arc<DraftStart>,
         seed: DirectStartInput,
         retain_before_open: Option<&crate::StudioPromptInput>,
     ) -> Result<std::result::Result<SessionDraft, Journal>> {
-        start.check_cancelled()?;
-        let worker = start.clone();
-        let existing = tokio::task::spawn_blocking(move || {
-            if !worker.target.try_exists()? {
-                validate_path(&worker.paths, &worker.source)?;
-                std::fs::create_dir_all(&worker.source)?;
-            }
-            let root = worker.root()?;
-            if let Some(saved) = worker.direct_request()? {
-                ensure!(
-                    saved == seed.fingerprint,
-                    StudioError::new(
-                        StudioErrorCode::Conflict,
-                        "first input request content changed",
-                        false
-                    )
-                );
-            } else {
-                ensure!(
-                    root == worker.source,
-                    "direct first input ownership is missing"
-                );
-                write_json(
-                    &worker.paths,
-                    &root.join("direct-input.json"),
-                    &seed.fingerprint,
-                )?;
-            }
-            if let Some(journal) = worker.journal()?.filter(|journal| !journal.can_prepare()) {
-                return Ok::<_, anyhow::Error>(Err(journal));
-            }
-            if read_json::<DraftDocument>(&worker.paths, &root.join("draft.json"))?.is_some() {
-                Ok(Ok((worker.read_draft()?, false)))
-            } else {
-                Ok(Ok((seed.draft, true)))
-            }
-        })
-        .await??;
+        let existing = start.load_direct_start(seed).await?;
         let (mut draft, new) = match existing {
             Ok(existing) => existing,
             Err(journal) => return Ok(Err(journal)),
@@ -230,14 +150,14 @@ impl StudioRuntime {
                 operation.start(&input.attachments)?;
                 let sources = sources(&operation, &input.attachments).await?;
                 draft.attachments = retain_draft_attachments(
-                    &start.paths,
-                    start.source.join("resources"),
+                    start.paths(),
+                    start.source().join("resources"),
                     &sources,
                     operation.cancellation(),
                 )
                 .await?;
             }
-            let paths = start.paths.clone();
+            let paths = start.paths().clone();
             draft = tokio::task::spawn_blocking(move || {
                 write_draft(&paths, &draft)?;
                 Ok::<_, anyhow::Error>(draft)

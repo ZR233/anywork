@@ -16,12 +16,14 @@ any-agent = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 futures = { workspace = true }
+hex = { workspace = true }
 pl-agent-tool = { workspace = true }
+pl-lifecycle = { workspace = true }
 pl-model = { workspace = true }
 pl-protocol = { workspace = true }
 pl-studio-config = { workspace = true }
 pl-studio-protocol = { workspace = true }
-pl-studio-statistics = { workspace = true }
+pl-studio-statistics = { workspace = true, features = ["ledger"] }
 pl-studio-storage = { workspace = true }
 pl-tool = { workspace = true }
 pl-tool-plan = { workspace = true }
@@ -29,6 +31,7 @@ schemars = { workspace = true }
 sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }

@@ -332,7 +332,11 @@ impl SessionRuntime {
         let purpose = self.operation_close_purpose(id, purpose);
         let resources = self.native_resources(thread);
         let lifetime = resources.as_ref().ok().and_then(|scope| {
-            scope.with_binding(|binding| binding.map(|binding| binding.lifetime.clone()))
+            scope.tool_binding.with_binding(
+                |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
+                    binding.map(|binding| binding.lifetime.clone())
+                },
+            )
         });
         if let Some(lifetime) = &lifetime {
             lifetime.cancel();

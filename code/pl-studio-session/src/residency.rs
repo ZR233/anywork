@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex};
 const INACTIVE_RESIDENT_CAPACITY: usize = 4;
 
 #[derive(Clone)]
-pub(in crate::studio) struct ThreadResidency {
+pub struct ThreadResidency {
     /// Every LRU operation is a short critical section without awaits, so a plain mutex is enough.
     order: Arc<Mutex<VecDeque<String>>>,
     pinned: Arc<Mutex<HashMap<String, usize>>>,
     capacity: usize,
 }
 
-pub(in crate::studio) struct ThreadResidencyPins {
+pub struct ThreadResidencyPins {
     residency: ThreadResidency,
     thread_ids: Vec<String>,
 }
@@ -32,7 +32,7 @@ impl Drop for ThreadResidencyPins {
 }
 
 impl ThreadResidency {
-    pub(in crate::studio) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             order: Arc::new(Mutex::new(VecDeque::new())),
             pinned: Arc::new(Mutex::new(HashMap::new())),
@@ -41,14 +41,14 @@ impl ThreadResidency {
     }
 
     /// 访问或驻留时移到队尾；不改变容量语义。
-    pub(in crate::studio) fn touch(&self, thread_id: &str) {
+    pub fn touch(&self, thread_id: &str) {
         let mut order = self.order.lock().expect("residency order lock poisoned");
         order.retain(|id| id != thread_id);
         order.push_back(thread_id.to_string());
     }
 
     /// 移除已淘汰条目。
-    pub(in crate::studio) fn remove(&self, thread_id: &str) {
+    pub fn remove(&self, thread_id: &str) {
         self.order
             .lock()
             .expect("residency order lock poisoned")
@@ -58,7 +58,7 @@ impl ThreadResidency {
     /// 返回超出非 pin 容量的队首候选（按最久未使用排序）。
     ///
     /// 活跃订阅与当前选择由内部 pin 表达，不占用 inactive LRU 名额。
-    pub(in crate::studio) fn over_capacity(&self) -> Vec<String> {
+    pub fn over_capacity(&self) -> Vec<String> {
         let order = self.order.lock().expect("residency order lock poisoned");
         let pinned = self.pinned.lock().expect("residency pinned lock poisoned");
         let inactive = order
@@ -74,16 +74,13 @@ impl ThreadResidency {
     }
 
     /// 订阅 pin：有活跃订阅的线程不参与 LRU 淘汰（design/17 §17.5）。
-    pub(in crate::studio) fn pin(&self, thread_id: &str) {
+    pub fn pin(&self, thread_id: &str) {
         let mut pinned = self.pinned.lock().expect("residency pinned lock poisoned");
         *pinned.entry(thread_id.to_owned()).or_default() += 1;
     }
 
     /// 在一个跨 Thread 操作期间临时钉住完整 owner 集合。
-    pub(in crate::studio) fn pin_many(
-        &self,
-        thread_ids: impl IntoIterator<Item = String>,
-    ) -> ThreadResidencyPins {
+    pub fn pin_many(&self, thread_ids: impl IntoIterator<Item = String>) -> ThreadResidencyPins {
         let thread_ids = thread_ids.into_iter().collect::<Vec<_>>();
         for thread_id in &thread_ids {
             self.pin(thread_id);
@@ -94,7 +91,7 @@ impl ThreadResidency {
         }
     }
 
-    pub(in crate::studio) fn unpin(&self, thread_id: &str) {
+    pub fn unpin(&self, thread_id: &str) {
         let mut pinned = self.pinned.lock().expect("residency pinned lock poisoned");
         if let Some(count) = pinned.get_mut(thread_id) {
             *count -= 1;
@@ -104,7 +101,7 @@ impl ThreadResidency {
         }
     }
 
-    pub(in crate::studio) fn is_pinned(&self, thread_id: &str) -> bool {
+    pub fn is_pinned(&self, thread_id: &str) -> bool {
         self.pinned
             .lock()
             .expect("residency pinned lock poisoned")

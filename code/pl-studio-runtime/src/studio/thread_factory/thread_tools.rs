@@ -189,7 +189,9 @@ impl StudioThreadFactory {
         let scope = self
             .resource_scope(&id)
             .ok_or(ThreadAssemblyError::Closed)?;
-        scope.prepare_binding(binding)?;
+        scope
+            .tool_binding
+            .prepare_binding(any_agent::thread::RuntimeBinding::new(binding))?;
         Ok(tools)
     }
 
