@@ -196,6 +196,10 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
 final class _FakeBridgeFeed
     implements frb_statistics.BridgeAgentStatisticsFeed {
   final _events = StreamController<frb.BridgeAgentStatisticsFeedEvent>();
+  late final _frames = StreamIterator(_events.stream);
+  final secondPullStarted = Completer<void>();
+  Completer<frb.BridgeAgentStatisticsFeedEvent?>? secondPullResponse;
+  int _pulls = 0;
   int requestCloseCalls = 0;
   int closeCalls = 0;
   int closeFailures = 0;
@@ -215,17 +219,19 @@ final class _FakeBridgeFeed
     final error = nextError;
     nextError = null;
     if (error != null) throw error;
-    try {
-      return await _events.stream.first;
-    } on StateError {
-      return null;
+    if (++_pulls == 2) {
+      secondPullStarted.complete();
+      final response = secondPullResponse;
+      if (response != null) return response.future;
     }
+    return await _frames.moveNext() ? _frames.current : null;
   }
 
   @override
   void requestClose() {
     requestCloseCalls++;
-    _events.close();
+    unawaited(_frames.cancel());
+    unawaited(_events.close());
   }
 
   @override
@@ -414,7 +420,11 @@ void main() {
 
     test('maps snapshots and deletions and ends after close', () async {
       final received = <AgentStatisticsEvent>[];
-      final done = feed.events().forEach(received.add);
+      final deletion = Completer<void>();
+      final done = feed.events().forEach((event) {
+        received.add(event);
+        if (event is AgentStatisticsDeletedEvent) deletion.complete();
+      });
       bridge.emit(
         frb.BridgeAgentStatisticsFeedEvent.snapshot(snapshot: _bridgeSnapshot),
       );
@@ -424,7 +434,7 @@ void main() {
           revision: BigInt.from(9),
         ),
       );
-      await Future<void>.delayed(Duration.zero);
+      await deletion.future;
       feed.requestClose();
       await done;
       expect(received, hasLength(2));
@@ -500,18 +510,20 @@ void main() {
       'requestClose seals admission: a late event is not delivered',
       () async {
         final received = <AgentStatisticsEvent>[];
+        final inFlight = Completer<frb.BridgeAgentStatisticsFeedEvent?>();
+        bridge.secondPullResponse = inFlight;
         final done = feed.events().forEach(received.add);
         bridge.emit(
           frb.BridgeAgentStatisticsFeedEvent.snapshot(
             snapshot: _bridgeSnapshot,
           ),
         );
-        await Future<void>.delayed(Duration.zero);
+        await bridge.secondPullStarted.future;
         expect(received, hasLength(1));
 
         feed.requestClose();
         feed.requestClose();
-        bridge.emit(
+        inFlight.complete(
           frb.BridgeAgentStatisticsFeedEvent.snapshot(
             snapshot: frb.BridgeAgentStatisticsSnapshot(
               agent: _bridgeAgent,

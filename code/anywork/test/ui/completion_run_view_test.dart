@@ -105,9 +105,9 @@ void main() {
 TimelineWorkGroup _work(String id) => TimelineWorkGroup(
   id: id,
   firstSeq: 1,
-  lastSeq: 1,
-  startedAtMs: 0,
-  finishedAtMs: 1000,
+  lastSeq: 2,
+  firstEventAtMs: 0,
+  lastEventAtMs: 1000,
 );
 
 String _runTitle(WidgetTester tester) => activityDurationLabel(
