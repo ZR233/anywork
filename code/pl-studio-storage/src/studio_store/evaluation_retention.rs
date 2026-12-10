@@ -341,6 +341,70 @@ mod tests {
         assert_eq!(watermark.try_get_by_index::<String>(0)?, "parent");
         assert_eq!(watermark.try_get_by_index::<String>(1)?, "turn-0001");
         assert_eq!(watermark.try_get_by_index::<i64>(2)?, 1);
+        use crate::agent_evaluations::{AgentEvaluations, EvaluationGroup};
+        use pl_studio_protocol::{
+            AgentEvaluationInput, AgentEvaluationWrite, EvaluateAgentRequest,
+        };
+        use std::num::NonZeroU32;
+
+        let evaluations = AgentEvaluations::new(&db);
+        let group = EvaluationGroup {
+            scope: "legacy:account".into(),
+            model_id: "model".into(),
+        };
+        let first = evaluations.page(&group, NonZeroU32::MIN).await?;
+        let second = evaluations
+            .page(&group, NonZeroU32::new(2).unwrap())
+            .await?;
+        assert!(first.has_more);
+        assert_eq!(first.evaluations[0].agent_id, "agent-1001");
+        assert_eq!(first.evaluations[9].agent_id, "agent-0992");
+        assert_eq!(second.evaluations[0].agent_id, "agent-0991");
+        let last = evaluations
+            .page(&group, NonZeroU32::new(100).unwrap())
+            .await?;
+        assert!(!last.has_more);
+        assert_eq!(last.evaluations[9].agent_id, "agent-0002");
+
+        let mut candidate = first.evaluations[0].clone();
+        candidate.agent_id = "agent-0001".into();
+        candidate.turn_id = "turn-0001".into();
+        candidate.updated_at = 2000;
+        let mut request = EvaluateAgentRequest {
+            target: candidate.agent_id.clone(),
+            evaluation: AgentEvaluationInput {
+                expected_turn_id: candidate.turn_id.clone(),
+                expected_revision: 1,
+                task_category: candidate.task_category,
+                outcome: candidate.outcome,
+                quality: candidate.quality,
+                instruction_following: candidate.instruction_following,
+                comment: candidate.comment.clone(),
+            },
+        };
+        let error = evaluations
+            .write(&request, candidate.clone(), &group)
+            .await
+            .expect_err("eviction must not allow replaying the old Turn");
+        assert!(
+            error.to_string().contains("evicted at revision 1"),
+            "{error:#}"
+        );
+        candidate.turn_id = "followup".into();
+        request.evaluation.expected_turn_id = candidate.turn_id.clone();
+        request.evaluation.expected_revision = 0;
+        let error = evaluations
+            .write(&request, candidate.clone(), &group)
+            .await
+            .expect_err("the follow-up must use the deleted row's revision");
+        assert!(error.to_string().contains("actual 1"), "{error:#}");
+        request.evaluation.expected_revision = 1;
+        let saved = evaluations.write(&request, candidate, &group).await?;
+        assert_eq!(saved.write, AgentEvaluationWrite::Updated);
+        assert_eq!(saved.evaluation.revision, 2);
+        assert_eq!(saved.evaluation.created_at, 1);
+        assert_eq!(saved.evaluation.turn_id, "followup");
+
         retention.close().await?;
         db.close().await?;
         Ok(())

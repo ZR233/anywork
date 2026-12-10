@@ -120,3 +120,6 @@ fn service_address(base_url: &str) -> Option<String> {
         url.path().trim_end_matches('/')
     ))
 }
+
+#[cfg(test)]
+mod tests;
