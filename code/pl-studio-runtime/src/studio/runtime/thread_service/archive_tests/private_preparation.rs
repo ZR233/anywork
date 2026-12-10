@@ -767,34 +767,44 @@ async fn reject_changed_saved_projection(
         .cloned()
         .collect::<Vec<_>>();
     for field in ["workspace", "root", "parent"] {
-        // 保持 read_thread 仍能定位该成员，仅替换身份事实，模拟另一份目录写入。
+        use pl_studio_storage::catalog::test_support::replace_records_unchecked;
+        // Keep read_thread able to find this member, but replace the persisted identity
+        // to simulate a conflicting directory. Two variants intentionally violate topology.
+        let mut sessions = canonical_sessions.clone();
+        let mut agents = canonical_agents.clone();
+        let agent = agents
+            .iter_mut()
+            .find(|agent| agent.agent_id == canonical_agent.agent_id)
+            .expect("canonical private agent");
         match field {
             "workspace" => {
-                let mut shifted = canonical_session.clone();
-                shifted.workspace_id = "different-workspace".into();
-                catalog.upsert_session(shifted).await?;
+                let session = sessions
+                    .iter_mut()
+                    .find(|session| session.session_id == canonical_session.session_id)
+                    .expect("canonical root session");
+                session.workspace_id = "different-workspace".into();
             }
             "root" => {
                 let mut shifted = canonical_session.clone();
                 shifted.session_id = "different-root".into();
-                catalog.upsert_session(shifted).await?;
-                let mut shifted_agent = canonical_agent.clone();
-                shifted_agent.session_id = "different-root".into();
-                catalog.upsert_agent(shifted_agent).await?;
+                sessions.push(shifted);
+                agent.session_id = "different-root".into();
             }
             "parent" => {
-                let mut shifted = canonical_agent.clone();
-                shifted.parent_agent_id = Some("different-parent".into());
-                catalog.upsert_agent(shifted).await?;
+                agent.parent_agent_id = Some("different-parent".into());
             }
             _ => unreachable!(),
         }
+        replace_records_unchecked(catalog, sessions, agents).await?;
         let outcome = runtime
             .freeze_thread_archive(scope.clone(), &without_private, &[])
             .await;
-        catalog
-            .test_restore_records(canonical_sessions.clone(), canonical_agents.clone())
-            .await?;
+        replace_records_unchecked(
+            catalog,
+            canonical_sessions.clone(),
+            canonical_agents.clone(),
+        )
+        .await?;
         let Err(error) = outcome else {
             anyhow::bail!("filtered archive accepted a changed {field}");
         };

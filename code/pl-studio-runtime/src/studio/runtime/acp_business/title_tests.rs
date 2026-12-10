@@ -1477,7 +1477,11 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
     let shutdown = runtime.shutdown_runtime().await;
     let session_id = outcome?;
     shutdown?;
-    let catalog = CatalogStore::load(runtime.store.paths().catalog_file()).await?;
+    let catalog = CatalogStore::load(
+        runtime.store.paths().catalog_file(),
+        pl_studio_migration::catalog::schema::load_document,
+    )
+    .await?;
     let stored = catalog
         .get_session(&session_id)
         .context("persisted title")?;

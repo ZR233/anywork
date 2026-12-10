@@ -899,7 +899,7 @@ async fn permanent_delete_resumes_removing_with_a_previously_published_project_a
 #[tokio::test]
 async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_repair()
 -> Result<()> {
-    use crate::thread_assembler::{
+    use crate::studio::session_runtime::{
         agent_review::ReviewDeliverySource,
         review_dispatch::{TerminalAuthority, TerminalDelivery},
     };
@@ -2023,18 +2023,16 @@ mod required {
                 .await?;
             let missing = if missing_root { &root.id } else { &leaf.id };
             let catalog = runtime.store.catalog();
-            let mut sessions = catalog.sessions();
-            let mut agents = catalog.agents();
-            if missing_root {
-                sessions.retain(|session| session.session_id != root.id);
-                agents.retain(|agent| agent.session_id != root.id);
-            } else {
-                agents.retain(|agent| agent.thread_id != *missing);
-            }
-            // Retain the original runtime responsibility while removing canonical public facts
-            // between attempts. Removing the whole root also removes its session and descendants,
-            // so the directory remains structurally valid.
-            catalog.test_restore_records(sessions, agents).await?;
+            // Remove the canonical row while keeping the originally frozen operation.
+            catalog
+                .apply_delta(
+                    pl_studio_storage::catalog::CatalogDelta {
+                        thread_deletions: vec![missing.clone()],
+                        ..Default::default()
+                    },
+                    crate::unix_seconds(),
+                )
+                .await?;
             assert!(runtime.store.read_thread(missing).await?.is_none());
             let remaining = runtime.store.read_directory_tree(&root.id).await?;
             let retried = runtime
@@ -3525,10 +3523,14 @@ mod recovery {
                 .drain_directory_writes()
                 .await?;
             let catalog = runtime.store.catalog();
-            let mut agents = catalog.agents();
-            agents.retain(|agent| agent.thread_id != child.id);
             catalog
-                .test_restore_records(catalog.sessions(), agents)
+                .apply_delta(
+                    pl_studio_storage::catalog::CatalogDelta {
+                        thread_deletions: vec![child.id.clone()],
+                        ..Default::default()
+                    },
+                    crate::unix_seconds(),
+                )
                 .await?;
             lose_archive(&runtime, &scope, corrupt).await?;
             runtime

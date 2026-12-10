@@ -296,3 +296,6 @@ impl CatalogStore {
         self.store.mutate(|document| Ok(change(document))).await
     }
 }
+
+#[cfg(feature = "test-support")]
+pub mod test_support;

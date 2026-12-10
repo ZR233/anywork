@@ -1,4 +1,6 @@
 #![recursion_limit = "256"]
+#[path = "integration/catalog.rs"]
+mod catalog;
 #[path = "integration/delegation_models.rs"]
 mod delegation_models;
 #[path = "integration/history_execution_facts.rs"]
