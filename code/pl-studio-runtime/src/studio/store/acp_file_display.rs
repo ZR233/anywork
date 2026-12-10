@@ -23,7 +23,7 @@ use any_agent::context::{ResourceReference, content_hash};
 #[cfg(test)]
 use anyhow::ensure;
 #[cfg(test)]
-use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult};
+use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult, validate_file_display_receipt};
 #[cfg(test)]
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 
@@ -52,6 +52,34 @@ fn object_kind_for(display_id: &str) -> Result<String> {
     Ok(format!("{OBJECT_KIND_PREFIX}{display_id}"))
 }
 
+#[cfg(test)]
+impl StudioStore {
+    #[cfg(test)]
+    pub(in crate::studio) async fn save_acp_file_display(
+        &self,
+        thread_id: &str,
+        display_id: &str,
+        receipt: &FileDisplayReceipt,
+    ) -> Result<()> {
+        validate_file_display_receipt(receipt)?;
+        let object_kind = object_kind_for(display_id)?;
+        let payload_json = serde_json::to_string(receipt)?;
+        let payload_hash = content_hash(payload_json.as_bytes());
+        studio_object::ActiveModel {
+            owner_kind: Set(OWNER_KIND_THREAD.to_string()),
+            owner_id: Set(thread_id.to_string()),
+            object_kind: Set(object_kind),
+            revision: Set(1),
+            schema_version: Set(SCHEMA_VERSION),
+            payload_json: Set(payload_json),
+            payload_hash: Set(payload_hash),
+            updated_at: Set(crate::studio::unix_seconds()),
+        }
+        .insert(self.database())
+        .await?;
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
