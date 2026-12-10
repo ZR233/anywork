@@ -528,56 +528,16 @@ pub(super) fn write_config_backup(
     content: &[u8],
     kind: &str,
 ) -> Result<PathBuf> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    write_config_backup_at(config_path, content, kind, stamp)
-}
-
-#[cfg(feature = "config-document-migration")]
-fn write_config_backup_at(
-    config_path: &Path,
-    content: &[u8],
-    kind: &str,
-    stamp: u128,
-) -> Result<PathBuf> {
-    for collision in 0..u32::MAX {
-        let backup_path = config_backup_path(config_path, kind, stamp, collision);
-        let mut backup = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&backup_path)
-        {
-            Ok(backup) => backup,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let result = backup.write_all(content).and_then(|()| backup.sync_all());
-        if let Err(error) = result {
-            drop(backup);
-            let _ = fs::remove_file(&backup_path);
-            return Err(error.into());
-        }
-        return Ok(backup_path);
+    // 备份写入的文件级实现属于 pl-studio-config；本包装只保留原有错误类别与 feature 门控。
+    use pl_studio_config::current_document::store::BackupError;
+    match pl_studio_config::current_document::store::write_config_backup(config_path, content, kind)
+    {
+        Ok(path) => Ok(path),
+        Err(BackupError::Io(error)) => Err(error.into()),
+        Err(BackupError::Exhausted) => Err(PureError::ConfigError(
+            "could not allocate a unique Studio config backup path".to_string(),
+        )),
     }
-    Err(PureError::ConfigError(
-        "could not allocate a unique Studio config backup path".to_string(),
-    ))
-}
-
-#[cfg(feature = "config-document-migration")]
-fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u32) -> PathBuf {
-    let file_name = config_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(super::STUDIO_CONFIG_FILE_NAME);
-    let suffix = if collision == 0 {
-        format!("{kind}.{stamp}.bak")
-    } else {
-        format!("{kind}.{stamp}.{collision}.bak")
-    };
-    config_path.with_file_name(format!("{file_name}.{suffix}"))
 }
 
 pub(super) fn serialize_persisted_config(config: &StudioConfig) -> Result<String> {

@@ -59,3 +59,70 @@ pub fn read_current_main(
     })?;
     Ok(Some(decode_main(config_file, &content)?))
 }
+
+/// 备份写入失败分类：IO 错误与路径耗尽必须保持各自类别，调用方按原契约映射。
+#[derive(Debug, thiserror::Error)]
+pub enum BackupError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("could not allocate a unique Studio config backup path")]
+    Exhausted,
+}
+
+/// 写入一份配置备份：`create_new` + 全量写入 + `sync_all`，失败即删除半成品。
+///
+/// 这是跨 crate 的低层文件原语，必须由持有原配置事务/维护流程的调用方在持锁时调用；
+/// 本模块不提供绕过原事务的公共写入入口。
+pub fn write_config_backup(
+    config_path: &Path,
+    content: &[u8],
+    kind: &str,
+) -> Result<PathBuf, BackupError> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    write_config_backup_at(config_path, content, kind, stamp)
+}
+
+pub fn write_config_backup_at(
+    config_path: &Path,
+    content: &[u8],
+    kind: &str,
+    stamp: u128,
+) -> Result<PathBuf, BackupError> {
+    use std::io::Write as _;
+    for collision in 0..u32::MAX {
+        let backup_path = config_backup_path(config_path, kind, stamp, collision);
+        let mut backup = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup_path)
+        {
+            Ok(backup) => backup,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(BackupError::Io(error)),
+        };
+        let result = backup.write_all(content).and_then(|()| backup.sync_all());
+        if let Err(error) = result {
+            drop(backup);
+            let _ = fs::remove_file(&backup_path);
+            return Err(BackupError::Io(error));
+        }
+        return Ok(backup_path);
+    }
+    Err(BackupError::Exhausted)
+}
+
+pub fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u32) -> PathBuf {
+    let file_name = config_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    let suffix = if collision == 0 {
+        format!("{kind}.{stamp}.bak")
+    } else {
+        format!("{kind}.{stamp}.{collision}.bak")
+    };
+    config_path.with_file_name(format!("{file_name}.{suffix}"))
+}
