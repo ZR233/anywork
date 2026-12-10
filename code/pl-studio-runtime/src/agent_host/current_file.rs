@@ -62,7 +62,7 @@ fn decode_current(
     // Existing Current normally decodes in one pass. Inspect the declared header only after the
     // current decoder rejects it, since legacy producer fields may fail before schema validation.
     // An unreadable or unknown header stays an error and never becomes a new Current.
-    let Some(version) = current_migration::schema_version(bytes)
+    let Some(_legacy) = current_migration::schema_version(bytes)
         .ok()
         .filter(|version| current_migration::is_legacy(*version))
     else {
@@ -73,12 +73,13 @@ fn decode_current(
         return Err(
             anyhow::Error::new(current_error).context(crate::StudioError::new(
                 crate::StudioErrorCode::Storage,
-                format!("Current schema {version} requires explicit maintenance"),
+                format!("Current schema {_legacy} requires explicit maintenance"),
                 false,
             )),
         );
     }
-    current_migration::decode_legacy(bytes, thread_id, version, resources)
+    // The maintenance owner re-derives the schema from these bytes; no label is handed over.
+    current_migration::decode_legacy(bytes, thread_id, resources)
 }
 
 #[derive(Clone)]

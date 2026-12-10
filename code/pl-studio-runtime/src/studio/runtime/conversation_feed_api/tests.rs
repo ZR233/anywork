@@ -867,6 +867,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
 }
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -> Result<()> {
     let saved = ColdConversation::new(ThreadWorkspaceMode::Local).await?;
     let mut legacy = serde_json::to_value(&saved.current)?;

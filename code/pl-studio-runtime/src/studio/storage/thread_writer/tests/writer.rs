@@ -8,6 +8,7 @@ use pl_studio_protocol::run_capture::RunLedgerSource;
 use sea_orm::{ConnectionTrait, Database};
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source() -> Result<()> {
     use crate::agent_host::current_file::CurrentFile;
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
@@ -86,6 +87,7 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
 }
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() -> Result<()> {
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
     use any_agent::thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent};

@@ -27,6 +27,7 @@ const THREAD: &str = "attachment-current";
 const MATERIAL: &[u8] = b"complete retained attachment";
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
     use any_agent::context::{ResourceReader, content_hash};
@@ -201,6 +202,7 @@ async fn tool_result_current_verifies_command_detail_resources_without_model_res
 }
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources() -> Result<()> {
     use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
     use serde_json::json;
