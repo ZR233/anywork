@@ -1,11 +1,11 @@
 //! schema 13 的迁移保全、身份回填、Native 幂等/归属冲突与 ACP 终态/测量/费用的存储层回归。
 
 use super::storage_fault_tests::apply_batch;
+use super::test_support::{native_call_fixture as native_event, native_receipt, receipt_event};
 use super::*;
 use crate::{Evidence, ObservationUnit};
-use crate::{InferenceAccounting, InferenceTiming, UsageReport};
 use any_agent::thread::ApiCallEventSink;
-use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
+use pl_model::completion::InferenceAttemptOutcome;
 
 async fn raw_database(path: &Path) -> Result<DatabaseConnection> {
     Ok(Database::connect(
@@ -53,89 +53,6 @@ async fn scalar(db: &impl ConnectionTrait, sql: &str) -> Result<Option<String>> 
 
 fn agent(session: &str, id: &str) -> Result<CallAgentKey> {
     CallAgentKey::new(session, id)
-}
-
-fn native_receipt(
-    attempt: &str,
-    output: u64,
-    amount: f64,
-) -> Result<pl_model::runtime::ModelSubAttemptReceipt> {
-    Ok(pl_model::runtime::ModelSubAttemptReceipt {
-        turn_id: None,
-        attempt_id: attempt.into(),
-        logical_request_id: attempt.into(),
-        generation: 0,
-        retry: 0,
-        provider_failure: None,
-        message: None,
-        billing: InferenceBillingRecord {
-            billing_context: None,
-            legacy_accounting: None,
-            attempt: Some(InferenceAttemptMetadata {
-                logical_request_id: attempt.into(),
-                core_attempt_id: attempt.into(),
-                generation: 0,
-                stage: pl_protocol::ProviderFailureStage::Stream,
-                outcome: InferenceAttemptOutcome::Succeeded,
-                usage_is_terminal: true,
-            }),
-            inference_id: pl_model::runtime::model_sub_attempt_id(attempt, 0),
-            purpose: Some("turn".to_owned()),
-            account_id: "account".to_owned(),
-            account_display_name: Some("Account".to_owned()),
-            model_id: Some("model".to_owned()),
-            model_observation: None,
-            effort: None,
-            requested_service_tier: None,
-            context_window: None,
-            accounting: InferenceAccounting {
-                usage: UsageReport {
-                    input_tokens: Some(2),
-                    output_tokens: Some(output),
-                    cache_read_tokens: Some(0),
-                    cache_write_tokens: Some(0),
-                    reasoning_tokens: Some(0),
-                    total_tokens: Some(output + 2),
-                },
-                costs: crate::test_support::estimated_usd(&amount.to_string()),
-                ..Default::default()
-            },
-            prompt_generation: None,
-            prompt_cache_policy: None,
-            prefix_changed_reason: None,
-            orchestration: Default::default(),
-            timing: Some(InferenceTiming {
-                first_output_source: crate::FirstOutputSource::Incremental,
-                ttft_millis: Some(200),
-                decode_millis: Some(800),
-                response_millis: 1_000,
-            }),
-            recorded_at: crate::unix_seconds(),
-        },
-    })
-}
-
-pub(crate) fn native_event(
-    attempt: &str,
-    output: u64,
-    amount: f64,
-) -> Result<any_agent::model::ApiCallEvent> {
-    receipt_event(native_receipt(attempt, output, amount)?)
-}
-
-fn receipt_event(
-    receipt: pl_model::runtime::ModelSubAttemptReceipt,
-) -> Result<any_agent::model::ApiCallEvent> {
-    Ok(any_agent::model::ApiCallEvent {
-        turn_id: None,
-        attempt_id: receipt.attempt_id.clone(),
-        generation: 0,
-        payload: any_agent::context::OpaquePayload::new(
-            "pl.model.sub-attempt-settlement",
-            pl_model::runtime::SETTLEMENT_VERSION,
-            serde_json::to_string(&receipt)?,
-        )?,
-    })
 }
 
 async fn flush(store: &CallsStore) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {

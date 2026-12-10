@@ -339,9 +339,10 @@ mod tests {
 
     use super::*;
     use crate::studio::runtime::thread_service::test_support::{configure, options};
-    use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
+    use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use any_agent::thread::ApiCallEventSink as _;
     use anyhow::Context as _;
+    use pl_studio_statistics::ledger::calls::test_support::native_call_fixture;
 
     async fn next(source: &TypedSessionCostsObservation) -> anyhow::Result<SessionCostsFrame> {
         tokio::time::timeout(Duration::from_secs(5), source.next())
@@ -379,7 +380,7 @@ mod tests {
         assert_eq!(value.session_id, a_id);
         assert!(value.cost.is_none());
 
-        let calls = &runtime.statistics.inner.calls;
+        let calls = runtime.statistics.calls();
         let submit = |id: &SessionId,
                       agent: &str,
                       thread: &str,
@@ -509,7 +510,7 @@ mod tests {
         );
         baseline.close().await?;
 
-        let calls = &runtime.statistics.inner.calls;
+        let calls = runtime.statistics.calls();
         let deleting = std::sync::Arc::new(
             runtime.open_session_costs_observation(key.clone(), CancellationToken::new()),
         );

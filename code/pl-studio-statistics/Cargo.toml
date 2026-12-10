@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 benchmarks = []
+test-support = ["ledger"]
 ledger = [
     "dep:any-agent",
     "dep:anyhow",

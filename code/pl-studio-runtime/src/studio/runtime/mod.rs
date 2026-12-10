@@ -880,3 +880,7 @@ pub(crate) mod bot_archive_test_host {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "thread_observation/registry/tests.rs"]
+mod thread_observation_tests;

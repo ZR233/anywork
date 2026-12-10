@@ -640,9 +640,8 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
 
     use super::*;
     use crate::StudioStore;
-    use crate::studio::runtime::statistics::{
-        AgentDirectory, AgentStatisticsEvent, AgentStatisticsSubscription, ResolvedAgent,
-        StatisticsService,
+    use pl_studio_statistics::service::{
+        AgentDirectory, AgentStatisticsEvent, AgentStatisticsFeed, ResolvedAgent, StatisticsService,
     };
 
     pub(in crate::studio::runtime::acp_business::resources) const GENERATION: &str =
@@ -702,11 +701,12 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
                 root_thread_id: identity.thread_id.clone(),
             },
         });
-        let service = StatisticsService::with_directory(
-            store.clone(),
-            "acp-statistics-test".into(),
-            directory,
-        );
+        let calls =
+            pl_studio_statistics::ledger::calls::CallsStore::open(&store.paths().calls_database())
+                .await
+                .expect("calls database");
+        calls.start().await;
+        let service = StatisticsService::with_owner(calls, "acp-statistics-test".into(), directory);
         let cancellation = CancellationToken::new();
         let statistics = AcpStatistics::bind(
             &service,
@@ -750,7 +750,9 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
             &self,
         ) -> Result<Arc<AgentStatisticsSnapshot>> {
             tokio::time::timeout(Duration::from_secs(60), async {
-                while self.store.calls().processed_ticket() < self.store.calls().admitted_ticket() {
+                while self.service.calls().processed_ticket()
+                    < self.service.calls().admitted_ticket()
+                {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
@@ -760,7 +762,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
 
         /// 关机编排的真实顺序：先封闭写入器，再让统计服务用最终水位结算。
         pub(in crate::studio::runtime::acp_business::resources) async fn close(self) -> Result<()> {
-            self.store.calls().stop_best_effort();
+            self.service.calls().stop_best_effort();
             self.service.close().await?;
             self.store.close().await
         }
@@ -901,7 +903,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     }
 
     async fn next_snapshot(
-        subscription: &mut AgentStatisticsSubscription,
+        subscription: &mut AgentStatisticsFeed,
     ) -> Result<Arc<AgentStatisticsSnapshot>> {
         match tokio::time::timeout(Duration::from_secs(10), subscription.next()).await?? {
             Some(AgentStatisticsEvent::Snapshot(snapshot)) => Ok(snapshot),
@@ -912,7 +914,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
 
     /// 等到订阅给出满足条件的快照；Live 发布有节流，只能通过订阅观察。
     pub(in crate::studio::runtime::acp_business::resources) async fn wait_for(
-        subscription: &mut AgentStatisticsSubscription,
+        subscription: &mut AgentStatisticsFeed,
         ready: impl Fn(&AgentStatisticsSnapshot) -> bool,
     ) -> Result<Arc<AgentStatisticsSnapshot>> {
         loop {
@@ -1130,7 +1132,7 @@ mod tests {
         // 第二轮：订阅后观察实时速度与上下文；usage_update 不能清掉速率。
         let mut subscription = harness
             .service
-            .subscribe_agent(harness.agent.clone())
+            .open_agent_statistics_feed(harness.agent.clone())
             .await?;
         harness.statistics.observe(started(2));
         harness.statistics.observe(progress(2, 160, 1_000));
@@ -1211,7 +1213,7 @@ mod tests {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         let mut subscription = harness
             .service
-            .subscribe_agent(harness.agent.clone())
+            .open_agent_statistics_feed(harness.agent.clone())
             .await?;
         // SDK 回调任务先于协议驱动任务报告占用：没有 start 就不附到任何 run，也不丢。
         harness
@@ -1287,7 +1289,7 @@ mod tests {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         let mut subscription = harness
             .service
-            .subscribe_agent(harness.agent.clone())
+            .open_agent_statistics_feed(harness.agent.clone())
             .await?;
         // 占用 → start → 进度连续到达、不等读端排空：start 的样本即使被合并，首条进度
         // 也带着这份占用，并沿用进度的 elapsed，不是 0。
@@ -1370,7 +1372,7 @@ mod tests {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         let mut subscription = harness
             .service
-            .subscribe_agent(harness.agent.clone())
+            .open_agent_statistics_feed(harness.agent.clone())
             .await?;
         // run 1 已出终态：之后迟到的 start/占用不能把前台重新拉回 run 1。
         harness.statistics.observe(completed(

@@ -215,16 +215,9 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     ));
 
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
-    use crate::studio::storage::calls::SessionUsageProjection;
-    let calls = runtime.store.calls();
-    calls.seed_fixture_usage(SessionUsageProjection {
-        root_thread_id: root.id.clone(),
-        thread_id: root.id.clone(),
-        revision: 1,
-        has_unpriced_usage: true,
-        has_incomplete_usage: false,
-        purpose_costs: Vec::new(),
-    })?;
+    use pl_studio_statistics::ledger::calls::test_support::seed_root_usage;
+    let calls = runtime.statistics().calls();
+    seed_root_usage(calls, &root.id, 1, None)?;
     let ticket = calls.admitted_ticket();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -2030,7 +2023,7 @@ mod required {
                         thread_deletions: vec![missing.clone()],
                         ..Default::default()
                     },
-                    crate::unix_seconds(),
+                    pl_studio_session::unix_seconds(),
                 )
                 .await?;
             assert!(runtime.store.read_thread(missing).await?.is_none());
@@ -3529,7 +3522,7 @@ mod recovery {
                         thread_deletions: vec![child.id.clone()],
                         ..Default::default()
                     },
-                    crate::unix_seconds(),
+                    pl_studio_session::unix_seconds(),
                 )
                 .await?;
             lose_archive(&runtime, &scope, corrupt).await?;
@@ -3674,7 +3667,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     tokio::fs::create_dir_all(&workspace).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let project = runtime.open_project(&workspace).await?;
-    let calls = runtime.store.calls();
+    let calls = runtime.statistics().calls();
     let usd = Currency::new("USD")?;
     let known = |amount, evidence| -> Result<CostAssessment> {
         Ok(CostAssessment {

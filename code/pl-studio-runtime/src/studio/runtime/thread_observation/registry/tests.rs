@@ -1,25 +1,23 @@
 use super::*;
-use crate::studio::runtime::StudioRuntime;
 use crate::studio::runtime::{configure, test_native_configuration, test_options as options};
 use any_agent::thread::ThreadLifecycle;
+use anyhow::Context;
 use futures::poll;
 use pl_studio_session::thread_projection::LiveProjection;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio_util::sync::CancellationToken;
-
-pub(super) struct SourceSelectionPause {
-    pub(super) selected: CancellationToken,
-    pub(super) resume: CancellationToken,
-}
 
 #[tokio::test]
 async fn terminal_history_and_current_close_while_display_and_statistics_are_failed() -> Result<()>
 {
     use crate::config::{ConfigPaths, ConfigStore};
-    use crate::studio::runtime::statistics::CallReadControl;
     use any_agent::context::ContextContent;
     use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+    use pl_studio_statistics::service::CallReadControl;
     use std::time::Duration;
 
     let temp = tempfile::tempdir()?;
@@ -74,7 +72,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
         );
         let observer = runtime
             .thread_observations
-            .observations(Some(id))
+            .observations_for_test(Some(id))
             .pop()
             .context("reliable observer was installed")?
             .1;
@@ -204,7 +202,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
         runtime.synchronize_thread_observation(id).await?;
         let observer = runtime
             .thread_observations
-            .observations(Some(id))
+            .observations_for_test(Some(id))
             .pop()
             .context("reliable observer")?
             .1;
@@ -403,7 +401,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         runtime.synchronize_thread_observation(id).await?;
         let observer = runtime
             .thread_observations
-            .observations(Some(id))
+            .observations_for_test(Some(id))
             .pop()
             .context("child's reliable observation")?
             .1;
@@ -513,9 +511,10 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
 #[ignore = "scale test; run via rust-scale-checks"]
 async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
     use crate::studio::records::row_projection;
-    use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
+    use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use any_agent::thread::ApiCallEventSink;
+    use pl_studio_statistics::ledger::calls::test_support::native_call_fixture;
     use std::time::{Duration, Instant};
 
     for (history, active) in [(10, 1), (100, 10), (1000, 12), (5000, 12)] {
@@ -530,7 +529,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             std::fs::create_dir(&unrelated)?;
             let project = runtime.open_project(&workspace).await?;
             let other_project = runtime.open_project(&unrelated).await?;
-            let mut seed = DirectoryDelta::default();
+            let mut seed = pl_studio_storage::catalog::CatalogDelta::default();
             let mut cold_rows = Vec::with_capacity(history - 1);
             for index in 0..history {
                 let (mut entry, session, agent) = DirectoryDelta::register_session(SessionDirectoryUpsert {
@@ -597,13 +596,13 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             // Unopened cold sessions need their catalog records and indexed rows, not
             // thousands of physical manifests. Keep them Native so the measured owner
             // update still sees the full historical directory at each scale.
-            runtime.store.catalog().apply_delta(seed).await?;
+            runtime.store.catalog().apply_delta(seed, crate::studio::unix_seconds()).await?;
             runtime.agent_facility.directory_state.apply_thread_delta(cold_rows, vec![]).await?;
             runtime.thread_observations.synchronize(None).await?;
             let feed = runtime.open_conversation_feed(target, 8).await?;
             let expected_owner_revision = owner.snapshot_shared().observation_revision;
             assert_eq!(feed.session_meta_snapshot().usage.totals.inference_count, 0);
-            let observations = runtime.thread_observations.observations(None);
+            let observations = runtime.thread_observations.observations_for_test(None);
             assert_eq!(observations.len(), active);
             let (_, target_observation) = observations
                 .iter()
@@ -626,7 +625,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             };
             let others_before = passes();
             let target_before = target_passes();
-            let calls = runtime.store.calls();
+            let calls = runtime.statistics().calls();
             let sink = calls.native_call_sink_for_agent(
                 target,
                 target,
@@ -674,7 +673,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                     }
                 }
                 assert_eq!(runtime.sessions.observed_threads().len(), active);
-                assert!(runtime.thread_observations.observations(Some("cold-0")).is_empty());
+                assert!(runtime.thread_observations.observations_for_test(Some("cold-0")).is_empty());
             }
             drop(pins);
             Ok::<_, anyhow::Error>(())
@@ -706,15 +705,9 @@ async fn source_selection_follows_a_replaced_observation_without_reading_current
         runtime.synchronize_thread_observation(&thread.id).await?;
         let selected = CancellationToken::new();
         let resume = CancellationToken::new();
-        *runtime
+        runtime
             .thread_observations
-            .0
-            .source_selection_pause
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(SourceSelectionPause {
-            selected: selected.clone(),
-            resume: resume.clone(),
-        });
+            .pause_source_selection_for_test(selected.clone(), resume.clone());
         let opening = runtime.open_conversation_feed(&thread.id, 8);
         tokio::pin!(opening);
         tokio::select! {
@@ -822,9 +815,8 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     let owner = runtime.ensure_thread_owner(&thread.id).await?;
     let slot = runtime.thread_observations.observation_slot(&thread.id);
     let mut source = slot.subscribe_bus();
-    let pending = runtime
-        .thread_observations
-        .ready_bus(&thread.id, &mut source);
+    let conversations = runtime.thread_observations.conversation_source();
+    let pending = conversations.ready_bus(&thread.id, &mut source);
     tokio::pin!(pending);
     assert!(
         poll!(pending.as_mut()).is_pending(),
@@ -846,12 +838,13 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     // An explicit synchronization already owns retry semantics; a page never initiates retries.
     let observation = runtime
         .thread_observations
-        .observations(Some(&thread.id))
+        .observations_for_test(Some(&thread.id))
         .pop()
         .unwrap()
         .1;
-    let mut progress = observation.state.progress.subscribe();
-    observation.state.retry.notify_one();
+    let mut progress = observation.progress();
+    // Synchronize requests the retry; completion is checked on that same worker below.
+    let _previous_failure = observation.synchronize(&thread.id).await;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if progress.borrow_and_update().initialized {
@@ -883,6 +876,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     assert!(
         runtime
             .thread_observations
+            .conversation_source()
             .ready_bus(&thread.id, &mut slot.subscribe_bus())
             .await
             .is_err()
@@ -914,9 +908,8 @@ async fn closing_delivery_ends_an_initialization_wait() -> Result<()> {
     runtime.ensure_thread_owner(&thread.id).await?;
     let slot = runtime.thread_observations.observation_slot(&thread.id);
     let mut source = slot.subscribe_bus();
-    let pending = runtime
-        .thread_observations
-        .ready_bus(&thread.id, &mut source);
+    let conversations = runtime.thread_observations.conversation_source();
+    let pending = conversations.ready_bus(&thread.id, &mut source);
     tokio::pin!(pending);
     assert!(poll!(pending.as_mut()).is_pending());
     runtime.thread_observations.close_deliveries();
@@ -956,31 +949,24 @@ async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finish
         runtime.synchronize_thread_observation(&thread.id).await?;
         let observation = runtime
             .thread_observations
-            .observations(Some(&thread.id))
+            .observations_for_test(Some(&thread.id))
             .pop()
             .expect("synchronized observation")
             .1;
-        assert!(
-            observation
-                .state
-                .bus
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
-        );
+        assert!(runtime.thread_observations.meta_bus(&thread.id).is_some());
+        let feed = runtime.open_conversation_feed(&thread.id, 8).await?;
+        let close = feed.close_handle();
+        assert!(!close.is_closed());
         stage.set("close session");
         runtime
             .require_session(&thread.id)?
             .close(&thread.id)
             .await?;
+        assert!(observation.progress().borrow().finished);
+        assert!(close.is_closed(), "close must end the existing feed");
         assert!(
-            observation
-                .state
-                .bus
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
-            "draining observation during close must clear and close WorkerState.bus"
+            runtime.thread_observations.meta_bus(&thread.id).is_none(),
+            "draining observation must retire its registered bus"
         );
         stage.set("shutdown runtime");
         runtime.shutdown_runtime().await?;
