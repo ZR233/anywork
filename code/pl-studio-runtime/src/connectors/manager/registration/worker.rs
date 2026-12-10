@@ -1,6 +1,5 @@
 //! Runs the platform protocol and hands completed credentials to the serial owner.
 use super::invalidate_waiting;
-use super::machine::RegistrationFinish;
 use crate::connectors::manager::credentials::{CredentialCommit, CredentialDecision};
 use crate::connectors::manager::operation::{DiagnosticSlot, RegistrationSave};
 use crate::connectors::manager::owner::ConnectorManager;
@@ -10,6 +9,7 @@ use crate::connectors::platforms::feishu::protocol::registration::{
 };
 use crate::studio::{new_id, unix_seconds};
 use crate::{BotDiagnostic, BotRegistrationStatus};
+use pl_studio_connectors::registration::RegistrationFinish;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -110,11 +110,11 @@ impl RegistrationWorker {
             let mut slot = self.runtime.inner.registration.current.lock().await;
             match slot.as_mut() {
                 Some(active)
-                    if active.machine.attempt_id == attempt_id
+                    if active.machine.attempt_id() == attempt_id
                         && !active.cancel.is_cancelled()
-                        && !active.machine.commit_claimed
+                        && !active.machine.commit_claimed()
                         && matches!(
-                            active.machine.status,
+                            active.machine.status(),
                             BotRegistrationStatus::Preparing { .. }
                         ) =>
                 {
@@ -151,13 +151,13 @@ impl RegistrationWorker {
                 let slot = self.runtime.inner.registration.current.lock().await;
                 match slot.as_ref() {
                     Some(active)
-                        if active.machine.attempt_id == attempt_id
-                            && !active.machine.commit_claimed
+                        if active.machine.attempt_id() == attempt_id
+                            && !active.machine.commit_claimed()
                             && !active.cancel.is_cancelled() =>
                     {
                         (
-                            active.machine.interval_seconds.max(1),
-                            active.machine.deadline,
+                            active.machine.interval_seconds().max(1),
+                            active.machine.deadline(),
                         )
                     }
                     _ => return,
@@ -275,8 +275,8 @@ impl RegistrationWorker {
             let mut slot = self.runtime.inner.registration.current.lock().await;
             match slot.as_mut() {
                 Some(active)
-                    if active.machine.attempt_id == attempt_id
-                        && !active.machine.commit_claimed
+                    if active.machine.attempt_id() == attempt_id
+                        && !active.machine.commit_claimed()
                         && !active.cancel.is_cancelled() =>
                 {
                     let waiting = active
@@ -302,9 +302,9 @@ impl RegistrationWorker {
             let mut slot = self.runtime.inner.registration.current.lock().await;
             match slot.as_mut() {
                 Some(active)
-                    if active.machine.attempt_id == attempt_id
+                    if active.machine.attempt_id() == attempt_id
                         && !active.cancel.is_cancelled()
-                        && !active.machine.commit_claimed =>
+                        && !active.machine.commit_claimed() =>
                 {
                     let claim = if active.machine.expired(Instant::now(), unix_seconds()) {
                         active.machine.expire();
@@ -313,8 +313,8 @@ impl RegistrationWorker {
                         let bot_id = new_id("bot");
                         active.machine.claim_commit(bot_id.clone());
                         CompleteClaim::Claimed {
-                            name: active.machine.name.clone(),
-                            workspace_id: active.machine.workspace_id.clone(),
+                            name: active.machine.name().to_owned(),
+                            workspace_id: active.machine.workspace_id().to_owned(),
                             bot_id,
                         }
                     };
@@ -363,8 +363,8 @@ impl RegistrationWorker {
                 {
                     let mut slot = self.runtime.inner.registration.current.lock().await;
                     if let Some(active) = slot.as_mut()
-                        && active.machine.attempt_id == attempt_id
-                        && active.machine.commit_claimed
+                        && active.machine.attempt_id() == attempt_id
+                        && active.machine.commit_claimed()
                     {
                         active.machine.complete(bot_id.to_string());
                         self.runtime.request_publish();
@@ -416,7 +416,7 @@ impl RegistrationWorker {
         {
             let mut slot = self.runtime.inner.registration.current.lock().await;
             if let Some(active) = slot.as_mut()
-                && active.machine.attempt_id == attempt_id
+                && active.machine.attempt_id() == attempt_id
             {
                 active.machine.finish(RegistrationFinish::Failed {
                     code: diagnostic.code,
@@ -434,10 +434,10 @@ impl RegistrationWorker {
             let mut slot = self.runtime.inner.registration.current.lock().await;
             match slot.as_mut() {
                 Some(active)
-                    if active.machine.attempt_id == attempt_id
-                        && !active.machine.commit_claimed
+                    if active.machine.attempt_id() == attempt_id
+                        && !active.machine.commit_claimed()
                         && !matches!(
-                            active.machine.status,
+                            active.machine.status(),
                             BotRegistrationStatus::Cancelled { .. }
                                 | BotRegistrationStatus::Completed { .. }
                         ) =>
@@ -459,8 +459,8 @@ impl RegistrationWorker {
             let mut slot = self.runtime.inner.registration.current.lock().await;
             match slot.as_mut() {
                 Some(active)
-                    if active.machine.attempt_id == attempt_id
-                        && !active.machine.commit_claimed
+                    if active.machine.attempt_id() == attempt_id
+                        && !active.machine.commit_claimed()
                         && !active.machine.is_terminal() =>
                 {
                     invalidate_waiting(active);

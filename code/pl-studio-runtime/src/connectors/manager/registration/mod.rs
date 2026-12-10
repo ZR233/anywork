@@ -1,13 +1,12 @@
 //! Registration commands serialize attempts and never await a worker under the state lock.
-mod machine;
 mod worker;
 
-use self::machine::RegistrationStateMachine;
 use self::worker::{RegistrationJob, RegistrationWorker};
 use crate::connectors::manager::owner::{ConnectorManager, ReceiptDurability};
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::studio::new_id;
 use crate::{BotRegistrationAttempt, BotsCommandReply};
+use pl_studio_connectors::registration::RegistrationStateMachine;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -65,7 +64,7 @@ impl ConnectorManager {
                     {
                         StartAdmission::Reuse
                     }
-                    Some(active) if active.machine.operation_id == operation_id => {
+                    Some(active) if active.machine.operation_id() == operation_id => {
                         return Err(FeishuError::new(
                             FeishuErrorKind::Conflict,
                             "operationId already used with different bot input",
@@ -145,7 +144,7 @@ impl ConnectorManager {
             {
                 return Ok(false);
             }
-            Some(active) if active.machine.operation_id == operation_id => {
+            Some(active) if active.machine.operation_id() == operation_id => {
                 return Err(FeishuError::new(
                     FeishuErrorKind::Conflict,
                     "operationId already used with different bot input",
@@ -193,7 +192,7 @@ impl ConnectorManager {
         let admission = {
             let mut slot = self.inner.registration.current.lock().await;
             match slot.as_mut() {
-                Some(active) if active.machine.attempt_id != attempt_id => {
+                Some(active) if active.machine.attempt_id() != attempt_id => {
                     return Err(FeishuError::new(
                         FeishuErrorKind::NotFound,
                         "registration attempt was not found",
@@ -250,7 +249,7 @@ impl ConnectorManager {
         let job = {
             let mut slot = self.inner.registration.current.lock().await;
             slot.as_mut().map(|active| {
-                if !active.machine.commit_claimed && !active.machine.is_terminal() {
+                if !active.machine.commit_claimed() && !active.machine.is_terminal() {
                     invalidate_waiting(active);
                     self.request_publish();
                 }

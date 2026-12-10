@@ -1,23 +1,23 @@
 //! Pure registration state. The worker supplies time, IDs and protocol outcomes.
-use crate::{BotRegistrationAttempt, BotRegistrationStatus};
+use pl_studio_protocol::{BotRegistrationAttempt, BotRegistrationStatus};
 use std::time::Instant;
 
-pub(super) struct RegistrationStateMachine {
-    pub(super) attempt_id: String,
-    pub(super) operation_id: String,
-    pub(super) name: String,
-    pub(super) workspace_id: String,
+pub struct RegistrationStateMachine {
+    attempt_id: String,
+    operation_id: String,
+    name: String,
+    workspace_id: String,
     device_code: String,
     verification_url: String,
     expires_at: i64,
-    pub(super) deadline: Instant,
-    pub(super) interval_seconds: u32,
-    pub(super) status: BotRegistrationStatus,
+    deadline: Instant,
+    interval_seconds: u32,
+    status: BotRegistrationStatus,
     completed_bot_id: Option<String>,
-    pub(super) commit_claimed: bool,
+    commit_claimed: bool,
 }
 
-pub(super) enum RegistrationFinish {
+pub enum RegistrationFinish {
     Denied {
         message: String,
     },
@@ -30,7 +30,39 @@ pub(super) enum RegistrationFinish {
 }
 
 impl RegistrationStateMachine {
-    pub(super) fn snapshot(&self) -> BotRegistrationAttempt {
+    pub fn attempt_id(&self) -> &str {
+        &self.attempt_id
+    }
+
+    pub fn operation_id(&self) -> &str {
+        &self.operation_id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn workspace_id(&self) -> &str {
+        &self.workspace_id
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub fn interval_seconds(&self) -> u32 {
+        self.interval_seconds
+    }
+
+    pub fn status(&self) -> &BotRegistrationStatus {
+        &self.status
+    }
+
+    pub fn commit_claimed(&self) -> bool {
+        self.commit_claimed
+    }
+
+    pub fn snapshot(&self) -> BotRegistrationAttempt {
         BotRegistrationAttempt {
             attempt_id: self.attempt_id.clone(),
             name: self.name.clone(),
@@ -54,16 +86,11 @@ impl RegistrationStateMachine {
         }
     }
 
-    pub(super) fn matches_request(
-        &self,
-        operation_id: &str,
-        name: &str,
-        workspace_id: &str,
-    ) -> bool {
+    pub fn matches_request(&self, operation_id: &str, name: &str, workspace_id: &str) -> bool {
         self.operation_id == operation_id && self.name == name && self.workspace_id == workspace_id
     }
 
-    pub(super) fn is_terminal(&self) -> bool {
+    pub fn is_terminal(&self) -> bool {
         matches!(
             self.status,
             BotRegistrationStatus::Completed { .. }
@@ -74,10 +101,10 @@ impl RegistrationStateMachine {
         )
     }
 
-    pub(super) fn is_committing(&self) -> bool {
+    pub fn is_committing(&self) -> bool {
         self.commit_claimed && matches!(self.status, BotRegistrationStatus::Committing { .. })
     }
-    pub(super) fn new(
+    pub fn new(
         attempt_id: String,
         operation_id: String,
         name: String,
@@ -102,14 +129,14 @@ impl RegistrationStateMachine {
         }
     }
 
-    pub(super) fn cancel(&mut self) {
+    pub fn cancel(&mut self) {
         self.clear_authorization_material();
         self.status = BotRegistrationStatus::Cancelled {
             attempt_id: self.attempt_id.clone(),
         };
     }
 
-    pub(super) fn wait_for_scan(
+    pub fn wait_for_scan(
         &mut self,
         device_code: String,
         verification_url: String,
@@ -126,7 +153,7 @@ impl RegistrationStateMachine {
     }
 
     /// Return whether polling may continue after applying the platform input.
-    pub(super) fn refresh_waiting(&mut self, slow_down: bool, now: Option<(Instant, i64)>) -> bool {
+    pub fn refresh_waiting(&mut self, slow_down: bool, now: Option<(Instant, i64)>) -> bool {
         if now.is_some_and(|(clock, unix)| self.expired(clock, unix)) {
             self.expire();
             return false;
@@ -150,18 +177,18 @@ impl RegistrationStateMachine {
         true
     }
 
-    pub(super) fn expired(&self, now: Instant, unix: i64) -> bool {
+    pub fn expired(&self, now: Instant, unix: i64) -> bool {
         now >= self.deadline || unix >= self.expires_at
     }
 
-    pub(super) fn expire(&mut self) {
+    pub fn expire(&mut self) {
         self.clear_authorization_material();
         self.status = BotRegistrationStatus::Expired {
             attempt_id: self.attempt_id.clone(),
         };
     }
 
-    pub(super) fn claim_commit(&mut self, bot_id: String) {
+    pub fn claim_commit(&mut self, bot_id: String) {
         self.commit_claimed = true;
         self.clear_authorization_material();
         self.completed_bot_id = None;
@@ -171,7 +198,7 @@ impl RegistrationStateMachine {
         };
     }
 
-    pub(super) fn complete(&mut self, bot_id: String) {
+    pub fn complete(&mut self, bot_id: String) {
         self.clear_authorization_material();
         self.completed_bot_id = Some(bot_id);
         self.status = BotRegistrationStatus::Completed {
@@ -179,7 +206,7 @@ impl RegistrationStateMachine {
         };
     }
 
-    pub(super) fn finish(&mut self, finish: RegistrationFinish) {
+    pub fn finish(&mut self, finish: RegistrationFinish) {
         self.clear_authorization_material();
         let attempt_id = self.attempt_id.clone();
         self.status = match finish {

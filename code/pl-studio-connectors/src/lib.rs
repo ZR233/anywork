@@ -8,6 +8,7 @@ pub mod channel_output;
 pub mod platforms;
 pub mod port;
 pub mod rate;
+pub mod registration;
 pub mod send_ledger;
 pub mod types;
 
