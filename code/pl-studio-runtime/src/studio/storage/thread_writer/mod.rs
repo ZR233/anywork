@@ -5,17 +5,10 @@ use anyhow::ensure;
 use anyhow::{Context, Result};
 use std::sync::{Arc, atomic::AtomicU64};
 
-#[cfg(test)]
-use std::sync::atomic::Ordering;
-
 use crate::history::HistoryStore;
 use crate::studio::StudioStore;
 
 pub(crate) use pl_studio_storage::thread_writer::HistoryChannel;
-#[cfg(test)]
-use pl_studio_storage::thread_writer::ProjectionTransfer;
-#[cfg(any(test, feature = "benchmarks"))]
-use pl_studio_storage::thread_writer::{PendingProjectionRetention, ProjectionRetention};
 
 #[cfg(feature = "benchmarks")]
 pub(crate) mod benchmark;
