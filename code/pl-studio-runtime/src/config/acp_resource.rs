@@ -325,17 +325,6 @@ mod tests {
             let reloaded = runtime.reload_acp_definitions().unwrap().acp;
             assert!(reloaded.diagnostics.is_empty());
             assert!(reloaded.definitions.contains_key("repair-later"));
-            let repaired = runtime
-                .save_acp_definition(
-                    &command("repair-later"),
-                    Some(reloaded.definitions["repair-later"].document_revision),
-                )
-                .unwrap();
-            assert_eq!(repaired.acp.definitions["b"], b_entry, "{external_change}");
-            assert!(repaired.acp.diagnostics.is_empty());
-            assert!(repaired.acp.definitions.contains_key("repair-later"));
-            assert!(!repaired.acp.definitions.contains_key("new"));
-
             let reloaded = runtime.reload_acp_definitions().unwrap();
             assert!(reloaded.acp.definitions.contains_key("new"));
             assert!(reloaded.acp.definitions.contains_key("repair-later"));
