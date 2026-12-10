@@ -173,7 +173,7 @@ impl StudioConfig {
 
     pub fn validate(
         &self,
-        system_profile_ids: impl FnOnce() -> Result<BTreeSet<String>>,
+        system_profile_ids: impl Fn() -> Result<BTreeSet<String>>,
     ) -> Result<()> {
         self.validate_declarations(system_profile_ids)?;
         self.models.validate()?;
@@ -186,7 +186,7 @@ impl StudioConfig {
     /// Validates desired integrity while retaining externally unavailable selections.
     pub fn validate_declarations(
         &self,
-        system_profile_ids: impl FnOnce() -> Result<BTreeSet<String>>,
+        system_profile_ids: impl Fn() -> Result<BTreeSet<String>>,
     ) -> Result<()> {
         if self.schema_version != STUDIO_CONFIG_SCHEMA_VERSION {
             return Err(PureError::ConfigError(format!(

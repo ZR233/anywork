@@ -12,6 +12,7 @@ doctest = false
 config-document-migration = []
 
 [dependencies]
+any-agent = { workspace = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
 fs4 = { workspace = true }
@@ -23,9 +24,12 @@ pl-protocol = { workspace = true }
 pl-studio-protocol = { workspace = true }
 pl-tool = { workspace = true }
 semver = { workspace = true }
+schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
+tracing = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -37,5 +41,3 @@ version-migrate = { workspace = true }
 windows-sys = { workspace = true }
 zeroize = { workspace = true }
 
-[target.'cfg(windows)'.dev-dependencies]
-tempfile = { workspace = true }

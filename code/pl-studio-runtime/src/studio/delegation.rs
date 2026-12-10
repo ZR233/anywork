@@ -53,64 +53,10 @@ pub(crate) fn resolve_child_route(
     )
 }
 
-pub(crate) fn resolve_current_child_route(
-    config: &crate::StudioConfig,
-    profile: &crate::AgentProfile,
-) -> crate::Result<pl_model::config::ResolvedModelRoute> {
-    let crate::AgentBinding::Native(native) = &profile.binding else {
-        return Err(crate::PureError::ConfigError(
-            "ACP profiles do not use the Native child model route".into(),
-        ));
-    };
-    let route = native.route.as_ref().ok_or_else(|| {
-        crate::PureError::ConfigError("child Native Profile has no model route".into())
-    })?;
-    resolve_child_selection(
-        config,
-        pl_model::config::AgentRoleId::new(profile.definition.definition_id.clone())?,
-        &pl_model::config::ModelRouteConfig {
-            account_id: pl_model::config::AccountId::new(route.account_id.clone())?,
-            model_id: route.model_id.clone(),
-            effort: route
-                .effort
-                .clone()
-                .map(pl_model::config::ReasoningEffort::new),
-        },
-    )
-}
-
-pub(crate) fn resolve_child_selection(
-    config: &crate::StudioConfig,
-    role: pl_model::config::AgentRoleId,
-    selector: &pl_model::config::ModelRouteConfig,
-) -> crate::Result<pl_model::config::ResolvedModelRoute> {
-    let route = config.models.resolve_route(role, selector)?;
-    validate_credential(&route)?;
-    if !route.model.extra.capabilities.tools.function_calling {
-        return Err(crate::PureError::ConfigError(
-            "child model requires tool calling".into(),
-        ));
-    }
-    Ok(route)
-}
-
-pub(crate) fn validate_credential(
-    route: &pl_model::config::ResolvedModelRoute,
-) -> crate::Result<()> {
-    if route.endpoint.protocol != pl_model::protocol::providers::openai::COMPATIBLE_ID
-        && route.endpoint.authorization.is_none()
-        && route
-            .endpoint
-            .bearer_token
-            .as_deref()
-            .is_none_or(|token| token.trim().is_empty())
-    {
-        return Err(crate::PureError::ConfigError(
-            "model account credential is unavailable".into(),
-        ));
-    }
-    Ok(())
-}
+// 子 Agent 模型路由解析由配置域持有；产品层只保留派发不可变性与提示词。
+pub(crate) use pl_studio_config::delegation::{
+    resolve_child_selection, resolve_current_child_route, validate_credential,
+};
 
 pub(crate) fn preference_prompt(selection: DelegationSettings) -> Option<&'static str> {
     if selection.mode == DelegationMode::Profile {

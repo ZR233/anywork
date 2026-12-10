@@ -300,76 +300,11 @@ impl std::fmt::Debug for ResolvedAgentProfile {
 }
 
 /// Stable Settings owner failures used by transport adapters.
-#[derive(Debug, thiserror::Error)]
-pub enum ConfigRuntimeError {
-    #[error("required config.toml could not be read")]
-    RequiredConfiguration {
-        #[source]
-        source: std::io::Error,
-    },
-    #[error(transparent)]
-    AcpDefinition(#[from] super::AcpDefinitionError),
-    #[error("model discovery is unsupported for this account")]
-    ModelDiscoveryUnsupported,
-    #[error(
-        "bundled Agent product resources are invalid; startup must stop without data recovery: {0:#}"
-    )]
-    BundledAgentCatalog(#[source] anyhow::Error),
-    #[cfg_attr(
-        feature = "config-document-migration",
-        error(
-            "configuration needs startup maintenance; restart Studio to perform it; original files preserved: {0}"
-        )
-    )]
-    #[cfg_attr(
-        not(feature = "config-document-migration"),
-        error(
-            "configuration needs startup maintenance; use a full build with configuration migration enabled; original files preserved: {0}"
-        )
-    )]
-    MaintenanceRequired(#[source] anyhow::Error),
-    #[error("configuration migration failed: {0}")]
-    Migration(#[source] anyhow::Error),
-    #[error("work mode configuration requires repair; original files preserved: {0:#}")]
-    ModeDefinitions(#[source] anyhow::Error),
-    #[error("Agent Profile {0} changed since it was opened")]
-    ProfileConflict(String),
-    #[error("settings revision conflict: expected {expected}, actual {actual}")]
-    StaleRevision { expected: u64, actual: u64 },
-    #[error(transparent)]
-    Core(#[from] PureError),
-}
+///
+/// 错误类别由配置域持有；Runtime 只消费，不再保留第二份定义。
+pub use pl_studio_config::ConfigRuntimeError;
 
 type ConfigRuntimeResult<T> = std::result::Result<T, ConfigRuntimeError>;
-
-impl From<ConfigRuntimeError> for PureError {
-    fn from(error: ConfigRuntimeError) -> Self {
-        match error {
-            ConfigRuntimeError::RequiredConfiguration { source } => PureError::Io(source),
-            ConfigRuntimeError::AcpDefinition(error) => PureError::ConfigError(error.to_string()),
-            ConfigRuntimeError::ModelDiscoveryUnsupported => {
-                PureError::ConfigError("model discovery is unsupported".into())
-            }
-            ConfigRuntimeError::ProfileConflict(_) | ConfigRuntimeError::MaintenanceRequired(_) => {
-                PureError::ConfigError(error.to_string())
-            }
-            ConfigRuntimeError::Core(error) => error,
-            ConfigRuntimeError::Migration(error) => match error.downcast::<PureError>() {
-                Ok(error) => error,
-                Err(error) => PureError::ConfigError(error.to_string()),
-            },
-            ConfigRuntimeError::BundledAgentCatalog(error) => {
-                PureError::ConfigError(format!("bundled Agent resources are invalid: {error:#}"))
-            }
-            ConfigRuntimeError::ModeDefinitions(error) => PureError::ConfigError(format!(
-                "work mode configuration requires repair: {error:#}"
-            )),
-            ConfigRuntimeError::StaleRevision { expected, actual } => PureError::ConfigError(
-                format!("settings revision conflict: expected {expected}, actual {actual}"),
-            ),
-        }
-    }
-}
 
 impl ConfigRuntime {
     /// Test fixture entry: read current configuration documents without startup schema maintenance.
@@ -404,7 +339,8 @@ impl ConfigRuntime {
         crate::agent::catalog::validate_startup_entries()
             .map_err(|error| ConfigRuntimeError::BundledAgentCatalog(anyhow::Error::new(error)))?;
         let desired = load(&store)?;
-        let user_profiles = super::AgentProfileCatalog::load_validated(store.paths())?;
+        let user_profiles =
+            super::AgentProfileCatalog::load_validated(store.paths(), store.agents())?;
         let observations = reconcile_model_catalog(store.paths(), &desired, &BTreeMap::new(), 1)?;
         let config = effective_runtime_config(&desired, &observations)?;
         config.validate_declarations(crate::config::system_profile_ids)?;
@@ -420,8 +356,10 @@ impl ConfigRuntime {
                 &config,
                 &acp_snapshot,
                 native_check,
+                store.agents(),
             ),
             native_check,
+            store.agent_catalog(),
         );
         let mcp_catalog = McpCatalogResource::new(store.paths(), &config.models);
         let (modes, mode_documents) = mode_definitions::initialize(store.paths())
@@ -833,7 +771,8 @@ impl ConfigRuntime {
         )?;
         let config = effective_runtime_config(&desired, &next_observations)?;
         config.validate_declarations(crate::config::system_profile_ids)?;
-        let profiles = super::AgentProfileCatalog::load_validated(self.store.paths())?;
+        let profiles =
+            super::AgentProfileCatalog::load_validated(self.store.paths(), self.store.agents())?;
         self.commit_and_publish_snapshot(
             before,
             PreparedConfig {
@@ -1430,6 +1369,7 @@ mod tests {
         let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::transient(
             paths.clone(),
             config,
+            crate::config::config_environment(),
         ))?;
         assert!(!runtime.uses_user_configuration());
         assert!(runtime.read_acp_definitions().definitions.is_empty());
@@ -1460,7 +1400,10 @@ mod tests {
 
     fn runtime() -> (tempfile::TempDir, ConfigRuntime) {
         let directory = tempfile::tempdir().expect("isolated config directory");
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(directory.path()),
+            crate::config::config_environment(),
+        );
         let runtime =
             ConfigRuntime::initialize_current_for_test(store).expect("default config initializes");
         (directory, runtime)
@@ -1478,7 +1421,7 @@ mod tests {
             .get_mut(&selector.account_id)
             .expect("default account")
             .bearer_token_env = None;
-        ConfigStore::new(paths.clone()).save(&config)?;
+        ConfigStore::new(paths.clone(), crate::config::config_environment()).save(&config)?;
         let profile = crate::config::UserAgentProfile {
             enabled: true,
             display_name: "Native child".into(),
@@ -1512,14 +1455,17 @@ mod tests {
             })
         };
         save("native-configured")?;
-        let desktop = ConfigRuntime::initialize_current_for_test(ConfigStore::new(paths.clone()))?;
+        let desktop = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
+            paths.clone(),
+            crate::config::config_environment(),
+        ))?;
         assert!(has_diagnostic(
             &desktop.agent_profiles_snapshot()?,
             "native-configured"
         ));
 
         let acp = ConfigRuntime::initialize_for_startup(
-            ConfigStore::new(paths.clone()).require_existing(),
+            ConfigStore::new(paths.clone(), crate::config::config_environment()).require_existing(),
             true,
         )?;
         let startup = acp.agent_profiles_snapshot()?;

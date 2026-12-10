@@ -132,9 +132,12 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let config = crate::config::ConfigRuntime::initialize_current_for_test(
-        crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(
-            store.paths().home().join("isolated-test-config"),
-        )),
+        crate::config::ConfigStore::new(
+            crate::config::ConfigPaths::from_config_dir(
+                store.paths().home().join("isolated-test-config"),
+            ),
+            crate::config::config_environment(),
+        ),
     )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
     let bots =

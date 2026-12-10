@@ -190,6 +190,7 @@ impl ConfigRuntime {
             &current.config,
             &current.acp,
             config::agent_profile::ProfileSave::Checked(expected_revision),
+            self.store.agents(),
         )?
         else {
             return Ok((current, false));

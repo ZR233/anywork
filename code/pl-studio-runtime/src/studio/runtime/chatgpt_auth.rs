@@ -761,6 +761,7 @@ mod tests {
         let baseline = runtime.config_runtime.read()?.config;
         let fault_store = crate::config::ConfigStore::new(
             crate::config::ConfigPaths::from_config_dir(home.path().join("fault-save")),
+            crate::config::config_environment(),
         );
         fault_store.save(&baseline)?;
         let calls = std::cell::Cell::new(0);

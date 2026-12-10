@@ -824,7 +824,11 @@ pub(crate) mod bot_archive_test_host {
             {
                 *selected = route.clone();
             }
-            ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(home),
+                crate::config::config_environment(),
+            )
+            .save(&config)?;
             Self::start(home, endpoint).await
         }
 

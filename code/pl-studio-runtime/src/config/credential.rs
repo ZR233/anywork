@@ -1,9 +1,9 @@
+pub(super) use pl_studio_config::credential::CredentialStore;
 pub(crate) use pl_studio_config::credential::{
     BotCredentialIoError, BotCredentialIoKind, BotProtectedPersist, BotProtectedRead,
 };
-pub(super) use pl_studio_config::credential::{
-    CredentialStore, MemoryCredentialStore, SystemCredentialStore,
-};
+#[cfg(test)]
+pub(super) use pl_studio_config::credential::{MemoryCredentialStore, SystemCredentialStore};
 
 #[cfg(test)]
 pub(super) use pl_studio_config::credential::BotProtectedCredentialStore;

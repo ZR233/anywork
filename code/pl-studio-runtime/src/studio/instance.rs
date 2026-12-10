@@ -73,8 +73,11 @@ impl StudioInstanceLease {
             )
             .into());
         }
-        let store =
-            crate::config::ConfigStore::new(self.resolved.paths.config_paths()).require_existing();
+        let store = crate::config::ConfigStore::new(
+            self.resolved.paths.config_paths(),
+            crate::config::config_environment(),
+        )
+        .require_existing();
         crate::config::ConfigRuntime::initialize_for_startup(store, false)
     }
 }

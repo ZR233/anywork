@@ -278,6 +278,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let config = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
             ConfigPaths::from_config_dir(temp.path()),
+            crate::config::config_environment(),
         ))?;
         let scope = McpScope::Ssh {
             ssh_alias: "b".into(),

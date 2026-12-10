@@ -605,10 +605,15 @@ mod migration_tests {
         let (query, _) = write_legacy_v1_snapshot(&paths, &id, &account, 2, 456);
         let mut config = StudioConfig::default_config().unwrap();
         config.models.accounts.insert(id.clone(), account);
-        ConfigStore::new(paths.clone()).save(&config).unwrap();
+        ConfigStore::new(paths.clone(), crate::config::config_environment())
+            .save(&config)
+            .unwrap();
 
-        let runtime =
-            ConfigRuntime::initialize_current_for_test(ConfigStore::new(paths.clone())).unwrap();
+        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::new(
+            paths.clone(),
+            crate::config::config_environment(),
+        ))
+        .unwrap();
         let status = runtime
             .read_catalog()
             .unwrap()

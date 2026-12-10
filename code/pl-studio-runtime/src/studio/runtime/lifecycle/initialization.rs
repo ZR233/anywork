@@ -254,12 +254,20 @@ impl StudioRuntime {
     ) -> Result<Self, StudioStartupError> {
         observer(StudioStartupStage::Preparing);
         let config_store = match &resolved.configuration {
-            crate::StudioConfigurationSource::Transient(config) => {
-                ConfigStore::transient(resolved.paths.config_paths(), (**config).clone())
-            }
+            crate::StudioConfigurationSource::Transient(config) => ConfigStore::transient(
+                resolved.paths.config_paths(),
+                (**config).clone(),
+                crate::config::config_environment(),
+            ),
             crate::StudioConfigurationSource::User => match resolved.host {
-                crate::StudioHostKind::Test => ConfigStore::new(resolved.paths.config_paths()),
-                _ => ConfigStore::for_studio_home(resolved.paths.home().to_owned()),
+                crate::StudioHostKind::Test => ConfigStore::new(
+                    resolved.paths.config_paths(),
+                    crate::config::config_environment(),
+                ),
+                _ => ConfigStore::for_studio_home(
+                    resolved.paths.home().to_owned(),
+                    crate::config::config_environment(),
+                ),
             },
         };
         let config_store = if resolved.startup_policy == crate::StudioStartupPolicy::Strict {
