@@ -18,6 +18,8 @@ pub enum ConfigRuntimeError {
     AcpDefinition(#[from] AcpDefinitionError),
     #[error("model discovery is unsupported for this account")]
     ModelDiscoveryUnsupported,
+    #[error("Native model selection is disabled")]
+    NativeModelDisabled(#[source] pl_studio_protocol::StudioError),
     #[error(
         "bundled Agent product resources are invalid; startup must stop without data recovery: {0:#}"
     )]
@@ -54,6 +56,9 @@ impl From<ConfigRuntimeError> for PureError {
             ConfigRuntimeError::AcpDefinition(error) => PureError::ConfigError(error.to_string()),
             ConfigRuntimeError::ModelDiscoveryUnsupported => {
                 PureError::ConfigError("model discovery is unsupported".into())
+            }
+            ConfigRuntimeError::NativeModelDisabled(error) => {
+                PureError::ConfigError(error.message.clone())
             }
             ConfigRuntimeError::ProfileConflict(_) | ConfigRuntimeError::MaintenanceRequired(_) => {
                 PureError::ConfigError(error.to_string())

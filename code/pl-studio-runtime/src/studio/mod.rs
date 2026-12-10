@@ -9,6 +9,7 @@ pub(crate) mod bot_owner;
 pub(crate) mod catalog;
 pub(crate) use pl_studio_session::conversation_store;
 mod directory_state;
+mod evaluation_identity;
 mod ids;
 mod instance;
 pub(crate) mod model_binding;

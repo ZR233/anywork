@@ -1248,18 +1248,20 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
             .await?;
         let child = cold_child(&runtime, &root.clone().into(), "delete-cold-child").await?;
         let grandchild = cold_child(&runtime, &child, "delete-cold-grandchild").await?;
-        for (agent, parent) in [
-            (&child.id, &root.id),
-            (&grandchild.id, &child.id),
-            (&neighbor.id, &neighbor.id),
-        ] {
+        for (agent, parent) in [(&child.id, &root.id), (&neighbor.id, &neighbor.id)] {
             runtime.store.database().execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
             "INSERT INTO agent_evaluations
              (agent_id,parent_agent_id,account_id,model_id,profile_id,mode,preference,turn_id,
-              revision,task_category,outcome,comment,created_at,updated_at)
-             VALUES (?,?,'fixture','model','profile','profile','balanced','final',1,'coding','notRated','original evaluation',1,1)",
+              revision,task_category,outcome,comment,created_at,updated_at,evaluation_scope,evaluation_model_id)
+             VALUES (?,?,'fixture','model','profile','profile','balanced','final',1,'coding','notRated','original evaluation',1,1,'legacy:fixture','model')",
             [agent.clone().into(), parent.clone().into()])).await?;
         }
+        let unrelated_evicted = format!("{}-evicted-child", neighbor.id);
+        runtime.store.database().execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
+            "INSERT INTO agent_evaluation_watermarks(agent_id,parent_agent_id,turn_id,revision,created_at)
+             VALUES (?,?,'evicted-turn',3,1),(?,?,'evicted-turn',2,1)",
+            [grandchild.id.clone().into(), child.id.clone().into(),
+             unrelated_evicted.clone().into(), neighbor.id.clone().into()])).await?;
         let config = runtime.config_runtime.read()?;
         runtime.config_runtime.update(config.revision, |desired| {
             let mut next = desired.clone();
@@ -1407,6 +1409,19 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
                 ))
                 .await?
                 .is_some()
+        );
+        let watermarks = runtime
+            .store
+            .database()
+            .query_all_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT agent_id FROM agent_evaluation_watermarks",
+            ))
+            .await?;
+        assert_eq!(watermarks.len(), 1);
+        assert_eq!(
+            watermarks[0].try_get::<String>("", "agent_id")?,
+            unrelated_evicted
         );
         assert_eq!(
             runtime.config_runtime.read()?.config.ui.pinned_thread_ids,

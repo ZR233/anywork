@@ -345,8 +345,11 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       throw threadStorageContinuationFailure(storage!);
     }
     final route = session.modelRoute;
-    if (route == null || !route.available)
-      throw StateError('Thread model route is unavailable');
+    if (route == null || !route.available) {
+      throw StateError(
+        route?.unavailableReason ?? 'Thread model route is unavailable',
+      );
+    }
     final frozenStamp = stamp;
     final frozenText = state.draft;
     final frozenAttachmentViews = ComposerSubmission.freezeAttachments(

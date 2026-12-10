@@ -2706,6 +2706,39 @@ void main() {
     },
   );
 
+  test(
+    'a disabled account reports the route reason and keeps the unsent draft',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      try {
+        const reason = 'Account is disabled';
+        await client.conversations
+            .session('thread')
+            .deliverWorkspace(
+              _workspace().copyWith(
+                modelRoute: const ThreadModelRouteView(
+                  accountId: 'account',
+                  modelId: 'alpha',
+                  effort: 'high',
+                  revision: 1,
+                  available: false,
+                  unavailableReason: reason,
+                ),
+              ),
+            );
+        final composer = client.drafts.composer('thread');
+        composer.updateDraft('Keep this draft');
+        await composer.submit();
+        expect(composer.state.error, contains(reason));
+        expect(transport.promptCalls, 0);
+        expect(composer.state.draft, 'Keep this draft');
+      } finally {
+        await _close(client, transport);
+      }
+    },
+  );
+
   test('actual composer queued submission keeps its frozen route revision and preserves rejected draft', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);

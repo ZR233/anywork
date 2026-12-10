@@ -10995,6 +10995,12 @@ abstract class AppLocalizations {
   /// **'The current model is unavailable, so continuing is unavailable.'**
   String get composerBlockedModel;
 
+  /// No description provided for @composerBlockedAccountDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'This model account is disabled. Enable the account or select another model.'**
+  String get composerBlockedAccountDisabled;
+
   /// No description provided for @composerBlockedWorkspace.
   ///
   /// In en, this message translates to:
@@ -11774,6 +11780,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Add environment variable'**
   String get acpAddEnvironment;
+
+  /// No description provided for @accountsEnableNativeAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable account'**
+  String get accountsEnableNativeAccount;
 
   /// No description provided for @acpAccountEnabled.
   ///

@@ -44,6 +44,9 @@ pub struct SessionInput {
     /// Target agentId (self or a descendant). Omit to read the caller's own session history.
     #[serde(default)]
     pub target: Option<String>,
+    /// Read only a saved evaluation for an explicitly authorized direct Native child.
+    #[serde(default)]
+    pub evaluation_only: bool,
     /// Exact frozen terminal report reference; mutually exclusive with ordinary history filters.
     #[serde(default)]
     pub report_ref: Option<String>,
@@ -122,6 +125,14 @@ pub enum SessionQueryResult {
     Page(AgentSessionPage),
     Slice(AgentSessionBodySlice),
     Report(SessionReport),
+    Evaluation(SessionEvaluation),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEvaluation {
+    pub agent_id: AgentId,
+    pub evaluation: Option<pl_studio_protocol::AgentEvaluation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -143,6 +154,32 @@ pub enum ReportStatus {
     Available,
     Incomplete,
     Unavailable,
+}
+
+pub fn validate_evaluation_input(input: &SessionInput) -> Result<()> {
+    anyhow::ensure!(
+        input.target.is_some(),
+        "evaluationOnly requires an explicit child target"
+    );
+    anyhow::ensure!(
+        input.report_ref.is_none()
+            && input.cursor.is_none()
+            && input.limit == page_size()
+            && input.order == Order::default()
+            && !input.include_work
+            && !input.include_hidden
+            && input.turn_id.is_none()
+            && input.call_id.is_none()
+            && input.after_seq.is_none()
+            && input.before_seq.is_none()
+            && input.max_chars_per_item.is_none()
+            && input.event_id.is_none()
+            && input.body_key.is_none()
+            && input.offset.is_none()
+            && input.max_bytes.is_none(),
+        "evaluationOnly cannot be combined with report or history filters"
+    );
+    Ok(())
 }
 
 /// Validates the mutually exclusive report-query fields and returns exact identity and slice bounds.

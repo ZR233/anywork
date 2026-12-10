@@ -78,6 +78,7 @@ final class CreateAccountCommand {
 final class PatchAccountCommand {
   const PatchAccountCommand({
     required this.identity,
+    this.enabled,
     this.authentication = const AccountAuthenticationIntent.keep(),
     this.name = const AccountTextPatch.keep(),
     this.protocol = const AccountTextPatch.keep(),
@@ -87,6 +88,9 @@ final class PatchAccountCommand {
     this.customModels = const AccountModelsPatch.keep(),
   });
   final NativeAccountIdentity identity;
+
+  /// Null preserves the current account setting.
+  final bool? enabled;
   final AccountAuthenticationIntent authentication;
   final AccountTextPatch name;
   final AccountTextPatch protocol;

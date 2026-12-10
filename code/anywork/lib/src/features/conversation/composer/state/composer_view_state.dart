@@ -163,7 +163,14 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
   ComposerBlocker? get canonicalBlocker {
     if (saveBlocked) return const ComposerStorageBlocker();
     if (recoveryIssue case final issue?) return ComposerRecoveryBlocker(issue);
-    if (modelUnavailable) return const ComposerModelBlocker();
+    if (modelUnavailable) {
+      final accountId = displayRoute?.accountId;
+      return ComposerModelBlocker(
+        accountDisabled: accounts.any(
+          (account) => account.id == accountId && !account.enabled,
+        ),
+      );
+    }
     return null;
   }
 

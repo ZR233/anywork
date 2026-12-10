@@ -490,6 +490,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         // a synthetic loopback credential through the isolated runtime's public API.
         env.runtime
             .patch_account(pl_studio_runtime::PatchAccountRequest {
+                enabled: None,
                 operation_id: "reconnect-openai-policy".into(),
                 expected_revision: env.runtime.read_settings()?.config.revision,
                 account_id: "root-fixture".into(),

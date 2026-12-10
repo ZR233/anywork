@@ -268,6 +268,7 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
         content: _key.kind == AccountKind.native
             ? AccountDetailsContent.native(
                 NativeAccountDetailsPresentation(
+                  enabled: native?.enabled,
                   identityLabel:
                       native?.chatgptAccount?.email ??
                       native?.chatgptAccount?.codex?.accountId,

@@ -76,6 +76,7 @@ pub(super) fn frame(value: p::AccountDomainFrame) -> BridgeAccountDomainFrame {
                     billing_policy_override: account.billing_policy_override.map(Into::into),
                     credential_ready: account.credential_ready,
                     usage_query_revision: account.usage_query_revision,
+                    native_enabled: account.native_enabled,
                     acp_enabled: account.acp_enabled,
                     acp_connection_revision: account.acp_connection_revision,
                     acp_template: account

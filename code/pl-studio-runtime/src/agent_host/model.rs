@@ -10,6 +10,7 @@ pub(crate) fn configured_model(
     modes: Option<crate::mode::ThreadModeManager>,
     locations: Option<std::sync::Arc<dyn pl_model::files::LocationResolver>>,
     instructions: std::sync::Arc<crate::instruction::InstructionCatalog>,
+    config_owner: Option<&crate::config::ConfigRuntime>,
 ) -> Result<RuntimeModel> {
     // The key has the existing model-binding identity domain. It never enters model context/logs.
     let mut identity = serde_json::json!({
@@ -21,7 +22,10 @@ pub(crate) fn configured_model(
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
     }
     let key = crate::hash::canonical_json_hash(&identity);
-    let runtime = pl_model::runtime::from_route(route)?;
+    let runtime = match config_owner {
+        Some(owner) => owner.bind_model_route(route)?,
+        None => pl_model::runtime::from_route(route)?,
+    };
     let runtime = match locations {
         Some(locations) => runtime.with_location_resolver(locations),
         None => runtime,
@@ -37,6 +41,7 @@ pub(crate) fn configured_model(
             modes,
             &config.models,
             instructions,
+            config_owner.cloned(),
         )),
     ))
 }

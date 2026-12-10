@@ -12,13 +12,53 @@ pub(crate) fn resolve_saved(
     config: &crate::StudioConfig,
 ) -> Result<ResolvedModelRoute> {
     if let Some((profile, _)) = super::model_route::saved_profile(snapshot)? {
-        return Ok(super::delegation::resolve_child_route(config, &profile)?);
+        let selector = super::model_route::profile_route(&profile)?;
+        require_enabled(config, &selector)?;
+        let route = super::delegation::resolve_child_route(config, &profile)?;
+        if let Some(frozen) = super::evaluation_identity::EvaluationGroup::saved(snapshot)? {
+            anyhow::ensure!(
+                super::evaluation_identity::EvaluationGroup::for_route(config, &route)?.as_ref()
+                    == Some(&frozen),
+                "current child model binding does not match its frozen evaluation identity"
+            );
+        }
+        return Ok(route);
     }
     let selector = super::model_route::saved(snapshot)?
         .context("Thread has no frozen model route")?
         .route;
     let route = selector.resolve(config)?;
     super::delegation::validate_credential(&route)?;
+    Ok(route)
+}
+
+fn require_enabled(
+    config: &crate::StudioConfig,
+    selector: &pl_model::config::ModelRouteConfig,
+) -> Result<()> {
+    if let Some(account) = config.models.accounts.get(&selector.account_id)
+        && let Some(disabled) = account.current_selection_disabled(&selector.model_id)?
+    {
+        return Err(crate::studio::delegation::disabled_selection_error(disabled).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_saved_child(
+    snapshot: &ThreadSnapshot,
+    config: &crate::StudioConfig,
+    profile: &crate::AgentProfileSnapshot,
+) -> Result<ResolvedModelRoute> {
+    use super::evaluation_identity::EvaluationGroup;
+    let selector = super::model_route::profile_route(profile)?;
+    require_enabled(config, &selector)?;
+    let route = super::delegation::resolve_child_route(config, profile)?;
+    if let Some(frozen) = EvaluationGroup::saved(snapshot)? {
+        anyhow::ensure!(
+            EvaluationGroup::for_route(config, &route)?.as_ref() == Some(&frozen),
+            "current child model binding does not match its frozen evaluation identity"
+        );
+    }
     Ok(route)
 }
 
@@ -96,16 +136,6 @@ pub(crate) fn validate_context(
     );
     model.validate_context_origin(&snapshot.context)?;
     Ok(model)
-}
-
-pub(crate) fn deferred_update(
-    route: &ResolvedModelRoute,
-    config: &crate::StudioConfig,
-    modes: crate::mode::ThreadModeManager,
-    locations: Option<Arc<dyn pl_model::files::LocationResolver>>,
-    instructions: Arc<crate::InstructionCatalog>,
-) -> Result<RuntimeModel> {
-    crate::agent_host::configured_model(route, config, Some(modes), locations, instructions)
 }
 
 pub(crate) type ModelKey = pl_model::config::AccountModelKey;
@@ -186,12 +216,13 @@ impl NativeModelConfiguration {
             .collect();
         let (config, revision) = config_owner.native_configuration()?;
         let route = resolve_saved(snapshot, &config)?;
-        let model = deferred_update(
+        let model = crate::agent_host::configured_model(
             &route,
             &config,
-            thread_modes.clone(),
+            Some(thread_modes.clone()),
             Some(locations),
             instructions,
+            Some(config_owner),
         )?;
         Ok(Self {
             route,

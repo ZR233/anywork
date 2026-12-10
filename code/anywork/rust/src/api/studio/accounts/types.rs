@@ -48,6 +48,7 @@ pub struct BridgeAccountSummary {
     pub billing_policy_override: Option<BridgeBillingPolicy>,
     pub credential_ready: Option<bool>,
     pub usage_query_revision: Option<u64>,
+    pub native_enabled: Option<bool>,
     /// Configured availability only; absent for Native, not a connection/authentication result.
     pub acp_enabled: Option<bool>,
     /// ACP authentication-owner identity; not a settings/catalog observation watermark.
@@ -212,6 +213,7 @@ pub enum BridgeAccountModelsPatch {
 
 #[derive(Debug, Clone)]
 pub struct BridgePatchAccountInput {
+    pub enabled: Option<bool>,
     pub authentication: BridgeAccountAuthenticationIntent,
     pub name: BridgeAccountTextPatch,
     pub base_url: BridgeAccountTextPatch,

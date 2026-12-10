@@ -4,7 +4,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, State
 use sea_orm_migration::{MigrationName, MigrationTrait, MigratorTrait, SchemaManager};
 use std::{future::Future, marker::PhantomData};
 
-pub const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 27;
+pub const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 28;
 
 /// The explicit historical AgentClose codec can migrate embedded worktree ownership
 /// in the schema transaction; it is never invoked during ordinary product reads.
@@ -49,7 +49,7 @@ async fn admit<U: LegacyAgentCloseUpgrade>(db: &DatabaseConnection) -> Result<()
         );
     } else {
         ensure!(
-            (22..=27).contains(&version),
+            (22..=28).contains(&version),
             crate::migration_policy::migration_error(
                 "Studio product",
                 "preflight",
@@ -66,11 +66,17 @@ async fn admit<U: LegacyAgentCloseUpgrade>(db: &DatabaseConnection) -> Result<()
             "threads",
             "projects",
             "app_settings",
+            "agent_evaluation_watermarks",
+            "agent_evaluation_retention",
         ] {
-            // The marker proves which tables this generation owns. Current format 27 has
+            // The marker proves which tables this generation owns. Current format 28 has
             // retired directory mirrors; v2 must still contain them before any migration writes.
             if (table == "agent_evaluations" && version < 24)
                 || (matches!(table, "threads" | "projects" | "app_settings") && version >= 27)
+                || (matches!(
+                    table,
+                    "agent_evaluation_watermarks" | "agent_evaluation_retention"
+                ) && version < 28)
             {
                 continue;
             }
@@ -137,6 +143,7 @@ impl<U: LegacyAgentCloseUpgrade> MigratorTrait for Migrator<U> {
             Box::new(ExplicitClose),
             Box::new(AgentCloseBinding::<U>(PhantomData)),
             Box::new(RemoveDirectoryMirrors::<U>(PhantomData)),
+            Box::new(AgentEvaluationGroups),
         ]
     }
 }
@@ -164,6 +171,28 @@ impl<U: LegacyAgentCloseUpgrade> MigrationTrait for RemoveDirectoryMirrors<U> {
         manager.get_connection().execute_unprepared(
             "DROP TABLE threads; DROP TABLE projects; DROP TABLE app_settings; PRAGMA user_version=27"
         ).await?;
+        Ok(())
+    }
+}
+
+struct AgentEvaluationGroups;
+impl MigrationName for AgentEvaluationGroups {
+    fn name(&self) -> &str {
+        "m20261028_000007_agent_evaluation_groups"
+    }
+}
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for AgentEvaluationGroups {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        if version(db).await? < 28 {
+            db.execute_unprepared(include_str!("agent_evaluation_groups.sql"))
+                .await?;
+            db.execute_unprepared("PRAGMA user_version=28").await?;
+        }
         Ok(())
     }
 }

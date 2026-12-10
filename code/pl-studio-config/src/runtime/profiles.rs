@@ -1,7 +1,7 @@
 use super::super::{self as config, AgentProfilesSnapshot};
 use super::{
-    ConfigRuntime, ConfigRuntimeResult, ConfigRuntimeSnapshot, ResolvedAgentProfile,
-    config_runtime_poisoned,
+    ConfigRuntime, ConfigRuntimeError, ConfigRuntimeResult, ConfigRuntimeSnapshot,
+    ResolvedAgentProfile, config_runtime_poisoned,
 };
 use crate::PureError;
 use crate::paths::unix_seconds;
@@ -132,6 +132,29 @@ impl ConfigRuntime {
                     &serde_json::to_vec(&identity).map_err(PureError::from)?,
                 );
             }
+        }
+        let selector = crate::agent_profile::native_profile_selector(&profile)?;
+        if let Some(account) = snapshot.config.models.accounts.get(&selector.account_id)
+            && let Some(disabled) = account.current_selection_disabled(&selector.model_id)?
+        {
+            let (reason, message) = match disabled {
+                pl_model::config::ModelSelectionDisabled::Account => (
+                    pl_studio_protocol::StudioErrorReason::NativeAccountDisabled,
+                    "Native model account is disabled",
+                ),
+                pl_model::config::ModelSelectionDisabled::Model => (
+                    pl_studio_protocol::StudioErrorReason::NativeModelDisabled,
+                    "Native model is disabled",
+                ),
+            };
+            return Err(ConfigRuntimeError::NativeModelDisabled(
+                pl_studio_protocol::StudioError::new(
+                    pl_studio_protocol::StudioErrorCode::Unavailable,
+                    message,
+                    false,
+                )
+                .with_reason(reason, serde_json::json!({})),
+            ));
         }
         let route = crate::delegation::resolve_current_child_route(&snapshot.config, &profile)?;
         Ok(ResolvedAgentProfile {

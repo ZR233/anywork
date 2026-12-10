@@ -31,6 +31,7 @@ use crate::{
 
 mod catalog;
 pub mod directory;
+pub(crate) mod evaluation_retention;
 mod lifecycle;
 mod preparation;
 mod project;
@@ -63,6 +64,7 @@ pub struct StorageDocumentCodecs {
 #[derive(Clone)]
 pub struct StudioStorage {
     db: ProductDatabase,
+    evaluation_retention: Arc<evaluation_retention::EvaluationRetention>,
     catalog: CatalogStore,
     settings: SettingsStore,
     workspaces: WorkspaceStore,
@@ -250,7 +252,10 @@ impl StudioStorage {
     }
 
     pub fn evaluations(&self) -> crate::agent_evaluations::AgentEvaluations<'_> {
-        crate::agent_evaluations::AgentEvaluations::new(self.database())
+        crate::agent_evaluations::AgentEvaluations::with_retention(
+            self.database(),
+            &self.evaluation_retention,
+        )
     }
 
     pub fn acp_file_displays(

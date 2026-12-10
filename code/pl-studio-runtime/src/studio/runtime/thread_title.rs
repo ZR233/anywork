@@ -295,7 +295,8 @@ async fn generate_title(
             // 标题任务只消费可见 assistant 文本，不请求或持久化 reasoning summary。
             summary: None,
         });
-    let client = pl_model::runtime::turn_client_from_route(&route)?;
+    let client =
+        pl_model::runtime::ModelTurnClient::new(runtime.config_runtime.bind_model_route(&route)?);
     let input = vec![pl_model::completion::ModelContextItem::from(
         pl_model::completion::Message {
             role: pl_model::completion::MessageRole::User,

@@ -345,7 +345,7 @@ pub fn validate_native_profile_declaration(
     Ok(())
 }
 
-fn native_profile_selector(profile: &AgentProfile) -> Result<ModelRouteConfig> {
+pub(super) fn native_profile_selector(profile: &AgentProfile) -> Result<ModelRouteConfig> {
     let AgentBinding::Native(native) = &profile.binding else {
         return Err(PureError::ConfigError(
             "ACP Profile has no Native model route".into(),

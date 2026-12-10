@@ -10197,6 +10197,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAccountQuotaWindow
 impl SseDecode for crate::api::studio::types::settings::BridgeAccountSettingsDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_enabled = <bool>::sse_decode(deserializer);
         let mut var_authentication = <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationMethod>::sse_decode(deserializer);
         let mut var_chatgptAccount = <Option<
             crate::api::studio::types::chatgpt_auth::BridgeChatGptAccountInfo,
@@ -10238,6 +10239,7 @@ impl SseDecode for crate::api::studio::types::settings::BridgeAccountSettingsDto
         >>::sse_decode(deserializer);
         let mut var_catalogId = <Option<String>>::sse_decode(deserializer);
         return crate::api::studio::types::settings::BridgeAccountSettingsDto {
+            enabled: var_enabled,
             authentication: var_authentication,
             chatgpt_account: var_chatgptAccount,
             billing_kind: var_billingKind,
@@ -10293,6 +10295,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAccountSummary {
         >>::sse_decode(deserializer);
         let mut var_credentialReady = <Option<bool>>::sse_decode(deserializer);
         let mut var_usageQueryRevision = <Option<u64>>::sse_decode(deserializer);
+        let mut var_nativeEnabled = <Option<bool>>::sse_decode(deserializer);
         let mut var_acpEnabled = <Option<bool>>::sse_decode(deserializer);
         let mut var_acpConnectionRevision = <Option<u64>>::sse_decode(deserializer);
         let mut var_acpTemplate =
@@ -10313,6 +10316,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAccountSummary {
             billing_policy_override: var_billingPolicyOverride,
             credential_ready: var_credentialReady,
             usage_query_revision: var_usageQueryRevision,
+            native_enabled: var_nativeEnabled,
             acp_enabled: var_acpEnabled,
             acp_connection_revision: var_acpConnectionRevision,
             acp_template: var_acpTemplate,
@@ -20281,6 +20285,7 @@ impl SseDecode for crate::api::studio::types::billing::BridgeOveragePolicy {
 impl SseDecode for crate::api::studio::accounts::types::BridgePatchAccountInput {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_enabled = <Option<bool>>::sse_decode(deserializer);
         let mut var_authentication = <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationIntent>::sse_decode(deserializer);
         let mut var_name =
             <crate::api::studio::accounts::types::BridgeAccountTextPatch>::sse_decode(deserializer);
@@ -20297,6 +20302,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgePatchAccountInput 
                 deserializer,
             );
         return crate::api::studio::accounts::types::BridgePatchAccountInput {
+            enabled: var_enabled,
             authentication: var_authentication,
             name: var_name,
             base_url: var_baseUrl,
@@ -32630,6 +32636,7 @@ impl flutter_rust_bridge::IntoDart
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.enabled.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
             self.chatgpt_account.into_into_dart().into_dart(),
             self.billing_kind.into_into_dart().into_dart(),
@@ -32689,6 +32696,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::accounts::types::Brid
             self.billing_policy_override.into_into_dart().into_dart(),
             self.credential_ready.into_into_dart().into_dart(),
             self.usage_query_revision.into_into_dart().into_dart(),
+            self.native_enabled.into_into_dart().into_dart(),
             self.acp_enabled.into_into_dart().into_dart(),
             self.acp_connection_revision.into_into_dart().into_dart(),
             self.acp_template.into_into_dart().into_dart(),
@@ -44836,6 +44844,7 @@ impl flutter_rust_bridge::IntoDart
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.enabled.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.base_url.into_into_dart().into_dart(),
@@ -53954,6 +53963,7 @@ impl SseEncode for crate::api::studio::accounts::types::BridgeAccountQuotaWindow
 impl SseEncode for crate::api::studio::types::settings::BridgeAccountSettingsDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.enabled, serializer);
         <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationMethod>::sse_encode(
             self.authentication,
             serializer,
@@ -54042,6 +54052,7 @@ impl SseEncode for crate::api::studio::accounts::types::BridgeAccountSummary {
         );
         <Option<bool>>::sse_encode(self.credential_ready, serializer);
         <Option<u64>>::sse_encode(self.usage_query_revision, serializer);
+        <Option<bool>>::sse_encode(self.native_enabled, serializer);
         <Option<bool>>::sse_encode(self.acp_enabled, serializer);
         <Option<u64>>::sse_encode(self.acp_connection_revision, serializer);
         <Option<crate::api::studio::types::acp::BridgeAcpProvider>>::sse_encode(
@@ -61786,6 +61797,7 @@ impl SseEncode for crate::api::studio::types::billing::BridgeOveragePolicy {
 impl SseEncode for crate::api::studio::accounts::types::BridgePatchAccountInput {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<bool>>::sse_encode(self.enabled, serializer);
         <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationIntent>::sse_encode(
             self.authentication,
             serializer,

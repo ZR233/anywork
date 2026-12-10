@@ -432,6 +432,22 @@ class AccountsViewModel extends _$AccountsViewModel {
       ? _command(key, () => _accounts.setDefault(NativeAccountIdentity(key.id)))
       : Future.value(false);
 
+  Future<bool> setEnabled(AccountDisplayKey key, bool enabled) {
+    final identity = domainIdentity(key);
+    final source = _accounts.state.value;
+    if (identity is! NativeAccountIdentity ||
+        source.stale ||
+        source.account(identity)?.capabilities.edit != true) {
+      return Future.value(false);
+    }
+    return _command(
+      key,
+      () => _accounts.patch(
+        PatchAccountCommand(identity: identity, enabled: enabled),
+      ),
+    );
+  }
+
   Future<bool> _command(
     AccountDisplayKey key,
     Future<OperationState> Function() action, {

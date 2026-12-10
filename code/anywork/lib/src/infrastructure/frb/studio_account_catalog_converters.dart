@@ -46,6 +46,7 @@ NativeAccountDetails _nativeAccountDetailsFromFrb(
 ) => NativeAccountDetails(
   identity: NativeAccountIdentity(value.accountId),
   name: value.name,
+  enabled: value.enabled,
   authentication: _accountAuthenticationMethodFromFrb(value.authentication),
   chatgptAccount: value.chatgptAccount == null
       ? null
@@ -127,6 +128,7 @@ AccountDomainFrame _accountFrameFromFrb(
                 : billingPolicyFromFrb(account.billingPolicyOverride!),
             credentialReady: account.credentialReady,
             usageQueryRevision: account.usageQueryRevision?.toInt(),
+            nativeEnabled: account.nativeEnabled,
             acpEnabled: account.acpEnabled,
             acpConnectionRevision: account.acpConnectionRevision?.toInt(),
             acpTemplate: account.acpTemplate == null

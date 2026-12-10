@@ -614,6 +614,7 @@ class DemoStudioTransport extends StudioTransport
       NativeAccountDetails(
         identity: NativeAccountIdentity(account.id),
         name: account.name,
+        enabled: account.enabled,
         protocol: account.protocol,
         templateId: account.templateId,
         baseUrl: account.baseUrl,
@@ -658,6 +659,7 @@ class DemoStudioTransport extends StudioTransport
                 credentialReady:
                     account.hasBearerToken || !account.credentialRequired,
                 usageQueryRevision: account.usageQueryRevision,
+                nativeEnabled: account.enabled,
                 capabilities: AccountCapabilities(
                   setDefault: true,
                   edit: true,
@@ -864,6 +866,7 @@ class DemoStudioTransport extends StudioTransport
         .map((model) => model.modelId)
         .toSet();
     final next = current.copyWith(
+      enabled: command.enabled,
       name: text(command.name, current.name, template?.displayName),
       baseUrl: text(command.baseUrl, current.baseUrl, template?.baseUrl),
       protocol: text(command.protocol, current.protocol, template?.protocol),

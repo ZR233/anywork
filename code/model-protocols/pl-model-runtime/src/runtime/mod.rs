@@ -28,7 +28,9 @@ pub use billing::{
     model_committed_sub_attempt_billing, model_recovery_decision, model_saved_sub_attempt_receipt,
     model_sub_attempt_id, model_sub_attempt_receipt,
 };
-pub use client::{ModelRuntime, NativeCompactionCheckpoint, RemoteCompaction};
+pub use client::{
+    ModelRequestAdmission, ModelRuntime, NativeCompactionCheckpoint, RemoteCompaction,
+};
 pub use clock::InferenceClock;
 pub use invocation_context::ModelInvocationContext;
 pub(crate) use invocation_context::StreamObserver;

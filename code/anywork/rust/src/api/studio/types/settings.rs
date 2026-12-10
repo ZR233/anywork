@@ -363,6 +363,7 @@ pub struct BridgeModeModelSettingsDto {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeAccountSettingsDto {
+    pub enabled: bool,
     pub authentication: super::BridgeAccountAuthenticationMethod,
     pub chatgpt_account: Option<super::BridgeChatGptAccountInfo>,
     pub billing_kind: BridgeBillingKind,

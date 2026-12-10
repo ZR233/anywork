@@ -1,6 +1,9 @@
 //! Final evaluations are owned operations, not cancellable tool-side SQL futures.
 use super::{SessionRuntime, owner::StudioSessionOwner};
-use crate::{AgentEvaluation, EvaluateAgentReceipt, EvaluateAgentRequest};
+use crate::{
+    AgentEvaluation, EvaluateAgentReceipt, EvaluateAgentRequest,
+    studio::evaluation_identity::EvaluationGroup,
+};
 use any_agent::{
     context::AgentMessageKind,
     thread::{
@@ -100,7 +103,14 @@ impl StudioSessionOwner {
             created_at: now,
             updated_at: now,
         };
-        self.store.evaluations().write(&request, candidate).await
+        let group = EvaluationGroup::saved(&snapshot)?.unwrap_or_else(|| {
+            EvaluationGroup::legacy(&candidate.model.account_id, &candidate.model.model_id)
+        });
+        self.store
+            .product()
+            .evaluations()
+            .write(&request, candidate, &group.storage_group())
+            .await
     }
 }
 

@@ -97,6 +97,13 @@ impl ThreadRemovalTransaction<'_> {
                 .execute_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Sqlite,
                     "DELETE FROM agent_evaluations WHERE agent_id=? OR parent_agent_id=?",
+                    [agent.agent_id.clone().into(), agent.agent_id.clone().into()],
+                ))
+                .await?;
+            self.transaction
+                .execute_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "DELETE FROM agent_evaluation_watermarks WHERE agent_id=? OR parent_agent_id=?",
                     [agent.agent_id.clone().into(), agent.agent_id.into()],
                 ))
                 .await?;

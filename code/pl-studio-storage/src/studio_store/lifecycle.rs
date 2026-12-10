@@ -45,8 +45,10 @@ impl StudioStorage {
         // reads the retired product tables. The calls ledger is a separate statistics owner.
         let (catalog, settings, workspaces) =
             load_canonical_documents(&paths, InstallationState::Fresh, codecs).await?;
+        let evaluation_retention = std::sync::Arc::new(Default::default());
         let store = Self {
             db,
+            evaluation_retention,
             catalog,
             settings,
             workspaces,
@@ -56,6 +58,7 @@ impl StudioStorage {
             legacy_retirements: Default::default(),
             _memory_home: Some(std::sync::Arc::new(home)),
         };
+        store.evaluation_retention.start(store.database()).await;
         Ok(store)
     }
 
@@ -111,8 +114,10 @@ impl StudioStorage {
             }
         };
         let (catalog, settings, workspaces) = documents;
+        let evaluation_retention = std::sync::Arc::new(Default::default());
         let store = Self {
             db,
+            evaluation_retention,
             catalog,
             settings,
             workspaces,
@@ -122,10 +127,12 @@ impl StudioStorage {
             legacy_retirements,
             _memory_home: None,
         };
+        store.evaluation_retention.start(store.database()).await;
         Ok(store)
     }
 
     pub async fn close(&self) -> Result<()> {
+        self.evaluation_retention.close().await?;
         Ok(self.db.close_by_ref().await?)
     }
 }

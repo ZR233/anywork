@@ -58,6 +58,7 @@ pub(crate) fn preparer(
     modes: Option<crate::mode::ThreadModeManager>,
     models: &pl_model::config::AgentModelConfig,
     instructions: Arc<InstructionCatalog>,
+    config_owner: Option<crate::config::ConfigRuntime>,
 ) -> ContextPreparer {
     let instruction_binding = instruction_binding(route, &model);
     ContextPreparer::new(StudioCompaction {
@@ -80,11 +81,11 @@ pub(crate) fn preparer(
         instruction_binding,
         supports_workflow: route.model.extra.capabilities.supports_function_calling(),
         models: models.clone(),
+        config_owner,
         role: route.role.clone(),
     })
 }
 
-#[derive(Debug)]
 struct StudioCompaction {
     model: ThreadModel,
     modes: Option<crate::mode::ThreadModeManager>,
@@ -97,8 +98,17 @@ struct StudioCompaction {
     instruction_binding: InstructionBinding,
     supports_workflow: bool,
     models: pl_model::config::AgentModelConfig,
+    config_owner: Option<crate::config::ConfigRuntime>,
     role: pl_model::config::AgentRoleId,
 }
+impl std::fmt::Debug for StudioCompaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioCompaction")
+            .field("route", &self.model.route_identity())
+            .finish_non_exhaustive()
+    }
+}
+
 impl ContextPreparationHook for StudioCompaction {
     async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
         self.prepare_step(request)
@@ -419,10 +429,11 @@ impl StudioCompaction {
                 },
             )?;
             crate::studio::delegation::validate_credential(&route)?;
-            let model = ThreadModel::new(
-                pl_model::runtime::from_route(&route)?,
-                route.reasoning_config(),
-            );
+            let runtime = match &self.config_owner {
+                Some(owner) => owner.bind_model_route(&route)?,
+                None => pl_model::runtime::from_route(&route)?,
+            };
+            let model = ThreadModel::new(runtime, route.reasoning_config());
             anyhow::ensure!(
                 model.route_identity() == source_identity,
                 "compaction source route no longer matches the committed context"

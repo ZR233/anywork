@@ -304,6 +304,27 @@ pub use pl_studio_config::ConfigRuntimeError;
 type ConfigRuntimeResult<T> = std::result::Result<T, ConfigRuntimeError>;
 
 impl ConfigRuntime {
+    /// Binds each new provider request to the current account/model admission state.
+    /// Existing in-flight requests retain their frozen route; only new requests are rejected.
+    pub fn bind_model_route(
+        &self,
+        route: &pl_model::config::ResolvedModelRoute,
+    ) -> anyhow::Result<pl_model::runtime::ModelRuntime> {
+        let state = self.state.clone();
+        let account_id = route.account_id.clone();
+        let model_id = route.model.base.slug.clone();
+        Ok(
+            pl_model::runtime::from_route(route)?.with_request_admission(Arc::new(move || {
+                let state = state.read().map_err(|_| config_runtime_poisoned())?;
+                state
+                    .snapshot
+                    .config
+                    .models
+                    .validate_model_selection(&account_id, &model_id)
+            })),
+        )
+    }
+
     /// 本 owner 使用的内置 Agent 目录端口；保留 ID 与系统 Profile 判定共用同一份事实。
     pub fn agents(&self) -> &dyn crate::ports::AgentDefinitionCatalog {
         self.store.agents()

@@ -157,6 +157,9 @@ impl AccountModelEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConfig {
+    /// Account-wide execution admission, independent of per-model enablement.
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     #[serde(default)]
     pub authentication: AccountAuthenticationMethod,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,6 +204,31 @@ pub struct AccountConfig {
     model_enabled_overrides: BTreeMap<String, bool>,
     #[serde(skip)]
     resolved_catalog: Option<Vec<AccountModelEntry>>,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+fn is_enabled(enabled: &bool) -> bool {
+    *enabled
+}
+
+/// Explains which independent switch excludes a known model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSelectionDisabled {
+    Account,
+    Model,
+}
+
+impl ModelSelectionDisabled {
+    pub(crate) fn error(self, account_id: &super::AccountId, model_id: &str) -> PureError {
+        let message = match self {
+            Self::Account => format!("model account {account_id} is disabled"),
+            Self::Model => format!("disabled model {account_id}.{model_id}"),
+        };
+        PureError::ConfigError(message)
+    }
 }
 
 fn default_protocol() -> crate::protocol::ProtocolId {
@@ -252,6 +280,7 @@ impl AccountConfig {
     fn from_parts(info: ProtocolEndpoint, catalog: AccountModelCatalogConfig) -> Self {
         let service_capabilities = info.service_capabilities.clone();
         Self {
+            enabled: true,
             authentication: Default::default(),
             chatgpt_account: None,
             chatgpt_credentials: None,
@@ -417,11 +446,7 @@ impl AccountConfig {
             .catalog_with_defaults(registry)?
             .into_iter()
             .map(|mut entry| {
-                entry.enabled = self
-                    .model_enabled_overrides
-                    .get(&entry.model.base.slug)
-                    .copied()
-                    .unwrap_or(entry.enabled);
+                entry.enabled = self.member_enabled(&entry);
                 entry
             })
             .filter(|entry| {
@@ -470,8 +495,60 @@ impl AccountConfig {
         Ok(self
             .effective_catalog(model_type)?
             .into_iter()
-            .filter(|entry| entry.enabled)
+            .filter(|entry| self.selection_disabled(entry).is_none())
             .collect())
+    }
+
+    /// Checks the enablement layer without changing this member's management state.
+    pub fn selection_disabled(&self, entry: &AccountModelEntry) -> Option<ModelSelectionDisabled> {
+        if !self.enabled {
+            Some(ModelSelectionDisabled::Account)
+        } else if !self.member_enabled(entry) {
+            Some(ModelSelectionDisabled::Model)
+        } else {
+            None
+        }
+    }
+
+    fn member_enabled(&self, entry: &AccountModelEntry) -> bool {
+        self.model_enabled_overrides
+            .get(&entry.model.base.slug)
+            .copied()
+            .unwrap_or(entry.enabled)
+    }
+
+    /// Explains current disablement without cloning the reconciled directory.
+    /// Unknown models in an enabled account are not reported as disabled.
+    pub fn current_selection_disabled(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<ModelSelectionDisabled>> {
+        if !self.enabled {
+            return Ok(Some(ModelSelectionDisabled::Account));
+        }
+        self.with_catalog_member(model_id, |entry| {
+            entry.and_then(|entry| self.selection_disabled(entry))
+        })
+    }
+
+    pub(super) fn with_catalog_member<T>(
+        &self,
+        model_id: &str,
+        read: impl FnOnce(Option<&AccountModelEntry>) -> T,
+    ) -> Result<T> {
+        let uncached;
+        let catalog = match &self.resolved_catalog {
+            Some(catalog) => catalog,
+            None => {
+                uncached = self.catalog_with_defaults(crate::protocol::builtin_protocols())?;
+                &uncached
+            }
+        };
+        Ok(read(
+            catalog
+                .iter()
+                .find(|entry| entry.model.base.slug == model_id),
+        ))
     }
 
     /// 切换一个目录成员的启用状态。

@@ -157,7 +157,7 @@ mod migration_tests {
             );
         }
         assert_eq!(rows[2], current);
-        assert_eq!(product_format(&db).await?, 27);
+        assert_eq!(product_format(&db).await?, 28);
         assert!(
             db.query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,

@@ -5823,6 +5823,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerBlockedModel => '当前模型不可用，暂时不能继续。';
 
   @override
+  String get composerBlockedAccountDisabled => '当前模型账号已禁用。请重新启用账号或选择其他模型。';
+
+  @override
   String get composerBlockedWorkspace => '会话工作区不可用，暂时不能继续。';
 
   @override
@@ -6248,6 +6251,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get acpAddEnvironment => '添加环境变量';
+
+  @override
+  String get accountsEnableNativeAccount => '启用账号';
 
   @override
   String get acpAccountEnabled => '启用账户';

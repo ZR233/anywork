@@ -118,7 +118,8 @@ impl StudioThreadFactory {
         current.state.extension_sequence = restored.extension_sequence;
         let route_selector = crate::studio::model_route::profile_route(&profile)
             .map_err(|error| resource_error("read saved child model route", error))?;
-        let resolved = crate::studio::delegation::resolve_child_route(&config, &profile);
+        let resolved =
+            crate::studio::model_binding::resolve_saved_child(&restored, &config, &profile);
         let (route, model_available) = match resolved {
             Ok(route) => (route, true),
             Err(error) => {

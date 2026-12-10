@@ -20,8 +20,11 @@ struct ReviewBinding {
 pub(crate) fn reviewer(
     route: &ResolvedModelRoute,
     instructions: &InstructionCatalog,
+    config_owner: &crate::config::ConfigRuntime,
 ) -> crate::Result<ToolReviewCallback> {
-    let runtime = pl_model::runtime::from_route(route)?;
+    let runtime = config_owner
+        .bind_model_route(route)
+        .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
     let reasoning = route.effort.as_ref().map(|effort| ReasoningConfig {
         effort: Some(effort.as_str().into()),
         summary: Some(ReasoningSummary::Enabled),

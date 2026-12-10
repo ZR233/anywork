@@ -238,6 +238,7 @@ class AccountModelAutoCompactView {
 
 class AccountSettingsView {
   const AccountSettingsView({
+    this.enabled = true,
     this.billingPolicy = const BillingPolicy.unknown(),
     this.inferredBillingPolicy = const BillingPolicy.unknown(),
     this.billingPolicyOverride,
@@ -277,6 +278,7 @@ class AccountSettingsView {
   final BillingPolicy inferredBillingPolicy;
   BillingKind get billingKind => billingPolicy.kind;
   final BillingPolicy? billingPolicyOverride;
+  final bool enabled;
   final Map<String, bool> modelEnabledOverrides;
   final ModelCatalogStatusView modelCatalog;
   final String id;
@@ -301,6 +303,8 @@ class AccountSettingsView {
   /// Queries the canonical model-layer classification; omitted type returns the full catalog.
   List<AccountModelView> modelsFor({ModelType? type}) => type == null
       ? models
+      : !enabled
+      ? const []
       : models
             .where((model) => model.matchesType(type) && model.enabled)
             .toList();
@@ -359,6 +363,7 @@ class AccountSettingsView {
   }
 
   AccountSettingsView copyWith({
+    bool? enabled,
     ModelCatalogStatusView? modelCatalog,
     BillingPolicy? billingPolicy,
     BillingPolicy? inferredBillingPolicy,
@@ -394,6 +399,7 @@ class AccountSettingsView {
     Object? iconKey = _accountSettingsUnset,
   }) {
     return AccountSettingsView(
+      enabled: enabled ?? this.enabled,
       modelCatalog: modelCatalog ?? this.modelCatalog,
       billingPolicy: billingPolicy ?? this.billingPolicy,
       inferredBillingPolicy:

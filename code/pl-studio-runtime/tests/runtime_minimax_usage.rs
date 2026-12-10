@@ -105,6 +105,7 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
     ] {
         runtime
             .patch_account(PatchAccountRequest {
+                enabled: None,
                 operation_id: operation.into(),
                 expected_revision: runtime.read_settings()?.config.revision,
                 account_id: account_id.into(),

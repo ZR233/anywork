@@ -7,6 +7,8 @@ mod delegation_models;
 mod history_execution_facts;
 #[path = "integration/history_store.rs"]
 mod history_store;
+#[path = "integration/native_account_enablement.rs"]
+mod native_account_enablement;
 #[path = "integration/runtime_composer.rs"]
 mod runtime_composer;
 #[path = "integration/runtime_file_display.rs"]

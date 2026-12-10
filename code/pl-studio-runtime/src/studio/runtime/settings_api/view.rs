@@ -325,6 +325,7 @@ pub(crate) fn account_settings(
         AccountModelCatalogConfig::Explicit { .. } => None,
     };
     Ok(StudioAccountSettings {
+        enabled: account.enabled,
         authentication: account.authentication,
         chatgpt_account: account.chatgpt_account.clone(),
         billing_kind: account.billing_kind()?,
