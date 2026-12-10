@@ -635,17 +635,24 @@ impl HostMcp {
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
         instructions.push_str(
             "\nUse anywork_discover_tools to find authorized tools and their exact Lua calls. \
-             Call anywork_run_code with Lua in input and a stable clientRequestId. Read its returned result \
-             directly; do not call wait or task just to collect it. Use mode=detach only to overlap independent work. \
-             If the response is lost, reuse the same key and source (use detach if you need the task ID); \
-             do not repeat side effects. Pass the last cursor you actually received to the next \
-             anywork_run_code or anywork_wait. Observation timeout or disconnect does not stop a Program.\n\
+             For work that depends on the result, call anywork_run_code in its default auto mode \
+             with Lua in input and a stable clientRequestId. Consume the returned result directly. \
+             Expected duration alone is not a reason to detach, poll, or park, even for tasks taking several minutes. \
+             Detach only when you have independent work to do while the Program runs. If a Program \
+             is already detached, use the default observe mode of anywork_wait with its exact taskId. \
+             Set timeoutMs only for a genuine observation deadline. Observation timeout or disconnect does not stop a Program.\n\
+             After a lost response, recover the accepted Program with the same clientRequestId and source \
+             (use detach if you need the task ID); do not replay side effects. Pass the last cursor \
+             you actually received to the next anywork_run_code or anywork_wait.\n\n\
              One Program can dispatch multiple host-managed children. Keep each accepted runRef; \
              when all must finish, call anywork_wait once with until=all and those exact runRefs. \
-             Handle urgent events first, then wait for the remaining targets. Do not poll list_agents or task.\n\
-             Use mode=park with exact targets only for a known client hard timeout or an explicitly long wait. \
-             When the response says parked, end the prompt normally without further waiting or queries. \
-             Continue from the host-provided results when the host resumes you.\n\
+             Handle urgent events first, then wait for the remaining targets. Do not poll list_agents or task.\n\n\
+             Use mode=park with exact targets only when a known or observed client hard timeout prevents \
+             sustained observation, or the user or task explicitly requires ending this prompt and resuming \
+             from a later host event. Do not infer a hard timeout from duration, a detached receipt, or lack of progress. \
+             If the Host returns parked, end this prompt normally without further waiting or queries. \
+             Do not claim the task is complete. On host continuation, consume the original result, \
+             finish the remaining work, and give the final answer.\n\n\
              Use anywork_task to recover original results, unavailable details or request cancellation. \
              For truncated Inbox content use op=readEvent with its messageRef and follow nextCursor. \
              Use read_agent_session with target and reportRef for exact report evidence, or \

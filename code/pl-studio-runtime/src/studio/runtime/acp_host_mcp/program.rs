@@ -128,10 +128,10 @@ impl Operation {
             Self::Discover => discover_tools::discover_tools_definition(),
             Self::Run => {
                 let description = format!(
-                    "{}\n\nUse a stable unique clientRequestId for side effects; reuse the same ID and source after a lost response. Pass the last received cursor. timeoutMs limits observation only.\n\n{}",
+                    "{}\n\nUse a stable unique clientRequestId for side effects; reuse the same ID and source after a lost response. Pass the last received cursor. Set timeoutMs only for a genuine observation deadline; it does not stop the Program.\n\n{}",
                     const {
                         pl_agent_tool::checked_tool_description(
-                            "Run a Lua program and wait for its result, or detach it explicitly.",
+                            "Run Lua and return its result by default. Detach only to overlap independent work, not because of expected duration.",
                         )
                     },
                     pl_tool::lua::LuaTool::description_for_entry(
@@ -185,7 +185,7 @@ impl Operation {
             }
             Self::Wait => ToolDefinition::json(
                 "wait",
-                "Observe actionable events; use until=all and exact taskIds or accepted runRefs to join parallel work. Send the last received cursor to acknowledge its batch. If a client hard timeout prevents observation, use mode=park with exact targets and end the prompt when parked. Observation deadlines do not stop work.",
+                "Observe actionable events or wait for exact Program and child targets.\n\nFor a detached Program, observe its exact taskId; use until=all with exact taskIds or accepted runRefs to join parallel work. Send the last received cursor to acknowledge its batch. Use mode=park only when a known or observed client hard timeout prevents sustained observation or the task explicitly requires ending this prompt and resuming from a host event, not merely for expected duration. When parked, end the prompt normally without claiming the task is complete. Set timeoutMs only for a genuine observation deadline; it does not stop work.",
                 input_schema_for::<WaitInput>(),
             )?,
         })
