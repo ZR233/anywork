@@ -176,7 +176,9 @@ impl WorkspaceTools {
         let lease = family::workspace_lease(
             workspace,
             &execution,
-            self.binding.identity.execution_key(),
+            crate::studio::worktree::worktree_lease::workspace_execution_key(
+                &self.binding.identity,
+            ),
             self.workspace_authorization.clone(),
             &self.capabilities,
             self.binding.environment.clone(),

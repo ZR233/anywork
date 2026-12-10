@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
+use anyhow::{Context, Result};
+pub use pl_studio_storage::storage_paths::storage_key;
 
 #[cfg(test)]
 use crate::agent_host::current_file::CURRENT_FILE_NAME;
@@ -197,11 +197,11 @@ impl StudioPaths {
 
     /// Local execution root for the independent host domain of an SSH Thread.
     pub fn host_execution_workspace(&self, workspace_id: &str, thread_id: &str) -> Result<PathBuf> {
-        Ok(self
-            .home
-            .join("host-workspaces")
-            .join(storage_key(workspace_id, "Workspace")?)
-            .join(storage_key(thread_id, "Thread")?))
+        pl_studio_storage::storage_paths::host_execution_workspace(
+            &self.home,
+            workspace_id,
+            thread_id,
+        )
     }
 
     /// Versioned Workspace identity manifest.
@@ -286,12 +286,6 @@ impl SessionPaths {
     pub fn session_manifest(&self) -> PathBuf {
         self.root.join(SESSION_MANIFEST_FILE_NAME)
     }
-}
-
-/// Stable on-disk key for a Project or Thread directory.
-pub fn storage_key(id: &str, kind: &str) -> Result<String> {
-    ensure!(!id.is_empty(), "{kind} identity must not be empty");
-    Ok(hex::encode(Sha256::digest(id.as_bytes())))
 }
 
 pub(crate) fn user_home_dir() -> Result<PathBuf> {

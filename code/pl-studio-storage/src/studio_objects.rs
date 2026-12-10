@@ -9,6 +9,33 @@ use sea_orm::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// Source marker for rejected persisted input, distinct from failed database access.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid persistent data: {0}")]
+pub struct PersistentDataError(String);
+
+impl PersistentDataError {
+    pub fn mark(error: anyhow::Error) -> anyhow::Error {
+        let message = error.to_string();
+        error.context(Self(message))
+    }
+}
+
+/// Only for Storage-owned objects whose decoders perform no I/O. A failed fetch is
+/// not a rejected payload; leave its database error untouched.
+pub(crate) async fn load_validated_object<T>(
+    db: &impl ConnectionTrait,
+    owner_id: &str,
+) -> Result<Option<T>>
+where
+    T: PersistedStudioObject,
+{
+    load_object_row::<T>(db, owner_id)
+        .await?
+        .map(|row| decode_object::<T>(row).map_err(PersistentDataError::mark))
+        .transpose()
+}
+
 pub fn checked_bump_revision(revision: &mut u64, kind: &str) -> Result<()> {
     *revision = revision
         .checked_add(1)
