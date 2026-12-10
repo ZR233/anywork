@@ -704,6 +704,7 @@ async fn account_usage_future_cache_is_backed_up_before_default_startup() -> Res
 
 #[tokio::test]
 async fn canonical_toml_document_faults_reject_storage_admission_without_rewriting() -> Result<()> {
+    use crate::studio::storage::calls::CallsStore;
     for name in ["catalog", "settings", "workspaces"] {
         for (case, bytes) in [
             ("future-version", b"schemaVersion = 99\n".as_slice()),
@@ -714,6 +715,11 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
             let paths = StudioPaths::resolve(Some(home.clone()))?;
             let store = crate::StudioStore::prepare_database(&paths.database()).await?;
             store.close().await?;
+            // The reopen below runs on an existing installation, which requires both databases.
+            CallsStore::prepare(&paths.calls_database())
+                .await?
+                .close()
+                .await?;
             let path = match name {
                 "catalog" => paths.catalog_file(),
                 "settings" => paths.settings_file(),
