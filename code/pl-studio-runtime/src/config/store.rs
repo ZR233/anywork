@@ -1,13 +1,7 @@
 use std::fs;
-#[cfg(feature = "config-document-migration")]
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
-#[cfg(feature = "config-document-migration")]
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(feature = "config-document-migration")]
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{PureError, Result};
 

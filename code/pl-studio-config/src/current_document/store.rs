@@ -85,7 +85,7 @@ pub fn write_config_backup(
     write_config_backup_at(config_path, content, kind, stamp)
 }
 
-pub fn write_config_backup_at(
+fn write_config_backup_at(
     config_path: &Path,
     content: &[u8],
     kind: &str,
@@ -114,7 +114,7 @@ pub fn write_config_backup_at(
     Err(BackupError::Exhausted)
 }
 
-pub fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u32) -> PathBuf {
+fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u32) -> PathBuf {
     let file_name = config_path
         .file_name()
         .and_then(|name| name.to_str())
