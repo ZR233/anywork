@@ -169,7 +169,19 @@ pub(crate) mod tests {
                 {
                     *selected = route.clone();
                 }
-                ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+                let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../pl-studio-runtime/assets/instructions");
+                let instructions = std::sync::Arc::new(
+                    pl_studio_runtime::InstructionCatalog::load_from_dir(&bundled)?,
+                );
+                let agents = std::sync::Arc::new(
+                    pl_studio_runtime::BuiltinAgentCatalog::from_instructions(instructions)?,
+                );
+                ConfigStore::new(
+                    ConfigPaths::from_config_dir(&home),
+                    pl_studio_runtime::config::config_environment(agents),
+                )
+                .save(&config)?;
                 Ok(Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
                     studio_home: Some(home),
                     host: StudioHostKind::Test,
