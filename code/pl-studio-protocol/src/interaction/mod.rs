@@ -454,6 +454,20 @@ pub struct ToolApprovalResolutionPayload {
     pub reason: Option<String>,
 }
 
+pub const APPROVAL_RESPONSE_FORMAT: &str = "pl.studio.tool-approval-response";
+
+/// The canonical decision stored with a permission record. Storage normalizes legacy responses
+/// before starting a recovered Thread.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredApprovalDecision {
+    /// The decision itself, kept as the shared protocol shape so the transport needs no new DTO.
+    pub decision: ToolApprovalResolutionPayload,
+    /// The operation identity the decision was accepted under; absent on legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolApprovalResolution {

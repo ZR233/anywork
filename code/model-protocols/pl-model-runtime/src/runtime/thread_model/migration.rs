@@ -310,32 +310,9 @@ pub struct AssistantFrameUpgrade {
 pub fn upgrade_saved_assistant_record(
     record: &mut pl_model_types::context::ContextRecord,
 ) -> Result<std::collections::BTreeMap<String, String>, ModelError> {
-    use pl_model_types::context::{ContextContent, ContextSource};
-    let mut frames = record
-        .content
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| match item {
-            ContextContent::Opaque { payload } if payload.format() == "pl.model.assistant" => {
-                Some((index, payload))
-            }
-            _ => None,
-        });
-    let Some((index, payload)) = frames.next() else {
+    let Some((index, source, payload)) = saved_assistant_frame(record)? else {
         return Ok(Default::default());
     };
-    if frames.next().is_some() || record.source != ContextSource::Assistant {
-        return Err(invalid(
-            "saved model response has an invalid assistant envelope",
-        ));
-    }
-    let source = record
-        .id
-        .strip_suffix(":output")
-        .filter(|source| !source.is_empty())
-        .ok_or_else(|| {
-            invalid("saved assistant is missing its committed source attempt identity")
-        })?;
     let mut changed = std::collections::BTreeMap::new();
     if payload.version() != super::codec::FRAME_VERSION {
         let upgrade = upgrade_assistant_frame(payload, source, &record.tool_calls)?;
@@ -354,6 +331,93 @@ pub fn upgrade_saved_assistant_record(
     }
     super::codec::record_receipt(record)?;
     Ok(changed)
+}
+
+fn saved_assistant_frame(
+    record: &pl_model_types::context::ContextRecord,
+) -> Result<Option<(usize, &str, &OpaquePayload)>, ModelError> {
+    use pl_model_types::context::{ContextContent, ContextSource};
+    let mut frames = record
+        .content
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            ContextContent::Opaque { payload } if payload.format() == "pl.model.assistant" => {
+                Some((index, payload))
+            }
+            _ => None,
+        });
+    let Some((index, payload)) = frames.next() else {
+        return Ok(None);
+    };
+    if frames.next().is_some() || record.source != ContextSource::Assistant {
+        return Err(invalid(
+            "saved model response has an invalid assistant envelope",
+        ));
+    }
+    let source = record
+        .id
+        .strip_suffix(":output")
+        .filter(|source| !source.is_empty())
+        .ok_or_else(|| {
+            invalid("saved assistant is missing its committed source attempt identity")
+        })?;
+    Ok(Some((index, source, payload)))
+}
+
+/// Validate the current producer envelope and its actual committed source without upgrading it.
+pub fn validate_current_assistant_record(
+    record: &pl_model_types::context::ContextRecord,
+) -> Result<(), ModelError> {
+    if let Some((_, _, payload)) = saved_assistant_frame(record)? {
+        validate_current_checkpoint_payload(payload)?;
+        super::codec::record_receipt(record)?;
+    }
+    Ok(())
+}
+
+/// Validate only formats used by the current checkpoint. An obsolete or future version is
+/// rejected after inspecting its header; the legacy decoder is not consulted.
+pub fn validate_current_checkpoint_payload(payload: &OpaquePayload) -> Result<(), ModelError> {
+    let version = match payload.format() {
+        "pl.model.assistant" => super::codec::FRAME_VERSION,
+        "pl.model.compaction" => super::compaction::NATIVE_CHECKPOINT_VERSION,
+        "pl.model.prepared-request" => REQUEST_RECEIPT_VERSION,
+        MODEL_STREAM_CURRENT_FORMAT => MODEL_STREAM_CURRENT_VERSION,
+        _ => return Ok(()),
+    };
+    if payload.version() != version {
+        return Err(failure(
+            ModelFailureKind::UnsupportedContent,
+            std::io::Error::other(format!(
+                "saved producer payload {} revision {} is not current ({}); use compatible maintenance before opening",
+                payload.format(),
+                payload.version(),
+                version
+            )),
+        ));
+    }
+    match payload.format() {
+        "pl.model.assistant" => {
+            super::codec::decode_frame(payload)?;
+        }
+        "pl.model.compaction" => {
+            let checkpoint: super::compaction::NativeCheckpoint = parse(payload.content())?;
+            if !matches!(checkpoint.item, crate::completion::ModelContextItem::Compaction { encrypted_content } if !encrypted_content.trim().is_empty())
+            {
+                return Err(invalid("compaction record contains no native checkpoint"));
+            }
+        }
+        "pl.model.prepared-request" => {
+            super::receipt::model_request_receipt(payload)?;
+        }
+        MODEL_STREAM_CURRENT_FORMAT => {
+            ModelStreamCurrent::decode(payload)
+                .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
+        }
+        _ => unreachable!("current checkpoint payload format was recognized"),
+    }
+    Ok(())
 }
 
 /// Upgrades a legacy assistant using its actual source attempt and exact external Core envelope.

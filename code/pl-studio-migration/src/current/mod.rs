@@ -13,6 +13,12 @@ use anyhow::Result;
 pub const LEGACY_SCHEMA_VERSIONS: std::ops::RangeInclusive<u32> = 1..=3;
 
 #[cfg(feature = "current-migration")]
+pub mod approval;
+#[cfg(feature = "current-migration")]
+pub mod model_producer;
+#[cfg(feature = "current-migration")]
+pub mod plan;
+#[cfg(feature = "current-migration")]
 mod upgrade;
 
 #[derive(serde::Deserialize)]

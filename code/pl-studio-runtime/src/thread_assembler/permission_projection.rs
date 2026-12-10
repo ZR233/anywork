@@ -40,29 +40,7 @@ fn require_format(
     super::interaction_projection::require_format(payload, expected).map_err(Into::into)
 }
 
-pub(crate) const APPROVAL_RESPONSE_FORMAT: &str = "pl.studio.tool-approval-response";
-
-/// The canonical decision stored with a permission record. Storage normalizes legacy responses
-/// before starting a recovered Thread.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StoredApprovalDecision {
-    /// The decision itself, kept as the shared protocol shape so the transport needs no new DTO.
-    pub(crate) decision: ToolApprovalResolutionPayload,
-    /// The operation identity the decision was accepted under; absent on legacy rows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) operation_id: Option<String>,
-}
-
-impl StoredApprovalDecision {
-    /// Freezes one accepted decision together with its operation identity.
-    fn freeze(decision: ToolApprovalResolutionPayload, operation_id: String) -> Self {
-        Self {
-            decision,
-            operation_id: Some(operation_id),
-        }
-    }
-}
+pub(crate) use pl_studio_protocol::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
 
 /// Freezes one accepted approval decision into the payload its permission record stores.
 ///
@@ -78,7 +56,10 @@ fn approval_response_payload(
     Ok(OpaquePayload::new(
         APPROVAL_RESPONSE_FORMAT,
         1,
-        serde_json::to_string(&StoredApprovalDecision::freeze(decision, operation_id))?,
+        serde_json::to_string(&StoredApprovalDecision {
+            decision,
+            operation_id: Some(operation_id),
+        })?,
     )?)
 }
 

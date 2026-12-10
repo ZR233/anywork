@@ -33,6 +33,7 @@ pub(crate) mod permission_projection;
 pub(crate) mod plan_confirmation;
 pub(crate) use approval::{ApprovalHost, StudioApprovalOptions};
 pub(crate) use approval::{authorize_remote_workspace, execution_routes_authorize};
+#[cfg(test)]
 pub(crate) use permission_projection::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
 pub use permission_projection::{PermissionProjectionError, project_execution_permission};
 pub(crate) use plan_confirmation::document_identity as plan_confirmation_document_identity;
