@@ -301,14 +301,7 @@ pub(crate) fn user_home_dir() -> Result<PathBuf> {
 }
 
 /// SQLite uses the full database name as the prefix for its WAL and SHM sidecars.
-pub(crate) fn sqlite_family_paths(database: &Path) -> [PathBuf; 3] {
-    let [wal, shm] = ["-wal", "-shm"].map(|suffix| {
-        let mut path = database.as_os_str().to_os_string();
-        path.push(suffix);
-        PathBuf::from(path)
-    });
-    [database.to_path_buf(), wal, shm]
-}
+pub(crate) use pl_studio_storage::sqlite_file::sqlite_family_paths;
 
 fn validate_studio_home(path: PathBuf, source: &str) -> Result<PathBuf> {
     if path.as_os_str().is_empty() {

@@ -4761,6 +4761,7 @@ dependencies = [
  "any-agent",
  "anyhow",
  "base64 0.23.1",
+ "dunce",
  "futures",
  "hmac 0.13.0",
  "libsqlite3-sys",

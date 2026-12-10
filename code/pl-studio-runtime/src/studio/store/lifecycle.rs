@@ -1,21 +1,41 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
-use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
-use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
+use anyhow::{Context, Result, ensure};
+use pl_studio_storage::product_database::{
+    ProductDatabase, ProductSchema, resolve_configured_database_path,
 };
+use sea_orm::{DatabaseConnection, DbErr};
 
-use super::schema::{STUDIO_DATABASE_SCHEMA_VERSION, migrate};
+use super::schema::STUDIO_DATABASE_SCHEMA_VERSION;
 use crate::studio::catalog::CatalogStore;
-use crate::studio::paths::{SqliteFileMode, StudioPaths, sqlite_family_paths, sqlite_file_options};
+use crate::studio::paths::StudioPaths;
+use crate::studio::store::StudioStore;
 use crate::studio::store::settings::SettingsStore;
 use crate::studio::store::workspaces::WorkspaceStore;
-use crate::studio::store::{StudioDatabaseError, StudioStore};
 
-/// 可原地升级到当前 schema 的上一版本；模式匹配需要 const 模式。
-const UPGRADEABLE_STUDIO_DATABASE_SCHEMA_VERSION: i64 = 22;
+struct StudioProductSchema;
+
+impl ProductSchema for StudioProductSchema {
+    const VERSION: i64 = STUDIO_DATABASE_SCHEMA_VERSION;
+    const OLDEST_IN_PLACE: i64 = 22;
+
+    fn fingerprint_cache() -> &'static tokio::sync::OnceCell<String> {
+        static FINGERPRINT: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+        &FINGERPRINT
+    }
+
+    async fn preflight(db: &DatabaseConnection) -> Result<()> {
+        super::schema::preflight(db).await
+    }
+
+    async fn migrate(db: &DatabaseConnection) -> Result<()> {
+        super::schema::migrate(db).await
+    }
+
+    fn cleanup_error(error: DbErr) -> anyhow::Error {
+        crate::studio::startup::cleanup_error(error)
+    }
+}
 
 /// Whether a resolved Studio home already owns persistent state from an earlier run.
 ///
@@ -41,9 +61,7 @@ impl StudioStore {
     }
 
     pub async fn open_memory() -> Result<Self> {
-        let db = connect_memory().await?;
-        migrate(&db).await?;
-        validate_database(&db).await?;
+        let db = ProductDatabase::open_memory::<StudioProductSchema>().await?;
         let home = tempfile::Builder::new()
             .prefix("anywork-memory-store-")
             .tempdir()?;
@@ -105,30 +123,8 @@ impl StudioStore {
                 require_canonical_document(&path, name).await?;
             }
         }
-        let database_exists = tokio::fs::try_exists(&path).await?;
-        let family_exists = database_family_exists(&path).await?;
-        if database_exists {
-            inspect_database(&path).await?;
-        } else if family_exists {
-            return Err(StudioDatabaseError::CorruptDatabase {
-                reason: "orphan Studio WAL/SHM files".into(),
-            }
-            .into());
-        }
-        let db = connect_sqlite(
-            sqlite_file_options(&path, SqliteFileMode::Create, |options| {
-                configure_sqlite(options, SqliteSynchronous::Full)
-            })
-            .await?,
-            /* max_connections */ 1,
-        )
-        .await?;
-        let initialization = async {
-            migrate(&db).await?;
-            validate_database(&db).await?;
-            super::schema::load_legacy_retirements(&db).await
-        }
-        .await;
+        let db = ProductDatabase::open::<StudioProductSchema>(&path).await?;
+        let initialization = super::schema::load_legacy_retirements(db.connection()).await;
         let legacy_retirements = match initialization {
             Ok(ids) => std::sync::Arc::new(ids),
             Err(error) => {
@@ -282,222 +278,6 @@ async fn require_canonical_document(path: &Path, name: &str) -> Result<()> {
             "Studio {name} is missing on an existing installation ({})",
             path.display()
         )));
-    }
-    Ok(())
-}
-
-async fn connect_memory() -> Result<DatabaseConnection> {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.map_sqlx_sqlite_opts(|options| configure_sqlite(options, SqliteSynchronous::Normal));
-    connect_sqlite(options, /* max_connections */ 1).await
-}
-
-async fn connect_sqlite(
-    mut options: ConnectOptions,
-    max_connections: u32,
-) -> Result<DatabaseConnection> {
-    options
-        .max_connections(max_connections)
-        .min_connections(1)
-        .connect_timeout(Duration::from_secs(8))
-        .acquire_timeout(Duration::from_secs(8))
-        .sqlx_logging(false);
-    Ok(Database::connect(options).await?)
-}
-
-fn configure_sqlite(
-    options: sea_orm::sqlx::sqlite::SqliteConnectOptions,
-    synchronous: SqliteSynchronous,
-) -> sea_orm::sqlx::sqlite::SqliteConnectOptions {
-    options
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(synchronous)
-        .busy_timeout(Duration::from_secs(5))
-        .foreign_keys(true)
-}
-
-async fn connect_read_only_database(path: &Path) -> Result<DatabaseConnection> {
-    let mut options =
-        sqlite_file_options(path, SqliteFileMode::ReadOnly, |options| options).await?;
-    options
-        .max_connections(1)
-        .min_connections(1)
-        .connect_timeout(Duration::from_secs(8))
-        .acquire_timeout(Duration::from_secs(8))
-        .sqlx_logging(false);
-    Database::connect(options)
-        .await
-        .with_context(|| format!("无法以只读方式打开 Studio 数据库：{}", path.display()))
-}
-
-async fn inspect_database(path: &Path) -> Result<()> {
-    let database = connect_read_only_database(path).await?;
-    let version = async {
-        super::schema::preflight(&database).await?;
-        database_schema_version(&database).await
-    }
-    .await;
-    let validation = match version {
-        Ok(STUDIO_DATABASE_SCHEMA_VERSION) => validate_database(&database).await,
-        // 上一个大版本的 v2 库可以在打开后原地升级；其余版本已在 preflight 以
-        // `UnsupportedSchema` 拒绝，这里只保留防御性兜底。
-        Ok(0) => Ok(()),
-        Ok(version)
-            if (UPGRADEABLE_STUDIO_DATABASE_SCHEMA_VERSION..STUDIO_DATABASE_SCHEMA_VERSION)
-                .contains(&version) =>
-        {
-            Ok(())
-        }
-        Ok(found) => Err(StudioDatabaseError::UnsupportedSchema {
-            found,
-            supported: STUDIO_DATABASE_SCHEMA_VERSION,
-        }
-        .into()),
-        Err(error) => Err(error),
-    };
-    let close = database.close().await;
-    match (validation, close) {
-        (Ok(state), Ok(())) => Ok(state),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(error)) => Err(error).context("failed to close Studio schema probe"),
-        (Err(error), Err(close_error)) => {
-            Err(crate::studio::startup::cleanup_error(close_error).context(error))
-        }
-    }
-}
-
-async fn validate_database(db: &DatabaseConnection) -> Result<()> {
-    validate_database_version(db, STUDIO_DATABASE_SCHEMA_VERSION).await
-}
-
-async fn validate_database_version(db: &DatabaseConnection, expected_version: i64) -> Result<()> {
-    let version = database_schema_version(db).await?;
-    if version != expected_version {
-        return Err(StudioDatabaseError::UnsupportedSchema {
-            found: version,
-            supported: expected_version,
-        }
-        .into());
-    }
-
-    let actual = schema_fingerprint(db).await?;
-    let expected = expected_schema_fingerprint().await?;
-    if actual != *expected {
-        return Err(StudioDatabaseError::CorruptDatabase {
-            reason: "incompatible schema fingerprint".into(),
-        }
-        .into());
-    }
-    Ok(())
-}
-
-async fn database_schema_version(db: &impl sea_orm::ConnectionTrait) -> Result<i64> {
-    let row = db
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::Sqlite,
-            "PRAGMA user_version".to_string(),
-        ))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("SQLite 未返回 user_version"))?;
-    Ok(row.try_get("", "user_version")?)
-}
-
-async fn expected_schema_fingerprint() -> Result<&'static String> {
-    static FINGERPRINT: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
-    FINGERPRINT
-        .get_or_try_init(|| async {
-            let database = connect_memory().await?;
-            let fingerprint = async {
-                migrate(&database).await?;
-                schema_fingerprint(&database).await
-            }
-            .await;
-            let close = database.close().await;
-            let fingerprint = fingerprint?;
-            close?;
-            Ok(fingerprint)
-        })
-        .await
-}
-
-async fn schema_fingerprint(db: &DatabaseConnection) -> Result<String> {
-    schema_fingerprint_where(db, "1 = 1").await
-}
-
-async fn schema_fingerprint_where(db: &DatabaseConnection, predicate: &str) -> Result<String> {
-    let rows = db
-        .query_all_raw(Statement::from_string(
-            DatabaseBackend::Sqlite,
-            format!(
-                "SELECT type, name, tbl_name, sql
-             FROM sqlite_schema
-             WHERE name NOT LIKE 'sqlite_%'
-               AND tbl_name <> 'seaql_migrations'
-               AND type IN ('table', 'index')
-               AND sql IS NOT NULL
-               AND {predicate}
-             ORDER BY type, name"
-            ),
-        ))
-        .await?;
-    let mut entries = Vec::with_capacity(rows.len());
-    for row in rows {
-        let kind: String = row.try_get("", "type")?;
-        let name: String = row.try_get("", "name")?;
-        let table: String = row.try_get("", "tbl_name")?;
-        let sql: String = row.try_get("", "sql")?;
-        let normalized_sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-        entries.push(format!("{kind}:{name}:{table}:{normalized_sql}"));
-    }
-    Ok(format!("v1:{}", entries.join("|")))
-}
-
-async fn resolve_configured_database_path(path: &Path) -> Result<PathBuf> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let file_name = path
-        .file_name()
-        .context("configured Studio database path has no file name")?
-        .to_os_string();
-    let parent = path
-        .parent()
-        .context("configured Studio database path has no parent")?;
-    tokio::fs::create_dir_all(parent).await?;
-    // Keep StudioPaths in the same logical spelling as workspace identities. Native SQLite
-    // paths are derived separately at the IO boundary, not retained as a different home.
-    let parent = dunce::canonicalize(parent)
-        .context("failed to resolve configured Studio database directory")?;
-    let resolved = parent.join(file_name);
-    if tokio::fs::try_exists(&resolved).await? {
-        validate_database_family_member(&resolved, &parent)?;
-    }
-    Ok(resolved)
-}
-
-async fn database_family_exists(path: &Path) -> Result<bool> {
-    for member in sqlite_family_paths(path) {
-        if tokio::fs::try_exists(member).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn validate_database_family_member(path: &Path, expected_parent: &Path) -> Result<()> {
-    ensure!(
-        path.parent() == Some(expected_parent),
-        "Studio database cleanup target escaped its configured directory"
-    );
-    let metadata = std::fs::symlink_metadata(path)
-        .with_context(|| format!("failed to inspect Studio database file {}", path.display()))?;
-    if pl_tool::workspace::path_safety::is_link_or_reparse(&metadata) || !metadata.is_file() {
-        bail!(
-            "Studio database cleanup target is not a regular non-reparse file: {}",
-            path.display()
-        );
     }
     Ok(())
 }

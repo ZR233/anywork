@@ -1,3 +1,4 @@
+use pl_studio_storage::product_database::ProductDatabase;
 use sea_orm::DatabaseConnection;
 use std::{
     collections::HashMap,
@@ -35,7 +36,7 @@ pub(in crate::studio) mod workspaces;
 
 #[derive(Clone)]
 pub struct StudioStore {
-    db: DatabaseConnection,
+    db: ProductDatabase,
     calls: CallsStore,
     catalog: crate::studio::catalog::CatalogStore,
     settings: settings::SettingsStore,
@@ -64,7 +65,7 @@ impl StudioStore {
     }
 
     pub(crate) fn database(&self) -> &DatabaseConnection {
-        &self.db
+        self.db.connection()
     }
 
     pub(crate) fn paths(&self) -> &StudioPaths {

@@ -18,7 +18,7 @@ impl StudioStore {
         mut candidate: AgentEvaluation,
     ) -> Result<EvaluateAgentReceipt> {
         request.evaluation.validate()?;
-        let tx = self.db.begin().await?;
+        let tx = self.database().begin().await?;
         let staged: Result<EvaluateAgentReceipt> = async {
         let previous = read(&tx, &request.target).await?;
         let write = if let Some(previous) = previous {
@@ -74,7 +74,7 @@ impl StudioStore {
         caller: &str,
         request: &EvaluateAgentRequest,
     ) -> Result<EvaluateAgentReceipt> {
-        let saved = read(&self.db, &request.target)
+        let saved = read(self.database(), &request.target)
             .await?
             .ok_or_else(|| anyhow::anyhow!("closed child has no committed evaluation to replay"))?;
         ensure!(
@@ -89,7 +89,7 @@ impl StudioStore {
         account: &str,
         model: &str,
     ) -> Result<Vec<AgentEvaluation>> {
-        let rows = self.db.query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
+        let rows = self.database().query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
             format!("SELECT {COLUMNS} FROM agent_evaluations WHERE account_id=? AND model_id=? ORDER BY updated_at DESC,agent_id DESC LIMIT 10"),
             [account.into(), model.into()])).await?;
         rows.into_iter().map(decode).collect()

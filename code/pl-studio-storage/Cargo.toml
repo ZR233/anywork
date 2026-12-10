@@ -13,6 +13,7 @@ pl-studio-config = { workspace = true }
 pl-studio-protocol = { workspace = true }
 version-migrate = { workspace = true }
 anyhow = { workspace = true }
+dunce = { workspace = true }
 futures = { workspace = true }
 hmac = { workspace = true }
 sea-orm = { workspace = true }

@@ -1,7 +1,7 @@
 //! Construct native SQLite file options without opening a connection.
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
@@ -70,4 +70,13 @@ pub fn is_retryable_write(message: &str) -> bool {
         || message.contains("sqlite_busy")
         || message.contains("sqlite_locked")
         || message.contains("sqlite_ioerr")
+}
+
+pub fn sqlite_family_paths(database: &Path) -> [PathBuf; 3] {
+    let [wal, shm] = ["-wal", "-shm"].map(|suffix| {
+        let mut path = database.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    });
+    [database.to_path_buf(), wal, shm]
 }
