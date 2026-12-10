@@ -2,6 +2,7 @@
 //!
 //! Runtime hosts the existing registry lock and calls these operations while holding it.
 //! Neither this owner nor its reservation/result slots take a second generation lock.
+mod commands;
 mod preparations;
 
 use std::{collections::BTreeMap, sync::Arc};

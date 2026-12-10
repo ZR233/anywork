@@ -12,93 +12,11 @@ use crate::{
     StopThreadResponse, StudioError, StudioErrorCode, StudioErrorReason,
 };
 
-use crate::studio::ThreadRecord;
-
 use super::super::StudioRuntime;
 
-/// 用户公开入口允许的操作种类，只用于错误文案与原因标签。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::studio::runtime) enum UserThreadAction {
-    /// 提交新内容。
-    Submit,
-    /// 无内容继续。
-    Continue,
-    /// 精确停止。
-    Stop,
-    /// 处理该会话的交互决议。
-    Respond,
-}
-
-impl UserThreadAction {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Submit => "send input to",
-            Self::Continue => "continue",
-            Self::Stop => "stop",
-            Self::Respond => "answer",
-        }
-    }
-}
-
-/// Rejects a child Thread reached through a user-facing entry.
-///
-/// The child's execution belongs to its parent agent: the user may stop it from the agent list, but
-/// sending, continuing or answering its questions is the parent's scheduling decision. The check
-/// reads the trusted directory association, so hiding a button or spoofing a caller field cannot
-/// pass it, and it runs before the owner is activated or Composer sources are resolved.
-pub(in crate::studio::runtime) fn ensure_user_root_target(
-    record: &ThreadRecord,
-    action: UserThreadAction,
-) -> Result<()> {
-    if record.parent_thread_id.is_some() {
-        // `anyhow::Error::new` keeps the concrete `StudioError` type, which is what the transport
-        // mapping downcasts; wrapping it in a `Box` would hide that type from the adapter.
-        return Err(anyhow::Error::new(
-            StudioError::new(
-                StudioErrorCode::PermissionDenied,
-                "A child agent is continued and instructed by the main session, not by the user",
-                false,
-            )
-            .with_reason(
-                StudioErrorReason::ChildThreadRequiresParentScheduling,
-                serde_json::json!({
-                    "threadId": record.id,
-                    "action": action.label(),
-                    "parentThreadId": record.parent_thread_id,
-                }),
-            ),
-        ));
-    }
-    ensure_thread_not_archived(record, action)
-}
-
-/// Rejects an archived Thread for every product entry that would decide, run or stop work in it.
-///
-/// Archiving is a product state, so the refusal is a typed `Conflict` with its own reason instead of
-/// a free-form internal failure: a client can tell "this session is archived" apart from a bug and
-/// offer to restore it.
-pub(in crate::studio::runtime) fn ensure_thread_not_archived(
-    record: &ThreadRecord,
-    action: UserThreadAction,
-) -> Result<()> {
-    if record.visibility == crate::studio::ThreadVisibility::Active {
-        return Ok(());
-    }
-    Err(anyhow::Error::new(
-        StudioError::new(
-            StudioErrorCode::Conflict,
-            "An archived session is read-only; restore it before running or deciding work in it",
-            false,
-        )
-        .with_reason(
-            StudioErrorReason::ThreadArchived,
-            serde_json::json!({
-                "threadId": record.id,
-                "action": action.label(),
-            }),
-        ),
-    ))
-}
+pub(in crate::studio::runtime) use pl_studio_session::interaction_command::{
+    UserThreadAction, ensure_thread_not_archived, ensure_user_root_target,
+};
 
 /// Fails closed when a caller's frozen identity is not the one the Thread currently publishes.
 fn stale_identity(

@@ -1,5 +1,7 @@
 //! Canonical reads of a session member, without activation or a second directory.
 mod access;
+mod activation;
+pub use activation::NativeActivationRoute;
 mod conversation;
 mod history;
 
@@ -63,6 +65,11 @@ impl<'a> SessionReads<'a> {
             .map(ThreadRecord::from_directory_thread))
     }
 
+    pub fn require_directory_thread(&self, id: &str) -> Result<ThreadRecord> {
+        self.find_directory_thread(id)?
+            .ok_or_else(|| StudioError::not_found("session").into())
+    }
+
     pub fn read_authorized_thread(&self, id: &str) -> Result<Thread> {
         let thread = self.read_thread(id)?;
         self.require_member_read(&thread.id, &thread.workspace_id)?;
@@ -107,4 +114,45 @@ impl<G: SessionGeneration> SessionTable<G> {
         }
         self.holding(id)
     }
+}
+
+/// Cold read of the saved association, used by factories and activation planning.
+pub fn read_catalog_member(
+    storage: &StudioStorage,
+    thread_id: &str,
+) -> Result<Option<crate::records::DirectoryMember>> {
+    let catalog = storage.catalog();
+    catalog
+        .agent_by_thread(thread_id)
+        .map(|agent| {
+            let session = catalog
+                .get_session(&agent.session_id)
+                .ok_or_else(|| anyhow::anyhow!("directory Session is missing"))?;
+            crate::records::DirectoryMember::resolve(session, agent, |id| catalog.get_agent(id))
+        })
+        .transpose()
+}
+
+/// Select a single authorized directory scope before materializing a close generation.
+pub fn session_for_roots(
+    directory: &StudioDirectoryState,
+    roots: &[String],
+) -> Result<crate::SessionId, crate::ThreadAssemblyError> {
+    use crate::ThreadAssemblyError;
+    let mut session_id = None;
+    for root in roots {
+        let (identity, _, _) = directory
+            .agent_execution_identity(root)
+            .ok_or_else(|| ThreadAssemblyError::Identity(root.clone()))?;
+        match &session_id {
+            None => session_id = Some(identity.session_id),
+            Some(existing) if existing != &identity.session_id => {
+                return Err(ThreadAssemblyError::Identity(root.clone()));
+            }
+            Some(_) => {}
+        }
+    }
+    let session_id =
+        session_id.ok_or_else(|| ThreadAssemblyError::Identity("archive scope is empty".into()))?;
+    Ok(session_id)
 }

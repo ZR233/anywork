@@ -25,23 +25,10 @@ impl StudioRuntime {
         &self,
         roots: &[String],
     ) -> Result<SessionRuntime, ThreadAssemblyError> {
-        let mut session_id = None;
-        for root in roots {
-            let (identity, _, _) = self
-                .agent_facility
-                .directory_state
-                .agent_execution_identity(root)
-                .ok_or_else(|| ThreadAssemblyError::Identity(root.clone()))?;
-            match &session_id {
-                None => session_id = Some(identity.session_id),
-                Some(existing) if existing != &identity.session_id => {
-                    return Err(ThreadAssemblyError::Identity(root.clone()));
-                }
-                Some(_) => {}
-            }
-        }
-        let session_id = session_id
-            .ok_or_else(|| ThreadAssemblyError::Identity("archive scope is empty".into()))?;
+        let session_id = pl_studio_session::session_reads::session_for_roots(
+            &self.agent_facility.directory_state,
+            roots,
+        )?;
         self.sessions.materialize(&session_id)
     }
 }
