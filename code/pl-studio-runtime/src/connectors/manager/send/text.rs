@@ -1,11 +1,10 @@
 use super::plan::SendPlan;
 use crate::connectors::manager::owner::ManagedBot;
-use crate::connectors::manager::storage::{
-    BotStateStore, SendRecord, SendRecordStatus, SendSegmentFact,
-};
+use crate::connectors::manager::storage::BotStateStore;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
 use crate::connectors::platforms::feishu::protocol::im::FeishuIm;
+use pl_studio_connectors::send_ledger::{SendRecord, SendRecordStatus, SendSegmentFact};
 use std::future::{Future, poll_fn};
 use std::sync::atomic::Ordering;
 

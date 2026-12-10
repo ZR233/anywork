@@ -1,33 +1,12 @@
-use crate::channel_output::{
-    ChannelError, ChannelRegistry, ChannelTarget, FileDelivery, UploadHandle,
-};
+use crate::channel_output::{ChannelError, ChannelRegistry, ChannelTarget, FileDelivery};
 use crate::connectors::manager::send::{SendPermit, SendRate};
-use crate::connectors::manager::storage::{
-    BotStateStore, SendRecord, SendRecordStatus, SendSegmentFact,
-};
+use crate::connectors::manager::storage::BotStateStore;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use serde::{Deserialize, Serialize};
+pub(crate) use pl_studio_connectors::send_ledger::{DeliveryStage, FileDeliveryFact};
+use pl_studio_connectors::send_ledger::{SendRecord, SendRecordStatus, SendSegmentFact};
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use tokio_util::sync::CancellationToken;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum DeliveryStage {
-    Planned,
-    /// Durable before polling HTTP. A crash/cancellation never resets it to Planned.
-    Unknown,
-    Confirmed,
-    Rejected,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct FileDeliveryFact {
-    pub target: ChannelTarget,
-    pub file: FileDelivery,
-    pub upload: DeliveryStage,
-    pub uploaded: Option<UploadHandle>,
-    pub message: DeliveryStage,
-}
 
 pub(crate) fn initial_record(
     operation: String,

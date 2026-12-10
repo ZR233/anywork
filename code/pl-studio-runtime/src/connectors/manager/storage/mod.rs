@@ -2,11 +2,11 @@ use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuE
 use crate::connectors::state_file::RuntimeStateFile;
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
 use crate::studio::unix_seconds;
-use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
-use sea_orm::{
-    ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, QueryResult, Statement,
-    TransactionTrait, Value,
+use pl_studio_connectors::send_ledger::{
+    LegacySendReceipts, SendLedger, storage_error as storage, stored_text,
 };
+use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
+use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,13 +14,14 @@ mod pairing;
 mod schema;
 mod send;
 
-pub use send::{SendRecord, SendRecordStatus, SendSegmentFact};
-pub(crate) use send::{segment_facts_bytes, verify_send_identity};
+pub use pl_studio_connectors::send_ledger::{SendRecord, SendRecordStatus, SendSegmentFact};
 
+/// 一个机器人的本地状态 owner：`runtime-state.json`、按需只读的旧版账本，以及首次使用时
+/// 按原顺序打开、预检并迁移的当前外发回执库。回执库的连接与事务由 [`SendLedger`] 持有。
 #[derive(Clone)]
 pub struct BotStateStore {
     path: PathBuf,
-    writer: tokio::sync::OnceCell<DatabaseConnection>,
+    ledger: tokio::sync::OnceCell<SendLedger>,
     legacy: tokio::sync::OnceCell<Option<LegacyState>>,
     pub(super) runtime_state: RuntimeStateFile,
 }
@@ -33,18 +34,24 @@ struct LegacyState {
     send_has_segments: bool,
 }
 
+impl LegacyState {
+    fn send_receipts(&self) -> LegacySendReceipts<'_> {
+        LegacySendReceipts::new(&self.db, self.send_has_segments)
+    }
+}
+
 impl BotStateStore {
     pub fn new(path: PathBuf) -> Self {
         Self {
             runtime_state: RuntimeStateFile::new(path.with_file_name("state.sqlite")),
             path,
-            writer: tokio::sync::OnceCell::new(),
+            ledger: tokio::sync::OnceCell::new(),
             legacy: tokio::sync::OnceCell::new(),
         }
     }
 
-    async fn db(&self) -> Result<&DatabaseConnection, FeishuError> {
-        self.writer
+    async fn ledger(&self) -> Result<&SendLedger, FeishuError> {
+        self.ledger
             .get_or_try_init(|| async { open_bot_state(&self.path).await })
             .await
     }
@@ -112,60 +119,24 @@ impl BotStateStore {
         if has_runtime {
             return Ok(true);
         }
-        let query = || statement("SELECT 1 AS present FROM send_operations LIMIT 1", vec![]);
-        if self
-            .db()
-            .await?
-            .query_one_raw(query())
-            .await
-            .map_err(storage)?
-            .is_some()
-        {
+        if self.ledger().await?.has_records().await? {
             return Ok(true);
         }
         let Some(legacy) = self.legacy().await? else {
             return Ok(false);
         };
         Ok(!legacy.thread_ids.is_empty()
-            || legacy.sends
-                && legacy
-                    .db
-                    .query_one_raw(query())
-                    .await
-                    .map_err(storage)?
-                    .is_some())
+            || legacy.sends && legacy.send_receipts().has_records().await?)
     }
-}
-
-fn storage(error: impl std::fmt::Display) -> FeishuError {
-    FeishuError::new(
-        FeishuErrorKind::Unavailable,
-        format!("bot state failed: {error:#}"),
-        true,
-        None,
-    )
 }
 
 fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Sqlite, sql, values)
 }
 
-fn stored_record_unreadable() -> FeishuError {
-    FeishuError::new(
-        FeishuErrorKind::Unavailable,
-        "bot state record has unreadable persisted fields; local recovery required",
-        false,
-        None,
-    )
-}
-
-/// 读取持久文本字段；类型不可解码是固定的本机恢复错误，不回显原值。
-fn stored_text(row: &QueryResult, column: &str) -> Result<String, FeishuError> {
-    row.try_get("", column)
-        .map_err(|_| stored_record_unreadable())
-}
-
-async fn open_bot_state(path: &Path) -> Result<DatabaseConnection, FeishuError> {
+/// 按原顺序打开当前回执库：建目录、同一连接参数、连接、完整性预检、schema 迁移；任一步
+/// 失败都关闭连接并保留现场。
+async fn open_bot_state(path: &Path) -> Result<SendLedger, FeishuError> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(storage)?;
     }
@@ -193,8 +164,5 @@ async fn open_bot_state(path: &Path) -> Result<DatabaseConnection, FeishuError> 
         }
         return Err(storage(error));
     }
-    Ok(db)
+    Ok(SendLedger::new(db))
 }
-
-#[cfg(test)]
-mod tests;

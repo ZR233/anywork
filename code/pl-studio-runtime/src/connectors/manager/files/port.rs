@@ -2,10 +2,9 @@ use crate::channel_output::{
     ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget, FileDelivery,
     PlatformMessageId,
 };
-use crate::connectors::manager::{
-    SendAuthority, owner::ConnectorManager, storage::SendRecordStatus,
-};
+use crate::connectors::manager::{SendAuthority, owner::ConnectorManager};
 use crate::connectors::platforms::feishu::protocol::error::FeishuError;
+use pl_studio_connectors::send_ledger::SendRecordStatus;
 use tokio_util::sync::CancellationToken;
 
 /// Source assembly for today's Feishu inbound owner. No credential access or HTTP
