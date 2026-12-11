@@ -15,20 +15,6 @@ use pl_studio_session::{
 use std::sync::Arc;
 
 impl SessionRuntime {
-    pub(crate) fn require_activation_checkpoint_ready(
-        &self,
-        id: &str,
-    ) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().host.agent_services.clone() };
-        if let Some(services) = services {
-            pl_studio_session::close_storage::require_activation_checkpoint_ready(
-                services.store.product(),
-                id,
-            )?;
-        }
-        Ok(())
-    }
-
     pub(crate) async fn settle_failed_activation(
         &self,
         id: &str,
@@ -164,49 +150,15 @@ impl SessionRuntime {
         Ok(())
     }
 
-    pub(crate) async fn attach_execution_storage(
-        &self,
-        id: &str,
-    ) -> Result<(), ThreadAssemblyError> {
-        let services = self.0.state().host.agent_services.as_ref().map(|services| {
-            pl_studio_session::generation_storage::NativePersistence::new(
-                services.store.product().clone(),
-                services.statistics.clone(),
-            )
-        });
-        self.0.attach_execution_storage(id, services).await
-    }
-
-    pub(crate) async fn finish_execution_statistics(&self, id: &str) {
-        self.0
-            .finish_execution_statistics(id, |host| {
-                host.agent_services
-                    .as_ref()
-                    .map(|services| services.statistics.clone())
-            })
-            .await;
-    }
-
     pub(crate) async fn confirm_preparation_close_for_purpose(
         &self,
         id: &str,
         retired: bool,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
-        let storage = self
-            .0
-            .state()
-            .host
-            .agent_services
-            .as_ref()
-            .map(|services| services.store.product().clone());
-        pl_studio_session::generation_storage::confirm_preparation_closed(
-            storage.as_ref(),
-            id,
-            retired,
-            purpose,
-        )
-        .await
+        self.0
+            .confirm_preparation_closure(id, retired, purpose)
+            .await
     }
 
     /// The caller holds this identity's operation permit. Register the one shared operation

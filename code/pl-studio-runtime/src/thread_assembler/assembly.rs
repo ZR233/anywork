@@ -34,9 +34,7 @@ impl SessionRuntime {
         spec: &mut StudioThreadSpec,
         activation: ThreadActivation,
     ) -> Result<(AgentHost, Arc<crate::session::NativeResources>), ThreadAssemblyError> {
-        let (thread, resources) = self
-            .0
-            .register_native_entry(spec, activation, |host| host.agent_services.is_some())?;
+        let (thread, resources) = self.0.register_native_entry(spec, activation)?;
         Ok((thread, native_preparation_scope(&resources)))
     }
 
@@ -65,7 +63,7 @@ impl SessionRuntime {
             thread.set_resources(spec.resources).await?;
             thread.set_capacity(spec.capacity).await?;
             if spec.history_sink.is_some() {
-                self.attach_execution_storage(&spec.id).await?;
+                self.0.attach_execution_storage(&spec.id).await?;
             }
             Ok::<_, ThreadAssemblyError>(())
         }
@@ -105,12 +103,7 @@ impl SessionRuntime {
         if let Some(guard) = preparation_guard.take() {
             guard.disarm();
         }
-        let mut state = self.0.state();
-        let ready = state.session.complete_native_installation(&spec.id)?;
-        if ready && let Some(services) = &state.host.agent_services {
-            services.factory.publish_native_tool_admission(&spec.id);
-        }
-        Ok::<_, ThreadAssemblyError>(())
+        self.0.complete_native_installation(&spec.id)
     }
 
     pub(crate) async fn assemble_reserved(
@@ -181,7 +174,7 @@ impl SessionRuntime {
             return Err(error);
         }
         if is_root {
-            self.publish_prepared_root(&id).await?;
+            self.0.publish_prepared_root(&id).await?;
         }
         Ok(thread)
     }

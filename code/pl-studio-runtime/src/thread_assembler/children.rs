@@ -68,6 +68,7 @@ impl super::SessionAssignment {
     pub(crate) fn child_factory(factory: impl StudioChildFactory) -> Self {
         Self(super::AssignmentKind::Installation {
             services: None,
+            product: None,
             child_factory: ChildFactory::new(factory),
         })
     }

@@ -76,7 +76,7 @@ impl SessionRuntime {
                         }
                         // The reservation prevents another product Core for this identity. Do not
                         // read an earlier checkpoint while its prior writer still owns final save.
-                        owner.require_activation_checkpoint_ready(identity.id())?;
+                        owner.0.require_activation_checkpoint_ready(identity.id())?;
                         let (delegation, current) = factory.prepare_execution(&identity).await?;
                         if cancellation.is_cancelled() {
                             return Err(ThreadAssemblyError::Closed);

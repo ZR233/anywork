@@ -29,6 +29,7 @@ pub type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 #[derive(Debug)]
 pub struct GenerationState<H> {
     child_factory: Option<crate::child_factory::ChildFactory>,
+    pub(crate) product: Option<crate::generation_storage::GenerationProduct>,
     pub(crate) observer: Option<Arc<dyn crate::generation_observation::NativeAssemblyObserver>>,
     pub session: SessionState,
     pub storage_attachment: Arc<dyn StorageAttachment>,
@@ -49,6 +50,7 @@ impl<H> GenerationState<H> {
 /// Physical bindings and observation wiring prepared by the host. The Session
 /// guard checks lifecycle and membership before permitting any installation.
 pub trait HostAssignment<A> {
+    fn product(assignment: &A) -> Option<&crate::generation_storage::GenerationProduct>;
     fn child_factory(assignment: &A) -> Option<&crate::child_factory::ChildFactory>;
     fn observer(
         assignment: &A,
@@ -69,7 +71,8 @@ impl<H> AssignmentGuard<'_, H> {
 impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
     fn admission(&mut self, assignment: &A) -> AssignmentAdmission {
         self.0.session.assignment_admission(
-            (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+            (H::product(assignment).is_none() || self.0.product.is_none())
+                && (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
                 && (H::observer(assignment).is_none() || self.0.observer.is_none())
                 && self.0.host.fits(assignment),
         )
@@ -77,7 +80,8 @@ impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
 
     fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError> {
         self.0.session.require_assignment(
-            (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+            (H::product(assignment).is_none() || self.0.product.is_none())
+                && (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
                 && (H::observer(assignment).is_none() || self.0.observer.is_none())
                 && self.0.host.fits(assignment),
         )
@@ -85,6 +89,9 @@ impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
 
     fn commit(&mut self, assignment: &A) {
         self.0.host.install(assignment);
+        if let Some(product) = H::product(assignment) {
+            self.0.product = Some(product.clone());
+        }
         if let Some(observer) = H::observer(assignment) {
             self.0.observer = Some(observer.clone());
         }
@@ -113,6 +120,7 @@ impl<H> GenerationRegistry<H> {
             id,
             state: Mutex::new(GenerationState {
                 child_factory: None,
+                product: None,
                 observer: None,
                 session: SessionState::default(),
                 storage_attachment: Arc::new(NativeStorageAttachment),
@@ -237,7 +245,6 @@ impl<H: Send + 'static> GenerationRegistry<H> {
         &self,
         spec: &mut crate::native_assembly::StudioThreadSpec,
         activation: ThreadActivation,
-        attach_current: impl FnOnce(&H) -> bool,
     ) -> Result<(AgentHost, Arc<dyn NativePreparationHost>), ThreadAssemblyError> {
         // The paused owner receives the entire physical package before its admission or
         // observation becomes visible. Its retirement path also owns failed candidates.
@@ -251,7 +258,7 @@ impl<H: Send + 'static> GenerationRegistry<H> {
                 state.storage_attachment.clone(),
                 thread.clone(),
                 storage.clone(),
-                attach_current(&state.host),
+                state.product.is_some(),
             )
         });
         state.session.members.register_paused_native(
@@ -760,6 +767,58 @@ impl<H> GenerationRegistry<H> {
                 entry.native_mut()?.published_resources_closed = true;
             }
         }
+        Ok(())
+    }
+}
+
+impl<H> GenerationRegistry<H> {
+    pub fn consume_native_activation(
+        &self,
+        id: &str,
+    ) -> Result<ThreadActivation, ThreadAssemblyError> {
+        let mut state = self.state();
+        let GenerationState {
+            session, product, ..
+        } = &mut *state;
+        session.consume_native_activation(
+            product.as_ref().map(|product| &product.directory),
+            self.id(),
+            id,
+        )
+    }
+
+    /// Member readiness and the synchronous tool notification share the original transaction.
+    pub fn complete_native_installation(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let mut state = self.state();
+        if state.session.complete_native_installation(id)?
+            && let Some(product) = &state.product
+        {
+            product.publish_native_tools(id);
+        }
+        Ok(())
+    }
+
+    pub fn publish_native_child(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let mut state = self.state();
+        let unpublished = state.session.publish_native_child(id)?;
+        if let Some(product) = &state.product {
+            product.publish_native_tools(id);
+        }
+        drop(state);
+        drop(unpublished);
+        Ok(())
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn install_product_for_test(
+        &self,
+        host: H,
+        product: crate::generation_storage::GenerationProduct,
+    ) -> Result<(), ThreadAssemblyError> {
+        let mut state = self.state();
+        state.session.require_assignment(state.product.is_none())?;
+        state.host = host;
+        state.product = Some(product);
         Ok(())
     }
 }

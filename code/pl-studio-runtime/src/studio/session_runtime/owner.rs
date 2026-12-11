@@ -387,6 +387,21 @@ impl StudioSessionOwner {
         Ok(path)
     }
 }
+fn generation_product(
+    store: &crate::studio::StudioStore,
+    events: &crate::studio::StudioDirectoryState,
+    statistics: &crate::studio::runtime::StatisticsService,
+    factory: &crate::studio::StudioThreadFactory,
+) -> pl_studio_session::generation_storage::GenerationProduct {
+    let factory = factory.clone();
+    pl_studio_session::generation_storage::GenerationProduct::new(
+        store.product().clone(),
+        (**events).clone(),
+        statistics.clone(),
+        move |id| factory.publish_native_tool_admission(id),
+    )
+}
+
 impl crate::thread_assembler::SessionAssignment {
     pub(crate) fn services(
         config: crate::config::ConfigRuntime,
@@ -398,6 +413,7 @@ impl crate::thread_assembler::SessionAssignment {
         acp_business: crate::studio::runtime::acp_business::AcpBusinessOwner,
     ) -> Self {
         let child_factory = children::ChildFactory::new(factory.clone());
+        let product = generation_product(&store, &events, &statistics, &factory);
         Self(AssignmentKind::Installation {
             services: Some(Arc::new(StudioSessionOwner {
                 factory,
@@ -411,6 +427,7 @@ impl crate::thread_assembler::SessionAssignment {
                 acp_business: Some(acp_business),
             })),
             child_factory,
+            product: Some(product),
         })
     }
 }
@@ -426,26 +443,22 @@ impl SessionRuntime {
         statistics: crate::studio::runtime::StatisticsService,
         recovery: crate::studio::StudioRecoveryRegistry,
     ) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.0.state();
-        if state.session.close.closing
-            || !state.session.members.entries.is_empty()
-            || state.session.activation.has_root_preparations()
-            || state.host.agent_services.is_some()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        state.host.agent_services = Some(Arc::new(StudioSessionOwner {
-            factory,
-            config,
-            store,
-            events,
-            statistics,
-            recovery,
-
-            workspace_recovery: None,
-            acp_business: None,
-        }));
-        Ok(())
+        let product = generation_product(&store, &events, &statistics, &factory);
+        self.0.install_product_for_test(
+            crate::thread_assembler::RuntimeAssembly {
+                agent_services: Some(Arc::new(StudioSessionOwner {
+                    factory,
+                    config,
+                    store,
+                    events,
+                    statistics,
+                    recovery,
+                    workspace_recovery: None,
+                    acp_business: None,
+                })),
+            },
+            product,
+        )
     }
 
     pub(crate) fn agent_profiles_snapshot(

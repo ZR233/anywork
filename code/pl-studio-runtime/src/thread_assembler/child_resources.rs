@@ -41,14 +41,7 @@ pub(crate) fn unpublished_child(
 
 impl super::SessionRuntime {
     pub(crate) fn publish_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.0.state();
-        let unpublished = state.session.publish_native_child(id)?;
-        if let Some(services) = &state.host.agent_services {
-            services.factory.publish_native_tool_admission(id);
-        }
-        drop(state);
-        drop(unpublished);
-        Ok(())
+        self.0.publish_native_child(id)
     }
 
     /// Retries cleanup of a failed, unpublished child without rerunning its factory or tools.

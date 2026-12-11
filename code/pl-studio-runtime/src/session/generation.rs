@@ -183,15 +183,7 @@ impl SessionRuntime {
         &self,
         thread_id: &str,
     ) -> Result<ThreadActivation, ThreadAssemblyError> {
-        let mut state = self.0.state();
-        let crate::thread_assembler::State { session, host, .. } = &mut *state;
-        session.consume_native_activation(
-            host.agent_services
-                .as_ref()
-                .map(|services| &*services.events),
-            self.id(),
-            thread_id,
-        )
+        self.0.consume_native_activation(thread_id)
     }
 
     #[cfg(test)]

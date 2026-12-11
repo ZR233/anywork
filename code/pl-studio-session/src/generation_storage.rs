@@ -13,26 +13,45 @@ use pl_studio_storage::{
 };
 use std::sync::Arc;
 
-pub struct NativePersistence {
-    storage: StudioStorage,
+/// Exact concrete application dependencies used by a generation. These are handles to
+/// the one directory, persistence and statistics owners, not per-generation copies of them.
+#[derive(Clone)]
+pub struct GenerationProduct {
+    pub(crate) storage: StudioStorage,
+    pub(crate) directory: crate::directory_state::StudioDirectoryState,
     statistics: StatisticsService,
+    publish_native_tools: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
-impl NativePersistence {
-    pub fn new(storage: StudioStorage, statistics: StatisticsService) -> Self {
+impl std::fmt::Debug for GenerationProduct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GenerationProduct")
+    }
+}
+
+impl GenerationProduct {
+    pub fn new(
+        storage: StudioStorage,
+        directory: crate::directory_state::StudioDirectoryState,
+        statistics: StatisticsService,
+        publish_native_tools: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             storage,
+            directory,
             statistics,
+            publish_native_tools: Arc::new(publish_native_tools),
         }
+    }
+
+    pub(crate) fn publish_native_tools(&self, id: &str) {
+        (self.publish_native_tools)(id);
     }
 }
 
 impl<H> GenerationRegistry<H> {
-    pub async fn attach_execution_storage(
-        &self,
-        id: &str,
-        services: Option<NativePersistence>,
-    ) -> Result<(), ThreadAssemblyError> {
+    pub async fn attach_execution_storage(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let services = self.state().product.clone();
         let preparation = match &services {
             Some(services) => services
                 .storage
@@ -132,7 +151,7 @@ impl<H> GenerationRegistry<H> {
     /// 原生回执入口与 Live 订阅都在任何模型调用之前就位。没有统计服务（非 Studio 装配）
     /// 时明确告警并保持无统计，不退回无身份的账本写入。
     fn bind_execution_statistics(
-        services: Option<&NativePersistence>,
+        services: Option<&GenerationProduct>,
         identity: &pl_studio_protocol::AgentThreadIdentity,
         thread: &any_agent::thread::AgentHost,
         storage: &pl_studio_storage::thread_writer::ThreadStorageSink,
@@ -168,11 +187,7 @@ impl<H> GenerationRegistry<H> {
     /// poll 内完成、不跨等待，关闭流程即使在该等待期间被取消，租约也已经结束；重试时键为
     /// 空的 no-op 不会漏掉任何收尾。没有绑定（非 Studio 装配或已结束）时什么也不做；统计
     /// 任务的问题只记录，不改变已经确认的核心关闭结果。
-    pub async fn finish_execution_statistics(
-        &self,
-        id: &str,
-        statistics_for: impl FnOnce(&H) -> Option<StatisticsService>,
-    ) {
+    pub async fn finish_execution_statistics(&self, id: &str) {
         let (statistics, service) = {
             let mut state = self.state();
             let statistics = state
@@ -185,7 +200,13 @@ impl<H> GenerationRegistry<H> {
                     Some(CloseStorage::Execution { statistics, .. }) => statistics.take(),
                     _ => None,
                 });
-            (statistics, statistics_for(&state.host))
+            (
+                statistics,
+                state
+                    .product
+                    .as_ref()
+                    .map(|product| product.statistics.clone()),
+            )
         };
         if let (Some(statistics), Some(service)) = (statistics, service) {
             service.end_native_execution(&statistics).await;
@@ -256,4 +277,63 @@ pub async fn confirm_preparation_closed(
         }
     }
     Ok(())
+}
+
+impl<H> GenerationRegistry<H> {
+    pub fn require_activation_checkpoint_ready(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let storage = self
+            .state()
+            .product
+            .as_ref()
+            .map(|product| product.storage.clone());
+        match storage {
+            Some(storage) => {
+                crate::close_storage::require_activation_checkpoint_ready(&storage, id)
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub async fn publish_prepared_root(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let storage = self
+            .state()
+            .product
+            .as_ref()
+            .map(|product| product.storage.clone());
+        if let Some(storage) = storage
+            && storage
+                .thread_preparation(id)
+                .await
+                .map_err(adapt_preparation_error)
+                .map_err(|source| ThreadAssemblyError::Resource {
+                    operation: "read root preparation publication",
+                    source: source.into_boxed_dyn_error(),
+                })?
+                .is_some()
+        {
+            storage
+                .publish_preparation(id)
+                .await
+                .map_err(adapt_preparation_error)
+                .map_err(|source| ThreadAssemblyError::Resource {
+                    operation: "confirm root preparation publication",
+                    source: source.into_boxed_dyn_error(),
+                })?;
+        }
+        Ok(())
+    }
+
+    pub async fn confirm_preparation_closure(
+        &self,
+        id: &str,
+        retired: bool,
+        purpose: ClosePurpose,
+    ) -> Result<(), ThreadAssemblyError> {
+        let storage = self
+            .state()
+            .product
+            .as_ref()
+            .map(|product| product.storage.clone());
+        confirm_preparation_closed(storage.as_ref(), id, retired, purpose).await
+    }
 }

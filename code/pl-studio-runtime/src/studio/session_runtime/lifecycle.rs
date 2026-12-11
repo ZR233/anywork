@@ -56,30 +56,6 @@ impl SessionRuntime {
             }
         }
     }
-    pub(crate) async fn publish_prepared_root(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().host.agent_services.clone() };
-        if let Some(services) = services
-            && services
-                .store
-                .thread_preparation(id)
-                .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "read root preparation publication",
-                    source: source.into_boxed_dyn_error(),
-                })?
-                .is_some()
-        {
-            services
-                .store
-                .publish_preparation(id)
-                .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "confirm root preparation publication",
-                    source: source.into_boxed_dyn_error(),
-                })?;
-        }
-        Ok(())
-    }
     pub(crate) async fn finish_native_retirement(
         &self,
         id: &str,
@@ -90,7 +66,7 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         // The core is closed and can no longer produce receipts or telemetry: end this
         // execution's statistics binding before its storage and resources are released.
-        self.finish_execution_statistics(id).await;
+        self.0.finish_execution_statistics(id).await;
         if purpose == ClosePurpose::Preserve {
             // A failed History save retains the original binding and physical captures for retry.
             self.drain_observation_for_purpose(id, purpose).await?;

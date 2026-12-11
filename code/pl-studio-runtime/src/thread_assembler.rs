@@ -79,6 +79,7 @@ pub(crate) struct SessionAssignment(pub(crate) AssignmentKind);
 pub(crate) enum AssignmentKind {
     Installation {
         services: Option<Arc<agent_services::StudioSessionOwner>>,
+        product: Option<pl_studio_session::generation_storage::GenerationProduct>,
         child_factory: children::ChildFactory,
     },
     Observation(Arc<dyn pl_studio_session::generation_observation::NativeAssemblyObserver>),
@@ -99,6 +100,15 @@ pub(crate) type AssignmentGuard<'a> =
     pl_studio_session::generation::AssignmentGuard<'a, RuntimeAssembly>;
 
 impl pl_studio_session::generation::HostAssignment<SessionAssignment> for RuntimeAssembly {
+    fn product(
+        assignment: &SessionAssignment,
+    ) -> Option<&pl_studio_session::generation_storage::GenerationProduct> {
+        match assignment.kind() {
+            AssignmentKind::Installation { product, .. } => product.as_ref(),
+            _ => None,
+        }
+    }
+
     fn child_factory(assignment: &SessionAssignment) -> Option<&children::ChildFactory> {
         match assignment.kind() {
             AssignmentKind::Installation { child_factory, .. } => Some(child_factory),
