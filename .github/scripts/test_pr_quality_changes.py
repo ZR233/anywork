@@ -295,6 +295,8 @@ class PlanFromPathsTest(unittest.TestCase):
     def test_specialized_pr_jobs_follow_the_current_diff(self):
         cases = (
             ("site/build.py", "pages-preview"),
+            ("benchmarks/harbor/reports/2026/run.json", "pages-preview"),
+            ("benchmarks/harbor/schema/history-report.v1.schema.json", "pages-preview"),
             ("design/assets/readme-overview.png", "pages-preview"),
             ("code/anywork/assets/icon.png", "pages-preview"),
             ("code/anywork/windows/runner/resources/app_icon.ico", "pages-preview"),

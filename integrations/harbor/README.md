@@ -86,6 +86,47 @@ uv run --project integrations/harbor anywk-bench run \
   --cost-stop-usd 20 --wall-budget-sec 18000
 ```
 
+### 直连参数模式与独立测 Codex
+
+开发阶段若仅做 **B 组固定模型** 或 **A/B（Codex vs Anywork）同模型对照**，可直接使用直连参数（底层映射到 `anywk exec --no-user-config`），无需手工编写 `base-config.toml`：
+
+```sh
+# 1. 同次配对对比 Codex (A) 与 Anywork (B)（使用统一环境变量密钥与可选自定义地址）
+export OPENAI_API_KEY=...
+uv run --project integrations/harbor anywk-bench prepare \
+  --binary target/harbor-linux/x86_64-unknown-linux-gnu/release/anywk \
+  --direct --provider openai-compatible --base-url https://api.openai.com/v1 \
+  --api-key-env OPENAI_API_KEY --api responses \
+  --suite dev --task-manifest integrations/harbor/manifests/dev.json \
+  --model openai/gpt-5.4 --effort high \
+  --variants A B --baseline-version 0.172.0 \
+  --cost-stop-usd 20 --cost-stop-basis reference \
+  --output target/harbor/direct-plan
+
+# 2. 仅测 Codex 新/旧版本趋势（不要求提供 Anywork 二进制；支持复用 ~/.codex/auth.json）
+uv run --project integrations/harbor anywk-bench prepare \
+  --suite dev --task-manifest integrations/harbor/manifests/dev.json \
+  --model openai/gpt-5.4 --effort high \
+  --variants A --baseline-version 0.172.0 \
+  --codex-auth-file ~/.codex/auth.json \
+  --cost-stop-usd 20 --cost-stop-basis reference \
+  --output target/harbor/codex-only-plan
+```
+
+可叠加重复 `--task-id <id>` 快速只跑指定任务子集（报告将标记 `taskSelection: "subset"`，不可冒充官方完整成绩）。直连模式与 `--base-config` / `--account` 互斥，且不支持需要多模型候选池的 `C` / `D` 组；`plan.json` 仅保存环境变量名，绝不写入明文密钥。
+
+### 发布历史报告与 GitHub Pages 图表
+
+运行结束后，可执行 `anywk-bench-publish` 从运行目录生成脱敏单次报告 JSON（遵循 `benchmarks/harbor/schema/history-report.v1.schema.json`，包含 Anywork Harness 诊断指标与基于 `benchmarks/harbor/pricing/reference-rates.json` 折算的统一参考费用）：
+
+```sh
+uv run --project integrations/harbor anywk-bench-publish \
+  --input target/harbor/direct-run \
+  --note "fix #855: reduce redundant discover_tools"
+```
+
+默认输出到 `benchmarks/harbor/reports/<YYYY>/<timestamp>-<suite>-<variants>-<id>.json`（一运行一文件，无合并冲突，自动拒绝包含本机路径或凭据的字段）。提交该文件到 `main` 后，GitHub Pages 工作流会自动运行 `python3 site/build.py --out target/pages` 聚合并更新 `/benchmarks/` 可视化页面。
+
 版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线单费用保留在 `baselineReportedCostUsd`，不按当前目录重新计价。其类别未经证明时 Standard/Actual 均未知，不进入主费用指标，也会触发未知费用停止投放。
 
 原生输入要求 `schema_version=36`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。B 将两种 mode 和已有角色路由统一到同一账号/模型/effort，并检查实际全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。

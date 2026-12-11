@@ -16,6 +16,7 @@ dependencies = [
 [project.scripts]
 anywk-bench = "anywork_harbor.benchmark:main"
 anywk-bench-summary = "anywork_harbor.summarize:main"
+anywk-bench-publish = "anywork_harbor.publish:main"
 anywk-render-profile = "anywork_harbor.render_profile:main"
 anywk-freeze-history-seed = "anywork_harbor.history_seed:main"
 
