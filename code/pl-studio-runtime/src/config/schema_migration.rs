@@ -242,14 +242,27 @@ mod tests {
 
         let mut config = StudioConfig::default_config()?;
         let responses_id = AccountId::new("responses-subject")?;
-        let account = builtin_account_catalog()?
-            .templates
-            .into_iter()
-            .find(|template| template.id.as_str() == "openai")
-            .expect("official OpenAI template")
-            .account;
-        let expected_url = account.base_url.clone();
-        config.models.accounts.insert(responses_id.clone(), account);
+        let gemini_id = AccountId::new("gemini-subject")?;
+        let templates = builtin_account_catalog()?;
+        let account = |id| {
+            templates
+                .templates
+                .iter()
+                .find(|template| template.id.as_str() == id)
+                .expect("official model template")
+                .account
+                .clone()
+        };
+        let responses = account("openai");
+        let expected_url = responses.base_url.clone();
+        config
+            .models
+            .accounts
+            .insert(responses_id.clone(), responses);
+        config
+            .models
+            .accounts
+            .insert(gemini_id.clone(), account("gemini"));
 
         let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)?;
         let mut document: toml::Value = toml::from_str(&base)?;
@@ -268,9 +281,10 @@ mod tests {
             responses.remote_compaction_policy,
             RemoteCompactionPolicy::Disabled
         );
-        assert!(migrated.models.accounts.iter().all(|(id, account)| {
-            id == &responses_id || account.remote_compaction_policy == RemoteCompactionPolicy::Auto
-        }));
+        assert_eq!(
+            migrated.models.accounts[&gemini_id].remote_compaction_policy,
+            RemoteCompactionPolicy::Auto
+        );
         let current = fs::read_to_string(store.paths().config_file())?;
         assert!(!current.contains("openai_compaction_mode"));
         let backups = config_backups(store.paths());
