@@ -73,7 +73,7 @@ seed = root / "delegation-lab-seed"
 oracle = root / "delegation-lab-oracle.rs"
 assert not seed.exists() and not oracle.exists()
 files = {
-    "Cargo.toml": '[package]\nname = "delegation_lab"\nversion = "0.1.0"\nedition = "2021"\n',
+    "Cargo.toml": '[package]\nname = "delegation_lab"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n',
     ".gitignore": "/target/\n",
     "src/lib.rs": "pub mod labels;\npub mod retry;\npub mod frame;\npub mod pool;\n",
     "src/labels/mod.rs": """pub fn normalize(input: &str) -> Option<String> {
