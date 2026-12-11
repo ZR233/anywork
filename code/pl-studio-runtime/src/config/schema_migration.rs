@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_migrates_explicit_v36_local_policy_and_keeps_original_bytes() -> Result<()> {
+    fn startup_migrates_explicit_v36_local_policy_and_keeps_original_bytes() -> anyhow::Result<()> {
         use pl_model::config::{AccountId, RemoteCompactionPolicy, builtin_account_catalog};
 
         let mut config = StudioConfig::default_config()?;
