@@ -2,9 +2,7 @@
 use super::{ModelInvocationContext, ModelRuntime};
 use crate::completion::ModelContextItem;
 use crate::completion::tool_schema::ToolProjection;
-use crate::completion::{
-    CompletionFailure, ModelCompactionRequest, ModelCompactionResponse, OpenAiCompactionMode,
-};
+use crate::completion::{CompletionFailure, ModelCompactionRequest, ModelCompactionResponse};
 use crate::protocol::WireApi;
 use crate::runtime::openai::{self, OpenAiRequestBody};
 use pl_protocol::{PureError, Result};
@@ -19,22 +17,13 @@ pub(super) async fn compact_context(
     mut context: ModelInvocationContext,
     report: &mut super::invocation::InvocationReport,
 ) -> std::result::Result<ModelCompactionResponse, CompletionFailure> {
-    if !provider.endpoint().service_capabilities.remote_compaction
+    if provider.compaction_mode != crate::config::ResolvedCompactionMode::NativeRemoteV2
         || provider.model().extra.binding.transport.protocol != WireApi::Responses
     {
         return Err(PureError::ConfigError(
             "endpoint does not support native remote compaction".into(),
         )
         .into());
-    }
-    match request.mode {
-        OpenAiCompactionMode::Local => {
-            return Err(PureError::ConfigError(
-                "local compaction belongs to core orchestration".into(),
-            )
-            .into());
-        }
-        OpenAiCompactionMode::RemoteV2 => {}
     }
     let prompt_cache_key = provider.prompt_cache_key(&context)?;
     let (mut body, mut headers) =

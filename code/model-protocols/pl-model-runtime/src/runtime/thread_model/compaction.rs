@@ -208,6 +208,23 @@ impl ThreadModel {
     ) -> Result<ThreadCompaction, ModelError> {
         let portable = options.strategy == ThreadCompactionStrategy::PortableTextSummary;
         let mut encoded = self.encode_request(&request)?.completion;
+        let has_attachments = !encoded.attachments.is_empty() || !encoded.wire_parts.is_empty();
+        if !portable
+            && self.runtime.remote_compaction_policy
+                == crate::config::RemoteCompactionPolicy::Enabled
+            && self.runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
+            && has_attachments
+        {
+            return Err(ModelError {
+                context_recovery: None,
+                details: None,
+                kind: ModelFailureKind::UnsupportedContent,
+                usage: Box::default(),
+                source: Some(Box::new(pl_protocol::PureError::ConfigError(
+                    "native remote compaction is unavailable for inputs with attachments; context was preserved".into(),
+                ))),
+            });
+        }
         // Reduction has its own output policy; ordinary request capacity is resolved separately.
         encoded.max_tokens = None;
         // Native and text compaction do not inherit the ordinary turn's speed selection.
@@ -226,9 +243,9 @@ impl ThreadModel {
             });
         let invocation = invocation.bind_call_port();
         let native = (options.strategy == ThreadCompactionStrategy::PreferNative
-            && encoded.attachments.is_empty())
-        .then(|| self.runtime.compaction())
-        .flatten();
+            && !has_attachments)
+            .then(|| self.runtime.compaction())
+            .flatten();
         let mut report = super::super::invocation::InvocationReport::default();
         let result = if let Some(native) = native {
             native

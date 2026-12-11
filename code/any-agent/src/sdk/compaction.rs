@@ -39,7 +39,7 @@ impl CompactionOptions {
     pub fn new(threshold: NonZeroU64, instructions: impl Into<String>) -> Self {
         Self {
             threshold,
-            strategy: CompactionStrategy::TextSummary,
+            strategy: CompactionStrategy::PreferNative,
             instructions: instructions.into(),
             requirement: "Summarize the preceding conversation for continued work.".into(),
             summary_prefix: "Summary of earlier conversation".into(),

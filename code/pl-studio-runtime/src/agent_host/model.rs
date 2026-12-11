@@ -16,7 +16,7 @@ pub(crate) fn configured_model(
     let mut identity = serde_json::json!({
         "account": route.account_id, "endpoint": route.endpoint, "model": route.model.base.slug,
         "effort": route.effort, "billingContext": route.billing_context, "contextPolicy": route.context,
-        "modelDefinition": route.model, "compaction": config.runtime.openai_compaction_mode,
+        "modelDefinition": route.model, "remoteCompactionPolicy": route.remote_compaction_policy,
     });
     if let Some(service_tier) = &route.service_tier {
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
@@ -37,7 +37,6 @@ pub(crate) fn configured_model(
         Some(crate::context_preparation::preparer(
             route,
             model,
-            config.runtime.openai_compaction_mode,
             modes,
             &config.models,
             instructions,

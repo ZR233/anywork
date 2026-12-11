@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::AccountModelOverride;
 use super::{
     AccountAuthenticationMethod, AccountId, AccountTemplateId, ModelCatalogId,
-    builtin_model_catalog,
+    RemoteCompactionPolicy, builtin_model_catalog,
 };
 use crate::model::{ModelDefinition, ModelMetadataField, observation};
 use crate::protocol::{
@@ -178,6 +178,8 @@ pub struct AccountConfig {
     /// Subscription authentication alone does not prove included overage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_policy: Option<crate::model::BillingPolicy>,
+    #[serde(default, skip_serializing_if = "RemoteCompactionPolicy::is_auto")]
+    pub remote_compaction_policy: RemoteCompactionPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<AccountTemplateId>,
     pub name: String,
@@ -289,6 +291,7 @@ impl AccountConfig {
             protocol: info.protocol,
             template: None,
             billing_policy: None,
+            remote_compaction_policy: RemoteCompactionPolicy::Auto,
             name: info.name,
             base_url: info.base_url,
             bearer_token: info.bearer_token,
@@ -328,10 +331,24 @@ impl AccountConfig {
     ) -> Result<ProtocolServiceCapabilities> {
         let mut capabilities = self.resolve_service_capabilities(registry)?;
         if self.authentication == AccountAuthenticationMethod::ChatGpt {
+            let identity = self
+                .chatgpt_account
+                .as_ref()
+                .ok_or_else(|| PureError::ConfigError("ChatGPT identity is missing".into()))?;
+            pl_model_auth::chatgpt::ChatGptSession::validate_account_resource(
+                identity,
+                &self.base_url,
+            )
+            .map_err(|error| PureError::ConfigError(error.to_string()))?;
             capabilities.files = Default::default();
             capabilities.image_generation = None;
             capabilities.web_search.standalone = None;
-            capabilities.remote_compaction = false;
+            if matches!(
+                self.capabilities,
+                super::AccountCapabilitySelection::TemplateDefaults
+            ) {
+                capabilities.remote_compaction = identity.codex.is_some();
+            }
             capabilities.responses_tools.programmatic_tool_calling = false;
         }
         validate_image_generation_declaration(capabilities.image_generation.as_ref())?;
@@ -1591,4 +1608,61 @@ fn validate_image_generation_declaration(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod remote_compaction_policy_tests {
+    use super::{AccountConfig, RemoteCompactionPolicy};
+
+    #[test]
+    fn account_policy_defaults_to_auto_and_only_serializes_explicit_overrides() {
+        let mut account = AccountConfig::from_explicit_models(
+            crate::protocol::providers::openai::compatible_endpoint(
+                "fixture",
+                "https://example.test/v1",
+            ),
+            vec![crate::model::ModelDefinition::compatible("fixture-model")],
+        );
+        let default = serde_json::to_value(&account).unwrap();
+        assert_eq!(
+            account.remote_compaction_policy,
+            RemoteCompactionPolicy::Auto
+        );
+        assert!(default.get("remote_compaction_policy").is_none());
+        let decoded: AccountConfig = serde_json::from_value(default).unwrap();
+        assert_eq!(
+            decoded.remote_compaction_policy,
+            RemoteCompactionPolicy::Auto
+        );
+
+        account.remote_compaction_policy = RemoteCompactionPolicy::Auto;
+        assert!(
+            serde_json::to_value(&account)
+                .unwrap()
+                .get("remote_compaction_policy")
+                .is_none()
+        );
+
+        let official = super::super::builtin_account_catalog()
+            .unwrap()
+            .templates
+            .into_iter()
+            .find(|template| template.id.as_str() == "openai")
+            .unwrap()
+            .account;
+        assert!(official.service_capabilities().unwrap().remote_compaction);
+
+        account.remote_compaction_policy = RemoteCompactionPolicy::Enabled;
+        let encoded = serde_json::to_value(&account).unwrap();
+        assert_eq!(encoded["remote_compaction_policy"], "enabled");
+        let decoded: AccountConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(
+            decoded.remote_compaction_policy,
+            RemoteCompactionPolicy::Enabled
+        );
+
+        account.remote_compaction_policy = RemoteCompactionPolicy::Disabled;
+        let encoded = serde_json::to_value(&account).unwrap();
+        assert_eq!(encoded["remote_compaction_policy"], "disabled");
+    }
 }

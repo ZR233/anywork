@@ -77,7 +77,6 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     use crate::instruction::{InstructionSnapshot, InstructionSourceKind};
     use any_agent::{model::ModelFactory, thread::AgentHost};
     use pl_model::{
-        completion::OpenAiCompactionMode,
         config::{AccountId, ResolvedModelRoute},
         model::ModelDefinition,
         runtime::ThreadModel,
@@ -110,6 +109,8 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         model: model_info,
         effort: None,
         service_tier: None,
+        remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
+        compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
     };
     let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
     let protocol = route.model.extra.binding.transport.protocol;
@@ -300,7 +301,6 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         .set_context_preparation(Some(crate::context_preparation::preparer(
             &route,
             model,
-            OpenAiCompactionMode::Local,
             Some(manager),
             &Default::default(),
             instructions,

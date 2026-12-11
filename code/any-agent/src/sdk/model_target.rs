@@ -82,6 +82,12 @@ impl ModelTarget {
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let context = model.resolve_context(None, AutoCompactDefaultPolicy::Bundled);
+        let remote_compaction_policy = pl_model::config::RemoteCompactionPolicy::Auto;
+        let compaction_mode = pl_model::config::resolve_compaction_mode(
+            remote_compaction_policy,
+            model.extra.binding.transport.protocol,
+            endpoint.service_capabilities.remote_compaction,
+        );
         Ok(ResolvedModelRoute {
             billing_context: BillingContext {
                 account_id: AccountId::new("openai")?,
@@ -115,6 +121,8 @@ impl ModelTarget {
             context,
             effort: None,
             service_tier: None,
+            remote_compaction_policy,
+            compaction_mode,
         })
     }
 

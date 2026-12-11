@@ -22,7 +22,6 @@ impl OpenAiCompactionMode {
 /// 统一的 provider 压缩请求。
 #[derive(Debug, Clone)]
 pub struct ModelCompactionRequest {
-    pub mode: OpenAiCompactionMode,
     pub prefix: super::CompletionRequest,
 }
 
