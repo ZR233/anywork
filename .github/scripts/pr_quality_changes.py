@@ -200,7 +200,9 @@ def _requires_pages_preview(path: str) -> bool:
     directory, _, name = path.rpartition("/")
     return (
         path in _PAGES_EXACT
-        or path.startswith(("site/", "code/anywork/assets/"))
+        or path.startswith(
+            ("site/", "code/anywork/assets/", "benchmarks/harbor/reports/", "benchmarks/harbor/schema/")
+        )
         or (directory == "design/assets" and name.startswith("readme-") and name.endswith(".png"))
     )
 
@@ -243,7 +245,7 @@ def classify_path(path: str) -> frozenset[str]:
         return frozenset({"docs"})
     # Harbor is an optional local manual integration. Neither its Python tests
     # nor its Docker task environments belong to the product PR CI.
-    if path.startswith("integrations/harbor/"):
+    if path.startswith(("integrations/harbor/", "benchmarks/harbor/")):
         return frozenset({"docs" if path.endswith("README.md") else "manual"})
     tags: set[str] = set()
     if path in _WINDOWS_UPDATER_EXACT or _has_prefix(path, _WINDOWS_UPDATER_PREFIXES):

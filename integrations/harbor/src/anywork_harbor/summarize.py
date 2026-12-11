@@ -11,7 +11,16 @@ from decimal import localcontext
 from pathlib import Path
 
 from .artifacts import read_and_validate_run_artifacts, read_json
-from .costs import aggregate_costs, decimal_text, decimal_value, summarize_costs
+from .costs import aggregate_costs, decimal_text, decimal_value, sum_decimal, summarize_costs
+from .diagnostics import (
+    aggregate_diagnostics,
+    aggregate_tokens,
+    empty_diagnostics,
+    empty_tokens,
+    extract_baseline_metrics,
+    extract_native_metrics,
+)
+from .pricing import PricingTable
 
 
 def _duration(value):
@@ -64,9 +73,11 @@ def purpose_usage(artifacts):
     return list(groups.values())
 
 
-def read_trial(path: Path, plan: dict, slot: dict) -> dict:
+def read_trial(
+    path: Path, plan: dict, slot: dict, pricing: PricingTable | None = None
+) -> dict:
     try:
-        return _read_trial(path, plan, slot)
+        return _read_trial(path, plan, slot, pricing=pricing)
     except (OSError, ValueError, TypeError, RuntimeError) as error:
         return {
             "trialResultPath": str(path),
@@ -82,16 +93,25 @@ def read_trial(path: Path, plan: dict, slot: dict) -> dict:
             "actualCostUsd": None,
             "actualCostComplete": False,
             "knownActualCostUsd": None,
+            "referenceCostUsd": None,
+            "knownReferenceCostUsd": None,
             "costMetric": "standard",
             "costs": summarize_costs(None),
+            "tokens": empty_tokens(),
+            "diagnostics": empty_diagnostics(),
             "usageComplete": False,
             "traceComplete": False,
         }
 
 
-def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
+def _read_trial(
+    path: Path, plan: dict, slot: dict, pricing: PricingTable | None = None
+) -> dict:
     from harbor.models.trial.result import TrialResult
 
+    if pricing is None:
+        pricing_file = plan.get("pricingFile")
+        pricing = PricingTable.from_file(Path(pricing_file) if pricing_file else None)
     trial = TrialResult.model_validate(read_json(path))
     directory = path.parent / "agent"
     adapter = (
@@ -101,6 +121,7 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
     native = {}
     native_invalid = False
     purposes = []
+    extracted = None
     if native_path.is_file():
         try:
             native = read_json(native_path)
@@ -110,6 +131,7 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
                 expected_exit=adapter.get("cliExitCode"),
             )
             purposes = purpose_usage(artifacts)
+            extracted = extract_native_metrics(artifacts, pricing=pricing)
         except (RuntimeError, ValueError, TypeError, OSError):
             native_invalid = True
             native = {}
@@ -142,11 +164,27 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         reasons.append("missingOrInvalidSelectedReward")
         reward = None
     usage = native.get("usage") or {}
-    baseline = slot["variant"] == "A"
+    baseline = slot.get("variant") == "A"
+    if baseline:
+        extracted = extract_baseline_metrics(
+            directory, context, default_model=plan.get("model"), pricing=pricing
+        )
+    elif extracted is None:
+        extracted = {
+            "tokens": empty_tokens(),
+            "referenceCostUsd": None,
+            "knownReferenceCostUsd": None,
+            "diagnostics": empty_diagnostics(),
+        }
     costs = summarize_costs(usage.get("costs") if not native_invalid else None)
     standard, actual = costs["standard"], costs["actual"]
     cost = standard["costUsd"]
     complete_cost = cost is not None
+    agent_version = (
+        (trial.agent_info.version if trial.agent_info else None) or plan.get("baselineVersion")
+        if baseline
+        else ((native.get("build") or {}).get("version") or (plan.get("binary") or {}).get("version"))
+    )
     result = {
         "reward": reward,
         "rewardValid": not reasons,
@@ -155,6 +193,7 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         "cleanupClean": cleanup.get("clean") is True,
         "cleanup": cleanup,
         "artifactValidation": validation,
+        "agentVersion": agent_version,
         "cliCompleted": native.get("outcome") == "completed" and native.get("exitCode") == 0,
         "traceComplete": native.get("traceComplete"),
         "usageComplete": native.get("usageComplete"),
@@ -164,8 +203,12 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         "actualCostUsd": actual["costUsd"],
         "actualCostComplete": actual["costUsd"] is not None,
         "knownActualCostUsd": actual["knownCostUsd"],
+        "referenceCostUsd": extracted["referenceCostUsd"],
+        "knownReferenceCostUsd": extracted["knownReferenceCostUsd"],
         "costMetric": "standard",
         "costs": costs,
+        "tokens": extracted["tokens"],
+        "diagnostics": extracted["diagnostics"],
         # 外部基线的单费用不证明 standard/actual 类别，只保留原始诊断，不重定价。
         "baselineReportedCostUsd": str(context.cost_usd)
         if baseline and context and context.cost_usd is not None
@@ -178,7 +221,11 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         "purposeUsage": purposes,
         "pricingComparability": "baselineUnclassified"
         if baseline
-        else "nativeFrozenStandardTariff",
+        else (
+            "nativeDirectUnfrozenTariff"
+            if plan.get("connectionMode") == "direct"
+            else "nativeFrozenStandardTariff"
+        ),
         "modelUsage": {
             key: value.model_dump(mode="json") for key, value in (context.model_usage or {}).items()
         }
@@ -195,12 +242,13 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         "timedOut": any("Timeout" in error for error in errors),
         "trialResultPath": str(path),
     }
-    if slot["variant"] == "B":
+    if slot.get("variant") == "B":
+        is_direct = plan.get("connectionMode") == "direct"
         mismatches = [
             model
             for model in usage.get("byModel", [])
-            if model.get("accountId") != plan["accountId"]
-            or model.get("modelId") != plan["nativeModel"]
+            if model.get("modelId") != plan["nativeModel"]
+            or (not is_direct and model.get("accountId") != plan["accountId"])
         ]
         if mismatches:
             result["rewardValid"] = False
@@ -277,6 +325,30 @@ def aggregate(plan: dict, records: list[dict]) -> dict:
             "p50": quantile(values, 0.5),
             "p95": quantile(values, 0.95),
         }
+    ref_values = [r.get("referenceCostUsd") for r in records]
+    known_refs = [
+        r.get("knownReferenceCostUsd")
+        for r in records
+        if r.get("knownReferenceCostUsd") is not None
+    ]
+    reference_total = (
+        decimal_text(sum_decimal(ref_values))
+        if records and all(v is not None for v in ref_values)
+        else None
+    )
+    known_reference_total = decimal_text(sum_decimal(known_refs)) if known_refs else None
+    baseline_reported = [
+        r.get("baselineReportedCostUsd")
+        for r in records
+        if r.get("baselineReportedCostUsd") is not None
+    ]
+    baseline_reported_total = (
+        decimal_text(sum_decimal(baseline_reported))
+        if records and len(baseline_reported) == len(records)
+        else None
+    )
+    tokens = aggregate_tokens(records)
+    diagnostics = aggregate_diagnostics(records)
     return {
         "planned": len(plan["slots"]),
         "scheduled": scheduled,
@@ -295,8 +367,13 @@ def aggregate(plan: dict, records: list[dict]) -> dict:
         "actualCostUsd": actual["costUsd"],
         "knownActualCostUsd": actual["knownCostUsd"],
         "actualCostComplete": actual["costUsd"] is not None,
+        "referenceCostUsd": reference_total,
+        "knownReferenceCostUsd": known_reference_total,
+        "baselineReportedCostUsd": baseline_reported_total,
         "costMetric": "standard",
         "costs": costs,
+        "tokens": tokens,
+        "diagnostics": diagnostics,
         "unknownCostRate": unknown_costs / scheduled if scheduled else None,
         "costPerSuccess": cost_per_success,
         "costPerSuccessStatus": "notApplicable"
