@@ -33,6 +33,7 @@ pub struct AccountEdit {
     pub bearer_token: Option<String>,
     /// 只用于新账号；已有账号的计费类别由独立窄命令修改。
     pub initial_billing_policy: Option<crate::BillingPolicy>,
+    pub remote_compaction_policy: pl_model::RemoteCompactionPolicy,
     pub custom_models: Vec<AccountModelEdit>,
     pub model_connection_modes: BTreeMap<String, ConnectionMode>,
     /// 该 account 实例完整的上下文压缩阈值用户覆盖集合；未列出模型使用默认值。
@@ -193,6 +194,7 @@ impl AccountEdit {
                 config
             }
         };
+        config.remote_compaction_policy = self.remote_compaction_policy;
         let default_protocol = config
             .discovery_profile()?
             .map(|discovery| discovery.transport.protocol)

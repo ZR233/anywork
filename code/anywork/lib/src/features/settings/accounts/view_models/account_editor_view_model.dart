@@ -15,7 +15,8 @@ import 'package:anywork_client/accounts.dart'
         ChatGptAccountInfo,
         ChatGptLoginFailureCode,
         ChatGptLoginPhase,
-        ChatGptLoginSnapshot;
+        ChatGptLoginSnapshot,
+        RemoteCompactionPolicy;
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/studio_client.dart'
@@ -773,6 +774,19 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     _publish();
   }
 
+  void changeRemoteCompactionPolicy(RemoteCompactionPolicy value) {
+    if (_raw == null || _finished) return;
+    _raw = _raw!.withRemoteCompactionPolicy(switch (value) {
+      RemoteCompactionPolicy.auto => account_domain.RemoteCompactionPolicy.auto,
+      RemoteCompactionPolicy.enabled =>
+        account_domain.RemoteCompactionPolicy.enabled,
+      RemoteCompactionPolicy.disabled =>
+        account_domain.RemoteCompactionPolicy.disabled,
+    });
+    _revision++;
+    _publish();
+  }
+
   void changeSetDefaultOnCreate(bool value) {
     if (!_key.creating ||
         _key.target.kind != AccountKind.native ||
@@ -1428,6 +1442,22 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   _initialNative?.credentialRequired ??
                   template?.credentialEnv.isNotEmpty ??
                   false,
+              showRemoteCompactionPolicy:
+                  draft.hasResponsesModels ||
+                  (catalog.modelCatalogs[template?.modelCatalogId]
+                          ?.any((model) => model.wireApi == 'responses') ??
+                      false) ||
+                  draft.rows.any(
+                    (model) => model.wireApi == AccountWireApi.responses,
+                  ),
+              remoteCompactionPolicy: switch (draft.remoteCompactionPolicy) {
+                account_domain.RemoteCompactionPolicy.auto =>
+                  RemoteCompactionPolicy.auto,
+                account_domain.RemoteCompactionPolicy.enabled =>
+                  RemoteCompactionPolicy.enabled,
+                account_domain.RemoteCompactionPolicy.disabled =>
+                  RemoteCompactionPolicy.disabled,
+              },
               dirty: _dirty,
               saving: _saving,
               canSave: canSave,
