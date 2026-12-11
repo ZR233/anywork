@@ -60,7 +60,7 @@ impl SessionRuntime {
                     "resume-close".into(),
                     move || {
                         ensure!(
-                            !admission.0.state().close.closing,
+                            !admission.0.state().session.close.closing,
                             "child close owner is closing"
                         );
                         Ok(())

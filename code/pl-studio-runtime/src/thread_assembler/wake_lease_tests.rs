@@ -207,7 +207,7 @@ async fn settled_replay_after_draining_every_entry_still_releases_its_own_bind()
     owner.settle_native_child_wake_leases("child", NativeTerminalSettlement::new(5));
     assert!(owner.child_wake_bindings("child").is_empty());
     assert!(
-        !owner.0.state().child_wake_leases.tracks("child"),
+        !owner.0.state().session.child_wake_leases.tracks("child"),
         "a settled child has no active acquisition left"
     );
 

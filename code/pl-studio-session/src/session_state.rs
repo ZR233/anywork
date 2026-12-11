@@ -1,7 +1,8 @@
 //! The synchronous preparation/publication transaction of a Session generation.
 //!
-//! Runtime hosts the existing registry lock and calls these operations while holding it.
-//! Neither this owner nor its reservation/result slots take a second generation lock.
+//! One transaction owns members, preparations, unpublished children, and close admission.
+//! The generation holds its registry lock across these operations; this state takes no
+//! additional generation lock.
 mod commands;
 mod preparations;
 
@@ -25,14 +26,29 @@ pub use preparations::{
     Preparations, PreparedResources, PreparingChild,
 };
 
-#[derive(Debug, Default)]
-pub struct SessionService {
+#[derive(Debug)]
+pub struct SessionState<C> {
     pub members: EntryRegistry,
     pub activation: Preparations,
     pub close: MemberAdmission,
     pub dispatch: ReviewDispatcher,
     pub child_wake_leases: ChildWakeLeases,
     pub parent_wake_gates: BTreeMap<String, ParentWakeGate>,
+    unpublished_children: BTreeMap<String, C>,
+}
+
+impl<C> Default for SessionState<C> {
+    fn default() -> Self {
+        Self {
+            members: Default::default(),
+            activation: Default::default(),
+            close: Default::default(),
+            dispatch: Default::default(),
+            child_wake_leases: Default::default(),
+            parent_wake_gates: Default::default(),
+            unpublished_children: Default::default(),
+        }
+    }
 }
 
 type ReleaseReservation = Box<dyn FnOnce(&str) + Send + Sync>;
@@ -107,12 +123,12 @@ pub async fn await_activation(
     }
 }
 
-impl SessionService {
+impl<C> SessionState<C> {
     pub fn reserve(
         &mut self,
         id: &str,
         parent: Option<&str>,
-        resources: impl FnOnce() -> (PreparedResources, CancellationToken),
+        resources: impl FnOnce(Option<&C>) -> (PreparedResources, CancellationToken),
         release: impl FnOnce(&str) + Send + Sync + 'static,
     ) -> Result<Reservation, ThreadAssemblyError> {
         if id.is_empty() || parent.is_some_and(|parent| parent.is_empty() || parent == id) {
@@ -130,7 +146,7 @@ impl SessionService {
                     .and_then(|entry| entry.parent_id.as_deref())
             },
         )?;
-        let (resources, cancellation) = resources();
+        let (resources, cancellation) = resources(self.unpublished_child(id));
         self.activation.reserve(
             id,
             Preparation {
@@ -145,9 +161,101 @@ impl SessionService {
         Ok(Reservation::new(id, release))
     }
 
-    pub fn release_reservation(&mut self, id: &str, unpublished: bool) {
-        self.activation
-            .release_reservation(id, unpublished || self.members.entries.contains_key(id));
+    pub fn release_reservation(&mut self, id: &str) {
+        let retained_owner = self.is_unpublished_child(id) || self.members.entries.contains_key(id);
+        self.activation.release_reservation(id, retained_owner);
+    }
+
+    /// The physical child owner is retained from admission through publication or cleanup.
+    pub fn unpublished_child(&self, id: &str) -> Option<&C> {
+        self.unpublished_children.get(id)
+    }
+
+    pub fn unpublished_children(&self) -> impl Iterator<Item = (&String, &C)> {
+        self.unpublished_children.iter()
+    }
+
+    pub fn is_unpublished_child(&self, id: &str) -> bool {
+        self.unpublished_children.contains_key(id)
+    }
+
+    /// Called only after the original unpublished cleanup completes successfully.
+    /// Return the resource owner to let the caller drop it outside the registry lock.
+    pub fn retire_unpublished_child(&mut self, id: &str) -> Option<C> {
+        self.unpublished_children.remove(id)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn insert_unpublished_child_for_test(&mut self, id: String, owner: C) {
+        self.unpublished_children.insert(id, owner);
+    }
+
+    pub fn is_held(&self, id: &str) -> bool {
+        self.activation.is_held(id) || self.is_unpublished_child(id)
+    }
+
+    pub fn is_admitted(&self, id: &str) -> bool {
+        self.activation.is_admitted(id) || self.is_unpublished_child(id)
+    }
+
+    pub fn require_child_caller(
+        &self,
+        context: &pl_tool::collaboration::control::AgentCallContext,
+    ) -> Result<String, ThreadAssemblyError> {
+        let caller = self
+            .members
+            .thread_of(&context.caller)
+            .ok_or(ThreadAssemblyError::Closed)?;
+        if self.close.is_sealed(caller) || context.cancellation.is_cancelled() {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        let parent = self
+            .members
+            .entries
+            .get(caller)
+            .filter(|entry| entry.is_open())
+            .ok_or_else(|| ThreadAssemblyError::Identity(caller.to_owned()))?;
+        if parent.identity.parent_agent_id.is_some() {
+            return Err(ThreadAssemblyError::ChildDepth);
+        }
+        Ok(caller.to_owned())
+    }
+
+    pub fn require_child_capacity(
+        &self,
+        caller: &str,
+        unpublished_parent: impl Fn(&C) -> &str,
+    ) -> Result<(), ThreadAssemblyError> {
+        const MAX_TREE_THREADS: usize = 16;
+        let mut occupied = std::collections::BTreeSet::from([caller]);
+        occupied.extend(
+            self.members
+                .entries
+                .iter()
+                .filter(|(_, entry)| self.members.membership_parent(entry) == Some(caller))
+                .map(|(id, _)| id.as_str()),
+        );
+        occupied.extend(
+            self.activation
+                .preparations()
+                .filter(|(_, preparation)| preparation.parent_id.as_deref() == Some(caller))
+                .map(|(id, _)| id.as_str()),
+        );
+        occupied.extend(
+            self.activation
+                .preparing_children()
+                .filter(|(_, preparing)| preparing.parent == caller)
+                .map(|(id, _)| id.as_str()),
+        );
+        occupied.extend(
+            self.unpublished_children()
+                .filter(|(_, child)| unpublished_parent(child) == caller)
+                .map(|(id, _)| id.as_str()),
+        );
+        if occupied.len() >= MAX_TREE_THREADS {
+            return Err(ThreadAssemblyError::ChildCapacity(MAX_TREE_THREADS));
+        }
+        Ok(())
     }
 
     pub fn reserve_child(
@@ -155,8 +263,10 @@ impl SessionService {
         id: &str,
         parent: String,
         cancellation: CancellationToken,
+        owner: C,
         release: impl FnOnce(&str) + Send + Sync + 'static,
     ) -> ChildReservation {
+        self.unpublished_children.insert(id.to_owned(), owner);
         self.activation.admit_child(
             id,
             PreparingChild {
@@ -272,37 +382,33 @@ impl SessionService {
         &self,
         id: &str,
         cancellation: &CancellationToken,
-        unpublished_child: bool,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.close.is_sealed(id)
-            || cancellation.is_cancelled()
-            || !(self.activation.is_held(id) || unpublished_child)
-        {
+        if self.close.is_sealed(id) || cancellation.is_cancelled() || !self.is_held(id) {
             return Err(ThreadAssemblyError::Closed);
         }
         Ok(())
     }
 
-    pub fn publish_native_child(
-        &mut self,
-        id: &str,
-        unpublished: bool,
-    ) -> Result<(), ThreadAssemblyError> {
+    pub fn publish_native_child(&mut self, id: &str) -> Result<Option<C>, ThreadAssemblyError> {
         let cancelled = self
             .activation
             .preparing_child(id)
             .is_some_and(|child| child.cancellation.is_cancelled());
+        let unpublished = self.is_unpublished_child(id);
         self.close
-            .publish_native_child(&mut self.members, id, cancelled, unpublished)
+            .publish_native_child(&mut self.members, id, cancelled, unpublished)?;
+        Ok(self.unpublished_children.remove(id))
     }
 
-    pub fn require_acp_child_publication(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+    pub fn publish_acp_child(&mut self, id: &str) -> Result<Option<C>, ThreadAssemblyError> {
         let cancelled = self
             .activation
             .preparing_child(id)
             .is_some_and(|child| child.cancellation.is_cancelled());
         self.close
-            .check_acp_child_publication(&self.members, id, cancelled)
+            .check_acp_child_publication(&self.members, id, cancelled)?;
+        // A cold ACP member has no new-child reservation.
+        Ok(self.unpublished_children.remove(id))
     }
 
     pub fn consume_native_activation(
@@ -331,12 +437,8 @@ impl SessionService {
             })
     }
 
-    pub fn complete_native_installation(
-        &mut self,
-        id: &str,
-        unpublished_child: bool,
-    ) -> Result<bool, ThreadAssemblyError> {
-        let ready = !unpublished_child;
+    pub fn complete_native_installation(&mut self, id: &str) -> Result<bool, ThreadAssemblyError> {
+        let ready = !self.is_unpublished_child(id);
         self.close
             .finish_native_installation(&mut self.members, id, ready)?;
         Ok(ready)
@@ -369,6 +471,19 @@ impl SessionService {
         Ok(identity.clone())
     }
 
+    pub fn seal_execution(&mut self) {
+        self.close.closing = true;
+    }
+
+    pub fn retain_directory_identity(
+        &mut self,
+        session: &SessionId,
+        identity: &AgentThreadIdentity,
+    ) -> Result<(), ThreadAssemblyError> {
+        self.close
+            .retain_directory_identity(&mut self.members, session, identity)
+    }
+
     pub fn cancel_preparations_and_members(&mut self) {
         self.close.closing = true;
         for (_, preparation) in self.activation.preparations() {
@@ -383,7 +498,7 @@ impl SessionService {
     }
 }
 
-impl SessionService {
+impl<C> SessionState<C> {
     /// The existing table uses this while holding the generation slot through
     /// preflight and commit. Adapter collisions come from the actual host slots.
     pub fn assignment_admission(

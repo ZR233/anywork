@@ -15,38 +15,42 @@ impl SessionRuntime {
         let candidate =
             {
                 let mut state = self.0.state();
-                if state.members.entries.get(id).is_some_and(|entry| {
+                if state.session.members.entries.get(id).is_some_and(|entry| {
                     matches!(entry.runtime, crate::session::AgentRuntime::Acp(_))
                 }) {
                     return Ok(false);
                 }
-                if state.activation.is_creating(id)
-                    || state.members.entries.get(id).is_some_and(|entry| {
+                if state.session.activation.is_creating(id)
+                    || state.session.members.entries.get(id).is_some_and(|entry| {
                         entry.native().is_ok_and(|native| {
                             entry.identity.parent_agent_id.is_some()
                                 && native.thread.snapshot().lifecycle != ThreadLifecycle::Closed
                         })
                     })
                     || state
+                        .session
                         .members
                         .entries
                         .values()
-                        .any(|entry| state.members.membership_parent(entry) == Some(id))
+                        .any(|entry| state.session.members.membership_parent(entry) == Some(id))
                     || state
+                        .session
                         .activation
                         .preparations()
                         .any(|(_, entry)| entry.parent_id.as_deref() == Some(id))
                     || state
+                        .session
                         .activation
                         .preparing_children()
                         .any(|(_, entry)| entry.parent == id)
                     || state
+                        .session
                         .unpublished_children()
                         .any(|(_, entry)| entry.parent == id)
                 {
                     return Ok(false);
                 }
-                state.members.entries.get_mut(id).and_then(|entry| {
+                state.session.members.entries.get_mut(id).and_then(|entry| {
                     let native = entry.native_mut().ok()?;
                     Some({
                         native.ready = false;
@@ -69,8 +73,8 @@ impl SessionRuntime {
             && thread.snapshot().lifecycle == ThreadLifecycle::Open
         {
             let mut state = self.0.state();
-            if !state.close.closing
-                && let Some(entry) = state.members.entries.get_mut(id)
+            if !state.session.close.closing
+                && let Some(entry) = state.session.members.entries.get_mut(id)
                 && Arc::ptr_eq(&entry.native()?.incarnation, &incarnation)
             {
                 entry.native_mut()?.ready = true;
@@ -119,7 +123,12 @@ impl SessionRuntime {
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
         let root_operation = self.agent_operation(root).await;
-        let mut targets = self.0.state().members.close_targets(root, members)?;
+        let mut targets = self
+            .0
+            .state()
+            .session
+            .members
+            .close_targets(root, members)?;
         if purpose == ClosePurpose::Delete {
             for (_, id) in &targets {
                 self.begin_operation_close(id, purpose);
@@ -141,7 +150,7 @@ impl SessionRuntime {
             targets
                 .iter()
                 .filter_map(|(_, id)| {
-                    state.members.entries.get_mut(id).and_then(|entry| {
+                    state.session.members.entries.get_mut(id).and_then(|entry| {
                         let native = entry.native_mut().ok()?;
                         Some({
                             native.ready = false;
@@ -160,6 +169,7 @@ impl SessionRuntime {
         let dependencies = self
             .0
             .state()
+            .session
             .members
             .close_dependencies(root, &targets, members, purpose)?;
         let mut failures = pl_studio_session::shutdown::close_subtree(
@@ -181,7 +191,9 @@ impl SessionRuntime {
                         let state = self.0.state();
                         for member in members {
                             let id = &member.thread_id;
-                            if state.members.entries.contains_key(id) || state.is_admitted(id) {
+                            if state.session.members.entries.contains_key(id)
+                                || state.session.is_admitted(id)
+                            {
                                 return Err(ThreadAssemblyError::Preparing(id.clone()));
                             }
                         }
@@ -285,6 +297,7 @@ impl SessionRuntime {
         let acp = self
             .0
             .state()
+            .session
             .members
             .entries
             .get(id)
@@ -318,15 +331,15 @@ impl SessionRuntime {
         id: &str,
     ) -> Result<Option<(Arc<()>, AgentHost)>, ThreadAssemblyError> {
         let mut state = self.0.state();
-        if let Some(preparation) = state.activation.preparation(id) {
+        if let Some(preparation) = state.session.activation.preparation(id) {
             preparation.cancellation.cancel();
         }
-        if let Some(entry) = state.members.entries.get(id)
+        if let Some(entry) = state.session.members.entries.get(id)
             && let crate::session::AgentRuntime::Acp(acp) = &entry.runtime
         {
             acp.cancel();
         }
-        if state.activation.is_preparing_child(id) {
+        if state.session.activation.is_preparing_child(id) {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         Self::close_entry(&mut state, id)
@@ -339,6 +352,7 @@ impl SessionRuntime {
         id: &str,
     ) -> Result<Option<(Arc<()>, AgentHost)>, ThreadAssemblyError> {
         if state
+            .session
             .activation
             .preparation(id)
             .is_some_and(|preparation| preparation.settlement.is_none())
@@ -346,27 +360,30 @@ impl SessionRuntime {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         if let Some((child, _)) = state
+            .session
             .unpublished_children()
             .find(|(_, child)| child.parent == id)
         {
             return Err(ThreadAssemblyError::Preparing(child.clone()));
         }
         if let Some((child, _)) = state
+            .session
             .members
             .entries
             .iter()
-            .find(|(_, entry)| state.members.membership_parent(entry) == Some(id))
+            .find(|(_, entry)| state.session.members.membership_parent(entry) == Some(id))
         {
             return Err(ThreadAssemblyError::Descendant(child.clone()));
         }
         if let Some((child, _)) = state
+            .session
             .activation
             .preparations()
             .find(|(_, preparation)| preparation.parent_id.as_deref() == Some(id))
         {
             return Err(ThreadAssemblyError::Preparing(child.clone()));
         }
-        Ok(state.members.unpublish_native(id))
+        Ok(state.session.members.unpublish_native(id))
     }
 
     pub(crate) async fn cancel_and_drain_child_preparations(
@@ -379,13 +396,14 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let preparing = {
                 let mut state = self.0.state();
-                if let Some(entry) = state.members.entries.get_mut(id) {
+                if let Some(entry) = state.session.members.entries.get_mut(id) {
                     match &mut entry.runtime {
                         crate::session::AgentRuntime::Native(native) => native.ready = false,
                         crate::session::AgentRuntime::Acp(acp) => acp.cancel(),
                     }
                 }
                 state
+                    .session
                     .activation
                     .preparing_children()
                     .filter(|(_, child)| child.parent == id)
@@ -403,6 +421,7 @@ impl SessionRuntime {
         {
             let state = self.0.state();
             if let Some((child, _)) = state
+                .session
                 .activation
                 .preparing_children()
                 .find(|(_, preparing)| preparing.parent == id)
@@ -467,11 +486,18 @@ impl SessionRuntime {
                 source: source.into(),
             })?;
         let operation = self.agent_operation(id).await;
-        let replaced = self.0.state().members.entries.get(id).is_some_and(|entry| {
-            entry
-                .native()
-                .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, incarnation))
-        });
+        let replaced = self
+            .0
+            .state()
+            .session
+            .members
+            .entries
+            .get(id)
+            .is_some_and(|entry| {
+                entry
+                    .native()
+                    .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, incarnation))
+            });
         Ok((operation, replaced))
     }
 
@@ -486,6 +512,7 @@ impl SessionRuntime {
         let acp_member = self
             .0
             .state()
+            .session
             .members
             .entries
             .get(id)
@@ -501,14 +528,16 @@ impl SessionRuntime {
         let (thread, acp) = {
             let mut state = self.0.state();
             let thread = Self::close_entry(&mut state, id)?;
-            let acp = state
-                .members
-                .entries
-                .get(id)
-                .and_then(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Acp(acp) => Some(acp.host_arc()),
-                    crate::session::AgentRuntime::Native(_) => None,
-                });
+            let acp =
+                state
+                    .session
+                    .members
+                    .entries
+                    .get(id)
+                    .and_then(|entry| match &entry.runtime {
+                        crate::session::AgentRuntime::Acp(acp) => Some(acp.host_arc()),
+                        crate::session::AgentRuntime::Native(_) => None,
+                    });
             (thread, acp)
         };
         if let Some(acp) = acp {
@@ -516,7 +545,10 @@ impl SessionRuntime {
             Self::close_acp_resources(&acp, purpose, wait).await?;
             let _operation = self.agent_operation(id).await;
             let mut state = self.0.state();
-            state.members.finish_acp_retirement(id, acp.as_ref(), false);
+            state
+                .session
+                .members
+                .finish_acp_retirement(id, acp.as_ref(), false);
             return Ok(());
         }
         let Some((incarnation, thread)) = thread else {
@@ -578,6 +610,7 @@ impl SessionRuntime {
         let removed = self
             .0
             .state()
+            .session
             .members
             .finish_native_retirement(id, &incarnation);
         drop(removed);
@@ -628,30 +661,33 @@ impl SessionRuntime {
     pub(crate) fn broadcast_close_cancellation(&self) {
         let (preparing, executing, resources) = {
             let mut state = self.0.state();
-            state.close.closing = true;
-            for (_, preparation) in state.activation.preparations() {
+            state.session.close.closing = true;
+            for (_, preparation) in state.session.activation.preparations() {
                 preparation.resources.cancel();
             }
-            for (_, failed) in state.activation.failures() {
+            for (_, failed) in state.session.activation.failures() {
                 failed.resources.cancel();
             }
             let preparing = state
+                .session
                 .activation
                 .preparing_children()
                 .map(|(_, child)| child.cancellation.clone())
                 .chain(
                     state
+                        .session
                         .activation
                         .preparations()
                         .map(|(_, preparation)| preparation.cancellation.clone()),
                 )
                 .collect::<Vec<_>>();
-            for entry in state.members.entries.values() {
+            for entry in state.session.members.entries.values() {
                 if let crate::session::AgentRuntime::Acp(acp) = &entry.runtime {
                     acp.cancel();
                 }
             }
             let executing = state
+                .session
                 .members
                 .entries
                 .values_mut()
@@ -664,6 +700,7 @@ impl SessionRuntime {
                 })
                 .collect::<Vec<_>>();
             let resources = state
+                .session
                 .members
                 .entries
                 .values()
@@ -673,17 +710,20 @@ impl SessionRuntime {
                 })
                 .chain(
                     state
+                        .session
                         .activation
                         .preparations()
                         .filter_map(|(_, preparation)| preparation.resources.native_scope()),
                 )
                 .chain(
                     state
+                        .session
                         .unpublished_children()
                         .map(|(_, child)| child.workspace.native_resources()),
                 )
                 .chain(
                     state
+                        .session
                         .activation
                         .failures()
                         .filter_map(|(_, failed)| failed.resources.native_scope()),
@@ -714,7 +754,7 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let drained = {
                 let state = self.0.state();
-                !state.activation.has_live_preparations()
+                !state.session.activation.has_live_preparations()
             };
             if drained {
                 break;
@@ -736,13 +776,15 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let blocked = {
                 let state = self.0.state();
-                state.activation.is_creating(id)
-                    || state.activation.is_preparing_child(id)
+                state.session.activation.is_creating(id)
+                    || state.session.activation.is_preparing_child(id)
                     || state
+                        .session
                         .activation
                         .preparations()
                         .any(|(_, preparation)| preparation.parent_id.as_deref() == Some(id))
                     || state
+                        .session
                         .activation
                         .preparing_children()
                         .any(|(_, child)| child.parent == id)
@@ -765,8 +807,9 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
     fn uncovered(&self, covered: &BTreeSet<String>) -> pl_studio_session::shutdown::CloseBatch {
         let state = self.0.state();
         pl_studio_session::shutdown::select_uncovered(
-            &state.members,
+            &state.session.members,
             state
+                .session
                 .unpublished_children()
                 .map(|(id, child)| (id, child.parent.as_str())),
             covered,
@@ -779,7 +822,7 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         batch: &pl_studio_session::shutdown::CloseBatch,
     ) {
         let state = self.0.state();
-        batch.mark_covered(&state.members, covered);
+        batch.mark_covered(&state.session.members, covered);
     }
 
     fn child_dependencies(
@@ -791,16 +834,18 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         let children = frozen.map_or_else(
             || {
                 state
+                    .session
                     .members
                     .entries
                     .iter()
-                    .filter(|(_, entry)| state.members.membership_parent(entry) == Some(id))
+                    .filter(|(_, entry)| state.session.members.membership_parent(entry) == Some(id))
                     .map(|(child, _)| child.clone())
                     .collect()
             },
             <[String]>::to_vec,
         );
         let unpublished = state
+            .session
             .unpublished_children()
             .filter(|(_, child)| child.parent == id)
             .map(|(child, _)| child.clone())
@@ -832,6 +877,7 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
     fn failed_preparations(&self) -> Vec<String> {
         self.0
             .state()
+            .session
             .activation
             .failures()
             .map(|(id, _)| id.clone())

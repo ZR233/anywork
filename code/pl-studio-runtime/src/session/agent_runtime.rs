@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::studio::{WorkspaceUsageLease, runtime::acp_business::AcpResources};
 use crate::thread_assembler::CloseStorage;
 use pl_studio_session::members::{AcpMemberHost, NativeThreadRuntime};
-use pl_studio_session::session_service::{NativePreparationHost, PreparedResources};
+use pl_studio_session::session_state::{NativePreparationHost, PreparedResources};
 
 /// Native member attachments whose physical owners remain in Runtime.
 pub(crate) struct NativeHostResources {

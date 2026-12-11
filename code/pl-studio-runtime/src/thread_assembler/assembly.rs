@@ -38,7 +38,8 @@ impl SessionRuntime {
         // observation becomes visible. Its retirement path also owns failed candidates.
         let thread =
             pl_studio_session::native_resources::open_paused_native(&spec.id, spec.current.take())?;
-        let resources = native_preparation_scope(self.0.state().native_preparation(&spec.id)?);
+        let resources =
+            native_preparation_scope(self.0.state().session.native_preparation(&spec.id)?);
         let mut state = self.0.state();
         // The factory's History writer already exists, even if Core setup fails before attach.
         // Retain the exact binding now, without polling its History/Current attachment.
@@ -50,7 +51,7 @@ impl SessionRuntime {
                 state.agent_services.is_some(),
             )
         });
-        state.members.register_paused_native(
+        state.session.members.register_paused_native(
             spec.id.clone(),
             activation,
             thread.clone(),
@@ -133,8 +134,7 @@ impl SessionRuntime {
             guard.disarm();
         }
         let mut state = self.0.state();
-        let unpublished = state.is_unpublished_child(&spec.id);
-        let ready = state.complete_native_installation(&spec.id, unpublished)?;
+        let ready = state.session.complete_native_installation(&spec.id)?;
         if ready && let Some(services) = &state.agent_services {
             services.factory.publish_native_tool_admission(&spec.id);
         }
@@ -163,7 +163,8 @@ impl SessionRuntime {
         }
         spec.tools.append(&mut spec.agent_controls);
         if !is_root {
-            let resources = native_preparation_scope(self.0.state().native_preparation(&spec.id)?);
+            let resources =
+                native_preparation_scope(self.0.state().session.native_preparation(&spec.id)?);
             spec.tools
                 .extend(self.child_session_tools(&activation.agent, &resources)?);
         }
@@ -202,6 +203,7 @@ impl SessionRuntime {
             let (removed, error) = self
                 .0
                 .state()
+                .session
                 .rollback_native_installation(id, setup, settled);
             drop(removed);
             return Err(error);
@@ -225,6 +227,7 @@ impl SessionRuntime {
         let caller_thread = self
             .0
             .state()
+            .session
             .members
             .thread_of(&caller.caller)
             .ok_or(ThreadAssemblyError::Closed)?
@@ -251,20 +254,14 @@ impl SessionRuntime {
     ) -> Result<Reservation, ThreadAssemblyError> {
         use crate::session::PreparedResources;
         let mut state = self.0.state();
-        let State {
-            service,
-            unpublished_children,
-            ..
-        } = &mut *state;
         let registry = self.0.clone();
-        service.reserve(
+        state.session.reserve(
             id,
             parent,
-            || {
+            |unpublished| {
                 let resources = resources.unwrap_or_else(|| {
                     PreparedResources::Native(
-                        unpublished_children
-                            .get(id)
+                        unpublished
                             .map(|child| child.workspace.native_resources())
                             .unwrap_or_default(),
                     )
@@ -277,8 +274,7 @@ impl SessionRuntime {
             },
             move |id| {
                 let mut state = registry.state();
-                let unpublished = state.is_unpublished_child(id);
-                state.service.release_reservation(id, unpublished);
+                state.session.release_reservation(id);
                 drop(state);
                 registry.changed.notify_waiters();
             },

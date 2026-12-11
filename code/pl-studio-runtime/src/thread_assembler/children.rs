@@ -171,35 +171,16 @@ impl ChildFactory {
     }
 }
 
-pub(crate) use pl_studio_session::session_service::ChildReservation;
+pub(crate) use pl_studio_session::session_state::ChildReservation;
 #[cfg(test)]
-pub(crate) use pl_studio_session::session_service::PreparingChild;
+pub(crate) use pl_studio_session::session_state::PreparingChild;
 
 impl super::State {
     fn child_admission(
         &self,
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<(String, ChildFactory), ThreadAssemblyError> {
-        let caller = self
-            .members
-            .thread_of(&context.caller)
-            .ok_or(ThreadAssemblyError::Closed)?
-            .to_owned();
-        if self.close.closing
-            || self.close.sealed_agents.contains_key(&caller)
-            || context.cancellation.is_cancelled()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        let parent = self
-            .members
-            .entries
-            .get(&caller)
-            .filter(|entry| entry.is_open())
-            .ok_or_else(|| ThreadAssemblyError::Identity(caller.clone()))?;
-        if parent.identity.parent_agent_id.is_some() {
-            return Err(ThreadAssemblyError::ChildDepth);
-        }
+        let caller = self.session.require_child_caller(context)?;
         let factory = self
             .child_factory
             .clone()
@@ -221,67 +202,32 @@ impl super::SessionRuntime {
         &self,
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<(ChildFactory, ChildReservation), ThreadAssemblyError> {
-        const MAX_TREE_THREADS: usize = 16;
         let mut state = self.0.state();
         let (caller, factory) = state.child_admission(context)?;
-        let mut occupied = std::collections::BTreeSet::new();
-        occupied.insert(caller.as_str());
-        occupied.extend(
-            state
-                .members
-                .entries
-                .iter()
-                .filter(|(_, entry)| {
-                    state.members.membership_parent(entry) == Some(caller.as_str())
-                })
-                .map(|(id, _)| id.as_str()),
-        );
-        occupied.extend(
-            state
-                .activation
-                .preparations()
-                .filter(|(_, preparation)| {
-                    preparation.parent_id.as_deref() == Some(caller.as_str())
-                })
-                .map(|(id, _)| id.as_str()),
-        );
-        occupied.extend(
-            state
-                .activation
-                .preparing_children()
-                .filter(|(_, preparing)| preparing.parent == caller)
-                .map(|(id, _)| id.as_str()),
-        );
-        occupied.extend(
-            state
-                .unpublished_children()
-                .filter(|(_, child)| child.parent == caller)
-                .map(|(id, _)| id.as_str()),
-        );
-        if occupied.len() >= MAX_TREE_THREADS {
-            return Err(ThreadAssemblyError::ChildCapacity(MAX_TREE_THREADS));
-        }
+        state
+            .session
+            .require_child_capacity(&caller, |child| &child.parent)?;
         let id = crate::studio::new_id("thread");
         // Preparation belongs to the session; a published child must not inherit call cancellation.
         let cancellation = tokio_util::sync::CancellationToken::new();
         let workspace = super::WorkspacePreparationOwner::default();
         workspace.bind_admission(self, &id, &cancellation)?;
-        state.hold_unpublished_child(
-            &id,
-            UnpublishedChild {
-                retirement: Default::default(),
-                workspace,
-                disposal: Default::default(),
-                parent: caller.clone(),
-                factory: factory.clone(),
-                cleanup: Arc::new(CleanupGate::default()),
-            },
-        );
+        let unpublished = UnpublishedChild {
+            retirement: Default::default(),
+            workspace,
+            disposal: Default::default(),
+            parent: caller.clone(),
+            factory: factory.clone(),
+            cleanup: Arc::new(CleanupGate::default()),
+        };
         let registry = self.0.clone();
-        let reservation = state.reserve_child(&id, caller, cancellation, move |id| {
-            registry.state().release_child_reservation(id);
-            registry.changed.notify_waiters();
-        });
+        let reservation =
+            state
+                .session
+                .reserve_child(&id, caller, cancellation, unpublished, move |id| {
+                    registry.state().session.release_child_reservation(id);
+                    registry.changed.notify_waiters();
+                });
         Ok((factory, reservation))
     }
 }

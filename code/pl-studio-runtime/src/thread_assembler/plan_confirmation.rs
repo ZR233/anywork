@@ -131,6 +131,7 @@ impl SessionRuntime {
         let (thread, is_root) = {
             self.0
                 .state()
+                .session
                 .members
                 .entries
                 .get(thread_id)

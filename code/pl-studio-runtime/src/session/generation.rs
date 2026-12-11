@@ -18,9 +18,10 @@ impl SessionRuntime {
         &self,
         identity: &crate::AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.0.state();
-        let pl_studio_session::SessionService { close, members, .. } = &mut state.service;
-        close.retain_directory_identity(members, self.id(), identity)
+        self.0
+            .state()
+            .session
+            .retain_directory_identity(self.id(), identity)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -32,9 +33,10 @@ impl SessionRuntime {
         let gate = pl_studio_session::wake_gate::ParentWakeGate::arm_all(pending_children);
         let mut state = self.0.state();
         if gate.is_any() {
-            state.parent_wake_gates.remove(parent_thread_id);
+            state.session.parent_wake_gates.remove(parent_thread_id);
         } else {
             state
+                .session
                 .parent_wake_gates
                 .insert(parent_thread_id.to_owned(), gate);
         }
@@ -47,18 +49,22 @@ impl SessionRuntime {
         is_failure: bool,
     ) -> bool {
         let mut state = self.0.state();
-        let Some(gate) = state.parent_wake_gates.get_mut(parent_thread_id) else {
+        let Some(gate) = state.session.parent_wake_gates.get_mut(parent_thread_id) else {
             return true;
         };
         let wake = gate.record_child_settled(child_thread_id, is_failure);
         if wake || gate.is_any() {
-            state.parent_wake_gates.remove(parent_thread_id);
+            state.session.parent_wake_gates.remove(parent_thread_id);
         }
         wake
     }
 
     pub(crate) fn break_parent_wake_gate(&self, parent_thread_id: &str) {
-        self.0.state().parent_wake_gates.remove(parent_thread_id);
+        self.0
+            .state()
+            .session
+            .parent_wake_gates
+            .remove(parent_thread_id);
     }
 
     pub(crate) fn native_resources(
@@ -67,6 +73,7 @@ impl SessionRuntime {
     ) -> Result<Arc<crate::session::NativeResources>, ThreadAssemblyError> {
         self.0
             .state()
+            .session
             .members
             .entries
             .values()
@@ -87,7 +94,7 @@ impl SessionRuntime {
         id: &str,
         wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
-        let failed = self.0.state().activation.failed(id).cloned();
+        let failed = self.0.state().session.activation.failed(id).cloned();
         let Some(failed) = failed else {
             return Ok(());
         };
@@ -104,7 +111,12 @@ impl SessionRuntime {
         // An obsolete waiter can retain the old gate even after another retry
         // retired this owner. Keep the qualified owner registered until ACK.
         let _permit = failed.retry_gate().await;
-        if !self.0.state().failed_preparation_is_current(id, &failed) {
+        if !self
+            .0
+            .state()
+            .session
+            .failed_preparation_is_current(id, &failed)
+        {
             return Ok(());
         }
         if let Some(workspace) = &failed.settlement {
@@ -113,13 +125,17 @@ impl SessionRuntime {
             self.close_prepared_resources(id, &failed.resources, wait)
                 .await?;
         }
-        self.0.state().acknowledge_failed_preparation(id, &failed);
+        self.0
+            .state()
+            .session
+            .acknowledge_failed_preparation(id, &failed);
         Ok(())
     }
 
     pub(crate) fn resource_scopes(&self) -> Vec<Arc<crate::session::NativeResources>> {
         let state = self.0.state();
         state
+            .session
             .members
             .entries
             .values()
@@ -129,17 +145,20 @@ impl SessionRuntime {
             })
             .chain(
                 state
+                    .session
                     .activation
                     .preparations()
                     .filter_map(|(_, preparing)| preparing.resources.native_scope()),
             )
             .chain(
                 state
+                    .session
                     .unpublished_children()
                     .map(|(_, child)| child.workspace.native_resources()),
             )
             .chain(
                 state
+                    .session
                     .activation
                     .failures()
                     .filter_map(|(_, failed)| failed.resources.native_scope()),
@@ -148,9 +167,9 @@ impl SessionRuntime {
     }
     pub(crate) fn hosts(&self, thread_id: &str) -> bool {
         let state = self.0.state();
-        state.members.entries.contains_key(thread_id)
-            || state.is_held(thread_id)
-            || state.activation.is_failed(thread_id)
+        state.session.members.entries.contains_key(thread_id)
+            || state.session.is_held(thread_id)
+            || state.session.activation.is_failed(thread_id)
     }
 
     #[cfg(test)]
@@ -162,6 +181,7 @@ impl SessionRuntime {
             if self
                 .0
                 .state()
+                .session
                 .activation
                 .preparation(id)
                 .is_some_and(|preparation| preparation.result.is_some())
@@ -179,11 +199,11 @@ impl SessionRuntime {
     ) -> Result<ThreadActivation, ThreadAssemblyError> {
         let mut state = self.0.state();
         let crate::thread_assembler::State {
-            service,
+            session,
             agent_services,
             ..
         } = &mut *state;
-        service.consume_native_activation(
+        session.consume_native_activation(
             agent_services.as_ref().map(|services| &*services.events),
             self.id(),
             thread_id,
@@ -193,19 +213,32 @@ impl SessionRuntime {
     #[cfg(test)]
     pub(crate) fn install_explicit_activation(&self, activation: ThreadActivation) {
         let id = activation.id().to_owned();
-        self.0.state().activation.begin_publication(&id, activation);
+        self.0
+            .state()
+            .session
+            .activation
+            .begin_publication(&id, activation);
     }
 
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
     /// Never acquire a lifecycle lock while holding this permit. No model Turn is awaited here.
     pub(crate) async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = self.0.state().close.operation_gates.operation_gate(id);
+        let gate = self
+            .0
+            .state()
+            .session
+            .close
+            .operation_gates
+            .operation_gate(id);
         gate.lock_owned().await
     }
 
     pub(crate) fn ensure_agent_admission_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let state = self.0.state();
-        state.close.ensure_execution_open(&state.members, id)
+        state
+            .session
+            .close
+            .ensure_execution_open(&state.session.members, id)
     }
     /// Installs the product factory before publishing any Thread that can create descendants.
     ///
@@ -245,17 +278,20 @@ impl SessionRuntime {
     /// Returns only fully assembled owners, never partially initialized resources.
     pub fn thread(&self, id: &str) -> Option<AgentHost> {
         let state = self.0.state();
-        state.close.native_for_execution(&state.members, id)
+        state
+            .session
+            .close
+            .native_for_execution(&state.session.members, id)
     }
 
     /// A resident owner's real state, including an unpublished or retryable closing owner.
     /// Reading this never activates a cold Thread or opens its history.
     pub(crate) fn observed_thread(&self, id: &str) -> Option<AgentHost> {
-        self.0.state().members.observed_thread(id)
+        self.0.state().session.members.observed_thread(id)
     }
 
     /// Returns read-only handles for all published or closing owners, including failed shutdowns.
     pub fn observed_threads(&self) -> Vec<(String, AgentHost)> {
-        self.0.state().members.observed_threads()
+        self.0.state().session.members.observed_threads()
     }
 }

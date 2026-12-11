@@ -71,7 +71,7 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
     resources.install(&owner).await?;
     let (entered, mut observed) = tokio::sync::watch::channel(false);
     let release = Arc::new(tokio::sync::Semaphore::new(0));
-    owner.0.state().unpublished_children.insert(
+    owner.0.state().session.insert_unpublished_child_for_test(
         "unpublished-directory".into(),
         super::super::child_resources::UnpublishedChild {
             retirement: Default::default(),
@@ -104,8 +104,8 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         owner
             .0
             .state()
-            .unpublished_children
-            .contains_key("unpublished-directory")
+            .session
+            .is_unpublished_child("unpublished-directory")
     );
     release.add_permits(1);
     owner
@@ -116,8 +116,8 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         !owner
             .0
             .state()
-            .unpublished_children
-            .contains_key("unpublished-directory")
+            .session
+            .is_unpublished_child("unpublished-directory")
     );
     assert!(!tokio::fs::try_exists(&files).await?);
     assert!(

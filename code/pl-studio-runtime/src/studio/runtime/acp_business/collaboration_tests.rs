@@ -835,6 +835,7 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
             while owner
                 .0
                 .state()
+                .session
                 .child_wake_leases
                 .tracks(identity.thread_id.as_str())
             {

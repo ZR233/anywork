@@ -127,11 +127,12 @@ impl SessionRuntime {
         }
         let target = {
             let state = self.0.state();
-            if state.close.closing {
+            if state.session.close.closing {
                 return Ok(ParentMessageDelivery::Skipped(ParentMessageSkip::Closing));
             }
             Some(
                 state
+                    .session
                     .members
                     .entries
                     .get(id)
@@ -187,6 +188,7 @@ impl SessionRuntime {
     pub(crate) fn parent_is_acp(&self, parent: &str) -> bool {
         let state = self.0.state();
         state
+            .session
             .members
             .entries
             .get(parent)

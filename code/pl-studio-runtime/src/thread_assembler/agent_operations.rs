@@ -6,7 +6,7 @@ pub use pl_studio_session::collaboration::ReviewDispatcher;
 impl SessionRuntime {
     /// One dispatcher per session generation, independent of shared Studio service leases.
     pub(crate) fn review_dispatcher(&self) -> ReviewDispatcher {
-        self.0.state().dispatch.clone()
+        self.0.state().session.dispatch.clone()
     }
 
     pub(crate) fn operation_close_purpose(

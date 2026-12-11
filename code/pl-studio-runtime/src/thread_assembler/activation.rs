@@ -3,7 +3,7 @@ use super::*;
 
 use crate::session::native_preparation_scope;
 use futures::FutureExt;
-use pl_studio_session::session_service::{
+use pl_studio_session::session_state::{
     NativeActivationAdmission, PreparationSettlement, await_activation,
 };
 use std::future::Future;
@@ -68,7 +68,7 @@ impl SessionRuntime {
             let changed = self.0.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let admission = self.0.state().native_activation(&identity)?;
+            let admission = self.0.state().session.native_activation(&identity)?;
             match admission {
                 NativeActivationAdmission::Existing(thread) => return Ok(thread),
                 NativeActivationAdmission::RetireReportReceiver => {
@@ -88,8 +88,8 @@ impl SessionRuntime {
                 Err(ThreadAssemblyError::Identity(_))
                     if {
                         let state = self.0.state();
-                        state.activation.is_creating(identity.id())
-                            || state.members.entries.contains_key(identity.id())
+                        state.session.activation.is_creating(identity.id())
+                            || state.session.members.entries.contains_key(identity.id())
                     } =>
                 {
                     continue;
@@ -97,7 +97,7 @@ impl SessionRuntime {
                 Err(error) => return Err(error),
             };
             let (publication, result, cancellation) =
-                self.0.state().start_activation(identity.id())?;
+                self.0.state().session.start_activation(identity.id())?;
             self.0.changed.notify_waiters();
             let owner = self.clone();
             tokio::spawn(async move {
@@ -108,6 +108,7 @@ impl SessionRuntime {
                         || owner
                             .0
                             .state()
+                            .session
                             .close
                             .sealed_agents
                             .contains_key(identity.id())
@@ -122,7 +123,7 @@ impl SessionRuntime {
                         return Err(ThreadAssemblyError::Closed);
                     }
                     let resources = native_preparation_scope(
-                        owner.0.state().native_preparation(identity.id())?,
+                        owner.0.state().session.native_preparation(identity.id())?,
                     );
                     let agent_controls = match delegation {
                         Some(selection) => {
@@ -166,10 +167,16 @@ impl SessionRuntime {
                     owner
                         .0
                         .state()
+                        .session
                         .activation
                         .begin_publication(identity.id(), identity.clone());
                     let assembled = owner.assemble_reserved(spec, &reservation).await;
-                    owner.0.state().activation.end_publication(identity.id());
+                    owner
+                        .0
+                        .state()
+                        .session
+                        .activation
+                        .end_publication(identity.id());
                     assembled
                 })
                 .catch_unwind()
@@ -195,13 +202,14 @@ impl SessionRuntime {
                     let cancellation = owner
                         .0
                         .state()
+                        .session
                         .retain_activation_rollback(identity.id(), settlement.clone());
                     cancellation.cancel();
                     let settlement = std::panic::AssertUnwindSafe(settlement.settle())
                         .catch_unwind()
                         .await
                         .unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
-                    Err(owner.0.state().finish_activation_rollback(
+                    Err(owner.0.state().session.finish_activation_rollback(
                         identity.id(),
                         setup,
                         settlement,
@@ -305,8 +313,8 @@ mod backend_tests {
         assert_eq!(child_delegation_reads.load(Ordering::SeqCst), 0);
         assert_eq!(child_preparations.load(Ordering::SeqCst), 0);
         let state = child_owner.0.state();
-        assert!(!state.activation.is_creating("acp-child"));
-        assert!(!state.members.entries.contains_key("acp-child"));
+        assert!(!state.session.activation.is_creating("acp-child"));
+        assert!(!state.session.members.entries.contains_key("acp-child"));
     }
 }
 
