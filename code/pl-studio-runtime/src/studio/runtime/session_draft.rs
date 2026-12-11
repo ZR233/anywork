@@ -42,21 +42,6 @@ impl StudioRuntime {
         self.sessions().retire_deleted_session_scope(deletion).await
     }
 
-    pub async fn get_or_create_session_draft(&self) -> Result<SessionDraft> {
-        self.sessions().get_or_create_session_draft().await
-    }
-
-    pub async fn save_session_draft(
-        &self,
-        thread_id: ThreadId,
-        expected_revision: u64,
-        content: SessionDraftContent,
-    ) -> Result<SessionDraft> {
-        self.sessions()
-            .save_session_draft(thread_id, expected_revision, content)
-            .await
-    }
-
     pub async fn add_session_draft_attachments(
         &self,
         thread_id: ThreadId,
@@ -79,41 +64,6 @@ impl StudioRuntime {
                     retain_draft_attachments(&paths, root, &sources, &cancellation).await
                 },
             )
-            .await
-    }
-
-    pub async fn remove_session_draft_attachment(
-        &self,
-        thread_id: ThreadId,
-        expected_revision: u64,
-        attachment_id: String,
-    ) -> Result<SessionDraft> {
-        self.sessions()
-            .remove_session_draft_attachment(thread_id, expected_revision, attachment_id)
-            .await
-    }
-
-    pub async fn read_session_draft_attachment(
-        &self,
-        thread_id: ThreadId,
-        attachment_id: String,
-    ) -> Result<Vec<u8>> {
-        self.sessions()
-            .read_session_draft_attachment(thread_id, attachment_id)
-            .await
-    }
-
-    pub async fn reopen_session_draft(&self, request: DraftStartRequest) -> Result<SessionDraft> {
-        self.sessions().reopen_session_draft(request).await
-    }
-
-    pub async fn discard_session_draft(
-        &self,
-        thread_id: ThreadId,
-        expected_revision: u64,
-    ) -> Result<()> {
-        self.sessions()
-            .discard_session_draft(thread_id, expected_revision)
             .await
     }
 }

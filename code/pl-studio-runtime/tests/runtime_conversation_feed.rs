@@ -530,6 +530,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         let owner = live.owner_epoch.clone();
         let history = env
             .runtime
+            .sessions()
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         history
@@ -661,6 +662,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         assert_reconnect_presentation(&items)?;
         let restored_history = env
             .runtime
+            .sessions()
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         ensure!(
@@ -706,6 +708,7 @@ async fn current_and_history_2000_item_scale() -> Result<()> {
         let id = &thread.thread.id;
         let history = env
             .runtime
+            .sessions()
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         history
@@ -733,6 +736,7 @@ async fn current_and_history_2000_item_scale() -> Result<()> {
         env.restart().await?;
         let restored = env
             .runtime
+            .sessions()
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         ensure!(

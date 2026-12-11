@@ -254,6 +254,7 @@ pub(super) async fn wait_initial_turn(
         );
         *saw_baseline = true;
         let history = runtime
+            .sessions()
             .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let page = tokio::time::timeout_at(
@@ -501,6 +502,7 @@ async fn count_main_items(runtime: &StudioRuntime, thread_id: &str) -> Result<us
         max_bytes: pl_studio_runtime::CHAT_BATCH_MAX_BYTES.min(64 * 1024),
     };
     let reader = runtime
+        .sessions()
         .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let counted = async {

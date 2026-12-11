@@ -47,7 +47,6 @@ mod discovery_fixture;
 pub(in crate::studio) use discovery_fixture::configuration as test_native_configuration;
 mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
-mod history;
 pub(crate) mod latest_observation;
 mod lifecycle;
 pub(in crate::studio) mod lsp;

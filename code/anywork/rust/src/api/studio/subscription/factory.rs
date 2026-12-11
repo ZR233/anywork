@@ -522,7 +522,7 @@ pub(crate) mod tests {
                 ..StudioRuntimeOptions::desktop()
             })
             .await?;
-            ensure!(env.runtime.read_thread(&env.thread_id).await?.title == title);
+            ensure!(env.runtime.sessions().read_thread(&env.thread_id).await?.title == title);
             let restored = env
                 .runtime
                 .open_conversation_feed(&env.thread_id, 100)

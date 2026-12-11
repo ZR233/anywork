@@ -1708,6 +1708,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let committed = async {
         let child_thread = child_thread.as_str();
         let reader = runtime
+            .sessions()
             .open_history_reader(child_thread, HISTORY_PROTOCOL_VERSION)
             .await?;
         let event = reader

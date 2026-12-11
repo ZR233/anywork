@@ -46,6 +46,7 @@ async fn durable_reopen_uses_original_records_without_execution_or_run_copies() 
         };
         let reader = env
             .runtime
+            .sessions()
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         let originals = reader

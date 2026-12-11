@@ -386,8 +386,9 @@ async fn standalone_draft_recovers_the_same_workspace_after_interrupted_promotio
     let project = runtime
         .prepare_standalone_workspace_at(Some(temp.path().join("standalone")))
         .await?;
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     let draft = runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id.clone(),
             draft.revision,
@@ -466,8 +467,9 @@ async fn rejected_standalone_acp_draft_can_edit_without_removing_its_workspace()
     let project = runtime
         .prepare_standalone_workspace_at(Some(fixture.home.path().join("standalone")))
         .await?;
-    let original = runtime.get_or_create_session_draft().await?;
+    let original = runtime.sessions().get_or_create_session_draft().await?;
     let saved = runtime
+        .sessions()
         .save_session_draft(
             original.identity.thread_id,
             original.revision,
@@ -511,12 +513,13 @@ async fn rejected_standalone_acp_draft_can_edit_without_removing_its_workspace()
     assert!(individual_root.is_dir());
     let sentinel = individual_root.join("user-content.txt");
     std::fs::write(&sentinel, b"keep workspace data")?;
-    let reopened = runtime.reopen_session_draft(request).await?;
+    let reopened = runtime.sessions().reopen_session_draft(request).await?;
     assert_ne!(reopened.identity, saved.identity);
     assert_eq!(reopened.content, saved.content);
     assert_eq!(std::fs::read(sentinel)?, b"keep workspace data");
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(
                 reopened.identity.thread_id,
                 reopened.attachments[0].id.clone(),

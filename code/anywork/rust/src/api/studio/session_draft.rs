@@ -259,6 +259,7 @@ pub async fn studio_open_session_draft() -> Result<BridgeSessionDraft, BridgeErr
     let draft = active_bridge()
         .await?
         .studio
+        .sessions()
         .get_or_create_session_draft()
         .await?;
     draft_view(draft)
@@ -295,6 +296,7 @@ pub async fn studio_save_session_draft(
     let draft = active_bridge()
         .await?
         .studio
+        .sessions()
         .save_session_draft(
             studio::ThreadId::new(thread_id)?,
             expected_revision,
@@ -310,6 +312,7 @@ pub async fn studio_reopen_session_draft(
     let draft = active_bridge()
         .await?
         .studio
+        .sessions()
         .reopen_session_draft(request.try_into()?)
         .await?;
     draft_view(draft)
@@ -322,6 +325,7 @@ pub async fn studio_discard_session_draft(
     Ok(active_bridge()
         .await?
         .studio
+        .sessions()
         .discard_session_draft(studio::ThreadId::new(thread_id)?, expected_revision)
         .await?)
 }
@@ -353,6 +357,7 @@ pub async fn studio_remove_session_draft_attachment(
     let draft = active_bridge()
         .await?
         .studio
+        .sessions()
         .remove_session_draft_attachment(
             studio::ThreadId::new(thread_id)?,
             expected_revision,
@@ -369,6 +374,7 @@ pub async fn studio_read_session_draft_attachment(
     Ok(active_bridge()
         .await?
         .studio
+        .sessions()
         .read_session_draft_attachment(studio::ThreadId::new(thread_id)?, attachment_id)
         .await?)
 }

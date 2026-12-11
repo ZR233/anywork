@@ -8,9 +8,12 @@ use anyhow::Result;
 
 use crate::{
     CommandEffectPoint, ContinuationOperationState, ContinuationOperationView,
-    ContinueThreadRequest, ContinueThreadResponse, ResourceStamp, StopThreadRequest,
-    StopThreadResponse, StudioError, StudioErrorCode, StudioErrorReason,
+    ContinueThreadRequest, ContinueThreadResponse, ResourceStamp, StudioError, StudioErrorCode,
+    StudioErrorReason,
 };
+
+#[cfg(test)]
+use crate::StopThreadRequest;
 
 use super::super::StudioRuntime;
 
@@ -47,14 +50,6 @@ impl StudioRuntime {
             .await?;
         thread.flush().await?;
         Ok(())
-    }
-
-    pub async fn stop_thread(
-        &self,
-        thread_id: String,
-        request: StopThreadRequest,
-    ) -> Result<StopThreadResponse> {
-        self.sessions().stop_thread(thread_id, request).await
     }
 
     /// Resume is accepted in RAM; repeated requests read the original bounded owner receipt.
@@ -441,6 +436,7 @@ mod tests {
             );
             let stale = env
                 .runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -453,6 +449,7 @@ mod tests {
             ensure!(reason(&stale) == Some("staleExecution"));
             let accepted = env
                 .runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -538,6 +535,7 @@ mod tests {
                 "unexpected running error: {error:#}"
             );
             env.runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -641,6 +639,7 @@ mod tests {
                 .await?;
             ensure!(replay == accepted, "repeat changed the original receipt");
             env.runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -668,6 +667,7 @@ mod tests {
             support::reached(&third).await?;
             let execution = resumed.snapshot().execution.context("hot execution")?.id;
             env.runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -737,7 +737,7 @@ mod tests {
                 let execution = snapshot.execution.as_ref().context("initial execution")?.id.clone();
                 let route = crate::studio::model_route::route_record(&snapshot, false)?
                     .context("saved route")?.0.revision;
-                env.runtime.stop_thread(id.clone(), StopThreadRequest {
+                env.runtime.sessions().stop_thread(id.clone(), StopThreadRequest {
                     operation_id: "stop-for-preparation".into(),
                     expected_execution_id: execution,
                 }).await?;

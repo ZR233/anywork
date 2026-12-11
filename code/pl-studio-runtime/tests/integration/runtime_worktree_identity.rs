@@ -57,6 +57,7 @@ async fn public_history(
         max_bytes: 64 * 1024,
     };
     let reader = runtime
+        .sessions()
         .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let result = async {
@@ -281,7 +282,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             .context("failed creation lost its preserved ownership")?;
         ensure!(retained.state == "preserved");
         ensure!(lease_fact(&env.home, &retained.owner_thread_id, false).await?["state"] == "preserved");
-        ensure!(env.runtime.read_thread(&retained.owner_thread_id).await.is_err());
+        ensure!(env.runtime.sessions().read_thread(&retained.owner_thread_id).await.is_err());
 
         // A missing caller-owned attachment fails at first input admission, after
         // directory publication. The same formal session retains its workspace.
@@ -338,7 +339,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             })
             .and_then(|event| event.workspace_path.clone())
             .context("failure occurred before the confirmed root reached initial input")?;
-        let directory = env.runtime.list_threads_page(None, 16).await?;
+        let directory = env.runtime.sessions().list_threads_page(None, 16).await?;
         let thread = directory
             .state
             .value()
@@ -367,7 +368,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         env.restart().await?;
         recovery_ready(&env.runtime).await?;
         ensure!(lease_fact(&env.home, &thread.thread_id, false).await? == retained);
-        ensure!(env.runtime.read_thread(&thread.thread_id).await?.workspace_path == submitted_path);
+        ensure!(env.runtime.sessions().read_thread(&thread.thread_id).await?.workspace_path == submitted_path);
         ensure!(env.runtime.read_session_retry_input(id).await? == Some(input));
         ensure!(
             env.root_provider.recorded().is_empty() && env.child_provider.recorded().is_empty()
@@ -1208,6 +1209,7 @@ async fn completed_turns(
     use pl_studio_runtime::history::{HistoryBusinessRowHead, HistoryTurnState};
 
     let reader = runtime
+        .sessions()
         .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let demand = HistoryDemand {
@@ -1228,7 +1230,7 @@ async fn completed_turns(
                         continue;
                     };
                     if matches!(head.state, HistoryTurnState::Completed) {
-                        let turn = runtime.read_history_turn(id, head).await?;
+                        let turn = runtime.sessions().read_history_turn(id, head).await?;
                         completed.push((entry.anchor_seq, turn));
                     }
                 }
@@ -1777,7 +1779,7 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
         );
 
         ensure!(
-            env.runtime.read_thread(&child_id).await?.status == pl_studio_runtime::ThreadStatus::Idle,
+            env.runtime.sessions().read_thread(&child_id).await?.status == pl_studio_runtime::ThreadStatus::Idle,
             "admission refusal must leave the child idle, with no close intent"
         );
         ensure!(
@@ -1816,7 +1818,7 @@ return closed"#,
         ]);
         support::submit(&env, &root.thread.id, "close-after-delivery").await?;
 
-        let closed_thread = env.runtime.read_thread(&child_id).await?;
+        let closed_thread = env.runtime.sessions().read_thread(&child_id).await?;
         ensure!(
             closed_thread.status == pl_studio_runtime::ThreadStatus::Closed,
             "expected Closed after exact delivery, got {:?}",
@@ -2001,7 +2003,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             "cold close follow-up did not complete the expected parent Turn sequence: {parent_turns:?}"
         );
         ensure!(
-            env.runtime.read_thread(&child_id).await?.status
+            env.runtime.sessions().read_thread(&child_id).await?.status
                 == pl_studio_runtime::ThreadStatus::CloseFailed
         );
         ensure!(child_path.exists());
@@ -2015,7 +2017,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
         recovery_ready(&env.runtime).await?;
 
         ensure!(
-            env.runtime.read_thread(&child_id).await?.status
+            env.runtime.sessions().read_thread(&child_id).await?.status
                 == pl_studio_runtime::ThreadStatus::Closed,
             "cold startup must materialize session and finish pending child close"
         );
@@ -2131,7 +2133,7 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
         );
 
         ensure!(
-            env.runtime.read_thread(&child_id).await?.status
+            env.runtime.sessions().read_thread(&child_id).await?.status
                 == pl_studio_runtime::ThreadStatus::Idle
         );
         ensure!(child_path.exists());
@@ -2140,7 +2142,7 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
         recovery_ready(&env.runtime).await?;
 
         ensure!(
-            env.runtime.read_thread(&child_id).await?.status
+            env.runtime.sessions().read_thread(&child_id).await?.status
                 == pl_studio_runtime::ThreadStatus::Idle,
             "host shutdown Preserve + restart must never transition an Idle child to Closing/Closed"
         );

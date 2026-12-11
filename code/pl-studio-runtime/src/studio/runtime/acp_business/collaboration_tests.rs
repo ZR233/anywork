@@ -1346,6 +1346,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
     let reader = fixture
         .runtime
+        .sessions()
         .open_history_reader(
             identity.thread_id.as_str(),
             crate::history::HISTORY_PROTOCOL_VERSION,
@@ -1527,6 +1528,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
     let reader = fixture
         .runtime
+        .sessions()
         .open_history_reader(
             identity.thread_id.as_str(),
             crate::history::HISTORY_PROTOCOL_VERSION,

@@ -491,7 +491,7 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
             server.gate.release.cancel();
         }
         let env = Environment::new(&[("required", &server, true, extra)]).await?;
-        let draft = env.runtime.get_or_create_session_draft().await?;
+        let draft = env.runtime.sessions().get_or_create_session_draft().await?;
         let request = request(crate::ThreadWorkspaceMode::Local);
         let error = env
             .runtime
@@ -519,7 +519,11 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
             .context("direct start retained its original input")?;
         assert_eq!(recovered.content.text, request.input.text);
         assert_eq!(
-            env.runtime.get_or_create_session_draft().await?.identity,
+            env.runtime
+                .sessions()
+                .get_or_create_session_draft()
+                .await?
+                .identity,
             draft.identity
         );
         assert!(
@@ -584,9 +588,10 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
         "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
     )])
     .await?;
-    let initial = env.runtime.get_or_create_session_draft().await?;
+    let initial = env.runtime.sessions().get_or_create_session_draft().await?;
     let draft = env
         .runtime
+        .sessions()
         .save_session_draft(
             initial.identity.thread_id,
             initial.revision,

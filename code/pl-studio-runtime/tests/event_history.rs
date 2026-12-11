@@ -249,7 +249,7 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                 }
             }
         }
-        let reader = env.runtime.open_history_reader(&id, HISTORY_PROTOCOL_VERSION).await?;
+        let reader = env.runtime.sessions().open_history_reader(&id, HISTORY_PROTOCOL_VERSION).await?;
         let page = reader
             .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
             .await?;
@@ -617,6 +617,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         env.runtime.synchronize_thread_observation(&id).await?;
         let archive = env
             .runtime
+            .sessions()
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let before_deltas = archive.head().await?;
@@ -708,6 +709,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         .await?;
         let history = env
             .runtime
+            .sessions()
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let originals = history
@@ -859,6 +861,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
         ensure!(env.root_provider.recorded().len() == 1);
         let history = env
             .runtime
+            .sessions()
             .open_history_reader(id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let old_cut = history.capture().await?;
@@ -1062,6 +1065,7 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
         ensure!(receipt["status"] == "running" && program_id != pid);
         let reader = env
             .runtime
+            .sessions()
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let check_originals = async {

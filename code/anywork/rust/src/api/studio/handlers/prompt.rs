@@ -45,6 +45,7 @@ pub async fn stop_thread(
     let bridge = active_bridge().await?;
     let response = bridge
         .studio
+        .sessions()
         .stop_thread(
             thread_id,
             pl_studio_runtime::StopThreadRequest {

@@ -18,6 +18,7 @@ fn demand() -> HistoryDemand {
 /// Reads the canonical Final text from immutable History, in History order.
 pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<String> {
     let reader = runtime
+        .sessions()
         .open_history_reader(&turn.thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let result = async {

@@ -392,7 +392,9 @@ async fn count(
     };
     let reader = cancellable(
         interrupt,
-        runtime.open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION),
+        runtime
+            .sessions()
+            .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION),
     )
     .await?;
     let result = cancellable(interrupt, async {

@@ -58,10 +58,13 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
         .await?
         .context("first session was deleted")?;
 
-    let next = runtime.get_or_create_session_draft().await?;
+    let next = runtime.sessions().get_or_create_session_draft().await?;
     assert_ne!(next.identity, draft.identity);
     assert!(next.active_start.is_none());
-    assert_eq!(runtime.get_or_create_session_draft().await?, next);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        next
+    );
     for error in [
         runtime
             .read_draft_start(first.clone())
@@ -95,7 +98,11 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
         Some(outcome)
     );
     assert_ne!(
-        restarted.get_or_create_session_draft().await?.identity,
+        restarted
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         next.identity
     );
     restarted.shutdown_runtime().await?;
@@ -107,8 +114,9 @@ async fn save_native_draft(
     workspace_id: &str,
     text: &str,
 ) -> Result<SessionDraft> {
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -242,6 +250,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     assert!(!start.target().exists());
     assert_ne!(
         runtime
+            .sessions()
             .get_or_create_session_draft()
             .await?
             .identity
@@ -308,7 +317,7 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
                 .path();
             assert_eq!(std::fs::read(backup)?, original);
             assert!(read_draft_scope(&paths)?.is_none());
-            let draft = runtime.get_or_create_session_draft().await?;
+            let draft = runtime.sessions().get_or_create_session_draft().await?;
             assert_ne!(draft.identity.thread_id, request.thread_id);
             let project_path = temp.path().join("workspace");
             std::fs::create_dir(&project_path)?;
@@ -329,7 +338,11 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
             restarted.shutdown_runtime().await?;
             continue;
         } else {
-            let error = runtime.get_or_create_session_draft().await.expect_err(case);
+            let error = runtime
+                .sessions()
+                .get_or_create_session_draft()
+                .await
+                .expect_err(case);
             assert_eq!(
                 error.downcast_ref::<StudioError>().map(|error| error.code),
                 Some(StudioErrorCode::Conflict)
@@ -363,6 +376,7 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
     let mut draft = save_native_draft(&runtime, &project.id, "keep this input").await?;
     draft.content.workspace_mode = ThreadWorkspaceMode::Worktree;
     let draft = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
         .await?;
     let request = DraftStartRequest {
@@ -413,10 +427,14 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
     assert!(worktrees.get(request.thread_id.as_str()).is_none());
     assert!(!worktrees.is_creating(request.thread_id.as_str()));
     assert!(runtime.read_draft_start(request).await?.is_none());
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     let mut edited = draft.content;
     edited.text.push_str(" after fixing the workspace");
     let saved = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, edited.clone())
         .await?;
     assert_eq!(saved.content, edited);
@@ -433,8 +451,9 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let project = runtime.open_project(&workspace).await?;
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     let draft = runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -470,7 +489,10 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
             .await
             .is_err()
     );
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     assert!(runtime.read_draft_start(request.clone()).await?.is_none());
     let start = Arc::new(DraftStart::bind(
         runtime.store.paths().clone(),
@@ -533,7 +555,7 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let project = runtime.open_project(&workspace).await?;
-    let desktop = runtime.get_or_create_session_draft().await?;
+    let desktop = runtime.sessions().get_or_create_session_draft().await?;
     let request = request(ThreadWorkspaceMode::Local);
     let first = runtime
         .create_thread_command(project.id.clone(), request.clone(), None)
@@ -542,7 +564,10 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
         .create_thread_command(project.id.clone(), request.clone(), None)
         .await?;
     assert_eq!(first, second);
-    assert_eq!(runtime.get_or_create_session_draft().await?, desktop);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        desktop
+    );
     let mut conflicting = request.clone();
     conflicting.input.text.push_str(" changed");
     assert!(
@@ -569,7 +594,10 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
         .await?;
     assert_eq!(recovered.submission, first.submission);
     assert_eq!(recovered.thread.id, first.thread.id);
-    assert_eq!(runtime.get_or_create_session_draft().await?, desktop);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        desktop
+    );
     runtime.shutdown_runtime().await?;
     Ok(())
 }
@@ -580,11 +608,12 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
     let home = temp.path().join("studio");
     let _provider = configure(&home).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let project = runtime.open_project(&workspace).await?;
     let draft = runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -612,24 +641,37 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
     std::fs::write(&path, b"unknown entry")?;
     start.release_unprepared_if_frozen()?;
     assert_eq!(
-        runtime.get_or_create_session_draft().await?.active_start,
+        runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .active_start,
         Some(request.clone())
     );
     assert_eq!(std::fs::read(&path)?, b"unknown entry");
 
     std::fs::remove_file(&path)?;
     start.release_unprepared_if_frozen()?;
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     let mut content = draft.content;
     content.text.push_str(" after changing settings");
     let next = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, content)
         .await?;
     runtime
+        .sessions()
         .discard_session_draft(next.identity.thread_id.clone(), next.revision)
         .await?;
     assert_ne!(
-        runtime.get_or_create_session_draft().await?.identity,
+        runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         next.identity
     );
     runtime.shutdown_runtime().await?;
@@ -695,6 +737,7 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     assert_eq!(std::fs::read(original)?, body);
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(request.thread_id.clone(), attachment.clone())
             .await?,
         body
@@ -717,6 +760,7 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     assert_eq!(provider.recorded().len(), calls_before_retry);
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(unknown.thread_id, attachment)
             .await?,
         body

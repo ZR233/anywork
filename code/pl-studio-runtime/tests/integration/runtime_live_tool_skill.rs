@@ -56,6 +56,7 @@ async fn public_tool(
         max_bytes: 256 * 1024,
     };
     let reader = runtime
+        .sessions()
         .open_history_reader(thread, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let checked = tokio::time::timeout(support::integration_test_deadline()?, async {
@@ -169,6 +170,7 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
         ensure!(output == expected_output.as_bytes());
 
         env.runtime
+            .sessions()
             .stop_thread(
                 thread_id.clone(),
                 StopThreadRequest {

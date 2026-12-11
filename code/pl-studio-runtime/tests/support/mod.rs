@@ -214,6 +214,7 @@ pub async fn terminal(
 ) -> Result<pl_studio_runtime::Turn> {
     use pl_studio_runtime::history::{HistoryBusinessRowHead, HistoryDemand, HistoryTurnState};
     let reader = runtime
+        .sessions()
         .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let demand = HistoryDemand {
@@ -244,7 +245,7 @@ pub async fn terminal(
                         continue;
                     }
                     let turn_id = head.turn_id.clone();
-                    let turn = runtime.read_history_turn(id, head).await?;
+                    let turn = runtime.sessions().read_history_turn(id, head).await?;
                     ensure!(
                         turn.id == turn_id
                             && turn.thread_id == id

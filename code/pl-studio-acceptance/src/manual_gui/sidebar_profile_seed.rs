@@ -136,7 +136,7 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
                 let mut cursor = None;
                 let mut total = 0usize;
                 loop {
-                    let page = runtime.query_threads(&query, cursor.as_deref(), 100).await?;
+                    let page = runtime.sessions().query_threads(&query, cursor.as_deref(), 100).await?;
                     let page = page.state.into_value().context("directory page missing")?;
                     total += page.rows.len();
                     cursor = page.next_cursor;

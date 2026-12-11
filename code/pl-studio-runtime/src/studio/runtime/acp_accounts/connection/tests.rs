@@ -1226,7 +1226,7 @@ async fn exit_reclaims_demanded_acp_peer_with_unanswered_initialize() -> Result<
     std::fs::write(&mode, "replay")?;
     let reopened = StudioRuntime::initialize(options()).await?;
     with_cleanup(&reopened, async {
-        let directory = reopened.list_threads_page(None, 1).await?;
+        let directory = reopened.sessions().list_threads_page(None, 1).await?;
         assert!(
             directory
                 .state

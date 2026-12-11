@@ -147,6 +147,7 @@ async fn public_artifact(
         max_bytes: 256 * 1024,
     };
     let reader = runtime
+        .sessions()
         .open_history_reader(thread, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let checked = async {

@@ -637,6 +637,7 @@ async fn wait_for_input(
     input_id: &str,
 ) -> Result<InputObservation> {
     let history = runtime
+        .sessions()
         .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let initial = async {
@@ -722,7 +723,10 @@ async fn terminal_turn_for_input(
                 continue;
             }
             let turn_id = head.turn_id.clone();
-            let turn = runtime.read_history_turn(thread_id, head).await?;
+            let turn = runtime
+                .sessions()
+                .read_history_turn(thread_id, head)
+                .await?;
             ensure!(
                 turn.id == turn_id
                     && turn.thread_id == thread_id

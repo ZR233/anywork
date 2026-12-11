@@ -188,6 +188,7 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
             .context("original execution")?;
         let stopped = env
             .runtime
+            .sessions()
             .stop_thread(
                 id.clone(),
                 StopThreadRequest {

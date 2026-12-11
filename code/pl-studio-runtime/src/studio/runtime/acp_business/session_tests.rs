@@ -484,9 +484,14 @@ async fn save_start_draft(
     fixture: &Fixture,
     workspace_mode: crate::ThreadWorkspaceMode,
 ) -> Result<crate::SessionDraft> {
-    let draft = fixture.runtime.get_or_create_session_draft().await?;
+    let draft = fixture
+        .runtime
+        .sessions()
+        .get_or_create_session_draft()
+        .await?;
     fixture
         .runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -523,7 +528,11 @@ fn draft_request(
 async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<()> {
     let fixture = Fixture::new("probe-empty").await?;
     let runtime = &fixture.runtime;
-    let original = runtime.get_or_create_session_draft().await?.identity;
+    let original = runtime
+        .sessions()
+        .get_or_create_session_draft()
+        .await?
+        .identity;
     let account = "business-peer";
     let other_directory = fixture.home.path().join("other-project");
     std::fs::create_dir(&other_directory)?;
@@ -546,7 +555,7 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     })
     .await??;
     for index in 0..100 {
-        let draft = runtime.get_or_create_session_draft().await?;
+        let draft = runtime.sessions().get_or_create_session_draft().await?;
         assert_eq!(draft.identity, original);
         let selected = if index % 2 == 0 {
             &fixture.workspace
@@ -572,6 +581,7 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
             }
         };
         runtime
+            .sessions()
             .save_session_draft(
                 draft.identity.thread_id,
                 draft.revision,
@@ -662,7 +672,11 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
         calls
     );
     assert_eq!(
-        restarted.get_or_create_session_draft().await?.identity,
+        restarted
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         original
     );
     restarted.shutdown_runtime().await?;
@@ -756,7 +770,7 @@ async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> 
         )
         .await?
         .context("ACP session was deleted")?;
-    let next = runtime.get_or_create_session_draft().await?;
+    let next = runtime.sessions().get_or_create_session_draft().await?;
     assert_ne!(next.identity, draft.identity);
     runtime.shutdown_runtime().await?;
     Ok(())
@@ -832,7 +846,11 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
             .is_none()
     );
     assert_eq!(
-        runtime.get_or_create_session_draft().await?.active_start,
+        runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .active_start,
         Some(request.clone())
     );
 
@@ -894,6 +912,7 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         value: crate::SessionConfigOptionValue::value_id("unsupported"),
     });
     let draft = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
         .await?;
     let draft = runtime
@@ -934,6 +953,7 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
     assert_eq!(std::fs::read(scope)?, b"null");
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(
                 draft.identity.thread_id.clone(),
                 draft.attachments[0].id.clone()
@@ -944,7 +964,11 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
     assert_eq!(recovered.content.text, draft.content.text);
     assert_eq!(recovered.active_start.as_ref(), Some(&request));
     assert_ne!(
-        runtime.get_or_create_session_draft().await?.identity,
+        runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         draft.identity
     );
     runtime.shutdown_runtime().await?;
@@ -1388,11 +1412,14 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
             pl_tool::workspace::move_owned_path(session.root(), &source)?;
             runtime.shutdown_runtime().await?;
             let reopened = restart_fixture(&fixture).await?;
-            let draft = reopened.get_or_create_session_draft().await?;
+            let draft = reopened.sessions().get_or_create_session_draft().await?;
             reopened.shutdown_runtime().await?;
             draft
         } else {
-            runtime.reopen_session_draft(request.clone()).await?
+            runtime
+                .sessions()
+                .reopen_session_draft(request.clone())
+                .await?
         };
         let runtime = if interrupt_reopen {
             restart_fixture(&fixture).await?
@@ -1404,6 +1431,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
         assert_eq!(reopened.attachments.len(), 1);
         assert_eq!(
             runtime
+                .sessions()
                 .read_session_draft_attachment(
                     reopened.identity.thread_id.clone(),
                     reopened.attachments[0].id.clone()
@@ -1425,6 +1453,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
         edited.workspace_id = Some(project.id.clone());
         edited.workspace_mode = crate::ThreadWorkspaceMode::Local;
         let edited = runtime
+            .sessions()
             .save_session_draft(reopened.identity.thread_id, reopened.revision, edited)
             .await?;
         std::fs::write(fixture.home.path().join("mode"), "normal")?;
@@ -1479,12 +1508,13 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         ..crate::StudioRuntimeOptions::desktop()
     })
     .await?;
-    let original = restarted.get_or_create_session_draft().await?;
+    let original = restarted.sessions().get_or_create_session_draft().await?;
     assert_eq!(original.identity, draft.identity);
     assert_eq!(original.content.text, draft.content.text);
     assert_eq!(original.active_start.as_ref(), Some(&request));
     assert!(
         restarted
+            .sessions()
             .reopen_session_draft(request.clone())
             .await
             .is_err()
@@ -1505,10 +1535,15 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         0
     );
     restarted
+        .sessions()
         .discard_session_draft(draft.identity.thread_id, draft.revision)
         .await?;
     assert_ne!(
-        restarted.get_or_create_session_draft().await?.identity,
+        restarted
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         original.identity
     );
     restarted
@@ -1710,12 +1745,13 @@ async fn acp_cancellation_after_promotion_is_an_editable_known_failure() -> Resu
         Some(crate::DraftStartState::BackendRejected { .. })
     ));
     assert!(!fixture.home.path().join("business-calls").exists());
-    let reopened = runtime.reopen_session_draft(request).await?;
+    let reopened = runtime.sessions().reopen_session_draft(request).await?;
     assert_eq!(reopened.identity, draft.identity);
     assert_eq!(reopened.content, draft.content);
     assert_eq!(reopened.attachments, draft.attachments);
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(
                 reopened.identity.thread_id,
                 reopened.attachments[0].id.clone()
@@ -1809,9 +1845,20 @@ async fn direct_acp_start_leaves_the_desktop_draft_and_does_not_replay_unknown_o
         config: vec![("format".into(), "json".into())],
         cancellation: Default::default(),
     };
-    let draft = fixture.runtime.get_or_create_session_draft().await?;
+    let draft = fixture
+        .runtime
+        .sessions()
+        .get_or_create_session_draft()
+        .await?;
     assert!(fixture.runtime.start_acp_thread(request()).await.is_err());
-    assert_eq!(fixture.runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        fixture
+            .runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?,
+        draft
+    );
     fixture.runtime.shutdown_runtime().await?;
     let runtime = restart_fixture(&fixture).await?;
     std::fs::write(fixture.home.path().join("mode"), "config")?;
@@ -1819,7 +1866,10 @@ async fn direct_acp_start_leaves_the_desktop_draft_and_does_not_replay_unknown_o
         runtime.start_acp_thread(request()).await?,
         crate::DraftStartState::BackendOpening
     );
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
     assert_eq!(
         calls.lines().filter(|line| *line == "session/new").count(),
@@ -1861,7 +1911,7 @@ async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_own
         ..crate::StudioRuntimeOptions::desktop()
     })
     .await?;
-    let recovered = restarted.get_or_create_session_draft().await?;
+    let recovered = restarted.sessions().get_or_create_session_draft().await?;
     assert_eq!(recovered.identity, draft.identity);
     assert_eq!(recovered.content, draft.content);
     assert_eq!(recovered.attachments, draft.attachments);
@@ -1870,10 +1920,12 @@ async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_own
         .first()
         .context("persistent attachment")?;
     let bytes = restarted
+        .sessions()
         .read_session_draft_attachment(recovered.identity.thread_id.clone(), attachment.id.clone())
         .await?;
     assert_eq!(bytes, b"portable contents");
     restarted
+        .sessions()
         .discard_session_draft(recovered.identity.thread_id, recovered.revision)
         .await?;
     assert!(!source.exists());
@@ -1974,6 +2026,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert_eq!(
         fixture
             .runtime
+            .sessions()
             .read_session_draft_attachment(id.clone(), attachment_id.clone())
             .await?,
         b"attached on first input"
@@ -2083,6 +2136,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert_eq!(std::fs::read_to_string(&calls_path)?, after_exit);
     assert_eq!(
         restarted
+            .sessions()
             .read_session_draft_attachment(id.clone(), attachment_id)
             .await?,
         b"attached on first input",
@@ -2209,8 +2263,9 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
                 crate::ThreadWorkspaceMode::Worktree,
             ] {
                 for acp in [false, true] {
-                    let draft = runtime.get_or_create_session_draft().await?;
+                    let draft = runtime.sessions().get_or_create_session_draft().await?;
                     let draft = runtime
+                        .sessions()
                         .save_session_draft(
                             draft.identity.thread_id.clone(),
                             draft.revision,
@@ -2378,8 +2433,9 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
                 .any(|line| line == "session/set_config_option")
         );
         std::fs::write(fixture.home.path().join("mode"), "first-open-rejected")?;
-        let draft = runtime.get_or_create_session_draft().await?;
+        let draft = runtime.sessions().get_or_create_session_draft().await?;
         let draft = runtime
+            .sessions()
             .save_session_draft(
                 draft.identity.thread_id,
                 draft.revision,
@@ -2424,11 +2480,12 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
             saved_binding.endpoint,
             crate::studio::worktree::worktree_lease::WorkspaceEndpoint::Ssh { .. }
         ));
-        let reopened = runtime.reopen_session_draft(request).await?;
+        let reopened = runtime.sessions().reopen_session_draft(request).await?;
         assert_eq!(reopened.identity, draft.identity);
         assert_eq!(reopened.content, draft.content);
         assert_eq!(
             runtime
+                .sessions()
                 .read_session_draft_attachment(
                     reopened.identity.thread_id.clone(),
                     reopened.attachments[0].id.clone()
@@ -2446,6 +2503,7 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
         let mut content = reopened.content;
         content.workspace_id = Some(fixture.workspace.id.clone());
         let edited = runtime
+            .sessions()
             .save_session_draft(reopened.identity.thread_id, reopened.revision, content)
             .await?;
         std::fs::write(fixture.home.path().join("mode"), "config")?;
