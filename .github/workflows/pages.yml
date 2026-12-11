@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'site/**'
+      - 'benchmarks/harbor/reports/**'
+      - 'benchmarks/harbor/schema/**'
       - '.github/workflows/pages.yml'
       - 'design/assets/readme-*.png'
       - 'code/anywork/assets/**'

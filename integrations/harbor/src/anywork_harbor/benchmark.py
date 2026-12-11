@@ -25,6 +25,7 @@ from .artifacts import read_json, sha256
 from .costs import decimal_text, decimal_value, sum_decimal
 from .errors import ERROR_POLICY
 from .history_seed import catalog_identity, tree_hashes, validate_seed
+from .pricing import PricingTable
 from .render_profile import load_profile, render_profile
 
 HARBOR_COMMIT = "06d0e86a8cfbac213548e0caec533afc5d81ff31"
@@ -145,38 +146,89 @@ def binary_identity(binary: Path, build_info: Path | None = None) -> dict:
 
 
 async def prepare(args) -> Path:
+    suite = args.suite
+    variants = args.variants or (["B"] if suite == "smoke" else ["A", "B", "C", "D"])
+    needs_anywork = any(variant != "A" for variant in variants)
+    direct_requested = bool(
+        getattr(args, "direct", False)
+        or getattr(args, "provider", None)
+        or getattr(args, "base_url", None)
+        or getattr(args, "api_key_env", None)
+        or getattr(args, "api", None)
+    )
+    if direct_requested and (args.base_config is not None or args.account is not None):
+        raise ValueError("直连参数模式与 --base-config / --account 互斥")
+    if needs_anywork:
+        if args.release is None and args.binary is None:
+            raise ValueError("包含 Anywork 评测组时必须提供 --binary 或 --release")
+        if direct_requested:
+            if any(variant in ("C", "D") for variant in variants):
+                raise ValueError("直连模式为单模型临时账号，仅支持 A / B 组；C / D 组需使用 --base-config")
+            provider = getattr(args, "provider", None) or "openai-compatible"
+            if provider == "openai-compatible" and not getattr(args, "base_url", None):
+                raise ValueError("openai-compatible 直连模式必须提供 --base-url")
+            if getattr(args, "api", None) is not None and provider != "openai-compatible":
+                raise ValueError("--api 仅用于 openai-compatible 直连模式")
+        else:
+            if args.base_config is None or not args.account:
+                raise ValueError("配置模式必须同时提供 --base-config 与 --account")
+    if "A" in variants and not args.baseline_version:
+        raise ValueError("外部基线必须固定 baseline-version")
+    codex_auth_file = getattr(args, "codex_auth_file", None)
+    if codex_auth_file is not None:
+        codex_auth_file = codex_auth_file.expanduser().resolve()
+        if not codex_auth_file.is_file():
+            raise ValueError(f"指定的 codex auth.json 不存在：{codex_auth_file}")
+
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    if args.release:
-        binary = install_release(args.release, output / "release")
-        build_info = binary.parent / "build-info.json"
-    else:
-        binary = args.binary.resolve()
-        build_info = args.build_info or (
-            binary.parent / "build-info.json"
-            if (binary.parent / "build-info.json").is_file()
-            else None
-        )
-    identity = binary_identity(binary, build_info)
-    if args.release and identity["gitCommit"] is None:
-        raise ValueError("发布构件必须具有真实构建提交")
-    shutil.copy2(binary, output / "anywk")
-    base = load_profile(args.base_config)
-    if base.get("skills", {}).get("external_dirs"):
-        raise ValueError("冻结评测请使用 --skill-dir 上传来源，并清空未冻结的容器 external_dirs")
+
+    identity = None
+    binary_path = None
+    if needs_anywork:
+        if args.release:
+            binary = install_release(args.release, output / "release")
+            build_info = binary.parent / "build-info.json"
+        else:
+            binary = args.binary.resolve()
+            build_info = args.build_info or (
+                binary.parent / "build-info.json"
+                if (binary.parent / "build-info.json").is_file()
+                else None
+            )
+        identity = binary_identity(binary, build_info)
+        if args.release and identity["gitCommit"] is None:
+            raise ValueError("发布构件必须具有真实构建提交")
+        shutil.copy2(binary, output / "anywk")
+        binary_path = str(output / "anywk")
+
+    connection_mode = (
+        "baseline" if not needs_anywork else ("direct" if direct_requested else "profile")
+    )
+    base = None
+    if connection_mode == "profile":
+        base = load_profile(args.base_config)
+        if base.get("skills", {}).get("external_dirs"):
+            raise ValueError("冻结评测请使用 --skill-dir 上传来源，并清空未冻结的容器 external_dirs")
+        for name in args.env_name:
+            if name not in {
+                account.get("bearer_token_env") for account in base["models"]["accounts"].values()
+            }:
+                raise ValueError("env-name 必须引用原生账号声明的凭据变量")
+
     _, native_model = parse_model_name(args.model, skip_model_parsing=args.skip_model_parsing)
-    for name in args.env_name:
-        if name not in {
-            account.get("bearer_token_env") for account in base["models"]["accounts"].values()
-        }:
-            raise ValueError("env-name 必须引用原生账号声明的凭据变量")
+    env_names = list(dict.fromkeys([*args.env_name, *([args.api_key_env] if getattr(args, "api_key_env", None) else [])]))
+
+    pricing_file = getattr(args, "pricing_file", None)
+    pricing_table = PricingTable.from_file(pricing_file)
+    pricing_path_str = str(pricing_file.resolve()) if pricing_file is not None else None
+
     manifest = read_json(args.task_manifest)
     reward_keys = manifest.get("rewardKeys", [])
     if len(reward_keys) > 1 and args.reward_key is None:
         raise ValueError("多个奖励键时必须显式选择 --reward-key")
     if reward_keys and args.reward_key is not None and args.reward_key not in reward_keys:
         raise ValueError("所选奖励键不在任务清单中")
-    suite = args.suite
     if manifest["suite"] != suite:
         raise ValueError("任务 manifest 与 suite 不一致")
     if suite == "smoke":
@@ -193,10 +245,14 @@ async def prepare(args) -> Path:
             configs = configs[:10]
         if suite == "dev" and len(configs) != 10:
             raise ValueError("开发集必须解析出十个任务")
+    requested_task_ids = list(dict.fromkeys(getattr(args, "task_id", []) or []))
+    task_selection = "subset" if requested_task_ids else "canonical"
     tasks = []
     for index, config in enumerate(configs):
         source = config.get_local_path()
         task = Task(source)
+        if requested_task_ids and task.name not in requested_task_ids:
+            continue
         destination = output / "tasks" / f"{index:04}"
         before = tree_hashes(source)
         shutil.copytree(source, destination)
@@ -220,12 +276,14 @@ async def prepare(args) -> Path:
                 "agentTimeoutSec": 1800 if suite == "dev" else task.config.agent.timeout_sec,
             }
         )
+    if requested_task_ids:
+        found = {task["id"] for task in tasks}
+        missing_ids = [tid for tid in requested_task_ids if tid not in found]
+        if missing_ids:
+            raise ValueError(f"指定的 --task-id 不在当前 suite 中：{', '.join(missing_ids)}")
     if not tasks or len({task["id"] for task in tasks}) != len(tasks):
         raise ValueError("任务为空或身份重复")
-    variants = args.variants or (["B"] if suite == "smoke" else ["A", "B", "C", "D"])
-    if "A" in variants and not args.baseline_version:
-        raise ValueError("外部基线必须固定 baseline-version")
-    if "D" in variants and identity["gitCommit"] is None:
+    if "D" in variants and (identity is None or identity["gitCommit"] is None):
         raise ValueError("D 组必须提供具有真实提交的二进制构建声明")
     if "D" in variants and args.history_seed is None:
         raise ValueError("D 组必须提供专用开发集冻结种子")
@@ -247,15 +305,16 @@ async def prepare(args) -> Path:
         hashes = tree_hashes(source)
         shutil.copytree(source, frozen)
         skills.append({"path": str(frozen), "files": hashes})
-    for variant in variants:
-        if variant != "A":
-            profile = render_profile(base, variant, args.account, native_model, args.effort)
-            profile_path = output / f"profile-{variant}.toml"
-            profile_path.write_text(tomlkit.dumps(profile))
-            profiles[variant] = {
-                "path": str(profile_path),
-                "sha256": sha256(profile_path.read_bytes()),
-            }
+    if connection_mode == "profile" and base is not None:
+        for variant in variants:
+            if variant != "A":
+                profile = render_profile(base, variant, args.account, native_model, args.effort)
+                profile_path = output / f"profile-{variant}.toml"
+                profile_path.write_text(tomlkit.dumps(profile))
+                profiles[variant] = {
+                    "path": str(profile_path),
+                    "sha256": sha256(profile_path.read_bytes()),
+                }
     if not math.isfinite(args.pass_threshold):
         raise ValueError("奖励阈值必须是有限数值")
     attempts = args.attempts or {"smoke": 1, "dev": 3, "full": 5}[suite]
@@ -277,8 +336,10 @@ async def prepare(args) -> Path:
         "schemaVersion": 1,
         "planId": str(uuid4()),
         "suite": suite,
+        "taskSelection": task_selection,
+        "connectionMode": connection_mode,
         "binary": identity,
-        "binaryPath": str(output / "anywk"),
+        "binaryPath": binary_path,
         "harborCommit": HARBOR_COMMIT,
         "lockHash": sha256(lock.read_bytes()) if lock.exists() else args.lock_hash,
         "adapterSourceHash": adapter_source_hash(),
@@ -286,15 +347,24 @@ async def prepare(args) -> Path:
         "taskManifestHash": sha256(args.task_manifest.read_bytes()),
         "tasks": tasks,
         "profiles": profiles,
-        "catalogHash": catalog_identity(base),
+        "catalogHash": catalog_identity(base) if base is not None else None,
         "pricingHash": digest_object(
             {key: account["catalog"] for key, account in base["models"]["accounts"].items()}
-        ),
+        )
+        if base is not None
+        else None,
+        "pricingTableVersion": pricing_table.version if pricing_table is not None else None,
+        "pricingFile": pricing_path_str,
         "variants": variants,
         "model": args.model,
         "nativeModel": native_model,
         "skipModelParsing": args.skip_model_parsing,
         "accountId": args.account,
+        "directProvider": getattr(args, "provider", None),
+        "directBaseUrl": getattr(args, "base_url", None),
+        "directApiKeyEnv": getattr(args, "api_key_env", None),
+        "directApi": getattr(args, "api", None),
+        "codexAuthFile": str(codex_auth_file) if codex_auth_file is not None else None,
         "effort": args.effort,
         "mode": args.mode,
         "maxModelSteps": args.max_model_steps,
@@ -302,7 +372,7 @@ async def prepare(args) -> Path:
         "baselineVersion": args.baseline_version,
         "historySeedHash": seed_hash,
         "historySeedDir": str(output / "history-seed") if seed_hash else None,
-        "envNames": args.env_name,
+        "envNames": env_names,
         "skills": skills,
         "attempts": attempts,
         "slots": slots,
@@ -310,6 +380,7 @@ async def prepare(args) -> Path:
         "rewardKeyExplicit": args.reward_key is not None,
         "passThreshold": args.pass_threshold,
         "costStopUsd": decimal_text(decimal_value(str(args.cost_stop_usd))),
+        "costStopBasis": getattr(args, "cost_stop_basis", "standard"),
         "concurrency": 1,
         "retry": 0,
     }
@@ -326,7 +397,10 @@ def validate_plan(path: Path) -> dict:
     if digest_object(plan) != digest or plan["schemaVersion"] != 1:
         raise ValueError("计划摘要不匹配")
     plan["hash"] = digest
-    if sha256(Path(plan["binaryPath"]).read_bytes()) != plan["binary"]["binarySha256"]:
+    if (
+        plan.get("binaryPath") is not None
+        and sha256(Path(plan["binaryPath"]).read_bytes()) != plan["binary"]["binarySha256"]
+    ):
         raise ValueError("二进制已改变")
     if plan["harborCommit"] != HARBOR_COMMIT:
         raise ValueError("Harbor 身份已改变")
@@ -363,34 +437,61 @@ def job_config(plan, slot, output: Path, job_name: str) -> JobConfig:
             raise ValueError(f"缺少显式注入的凭据环境变量：{name}")
         env[name] = f"${{{name}}}"
     if slot["variant"] == "A":
+        baseline_env = dict(env)
+        if plan.get("directBaseUrl") and "OPENAI_BASE_URL" not in baseline_env:
+            baseline_env["OPENAI_BASE_URL"] = plan["directBaseUrl"]
+        api_key_env = plan.get("directApiKeyEnv")
+        if api_key_env and "OPENAI_API_KEY" not in baseline_env:
+            if not os.environ.get(api_key_env):
+                raise ValueError(f"缺少显式注入的凭据环境变量：{api_key_env}")
+            baseline_env["OPENAI_API_KEY"] = f"${{{api_key_env}}}"
+        if plan.get("codexAuthFile"):
+            auth_path = Path(plan["codexAuthFile"])
+            if not auth_path.is_file():
+                raise ValueError(f"Codex auth.json 不存在：{auth_path}")
+            baseline_env["CODEX_AUTH_JSON_PATH"] = str(auth_path)
+            baseline_env["CODEX_FORCE_AUTH_JSON"] = "1"
         agent = {
             "name": plan["baselineAgent"],
             "model_name": plan["model"],
-            "env": env,
+            "env": baseline_env,
             "kwargs": {"version": plan["baselineVersion"]},
         }
         if plan["effort"]:
             agent["kwargs"]["reasoning_effort"] = plan["effort"]
     else:
+        is_direct = plan.get("connectionMode") == "direct"
+        kwargs = {
+            "binary_path": plan["binaryPath"],
+            "mode": plan["mode"],
+            "max_model_steps": plan["maxModelSteps"],
+            "reasoning_effort": plan["effort"],
+            "no_default_user_skills": True,
+            "extra_skill_dirs": [skill["path"] for skill in plan["skills"]],
+        }
+        if is_direct:
+            kwargs.update(
+                direct=True,
+                direct_provider=plan.get("directProvider"),
+                direct_base_url=plan.get("directBaseUrl"),
+                direct_api_key_env=plan.get("directApiKeyEnv"),
+                direct_api=plan.get("directApi"),
+            )
+        else:
+            kwargs.update(
+                config_path=plan["profiles"][slot["variant"]]["path"],
+                account_id=plan["accountId"],
+            )
+            if slot["variant"] == "D":
+                kwargs["history_seed_dir"] = plan["historySeedDir"]
+                kwargs["expected_git_commit"] = plan["binary"]["gitCommit"]
         agent = {
             "import_path": "anywork_harbor.agent:AnyworkInstalledAgent",
             "model_name": plan["model"],
             "skip_model_parsing": plan["skipModelParsing"],
             "env": env,
-            "kwargs": {
-                "binary_path": plan["binaryPath"],
-                "config_path": plan["profiles"][slot["variant"]]["path"],
-                "account_id": plan["accountId"],
-                "mode": plan["mode"],
-                "max_model_steps": plan["maxModelSteps"],
-                "reasoning_effort": plan["effort"],
-                "no_default_user_skills": True,
-                "extra_skill_dirs": [skill["path"] for skill in plan["skills"]],
-            },
+            "kwargs": kwargs,
         }
-        if slot["variant"] == "D":
-            agent["kwargs"]["history_seed_dir"] = plan["historySeedDir"]
-            agent["kwargs"]["expected_git_commit"] = plan["binary"]["gitCommit"]
     if plan["suite"] == "dev":
         agent["override_timeout_sec"] = 1800
     return JobConfig.model_validate(
@@ -453,20 +554,25 @@ async def run_plan(args):
                     value.update(status="interrupted", costComplete=False, costUsd=None)
             atomic_json(state_path, state)
             return
+        cost_basis = plan.get("costStopBasis", "standard")
         started = time.monotonic()
         for slot in plan["slots"]:
             if slot["slotId"] in state["slots"]:
                 continue
             records = list(state["slots"].values())
-            if any(
-                not r.get("costComplete")
-                or not r.get("cleanupClean", True)
-                or r.get("artifactValidation") == "failed"
+            if cost_basis == "reference":
+                cost_missing = any(r.get("referenceCostUsd") is None for r in records)
+                total_spent = sum_decimal(r["referenceCostUsd"] for r in records) if not cost_missing else None
+            else:
+                cost_missing = any(not r.get("costComplete") for r in records)
+                total_spent = sum_decimal(r["costUsd"] for r in records) if not cost_missing else None
+            if cost_missing or any(
+                not r.get("cleanupClean", True) or r.get("artifactValidation") == "failed"
                 for r in records
             ):
                 state["stopReason"] = "unknownCostOrUncleanInfrastructure"
                 break
-            if sum_decimal(r["costUsd"] for r in records) >= decimal_value(str(threshold)):
+            if total_spent is not None and total_spent >= decimal_value(str(threshold)):
                 state["stopReason"] = "costStopReached"
                 break
             task = next(t for t in plan["tasks"] if t["id"] == slot["taskId"])
@@ -532,16 +638,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare", help="冻结输入；不调用模型")
-    source = prep.add_mutually_exclusive_group(required=True)
+    source = prep.add_mutually_exclusive_group(required=False)
     source.add_argument("--binary", type=Path)
     source.add_argument("--release")
     prep.add_argument("--build-info", type=Path)
     prep.add_argument("--fixture-binary", type=Path)
     prep.add_argument("--skill-dir", type=Path, action="append", default=[])
-    prep.add_argument("--base-config", type=Path, required=True)
+    prep.add_argument("--base-config", type=Path)
+    prep.add_argument("--direct", action="store_true", help="使用 anywk --no-user-config 直连参数模式")
+    prep.add_argument("--provider", help="直连供应商模板 ID（如 openai、deepseek、openai-compatible）")
+    prep.add_argument("--base-url", help="直连地址；A 组 Codex 同时映射为 OPENAI_BASE_URL")
+    prep.add_argument("--api-key-env", help="直连凭据环境变量名（只记录变量名，不保存密钥）")
+    prep.add_argument("--api", choices=["chat-completions", "responses"], help="openai-compatible 线协议")
+    prep.add_argument("--codex-auth-file", type=Path, help="A 组 Codex 复用的本机 auth.json 路径")
     prep.add_argument("--suite", choices=["smoke", "dev", "full"], required=True)
     prep.add_argument("--task-manifest", type=Path, required=True)
-    prep.add_argument("--account", required=True)
+    prep.add_argument("--task-id", action="append", default=[], help="仅挑选指定任务 ID 子集（可重复）")
+    prep.add_argument("--account")
     prep.add_argument("--model", required=True)
     prep.add_argument("--skip-model-parsing", action="store_true")
     prep.add_argument("--effort")
@@ -557,6 +670,13 @@ def main(argv=None):
     prep.add_argument("--reward-key")
     prep.add_argument("--pass-threshold", type=float, default=1.0)
     prep.add_argument("--cost-stop-usd", type=positive_cost, required=True)
+    prep.add_argument(
+        "--cost-stop-basis",
+        choices=["standard", "reference"],
+        default="standard",
+        help="停机预算口径：standard（原生标准账单）或 reference（参考单价表估算）",
+    )
+    prep.add_argument("--pricing-file", type=Path, help="可选参考单价表 JSON 路径")
     prep.add_argument("--output", type=Path, required=True)
     run = sub.add_parser("run", help="按计划显式调用 Harbor")
     run.add_argument("--plan", type=Path, required=True)

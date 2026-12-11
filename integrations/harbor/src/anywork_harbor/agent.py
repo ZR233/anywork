@@ -8,7 +8,7 @@ import tempfile
 import time
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
-from typing import ClassVar
+from typing import ClassVar, Literal
 from uuid import uuid4
 
 from harbor.agents.agent_auth_resolution import parse_model_name
@@ -28,8 +28,13 @@ from .trajectory import convert_run_to_atif, populate_context
 
 class AnyworkOptions(InstalledAgentOptions):
     binary_path: Path | None = None
-    config_path: Path
-    account_id: str = Field(min_length=1)
+    config_path: Path | None = None
+    account_id: str | None = Field(default=None, min_length=1)
+    direct: bool = False
+    direct_provider: str | None = None
+    direct_base_url: str | None = None
+    direct_api_key_env: str | None = None
+    direct_api: Literal["chat-completions", "responses"] | None = None
     mode: str = "mode.simple"
     max_model_steps: int | None = Field(default=None, gt=0)
     no_default_user_skills: bool = True
@@ -45,6 +50,30 @@ class AnyworkOptions(InstalledAgentOptions):
             raise ValueError("历史种子必须提供 expected_git_commit")
         if not self.skip_install and self.binary_path is None:
             raise ValueError("安装必须提供 binary_path")
+        has_direct_fields = any(
+            value is not None
+            for value in (
+                self.direct_provider,
+                self.direct_base_url,
+                self.direct_api_key_env,
+                self.direct_api,
+            )
+        )
+        if self.direct:
+            if self.config_path is not None or self.account_id is not None:
+                raise ValueError("直连模式不能同时提供 config_path 或 account_id")
+            if self.history_seed_dir is not None:
+                raise ValueError("直连模式不支持历史种子")
+            provider = self.direct_provider or "openai-compatible"
+            if provider == "openai-compatible" and not self.direct_base_url:
+                raise ValueError("openai-compatible 直连模式必须提供 direct_base_url")
+            if self.direct_api is not None and provider != "openai-compatible":
+                raise ValueError("direct_api 仅用于 openai-compatible")
+        else:
+            if has_direct_fields:
+                raise ValueError("非直连模式不能提供 direct_* 参数")
+            if self.config_path is None or self.account_id is None:
+                raise ValueError("配置文件模式必须同时提供 config_path 与 account_id")
         return self
 
 
@@ -139,7 +168,7 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
         self.private = PurePosixPath("/tmp/anywk-harbor") / self.launcher_id
         self.native = self.environment_logs_dir / "native"
         config = self.options.config_path
-        if not config.is_file() or config.is_symlink():
+        if not self.options.direct and (config is None or not config.is_file() or config.is_symlink()):
             raise AnywkSetupError("config_path 必须是原生主配置文件")
         try:
             await self.exec_as_agent(environment, shlex.join(["mkdir", "-p", str(self.private)]))
@@ -165,7 +194,8 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
                     self.options.history_seed_dir / "data", str(self.private / "studio-home/data")
                 )
                 self._metadata["historySeedSha256"] = seed["seedHash"]
-            await environment.upload_file(config, str(self.private / "studio-home/config.toml"))
+            if not self.options.direct and config is not None:
+                await environment.upload_file(config, str(self.private / "studio-home/config.toml"))
             for name in ("launch.sh", "cancel.sh"):
                 script = files("anywork_harbor").joinpath("scripts", name)
                 with tempfile.TemporaryDirectory() as temporary:
@@ -179,10 +209,11 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
                 await environment.upload_dir(source, destination)
                 self.skill_dirs.append(destination)
             await self._own(environment, str(self.private))
-            await self.exec_as_agent(
-                environment,
-                shlex.join(["chmod", "600", str(self.private / "studio-home/config.toml")]),
-            )
+            if not self.options.direct:
+                await self.exec_as_agent(
+                    environment,
+                    shlex.join(["chmod", "600", str(self.private / "studio-home/config.toml")]),
+                )
         except (NonZeroAgentExitCodeError, OSError, ValueError, KeyError, TypeError) as error:
             raise AnywkSetupError("无法准备本 trial 的私有目录或全新输出目录") from error
 
@@ -195,17 +226,31 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
             str(self.private / "studio-home"),
             "--cwd",
             self.task_cwd,
-            "--account",
-            self.options.account_id,
-            "--model",
-            model,
-            "--mode",
-            self.options.mode,
-            "--prompt-file",
-            str(self.private / "prompt.txt"),
-            "--output-dir",
-            str(self.native),
         ]
+        if self.options.direct:
+            argv.append("--no-user-config")
+            if self.options.direct_provider is not None:
+                argv.extend(["--provider", self.options.direct_provider])
+            if self.options.direct_base_url is not None:
+                argv.extend(["--base-url", self.options.direct_base_url])
+            if self.options.direct_api_key_env is not None:
+                argv.extend(["--api-key-env", self.options.direct_api_key_env])
+            if self.options.direct_api is not None:
+                argv.extend(["--api", self.options.direct_api])
+        else:
+            argv.extend(["--account", self.options.account_id])
+        argv.extend(
+            [
+                "--model",
+                model,
+                "--mode",
+                self.options.mode,
+                "--prompt-file",
+                str(self.private / "prompt.txt"),
+                "--output-dir",
+                str(self.native),
+            ]
+        )
         if self.options.reasoning_effort is not None:
             argv.extend(["--reasoning-effort", self.options.reasoning_effort])
         if self.options.max_model_steps is not None:

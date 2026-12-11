@@ -1,0 +1,324 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anywork.dev/schemas/benchmarks/harbor-history-report/v1.schema.json",
+  "title": "AnyworkHarborHistoryReportV1",
+  "description": "Sanitized, repository-committable Harbor benchmark report for historical tracking and GitHub Pages visualization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "recordedAt",
+    "suite",
+    "taskSelection",
+    "dataset",
+    "planHash",
+    "harborCommit",
+    "attempts",
+    "passThreshold",
+    "model",
+    "effort",
+    "pricingTableVersion",
+    "note",
+    "taskIds",
+    "variants",
+    "pairedComparisons"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 128
+    },
+    "recordedAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z$"
+    },
+    "suite": {
+      "enum": ["smoke", "dev", "full"]
+    },
+    "taskSelection": {
+      "enum": ["canonical", "subset"]
+    },
+    "dataset": {
+      "type": ["string", "null"]
+    },
+    "planHash": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "harborCommit": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 64
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "passThreshold": {
+      "type": "number"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "effort": {
+      "type": ["string", "null"]
+    },
+    "pricingTableVersion": {
+      "type": ["string", "null"]
+    },
+    "note": {
+      "type": ["string", "null"],
+      "maxLength": 300
+    },
+    "taskIds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "variants": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/VariantReport"
+      }
+    },
+    "pairedComparisons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PairedComparison"
+      }
+    }
+  },
+  "$defs": {
+    "decimalOrNull": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullableRatio": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "nullableNonNegativeNumber": {
+      "type": ["number", "null"],
+      "minimum": 0
+    },
+    "nullableNonNegativeInt": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "LatencySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["n", "p50", "p95"],
+      "properties": {
+        "n": { "type": "integer", "minimum": 0 },
+        "p50": { "$ref": "#/$defs/nullableNonNegativeNumber" },
+        "p95": { "$ref": "#/$defs/nullableNonNegativeNumber" }
+      }
+    },
+    "TokenSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "cachedInput",
+        "cacheWrite",
+        "output",
+        "reasoning",
+        "total",
+        "cacheHitRate"
+      ],
+      "properties": {
+        "input": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "cachedInput": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "cacheWrite": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "output": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "reasoning": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "total": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "cacheHitRate": { "$ref": "#/$defs/nullableRatio" }
+      }
+    },
+    "CostSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "standardUsd",
+        "knownStandardUsd",
+        "actualUsd",
+        "knownActualUsd",
+        "referenceUsd",
+        "knownReferenceUsd",
+        "baselineReportedUsd"
+      ],
+      "properties": {
+        "standardUsd": { "$ref": "#/$defs/decimalOrNull" },
+        "knownStandardUsd": { "$ref": "#/$defs/decimalOrNull" },
+        "actualUsd": { "$ref": "#/$defs/decimalOrNull" },
+        "knownActualUsd": { "$ref": "#/$defs/decimalOrNull" },
+        "referenceUsd": { "$ref": "#/$defs/decimalOrNull" },
+        "knownReferenceUsd": { "$ref": "#/$defs/decimalOrNull" },
+        "baselineReportedUsd": { "$ref": "#/$defs/decimalOrNull" }
+      }
+    },
+    "HarnessDiagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inferences",
+        "toolCalls",
+        "toolErrorCalls",
+        "toolErrorRate",
+        "discoverToolsCalls",
+        "discoverListCalls",
+        "discoverDetailsCalls",
+        "redundantDiscoverCalls",
+        "discoverOnlyInferences",
+        "discoverOnlyInferenceRatio",
+        "discoverCostShare",
+        "discoverThenRunCodePairs",
+        "runCodeCalls",
+        "compactionCount"
+      ],
+      "properties": {
+        "inferences": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "toolCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "toolErrorCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "toolErrorRate": { "$ref": "#/$defs/nullableRatio" },
+        "discoverToolsCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "discoverListCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "discoverDetailsCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "redundantDiscoverCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "discoverOnlyInferences": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "discoverOnlyInferenceRatio": { "$ref": "#/$defs/nullableRatio" },
+        "discoverCostShare": { "$ref": "#/$defs/nullableRatio" },
+        "discoverThenRunCodePairs": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "runCodeCalls": { "$ref": "#/$defs/nullableNonNegativeInt" },
+        "compactionCount": { "$ref": "#/$defs/nullableNonNegativeInt" }
+      }
+    },
+    "TaskSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "scheduled",
+        "valid",
+        "successes",
+        "deliveryRate",
+        "validRewardMean",
+        "timeouts",
+        "wallMsMean",
+        "tokens",
+        "costs",
+        "diagnostics"
+      ],
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1 },
+        "scheduled": { "type": "integer", "minimum": 0 },
+        "valid": { "type": "integer", "minimum": 0 },
+        "successes": { "type": "integer", "minimum": 0 },
+        "deliveryRate": { "$ref": "#/$defs/nullableRatio" },
+        "validRewardMean": { "type": ["number", "null"] },
+        "timeouts": { "type": "integer", "minimum": 0 },
+        "wallMsMean": { "$ref": "#/$defs/nullableNonNegativeNumber" },
+        "tokens": { "$ref": "#/$defs/TokenSummary" },
+        "costs": { "$ref": "#/$defs/CostSummary" },
+        "diagnostics": { "$ref": "#/$defs/HarnessDiagnostics" }
+      }
+    },
+    "VariantReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "variant",
+        "agent",
+        "version",
+        "gitCommit",
+        "mode",
+        "connectionMode",
+        "planned",
+        "scheduled",
+        "valid",
+        "invalid",
+        "successes",
+        "timeouts",
+        "deliveryRate",
+        "validRewardMean",
+        "latencyMs",
+        "tokens",
+        "costs",
+        "diagnostics",
+        "tasks"
+      ],
+      "properties": {
+        "variant": { "enum": ["A", "B", "C", "D"] },
+        "agent": { "type": "string", "minLength": 1 },
+        "version": { "type": ["string", "null"] },
+        "gitCommit": { "type": ["string", "null"] },
+        "mode": { "type": ["string", "null"] },
+        "connectionMode": { "enum": ["direct", "profile", "baseline"] },
+        "planned": { "type": "integer", "minimum": 0 },
+        "scheduled": { "type": "integer", "minimum": 0 },
+        "valid": { "type": "integer", "minimum": 0 },
+        "invalid": { "type": "integer", "minimum": 0 },
+        "successes": { "type": "integer", "minimum": 0 },
+        "timeouts": { "type": "integer", "minimum": 0 },
+        "deliveryRate": { "$ref": "#/$defs/nullableRatio" },
+        "validRewardMean": { "type": ["number", "null"] },
+        "latencyMs": { "$ref": "#/$defs/LatencySummary" },
+        "tokens": { "$ref": "#/$defs/TokenSummary" },
+        "costs": { "$ref": "#/$defs/CostSummary" },
+        "diagnostics": { "$ref": "#/$defs/HarnessDiagnostics" },
+        "tasks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TaskSummary" }
+        }
+      }
+    },
+    "PairedComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "left",
+        "right",
+        "nTasks",
+        "missingPairs",
+        "meanRewardDifference",
+        "interval95",
+        "stableConclusionAllowed"
+      ],
+      "properties": {
+        "left": { "enum": ["A", "B", "C", "D"] },
+        "right": { "enum": ["A", "B", "C", "D"] },
+        "nTasks": { "type": "integer", "minimum": 0 },
+        "missingPairs": { "type": "integer", "minimum": 0 },
+        "meanRewardDifference": { "type": ["number", "null"] },
+        "interval95": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": ["number", "null"] }
+        },
+        "stableConclusionAllowed": { "type": "boolean" }
+      }
+    }
+  }
+}
