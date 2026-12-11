@@ -345,3 +345,129 @@ impl<H: Send + 'static> GenerationRegistry<H> {
         await_activation(result).await
     }
 }
+
+impl<H> GenerationRegistry<H> {
+    /// The per-member gate orders close, evaluation, retained activation and input.
+    /// Never wait while holding the generation lock.
+    pub async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = self
+            .state()
+            .session
+            .close
+            .operation_gates
+            .operation_gate(id);
+        gate.lock_owned().await
+    }
+    pub fn broadcast_close_cancellation(&self) {
+        let signals = self.state().session.prepare_shutdown();
+        signals.cancel();
+    }
+
+    /// 全局最终 ACK：等待**全部**已准入的 `creating`/`preparing_children` owner 真实排空。
+    ///
+    /// 与独立树关闭并发进行，不是前置 barrier；但 close_session 成功返回前必须等到它完成，避免仍在
+    /// 清理/持有资源的准备 owner 被误判为已停（否则严格关闭会停 writer / 关库 / 发布 `Stopped`）。
+    /// 取消已广播，`closing` 保证不会新增准备 owner，因此集合只会收缩。
+    pub async fn await_all_preparations_drained(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let drained = {
+                let state = self.state();
+                !state.session.activation.has_live_preparations()
+            };
+            if drained {
+                break;
+            }
+            changed.await;
+        }
+    }
+
+    /// 等待并只等待某个节点的自身依赖型准备过程排空。
+    ///
+    /// 覆盖两类真实依赖：节点**自身**的创建准备（`creating`/`preparing_children` 含该 id），以及
+    /// 节点**子项**的创建准备（`creating` 的 parent/`preparing_children` 的 parent 指向该 id）。
+    /// 取消已由 `close_session` 会话内广播；这里只在该节点确有对应准备过程时等待其真实离开注册表，不等待
+    /// 任何其他分支或全局集合。`closing`/`entry.native_mut()?.ready =false` 保证等待期间不会产生新的子过程。
+    pub async fn await_own_preparations_drained(&self, id: &str) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let blocked = {
+                let state = self.state();
+                state.session.activation.is_creating(id)
+                    || state.session.activation.is_preparing_child(id)
+                    || state
+                        .session
+                        .activation
+                        .preparations()
+                        .any(|(_, preparation)| preparation.parent_id.as_deref() == Some(id))
+                    || state
+                        .session
+                        .activation
+                        .preparing_children()
+                        .any(|(_, child)| child.parent == id)
+            };
+            if !blocked {
+                break;
+            }
+            changed.await;
+        }
+    }
+}
+
+impl<H: Send + 'static> GenerationRegistry<H> {
+    pub fn bind_workspace_preparation(
+        self: &Arc<Self>,
+        workspace: &crate::workspace_preparation::WorkspacePreparationOwner,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ThreadAssemblyError> {
+        let registry = Arc::downgrade(self);
+        let member = id.to_owned();
+        let cancellation = cancellation.clone();
+        workspace.install_binding_gate(id, move |handoff| {
+            let registry = registry.upgrade().ok_or(ThreadAssemblyError::Closed)?;
+            let state = registry.state();
+            state
+                .session
+                .require_workspace_binding(&member, &cancellation)?;
+            handoff()
+        })
+    }
+
+    /// Admits exactly the spec prepared for the frozen activation; opaque factory output
+    /// cannot choose its parent or replace the selected root delegation.
+    pub fn begin_native_publication(
+        &self,
+        identity: &ThreadActivation,
+        spec: &crate::native_assembly::StudioThreadSpec,
+        delegation: Option<pl_studio_protocol::DelegationSettings>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ThreadAssemblyError> {
+        if spec.id.as_str() != identity.id() || spec.parent_id.as_deref() != identity.parent_id() {
+            return Err(ThreadAssemblyError::Identity(spec.id.clone()));
+        }
+        if let Some(selection) = delegation
+            && spec.frozen_delegation()? != selection
+        {
+            return Err(ThreadAssemblyError::Identity(
+                "prepared root delegation differs from its preflight".into(),
+            ));
+        }
+        if cancellation.is_cancelled() {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        self.state()
+            .session
+            .activation
+            .begin_publication(identity.id(), identity.clone());
+        Ok(())
+    }
+
+    pub fn end_native_publication(&self, id: &str) {
+        self.state().session.activation.end_publication(id);
+    }
+}

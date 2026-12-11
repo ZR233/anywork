@@ -633,72 +633,13 @@ impl SessionRuntime {
     pub(crate) async fn close_session(&self) -> SessionCloseReport {
         self.0.close_session(self.clone()).await
     }
-
-    pub(crate) fn broadcast_close_cancellation(&self) {
-        let signals = self.0.state().session.prepare_shutdown();
-        signals.cancel();
-    }
-
-    /// 全局最终 ACK：等待**全部**已准入的 `creating`/`preparing_children` owner 真实排空。
-    ///
-    /// 与独立树关闭并发进行，不是前置 barrier；但 close_session 成功返回前必须等到它完成，避免仍在
-    /// 清理/持有资源的准备 owner 被误判为已停（否则严格关闭会停 writer / 关库 / 发布 `Stopped`）。
-    /// 取消已广播，`closing` 保证不会新增准备 owner，因此集合只会收缩。
-    pub(crate) async fn await_all_preparations_drained(&self) {
-        loop {
-            let changed = self.0.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let drained = {
-                let state = self.0.state();
-                !state.session.activation.has_live_preparations()
-            };
-            if drained {
-                break;
-            }
-            changed.await;
-        }
-    }
-
-    /// 等待并只等待某个节点的自身依赖型准备过程排空。
-    ///
-    /// 覆盖两类真实依赖：节点**自身**的创建准备（`creating`/`preparing_children` 含该 id），以及
-    /// 节点**子项**的创建准备（`creating` 的 parent/`preparing_children` 的 parent 指向该 id）。
-    /// 取消已由 `close_session` 会话内广播；这里只在该节点确有对应准备过程时等待其真实离开注册表，不等待
-    /// 任何其他分支或全局集合。`closing`/`entry.native_mut()?.ready =false` 保证等待期间不会产生新的子过程。
-    pub(crate) async fn await_own_preparations_drained(&self, id: &str) {
-        loop {
-            let changed = self.0.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let blocked = {
-                let state = self.0.state();
-                state.session.activation.is_creating(id)
-                    || state.session.activation.is_preparing_child(id)
-                    || state
-                        .session
-                        .activation
-                        .preparations()
-                        .any(|(_, preparation)| preparation.parent_id.as_deref() == Some(id))
-                    || state
-                        .session
-                        .activation
-                        .preparing_children()
-                        .any(|(_, child)| child.parent == id)
-            };
-            if !blocked {
-                break;
-            }
-            changed.await;
-        }
-    }
 }
 
 impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
     type Error = ThreadAssemblyError;
 
     fn cancel_admitted(&self) {
-        self.broadcast_close_cancellation();
+        self.0.broadcast_close_cancellation();
     }
 
     fn uncovered(&self, covered: &BTreeSet<String>) -> pl_studio_session::shutdown::CloseBatch {
@@ -751,7 +692,7 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
     }
 
     async fn drain_member_preparations(&self, id: &str) {
-        self.await_own_preparations_drained(id).await;
+        self.0.await_own_preparations_drained(id).await;
     }
 
     async fn discard_unpublished(&self, id: &str) -> Result<(), Self::Error> {
@@ -768,7 +709,7 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
     }
 
     async fn drain_preparations(&self) {
-        self.await_all_preparations_drained().await;
+        self.0.await_all_preparations_drained().await;
     }
 
     fn failed_preparations(&self) -> Vec<String> {

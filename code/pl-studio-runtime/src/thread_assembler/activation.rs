@@ -132,7 +132,7 @@ impl SessionRuntime {
                             None => Vec::new(),
                         };
                         workspace_owner.bind_native_resources(resources);
-                        owner.bind_workspace_preparation(
+                        owner.0.bind_workspace_preparation(
                             &workspace_owner,
                             identity.id(),
                             &cancellation,
@@ -147,34 +147,14 @@ impl SessionRuntime {
                                 current,
                             })
                             .await?;
-                        if spec.id.as_str() != identity.id()
-                            || spec.parent_id.as_deref() != identity.parent_id()
-                        {
-                            return Err(ThreadAssemblyError::Identity(spec.id));
-                        }
-                        if let Some(selection) = delegation
-                            && spec.frozen_delegation()? != selection
-                        {
-                            return Err(ThreadAssemblyError::Identity(
-                                "prepared root delegation differs from its preflight".into(),
-                            ));
-                        }
-                        if cancellation.is_cancelled() {
-                            return Err(ThreadAssemblyError::Closed);
-                        }
-                        owner
-                            .0
-                            .state()
-                            .session
-                            .activation
-                            .begin_publication(identity.id(), identity.clone());
+                        owner.0.begin_native_publication(
+                            &identity,
+                            &spec,
+                            delegation,
+                            &cancellation,
+                        )?;
                         let assembled = owner.assemble_reserved(spec, reservation).await;
-                        owner
-                            .0
-                            .state()
-                            .session
-                            .activation
-                            .end_publication(identity.id());
+                        owner.0.end_native_publication(identity.id());
                         assembled
                     })
                 },

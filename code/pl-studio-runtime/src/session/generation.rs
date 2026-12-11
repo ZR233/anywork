@@ -224,14 +224,7 @@ impl SessionRuntime {
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
     /// Never acquire a lifecycle lock while holding this permit. No model Turn is awaited here.
     pub(crate) async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = self
-            .0
-            .state()
-            .session
-            .close
-            .operation_gates
-            .operation_gate(id);
-        gate.lock_owned().await
+        self.0.agent_operation(id).await
     }
 
     pub(crate) fn ensure_agent_admission_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {

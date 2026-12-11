@@ -26,27 +26,6 @@ impl WorkspaceBindingAdmission for WorkspacePreparationOwner {
         WorkspacePreparationOwner::with_binding_admission(self, id, handoff)
     }
 }
-impl super::SessionRuntime {
-    pub(crate) fn bind_workspace_preparation(
-        &self,
-        workspace: &WorkspacePreparationOwner,
-        id: &str,
-        cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<(), ThreadAssemblyError> {
-        let registry = Arc::downgrade(&self.0);
-        let member = id.to_owned();
-        let cancellation = cancellation.clone();
-        workspace.install_binding_gate(id, move |handoff| {
-            let registry = registry.upgrade().ok_or(ThreadAssemblyError::Closed)?;
-            let state = registry.state();
-            state
-                .session
-                .require_workspace_binding(&member, &cancellation)?;
-            handoff()
-        })
-    }
-}
-
 use pl_studio_session::unpublished_child::UnpublishedChild;
 
 pub(crate) fn unpublished_child(

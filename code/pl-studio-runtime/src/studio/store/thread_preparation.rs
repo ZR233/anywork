@@ -94,6 +94,7 @@ impl StudioStore {
             .map_err(adapt_preparation_error)
     }
 
+    #[cfg(test)]
     pub(crate) async fn require_preparation_save(
         &self,
         id: &str,

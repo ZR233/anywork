@@ -51,6 +51,7 @@ pub mod composer_staging;
 pub mod delegation;
 pub mod execution_commit;
 pub mod generation;
+pub mod generation_storage;
 pub mod history_query;
 pub mod interaction_command;
 pub mod interaction_key;

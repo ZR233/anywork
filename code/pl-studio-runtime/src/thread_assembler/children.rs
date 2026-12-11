@@ -208,7 +208,8 @@ impl super::SessionRuntime {
         // Preparation belongs to the session; a published child must not inherit call cancellation.
         let cancellation = tokio_util::sync::CancellationToken::new();
         let workspace = super::child_resources::new_workspace_preparation();
-        self.bind_workspace_preparation(&workspace, &id, &cancellation)?;
+        self.0
+            .bind_workspace_preparation(&workspace, &id, &cancellation)?;
         let unpublished = unpublished_child(caller.clone(), workspace, factory.clone());
         let registry = self.0.clone();
         let reservation =
