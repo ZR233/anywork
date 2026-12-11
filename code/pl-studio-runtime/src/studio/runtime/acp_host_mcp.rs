@@ -2541,7 +2541,8 @@ mod tests {
             target = Some(open.target.clone());
             let owner = fixture
                 .runtime
-                .sessions
+                .session_service
+                .table()
                 .get(&crate::SessionId::new(open.target.session_id.clone())?)
                 .context("session owner")?;
             let resources = owner
@@ -3432,7 +3433,8 @@ return proc.wait(pid)"#;
         let target = open.target.clone();
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("session owner")?;
         let resources = owner
@@ -3509,7 +3511,8 @@ return proc.wait(pid)"#;
             );
             let owner = fixture
                 .runtime
-                .sessions
+                .session_service
+                .table()
                 .get(&crate::SessionId::new(open.target.session_id.clone())?)
                 .context("published ACP owner")?;
             let resources = owner

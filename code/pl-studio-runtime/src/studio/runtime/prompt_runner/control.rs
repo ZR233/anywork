@@ -208,7 +208,7 @@ impl StudioRuntime {
         }
         .map_err(control_error)?;
         drop(agent_operation);
-        self.residency.touch(&thread_id);
+        self.session_service.residency().touch(&thread_id);
         Ok(self.continue_response(thread_id, operation))
     }
 

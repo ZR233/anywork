@@ -48,7 +48,7 @@ impl SessionReadOwner {
         };
         let resolved = crate::timeline::resolve_resource(
             &self.store,
-            &self.sessions,
+            self.domain.weak_table(),
             reader.as_ref(),
             thread_id,
             resource_id,
@@ -125,7 +125,7 @@ impl SessionReadOwner {
             bus_rx,
             initial_meta,
             initial_limit.max(1),
-            self.sessions.clone(),
+            self.domain.weak_table().clone(),
         )
         .await?;
         slot.register_feed(feed.close_handle());

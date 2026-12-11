@@ -12,7 +12,6 @@ use super::super::{
     AccountUsageRuntime, ShutdownProgressBus, SkillCatalogRuntime, StudioAgentFacility,
     StudioExternalRuntimes, StudioUpdateRuntime,
 };
-use pl_studio_session::residency::ThreadResidency;
 
 /// Owners and sources required to assemble one [`StudioRuntime`].
 pub(super) struct RuntimeAssemblyParts {
@@ -185,40 +184,47 @@ impl StudioRuntime {
                 workspace_recovery.scheduled_publisher(),
             ),
         )?;
-        // Cross-session readers lease the same owners as the runtime; the weak table keeps
-        // the reader from prolonging any session's life.
-        let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
-            directory: directory_state.clone(),
-            store: store.clone(),
-            sessions: sessions.downgrade(),
-            recovery: recovery.clone(),
-            observations: thread_observations.conversation_source(),
-            config: config_runtime.clone(),
-            statistics: statistics.clone(),
-        });
-        // Interaction decisions lease the same owners the runtime composes; the residency and
-        // lifecycle admission handles are created once and shared, never duplicated.
-        let residency = ThreadResidency::new();
         let lifecycle_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
         let runtime_state = StudioRuntimeState::new();
         let shutdown_latch = super::shutdown::ShutdownLatch::default();
         let composer_staging = super::super::composer::AttachmentStaging::default();
         let draft_start = super::super::session_draft::RunningStarts::default();
-        let session_drafts = pl_studio_session::session_draft::SessionDraftService::new(
+        let drafts = pl_studio_session::session_draft::SessionDraftService::new(
             store.product().clone(),
             (*directory_state).clone(),
             draft_start.clone(),
             composer_staging.clone(),
         );
+        let session_service = std::sync::Arc::new(pl_studio_session::SessionService::new(
+            store.product().clone(),
+            (*directory_state).clone(),
+            std::sync::Arc::new(recovery.clone()),
+            sessions,
+            store.conversation_registry().clone(),
+            drafts,
+            std::sync::Arc::new(super::super::session_draft::DraftWorkspaceAdapter {
+                worktrees: worktrees.clone(),
+                recovery: workspace_recovery.clone(),
+            }),
+            shutdown_latch.clone(),
+        ));
+        let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
+            domain: session_service.read_lease().clone(),
+            directory: directory_state.clone(),
+            store: store.clone(),
+            observations: thread_observations.conversation_source(),
+            config: config_runtime.clone(),
+            statistics: statistics.clone(),
+        });
         let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
             owner_epoch: owner_epoch.clone(),
-            sessions: sessions.clone(),
+            sessions: session_service.table().clone(),
             reads: session_reads.clone(),
             directory: directory_state.clone(),
             store: store.clone(),
             recovery: recovery.clone(),
             thread_factory: thread_factory.clone(),
-            residency: residency.clone(),
+            residency: session_service.residency().clone(),
             workspace_recovery: workspace_recovery.clone(),
             thread_observations: thread_observations.clone(),
             worktrees: worktrees.clone(),
@@ -255,13 +261,12 @@ impl StudioRuntime {
             model_catalog_tasks: Default::default(),
             tool_refresh: Default::default(),
             rejected_tools,
-            sessions,
+            session_service,
             thread_factory,
             instance_lock: RuntimeLockOwner::new(None),
             store,
             #[cfg(feature = "bot")]
             bots,
-            residency,
             shutdown_progress: ShutdownProgressBus::new(),
             config_runtime,
             builtin_resources: builtin,
@@ -288,7 +293,6 @@ impl StudioRuntime {
             updater,
             activation: Default::default(),
             composer_staging,
-            session_drafts,
             draft_start,
             ssh_manager,
             service_stops: Default::default(),

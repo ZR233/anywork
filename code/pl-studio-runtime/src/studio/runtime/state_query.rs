@@ -40,10 +40,7 @@ impl StudioRuntime {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
-        self.agent_facility
-            .directory_state
-            .read_thread_directory_page(cursor, limit)
-            .await
+        self.sessions().list_threads_page(cursor, limit).await
     }
 
     pub async fn query_threads(
@@ -52,10 +49,7 @@ impl StudioRuntime {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
-        self.agent_facility
-            .directory_state
-            .query_threads(query, cursor, limit)
-            .await
+        self.sessions().query_threads(query, cursor, limit).await
     }
 
     /// Reads one canonical Thread without activating its actor.

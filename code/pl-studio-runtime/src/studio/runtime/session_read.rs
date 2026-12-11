@@ -14,10 +14,10 @@
 use anyhow::Result;
 
 use crate::config::ConfigRuntime;
-use crate::session::{SessionRuntime, WeakSessionTable};
+use crate::session::SessionRuntime;
 use crate::studio::runtime::StatisticsService;
 use crate::studio::session_runtime::native_delivery::ConversationSource;
-use crate::studio::{StudioDirectoryState, StudioRecoveryRegistry, StudioStore};
+use crate::studio::{StudioDirectoryState, StudioStore};
 use crate::{StudioThreadDirectoryPage, ThreadDirectoryQuery};
 use pl_studio_session::session_reads::SessionReads;
 use pl_studio_storage::resource_store::FileResourceStore;
@@ -26,8 +26,8 @@ use pl_studio_storage::resource_store::FileResourceStore;
 pub(crate) struct SessionReadOwner {
     pub(in crate::studio::runtime) directory: StudioDirectoryState,
     pub(in crate::studio::runtime) store: StudioStore,
-    pub(in crate::studio::runtime) sessions: WeakSessionTable,
-    pub(in crate::studio::runtime) recovery: StudioRecoveryRegistry,
+    pub(in crate::studio::runtime) domain:
+        std::sync::Arc<pl_studio_session::session_service::SessionReadLease<SessionRuntime>>,
     pub(in crate::studio::runtime) observations: ConversationSource,
     pub(in crate::studio::runtime) config: ConfigRuntime,
     pub(in crate::studio::runtime) statistics: StatisticsService,
@@ -35,7 +35,7 @@ pub(crate) struct SessionReadOwner {
 
 impl SessionReadOwner {
     pub(in crate::studio::runtime) fn canonical(&self) -> SessionReads<'_> {
-        SessionReads::new(&self.directory, self.store.product(), &self.recovery)
+        self.domain.canonical()
     }
 
     pub(in crate::studio::runtime) async fn read_protocol_thread(
@@ -52,13 +52,12 @@ impl SessionReadOwner {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
-        self.directory.query_threads(query, cursor, limit).await
+        self.domain.query_threads(query, cursor, limit).await
     }
 
     /// Returns an already resident session owner; a cold session is not materialized.
     pub(crate) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
-        let sessions = self.sessions.upgrade()?;
-        sessions.resident_for_thread(&self.directory, thread_id)
+        self.domain.resident_for_thread(thread_id)
     }
 
     /// Read admission of one directory member, shared with the desktop's own reads.

@@ -66,7 +66,7 @@ impl StudioRuntime {
         };
         let result = crate::timeline::resolve_resource(
             &self.store,
-            &self.sessions.downgrade(),
+            &self.session_service.table().downgrade(),
             reader.as_ref(),
             &thread_id,
             &attachment_id,

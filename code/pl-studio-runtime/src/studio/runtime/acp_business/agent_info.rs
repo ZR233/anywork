@@ -39,7 +39,7 @@ impl StudioRuntime {
         } else {
             None
         };
-        let resources = if let Some(owner) = self.sessions.get(&session_id) {
+        let resources = if let Some(owner) = self.session_service.table().get(&session_id) {
             let resources = owner.resident_acp(&target.thread_id)?;
             if let Some(resources) = &resources {
                 ensure!(

@@ -55,7 +55,8 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         assert_eq!(ready.capabilities.as_ref().unwrap().system_prompt, append);
         assert!(ready.latest_turn_host_state.is_none());
         let owner = runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("live ACP owner")?;
         let resources = owner.resident_acp(&target.thread_id)?.context("live ACP")?;
@@ -594,7 +595,13 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
         .draft_session_dir(original.thread_id.as_str())?;
     assert_eq!(std::fs::read_dir(path.parent().unwrap())?.count(), 1);
     assert!(fixture.business_sessions()?.is_empty());
-    assert!(runtime.sessions.get(&original.session_id).is_none());
+    assert!(
+        runtime
+            .session_service
+            .table()
+            .get(&original.session_id)
+            .is_none()
+    );
     assert!(
         runtime
             .agent_facility
@@ -1020,7 +1027,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         let task_id =
             tokio::fs::read_to_string(fixture.home.path().join("program-task-id")).await?;
         let owner = runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("published ACP session")?;
         let resources = owner
@@ -2519,7 +2527,8 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert_ne!(target.agent_id, target.thread_id);
     let owner = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .get(&crate::SessionId::new(target.session_id.clone())?)
         .unwrap();
     assert!(
@@ -2879,7 +2888,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
 
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("owner")?;
         let resources = owner
@@ -3383,7 +3393,8 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
     let owner_id = crate::SessionId::new(original.target.session_id.clone())?;
     let owner = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .get(&owner_id)
         .context("Session owner")?;
     let old_resources = owner
@@ -3493,7 +3504,13 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
     }
     assert!(std::sync::Arc::ptr_eq(
         &owner.0,
-        &fixture.runtime.sessions.get(&owner_id).unwrap().0
+        &fixture
+            .runtime
+            .session_service
+            .table()
+            .get(&owner_id)
+            .unwrap()
+            .0
     ));
     let new_resources = owner
         .resident_acp(&first.target.thread_id)?
@@ -3552,7 +3569,8 @@ async fn cancelling_close_waiter_keeps_original_preparation_join_and_worker_tree
     });
     let owner = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .get(&crate::SessionId::new(open.target.session_id.clone())?)
         .unwrap();
     let resources = owner.resident_acp(&open.target.thread_id)?.unwrap();
@@ -3614,7 +3632,8 @@ async fn catalog_write_failure_retains_original_successful_reference_for_cleanup
     assert_eq!(error.kind, AcpBusinessFailureKind::Publication);
     let owner = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .get(&crate::SessionId::new(open.target.session_id.clone())?)
         .unwrap();
     assert!(
@@ -4134,7 +4153,8 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     };
     let owner = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .materialize(&root_identity.session_id)?;
     owner.retain_directory_identity(&root_identity)?;
     let leaf = owner
@@ -4359,7 +4379,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             }
         };
         let owner = runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("ACP session owner")?;
         let resources = owner
@@ -4604,7 +4625,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
         opened.completion.wait().await?;
         let original = opened.target.clone();
         let owner = runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(original.session_id.clone())?)
             .context("original ACP owner")?;
         let resources = owner
@@ -4721,7 +4743,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
             }
         }
         let reopened_resources = runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(reopened.target.session_id.clone())?)
             .context("reopened ACP owner")?
             .resident_acp(&reopened.target.thread_id)?
@@ -4815,7 +4838,8 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     // Mutate ACP workflow (triage -> simple -> planning) and Plan (save a non-blocking draft).
     let owner1 = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .get(&crate::SessionId::new(target1.session_id.clone())?)
         .context("owner1")?;
     let resources1 = owner1
@@ -4989,7 +5013,8 @@ async fn first_acp_observation_subscribes_when_the_program_owner_is_ready() -> R
     Fixture::ready(&mut open).await?;
     let session = fixture
         .runtime
-        .sessions
+        .session_service
+        .table()
         .get(&crate::SessionId::new(open.target.session_id.clone())?)
         .context("Studio session")?;
     let resources = session

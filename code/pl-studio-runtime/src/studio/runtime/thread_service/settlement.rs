@@ -31,7 +31,10 @@ impl TreeSettlementPipeline {
         let mut ids = ids.into_iter().collect::<Vec<_>>();
         ids.sort();
         ids.dedup();
-        let pins = runtime.residency.pin_many(ids.iter().cloned());
+        let pins = runtime
+            .session_service
+            .residency()
+            .pin_many(ids.iter().cloned());
         Self { _pins: pins, ids }
     }
 

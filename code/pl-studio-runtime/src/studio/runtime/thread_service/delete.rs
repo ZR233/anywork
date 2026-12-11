@@ -212,7 +212,7 @@ impl StudioRuntime {
             )
             .await?;
             for id in &ids {
-                self.residency.remove(id);
+                self.session_service.residency().remove(id);
             }
             // Git owns worktree removal. Dedicated execution and host roots are removed below
             // as a whole; archive temp migration/cleanup would only traverse them twice.

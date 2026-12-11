@@ -10,7 +10,7 @@ use pl_studio_protocol::{
 };
 use pl_studio_storage::{
     resource_store::FileResourceStore, studio_store::StudioStorage,
-    workspace_identity::WorkspaceIdentity,
+    workspace_identity::WorkspaceIdentity, worktree_lease::WorktreeLease,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -23,10 +23,10 @@ use crate::{
 /// Physical worktree/SSH inspection and settlement only. Session decides whether an
 /// attempt can be reopened and whether to retain its workspace or reuse its identity.
 /// The lease is the host's existing exact handle, not a second lease registry.
-pub trait DraftWorkspaceHost: Clone + Send + Sync + 'static {
-    type Lease: Send + 'static;
-    fn worktree(&self, owner: &str) -> Option<Self::Lease>;
-    fn preserve_worktree(&self, lease: Self::Lease) -> impl Future<Output = Result<()>> + Send;
+pub trait DraftWorkspaceHost: Send + Sync + 'static {
+    fn worktree(&self, owner: &str) -> Option<WorktreeLease>;
+    fn preserve_worktree(&self, lease: WorktreeLease)
+    -> futures::future::BoxFuture<'_, Result<()>>;
     fn settle_resources(
         &self,
         owner: &str,
@@ -146,10 +146,10 @@ impl SessionDraftService {
         .await?
     }
 
-    pub async fn get_or_create_session_draft<H: DraftWorkspaceHost>(
+    pub async fn get_or_create_session_draft(
         &self,
         closing: impl Future<Output = ()> + Send,
-        host: H,
+        host: Arc<dyn DraftWorkspaceHost>,
     ) -> Result<SessionDraft> {
         let paths = self.store.paths().clone();
         let studio = self.clone();
@@ -164,7 +164,9 @@ impl SessionDraftService {
                         .clone()
                         .context("reopening draft lacks its original operation")?;
                     let start = DraftStart::bind(paths.clone(), request)?;
-                    return studio.finish_reopening_draft(&host, start, scope).await;
+                    return studio
+                        .finish_reopening_draft(host.as_ref(), start, scope)
+                        .await;
                 }
                 active => active,
             };
@@ -377,10 +379,10 @@ impl SessionDraftService {
     }
 
     /// Reopens the input of an explicitly rejected attempt without removing its workspace.
-    pub async fn reopen_session_draft<H: DraftWorkspaceHost>(
+    pub async fn reopen_session_draft(
         &self,
         closing: impl Future<Output = ()> + Send,
-        host: H,
+        host: Arc<dyn DraftWorkspaceHost>,
         request: DraftStartRequest,
     ) -> Result<SessionDraft> {
         let studio = self.clone();
@@ -437,10 +439,10 @@ impl SessionDraftService {
             .await??;
 
             if scope.reopening {
-                return studio.finish_reopening_draft(&host, start, scope).await;
+                return studio.finish_reopening_draft(host.as_ref(), start, scope).await;
             }
             let binding = if lease.is_none() && let Some(project) = project.filter(|project| project.kind == WorkspaceKind::Project) {
-                match studio.rejected_draft_workspace(&host, &start, project.ssh_alias.is_some(), scope.thread_id.as_str()).await {
+                match studio.rejected_draft_workspace(host.as_ref(), &start, project.ssh_alias.is_some(), scope.thread_id.as_str()).await {
                     Ok(binding) => Some(binding),
                     Err(error) => {
                         tracing::warn!(%error, "preserving the rejected ACP workspace while reopening input");
@@ -486,14 +488,14 @@ impl SessionDraftService {
                 Ok::<_, anyhow::Error>(scope)
             })
             .await??;
-            studio.finish_reopening_draft(&host, start, scope).await
+            studio.finish_reopening_draft(host.as_ref(), start, scope).await
         })
         .await
     }
 
-    async fn rejected_draft_workspace<H: DraftWorkspaceHost>(
+    async fn rejected_draft_workspace(
         &self,
-        host: &H,
+        host: &dyn DraftWorkspaceHost,
         start: &DraftStart,
         remote: bool,
         owner: &str,
@@ -515,9 +517,9 @@ impl SessionDraftService {
         Ok(binding)
     }
 
-    async fn finish_reopening_draft<H: DraftWorkspaceHost>(
+    async fn finish_reopening_draft(
         &self,
-        host: &H,
+        host: &dyn DraftWorkspaceHost,
         start: DraftStart,
         scope: DraftScope,
     ) -> Result<SessionDraft> {

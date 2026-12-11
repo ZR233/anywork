@@ -193,7 +193,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     std::fs::remove_file(&scope)?;
     std::fs::create_dir(&scope)?;
     let mut attempt = DraftStart::bind(paths.clone(), request.clone())?;
-    attempt.set_scope_lock(runtime.session_drafts.scope_lock().clone());
+    attempt.set_scope_lock(runtime.sessions().draft_scope_lock().clone());
     Arc::new(attempt).commit_state(state.clone()).await?;
     assert_eq!(
         runtime.read_draft_start(request.clone()).await?,

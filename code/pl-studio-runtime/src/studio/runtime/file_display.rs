@@ -281,7 +281,8 @@ impl StudioRuntime {
             let session_id = crate::SessionId::new(session.session_id)
                 .map_err(|_| anyhow::anyhow!("Original SSH workspace is unavailable"))?;
             let owner = self
-                .sessions
+                .session_service
+                .table()
                 .get(&session_id)
                 .context("Original SSH workspace is unavailable")?;
             let resources = owner

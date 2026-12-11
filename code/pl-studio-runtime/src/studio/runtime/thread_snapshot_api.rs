@@ -38,7 +38,7 @@ impl StudioRuntime {
             && matches!(agent.backend, crate::AgentBackend::Acp { .. })
         {
             if let Ok(session_id) = crate::SessionId::new(session.session_id.clone())
-                && let Some(owner) = self.sessions.get(&session_id)
+                && let Some(owner) = self.session_service.table().get(&session_id)
                 && let Some(acp) = owner.resident_acp(thread_id)?
             {
                 return Ok(acp.workflow_snapshot().and_then(|s| s.graph));

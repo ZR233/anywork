@@ -182,7 +182,8 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
         runtime.ensure_thread_owner(&root.id).await?.flush().await?;
         let identity = runtime.thread_factory.activation(&root.id)?;
         let session = runtime
-            .sessions
+            .session_service
+            .table()
             .get(&identity.agent.session_id)
             .context("real typed Session")?;
         // A normal preserving member close produces a deterministic cold fixture without

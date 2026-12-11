@@ -87,7 +87,8 @@ impl StudioRuntime {
                     return Ok(());
                 }
                 let session = self
-                    .sessions
+                    .session_service
+                    .table()
                     .materialize(&crate::SessionId::new(entry.session_id.clone())?)?;
                 session.recover_saved_review_deliveries(&child).await?;
                 Ok(())
@@ -145,7 +146,7 @@ impl StudioRuntime {
             }
         }
         for session_id in session_ids {
-            match self.sessions.materialize(&session_id) {
+            match self.session_service.table().materialize(&session_id) {
                 Ok(session) => {
                     if let Err(error) = session.resume_agent_closes().await {
                         failures.push(format!("{}: {error:#}", session_id.as_str()));

@@ -548,7 +548,7 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
                 history_delta.agent_upserts.append(&mut delta.agent_upserts);
             }
             runtime.agent_facility.directory_state.commit_directory(history_delta).await?;
-            assert!(runtime.sessions.observed_threads().is_empty());
+            assert!(runtime.session_service.table().observed_threads().is_empty());
 
             let mut threads = Vec::new();
             for index in 0..active {
@@ -571,7 +571,7 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
             for (thread, revision) in threads.iter().zip(revisions).skip(1) {
                 assert_eq!(thread.snapshot().runtime_bundle.revision, revision);
             }
-            assert_eq!(runtime.sessions.observed_threads().len(), active);
+            assert_eq!(runtime.session_service.table().observed_threads().len(), active);
             assert_eq!(runtime.tool_refresh.scans.load(Ordering::Relaxed), active);
             eprintln!("catalog scope history={history} active={active} candidates={prepared} elapsed_us={}", elapsed.as_micros());
             Ok::<_, anyhow::Error>(())

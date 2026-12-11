@@ -50,6 +50,10 @@ impl StudioStore {
         &self.product
     }
 
+    pub(crate) fn conversation_registry(&self) -> &ConversationRegistry {
+        &self.conversations
+    }
+
     /// Reads current-format Current for this Thread without migrating or consulting History.
     pub(crate) async fn load_current_read_only(
         &self,

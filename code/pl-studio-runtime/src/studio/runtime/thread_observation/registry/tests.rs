@@ -572,12 +572,12 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             runtime.agent_facility.directory_state.commit_directory(entry).await?;
 
             let target = identity.thread_id.as_str();
-            let mut pins = vec![runtime.residency.pin_many([target.to_owned()])];
+            let mut pins = vec![runtime.session_service.residency().pin_many([target.to_owned()])];
             let owner = runtime.ensure_thread_owner(target).await?;
             let mut owners = vec![owner.clone()];
             for _ in 1..active {
                 let other = runtime.create_thread(&other_project.id, "Other observation").await?;
-                pins.push(runtime.residency.pin_many([other.id.clone()]));
+                pins.push(runtime.session_service.residency().pin_many([other.id.clone()]));
                 owners.push(runtime.ensure_thread_owner(&other.id).await?);
             }
             for host in &owners {
@@ -653,7 +653,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             assert_eq!(owner.snapshot_shared().observation_revision, expected_owner_revision);
             assert_eq!(passes(), others_before, "history={history}, active={active}");
             assert_eq!(target_passes(), target_before, "display must not run reliable handoff");
-            assert_eq!(runtime.sessions.observed_threads().len(), active);
+            assert_eq!(runtime.session_service.table().observed_threads().len(), active);
             eprintln!(
                 "ledger observation history={history} active={active} unrelated_passes=0 elapsed_us={}",
                 started.elapsed().as_micros()
@@ -672,7 +672,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                         assert!(close.is_closed());
                     }
                 }
-                assert_eq!(runtime.sessions.observed_threads().len(), active);
+                assert_eq!(runtime.session_service.table().observed_threads().len(), active);
                 assert!(runtime.thread_observations.observations_for_test(Some("cold-0")).is_empty());
             }
             drop(pins);
@@ -776,7 +776,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     let preparing = conversation.initialize_projection_for_test(Arc::new({
         let release = release.clone();
         let fail = fail.clone();
-        let sessions = runtime.sessions.clone();
+        let sessions = runtime.session_service.table().clone();
         let store = runtime.store.clone();
         let thread = thread.clone();
         move || {

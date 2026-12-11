@@ -210,7 +210,7 @@ async fn close_runtime(
     let cleanup = runtime.shutdown_runtime().await.map(|_| ());
     if cleanup.is_err() {
         // A storage failure remains a test failure, but cannot leave the peer process behind.
-        for owner in runtime.sessions.resident_sessions() {
+        for owner in runtime.session_service.table().resident_sessions() {
             for id in owner.acp_roots_for_workspace(workspace) {
                 if let Some(resources) = owner.resident_acp(&id)? {
                     let _ = resources.close().await;
@@ -569,7 +569,8 @@ async fn host_with_model(
         Fixture::ready(&mut open).await?;
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(open.target.session_id)?)
             .context("ACP owner")?;
         let identity = owner

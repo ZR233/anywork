@@ -801,7 +801,7 @@ impl StudioRuntime {
         }
         self.close_project_agent_trees(thread_ids).await?;
         for thread_id in thread_ids {
-            self.residency.remove(thread_id);
+            self.session_service.residency().remove(thread_id);
             self.recovery.retire_thread(thread_id);
         }
         Ok(())

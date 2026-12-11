@@ -407,7 +407,7 @@ impl StudioRuntime {
         // 这里只发信号，不 join、也不 close——真正的收束仍由后续唯一 `agentFramework` 阶段完成，
         // 因此不会重复 close，也绝不提前释放 writer 或实例锁。先前已封闭准入，取消只是加速在途
         // 执行的退出，满足「先封闭准入并广播取消（含 Turn）再 join」。
-        for (_, handle) in self.sessions.observed_threads() {
+        for (_, handle) in self.session_service.table().observed_threads() {
             handle.request_shutdown();
         }
     }

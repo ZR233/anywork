@@ -67,6 +67,8 @@ pub mod recovery;
 pub mod residency;
 pub mod session_data_error;
 pub mod session_reads;
+pub mod session_service;
+pub use session_service::SessionService;
 pub mod session_state;
 pub mod shutdown;
 pub mod unpublished_child;
@@ -212,7 +214,7 @@ pub trait AssignmentSlot<A, E> {
 /// 一个会话代次。表只依赖这个窄合同，不依赖任何具体实现。
 pub trait SessionGeneration: Clone + Send + Sync + 'static {
     /// 登记到表上的安装计划；表只保存并按顺序应用，不解释其内容。
-    type Assignment: Clone;
+    type Assignment: Clone + Send;
     type Error;
     /// 一次持锁的安装槽位；表在同一次持锁内完成检查与提交，不额外分配。
     type Slot<'a>: AssignmentSlot<Self::Assignment, Self::Error>

@@ -590,7 +590,13 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
             ..
         }
     ));
-    assert!(runtime.sessions.observed_threads().is_empty());
+    assert!(
+        runtime
+            .session_service
+            .table()
+            .observed_threads()
+            .is_empty()
+    );
     runtime.shutdown_runtime().await?;
     let upgraded = tokio::fs::read(paths.catalog_file()).await?;
     let upgraded_text = std::str::from_utf8(&upgraded)?;

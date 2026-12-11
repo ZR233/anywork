@@ -29,7 +29,7 @@ impl StudioRuntime {
             &self.agent_facility.directory_state,
             roots,
         )?;
-        self.sessions.materialize(&session_id)
+        self.session_service.table().materialize(&session_id)
     }
 }
 

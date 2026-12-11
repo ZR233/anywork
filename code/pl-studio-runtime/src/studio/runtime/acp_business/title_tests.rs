@@ -306,7 +306,8 @@ fn composer_resources(
     target: &crate::AcpSessionTarget,
 ) -> Result<std::sync::Arc<super::AcpResources>> {
     runtime
-        .sessions
+        .session_service
+        .table()
         .get(&crate::SessionId::new(target.session_id.clone())?)
         .context("ACP session owner")?
         .resident_acp(&target.thread_id)?

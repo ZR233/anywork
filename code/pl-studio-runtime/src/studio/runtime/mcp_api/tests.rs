@@ -536,7 +536,13 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
                 .len(),
             1
         );
-        assert!(env.runtime.sessions.observed_threads().is_empty());
+        assert!(
+            env.runtime
+                .session_service
+                .table()
+                .observed_threads()
+                .is_empty()
+        );
         env.shutdown().await?;
         server.close().await
     })

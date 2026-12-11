@@ -32,27 +32,18 @@ impl StudioRuntime {
         &self,
         command: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
-        self.session_drafts
-            .run_command(self.shutdown_latch.committed(), command)
-            .await
+        self.sessions().run_draft_command(command).await
     }
 
     pub(in crate::studio::runtime) async fn retire_deleted_session_scope(
         &self,
         deletion: &crate::studio::store::thread_delete::ThreadDeleteOperation,
     ) -> Result<()> {
-        self.session_drafts
-            .retire_deleted_session_scope(deletion)
-            .await
+        self.sessions().retire_deleted_session_scope(deletion).await
     }
 
     pub async fn get_or_create_session_draft(&self) -> Result<SessionDraft> {
-        self.session_drafts
-            .get_or_create_session_draft(
-                self.shutdown_latch.committed(),
-                self.draft_workspace_adapter(),
-            )
-            .await
+        self.sessions().get_or_create_session_draft().await
     }
 
     pub async fn save_session_draft(
@@ -61,13 +52,8 @@ impl StudioRuntime {
         expected_revision: u64,
         content: SessionDraftContent,
     ) -> Result<SessionDraft> {
-        self.session_drafts
-            .save_session_draft(
-                self.shutdown_latch.committed(),
-                thread_id,
-                expected_revision,
-                content,
-            )
+        self.sessions()
+            .save_session_draft(thread_id, expected_revision, content)
             .await
     }
 
@@ -83,9 +69,8 @@ impl StudioRuntime {
         operation.start(&inputs)?;
         let sources = sources(&operation, &inputs).await?;
         let paths = self.store.paths().clone();
-        self.session_drafts
+        self.sessions()
             .add_session_draft_attachments(
-                self.shutdown_latch.committed(),
                 thread_id,
                 expected_revision,
                 operation,
@@ -103,13 +88,8 @@ impl StudioRuntime {
         expected_revision: u64,
         attachment_id: String,
     ) -> Result<SessionDraft> {
-        self.session_drafts
-            .remove_session_draft_attachment(
-                self.shutdown_latch.committed(),
-                thread_id,
-                expected_revision,
-                attachment_id,
-            )
+        self.sessions()
+            .remove_session_draft_attachment(thread_id, expected_revision, attachment_id)
             .await
     }
 
@@ -118,23 +98,13 @@ impl StudioRuntime {
         thread_id: ThreadId,
         attachment_id: String,
     ) -> Result<Vec<u8>> {
-        self.session_drafts
-            .read_session_draft_attachment(
-                self.shutdown_latch.committed(),
-                thread_id,
-                attachment_id,
-            )
+        self.sessions()
+            .read_session_draft_attachment(thread_id, attachment_id)
             .await
     }
 
     pub async fn reopen_session_draft(&self, request: DraftStartRequest) -> Result<SessionDraft> {
-        self.session_drafts
-            .reopen_session_draft(
-                self.shutdown_latch.committed(),
-                self.draft_workspace_adapter(),
-                request,
-            )
-            .await
+        self.sessions().reopen_session_draft(request).await
     }
 
     pub async fn discard_session_draft(
@@ -142,50 +112,43 @@ impl StudioRuntime {
         thread_id: ThreadId,
         expected_revision: u64,
     ) -> Result<()> {
-        self.session_drafts
-            .discard_session_draft(
-                self.shutdown_latch.committed(),
-                thread_id,
-                expected_revision,
-            )
+        self.sessions()
+            .discard_session_draft(thread_id, expected_revision)
             .await
-    }
-
-    fn draft_workspace_adapter(&self) -> DraftWorkspaceAdapter {
-        DraftWorkspaceAdapter {
-            worktrees: self.agent_facility.worktrees.clone(),
-            recovery: self.workspace_recovery.clone(),
-        }
     }
 }
 
 /// Only the physical lease owner and its existing recovery publisher survive into
 /// the owned draft publication. No model, connector or whole Runtime lease is kept.
 #[derive(Clone)]
-struct DraftWorkspaceAdapter {
-    worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
-    recovery: std::sync::Arc<super::lifecycle::WorkspaceRecovery>,
+pub(in crate::studio::runtime) struct DraftWorkspaceAdapter {
+    pub(in crate::studio::runtime) worktrees:
+        crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
+    pub(in crate::studio::runtime) recovery: std::sync::Arc<super::lifecycle::WorkspaceRecovery>,
 }
 
 impl DraftWorkspaceHost for DraftWorkspaceAdapter {
-    type Lease = crate::studio::worktree::worktree_lease::WorktreeLease;
-
-    fn worktree(&self, owner: &str) -> Option<Self::Lease> {
+    fn worktree(&self, owner: &str) -> Option<pl_studio_storage::worktree_lease::WorktreeLease> {
         self.worktrees.get(owner)
     }
 
-    async fn preserve_worktree(&self, lease: Self::Lease) -> Result<()> {
-        let retained = self
-            .worktrees
-            .preserve_failed_session_binding(&lease)
-            .await?;
-        self.recovery
-            .settle_session_worktree_failure(
-                &retained.owner_thread_id,
-                Some("The rejected draft was reopened with its worktree retained"),
-            )
-            .await;
-        Ok(())
+    fn preserve_worktree(
+        &self,
+        lease: pl_studio_storage::worktree_lease::WorktreeLease,
+    ) -> futures::future::BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let retained = self
+                .worktrees
+                .preserve_failed_session_binding(&lease)
+                .await?;
+            self.recovery
+                .settle_session_worktree_failure(
+                    &retained.owner_thread_id,
+                    Some("The rejected draft was reopened with its worktree retained"),
+                )
+                .await;
+            Ok(())
+        })
     }
 
     fn settle_resources(

@@ -34,7 +34,7 @@ impl StudioRuntime {
         &self,
         thread_id: &str,
     ) -> Result<crate::Thread> {
-        self.session_reads.read_protocol_thread(thread_id).await
+        self.sessions().read_thread(thread_id).await
     }
 }
 
@@ -48,7 +48,7 @@ impl StudioRuntime {
         // Close each session while in-flight publications settle their own writes.
         // The writer/store cannot stop until both owners have joined.
         let (thread_failures, ()) = tokio::join!(
-            self.sessions.join_closes(),
+            self.session_service.table().join_closes(),
             self.composer_staging.close_and_wait_for_publications(),
         );
         if !thread_failures.is_empty() {

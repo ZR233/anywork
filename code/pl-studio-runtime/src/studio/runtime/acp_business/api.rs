@@ -169,7 +169,10 @@ impl StudioRuntime {
                 archived: false,
             };
             root.prepare_manifest(&self.store, &session_record).await?;
-            let owner = self.sessions.materialize(&root.identity.session_id)?;
+            let owner = self
+                .session_service
+                .table()
+                .materialize(&root.identity.session_id)?;
             let business = AcpBusinessOwner::new(
                 self.thread_factory.clone(),
                 self.config_runtime.clone(),
@@ -622,7 +625,8 @@ impl StudioRuntime {
     pub async fn close_acp_session(&self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
         let id = crate::SessionId::new(target.session_id)?;
         let owner = self
-            .sessions
+            .session_service
+            .table()
             .get(&id)
             .context("ACP Session owner is missing")?;
         let operation = owner.agent_operation(&target.thread_id).await;
@@ -1165,7 +1169,8 @@ impl SessionReadOwner {
         operation_id: &str,
     ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
         let Some(owner) = self
-            .sessions
+            .domain
+            .weak_table()
             .upgrade()
             .and_then(|sessions| sessions.get(&identity.session_id))
         else {
@@ -1195,7 +1200,8 @@ impl SessionReadOwner {
         target: &AcpSessionTarget,
     ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
         let sessions = self
-            .sessions
+            .domain
+            .weak_table()
             .upgrade()
             .ok_or_else(|| projection::failure(sdk::Error::Closed))?;
         resolve_business_resources(&sessions, target)

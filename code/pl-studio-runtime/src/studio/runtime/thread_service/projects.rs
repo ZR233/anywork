@@ -393,7 +393,7 @@ impl StudioRuntime {
         // New ACP roots cannot publish an Agent reference until the peer returns its ID.
         // Capture their real original owner under the same lifecycle admission boundary.
         let mut acp_owners = std::collections::BTreeMap::new();
-        for session in self.sessions.resident_sessions() {
+        for session in self.session_service.table().resident_sessions() {
             for root in session.acp_roots_for_workspace(workspace_id) {
                 roots.push(root.clone());
                 acp_owners.insert(root, session.clone());

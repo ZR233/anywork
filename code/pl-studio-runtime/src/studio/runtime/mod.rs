@@ -226,7 +226,8 @@ pub struct StudioRuntime {
     model_catalog_tasks: model_catalog::ModelCatalogTasks,
     tool_refresh: tool_refresh::ToolRefresh,
     rejected_tools: rejected_tools::RejectedToolOwners,
-    sessions: crate::session::SessionTable,
+    session_service:
+        std::sync::Arc<pl_studio_session::SessionService<crate::session::SessionRuntime>>,
     thread_factory: crate::studio::thread_factory::StudioThreadFactory,
     instance_lock: super::runtime_lock::RuntimeLockOwner,
     store: StudioStore,
@@ -239,7 +240,6 @@ pub struct StudioRuntime {
     builtin_agents: std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
-    residency: pl_studio_session::residency::ThreadResidency,
     shutdown_progress: ShutdownProgressBus,
     runtime_state: StudioRuntimeState,
     recovery: crate::studio::StudioRecoveryRegistry,
@@ -260,7 +260,6 @@ pub struct StudioRuntime {
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
-    session_drafts: pl_studio_session::session_draft::SessionDraftService,
     draft_start: session_draft::RunningStarts,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
@@ -317,6 +316,13 @@ struct ProjectActivation {
 }
 
 impl StudioRuntime {
+    /// Application session operations. The hosted generation implementation is private.
+    pub fn sessions(
+        &self,
+    ) -> &pl_studio_session::SessionService<impl pl_studio_session::SessionGeneration> {
+        &self.session_service
+    }
+
     /// The narrow cross-session read owner shared with external readers; it exposes none of
     /// this runtime's command surface.
     #[cfg(all(test, target_os = "linux"))]
@@ -736,7 +742,8 @@ impl StudioRuntime {
     /// 用于 idle 判断。UI 不消费此列表（它从 per-thread 流读取 busy 状态）。
     async fn derive_active_turns(&self) -> Result<Vec<StudioActiveTurn>> {
         Ok(self
-            .sessions
+            .session_service
+            .table()
             .observed_threads()
             .into_iter()
             .flat_map(|(thread_id, handle)| {
