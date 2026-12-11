@@ -19,7 +19,7 @@ impl StudioSessionOwner {
         workspace: WorkspaceAdmission<'_>,
     ) -> Result<()> {
         let snapshot = thread.snapshot();
-        let record = self.record(id).await?;
+        let record = self.product.record(id)?;
         self.recovery.ensure_thread_read_access(&record)?;
         if let WorkspaceAdmission::VerifiedReview(proof) = workspace {
             anyhow::ensure!(

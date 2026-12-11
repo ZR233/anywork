@@ -37,7 +37,7 @@ impl SessionRuntime {
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
-        let parent_record = services.record(parent).await.map_err(failure)?;
+        let parent_record = services.product.record(parent).map_err(failure)?;
         let source_pending = !self
             .saved_native_terminal_obligations(child)
             .await

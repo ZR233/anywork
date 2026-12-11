@@ -33,7 +33,7 @@ impl StudioSessionOwner {
         admission: EvaluationAdmission,
     ) -> Result<EvaluateAgentReceipt> {
         let _operation = owner.agent_operation(&request.target).await;
-        let record = self.record(&request.target).await?;
+        let record = self.product.record(&request.target)?;
         let caller_archived = self
             .store
             .directory_member(caller)?
@@ -43,7 +43,7 @@ impl StudioSessionOwner {
         ensure!(!caller_archived, "evaluation caller is archived");
         owner.ensure_agent_admission_open(caller)?;
         ensure!(
-            self.direct_child(caller, &request.target)?,
+            self.product.direct_child(caller, &request.target)?,
             "evaluate_agent target must be the caller's direct child"
         );
         let thread = {

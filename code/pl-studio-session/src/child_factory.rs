@@ -9,6 +9,12 @@ use futures::future::BoxFuture;
 use pl_tool::collaboration::thread::WorkspaceRelease;
 use std::{future::Future, sync::Arc};
 
+/// Fresh allowance for each child Turn, including explicit continuation after a step limit.
+pub const CHILD_MODEL_STEP_LIMIT: any_agent::thread::ModelStepLimit =
+    any_agent::thread::ModelStepLimit::Limited(
+        std::num::NonZeroU32::new(256).expect("positive child step limit"),
+    );
+
 /// Facts passed to the product factory; caller identity is supplied by core, not model arguments.
 #[derive(Debug, Clone)]
 pub struct ChildThreadRequest {

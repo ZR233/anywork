@@ -418,7 +418,7 @@ impl StudioThreadFactory {
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
             preparation_guard: prepared_tools.binding_guard.take(),
             agent_controls: Vec::new(),
-            max_model_steps: Self::CHILD_MODEL_STEP_LIMIT,
+            max_model_steps: pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT,
             id: request.id.clone(),
             parent_id: Some(request.caller.clone()),
             route: profile.route.clone(),

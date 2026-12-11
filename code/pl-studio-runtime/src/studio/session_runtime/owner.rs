@@ -9,7 +9,7 @@ use crate::{AgentSessionBodySlice, AgentSessionPage};
 use any_agent::tool::ToolOutput;
 #[cfg(test)]
 use any_agent::tool::opaque::{CallContext, ToolError};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 #[cfg(test)]
 use pl_agent_tool::Tool;
 use pl_studio_session::history_query::{
@@ -33,6 +33,7 @@ pub(crate) type WorkspaceRecoveryPublisher = std::sync::Arc<
 
 #[derive(Clone)]
 pub(crate) struct StudioSessionOwner {
+    pub(crate) product: pl_studio_session::generation_storage::GenerationProduct,
     pub(crate) factory: crate::studio::StudioThreadFactory,
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
@@ -171,20 +172,20 @@ impl super::agents::StudioAgentHost {
             .agent_execution_identity(&resolved_thread)
             .context("agent directory identity is missing")?;
         let path = services
-            .authorize(self.identity.thread_id.as_str(), &resolved_thread)
-            .await?;
+            .product
+            .authorize(self.identity.thread_id.as_str(), &resolved_thread)?;
         if input.evaluation_only {
             validate_evaluation_input(&input)?;
             let caller = self.identity.thread_id.as_str();
             anyhow::ensure!(
                 matches!(target_binding, crate::AgentBinding::Native(_))
-                    && services.direct_child(caller, &resolved_thread)?,
+                    && services.product.direct_child(caller, &resolved_thread)?,
                 "evaluationOnly target must be the caller's direct Native child"
             );
             let read = async {
                 services
                     .recovery
-                    .ensure_thread_read_access(&services.record(&resolved_thread).await?)?;
+                    .ensure_thread_read_access(&services.product.record(&resolved_thread)?)?;
                 services
                     .store
                     .product()
@@ -239,20 +240,6 @@ impl super::agents::StudioAgentHost {
 }
 
 impl StudioSessionOwner {
-    pub(crate) fn identity(&self, thread: &str) -> Result<crate::AgentThreadIdentity> {
-        self.events
-            .agent_execution_identity(thread)
-            .map(|(identity, _, _)| identity)
-            .context("agent directory identity is missing")
-    }
-
-    pub(crate) fn direct_child(&self, caller: &str, target: &str) -> Result<bool> {
-        let caller = self.identity(caller)?;
-        let target = self.identity(target)?;
-        Ok(caller.session_id == target.session_id
-            && target.parent_agent_id.as_ref() == Some(&caller.agent_id))
-    }
-
     fn delegation_models(&self) -> super::delegation_models::DelegationModels {
         super::delegation_models::DelegationModels {
             config: self.config.clone(),
@@ -266,11 +253,11 @@ impl StudioSessionOwner {
         caller: &str,
         loaded: &std::collections::BTreeSet<String>,
     ) -> Result<Vec<serde_json::Value>> {
-        let caller_identity = self.identity(caller)?;
+        let caller_identity = self.product.identity(caller)?;
         let mut rows = Vec::new();
         // 冷成员查询只消费已保存的目录摘要，不逐个激活成员或读取 Current。
         // 摘要只有 durable status，因此这里只投影 lifecycle，不虚构 Turn/Task 运行态计数。
-        for (member, closed) in self.factory.directory_rows_for_root(caller).await? {
+        for (member, closed) in self.product.directory_rows_for_root(caller)? {
             if loaded.contains(&member.agent_id) {
                 continue;
             }
@@ -316,11 +303,11 @@ impl StudioSessionOwner {
         // Typed directory/backend admission precedes Native ancestry, workspace, checkpoint and
         // Recovery work. The same resolved activation is consumed by the assembler below.
         let activation = self.factory.activation(target)?;
-        self.authorize(caller, target).await?;
-        let record = self.record(target).await?;
+        self.product.authorize(caller, target)?;
+        let record = self.product.record(target)?;
         self.recovery.ensure_thread_read_access(&record)?;
         anyhow::ensure!(
-            self.direct_child(caller, target)? && !record.archived,
+            self.product.direct_child(caller, target)? && !record.archived,
             "only an active direct child can be resumed"
         );
         if let Some(thread) = owner.thread(target) {
@@ -343,48 +330,6 @@ impl StudioSessionOwner {
         self.recovery.ensure_thread_execution_access(&record)?;
         owner.ensure_agent_admission_open(target)?;
         Ok(())
-    }
-
-    pub(crate) async fn record(&self, id: &str) -> Result<crate::Thread> {
-        // CatalogStore is the directory owner already loaded in RAM. There is no SQL/file read
-        // and no fallback through a second product mirror during unpublished preparation.
-        self.store
-            .read_thread(id)
-            .await?
-            .map(crate::Thread::from)
-            .context("agent product association is missing")
-    }
-    pub(crate) async fn authorize(
-        &self,
-        caller: &str,
-        target: &str,
-    ) -> Result<Vec<crate::AgentId>> {
-        let caller = self.identity(caller)?;
-        let mut member = self.identity(target)?;
-        let mut path = Vec::new();
-        loop {
-            anyhow::ensure!(
-                member.session_id == caller.session_id,
-                "agent query target belongs to another tree"
-            );
-            if path.contains(&member.agent_id) {
-                bail!("cyclic agent ancestry");
-            }
-            path.push(member.agent_id.clone());
-            let Some(parent) = member.parent_agent_id else {
-                break;
-            };
-            member = self
-                .events
-                .member_identity(&caller.session_id, &parent)
-                .context("agent parent directory identity is missing")?;
-        }
-        anyhow::ensure!(
-            path.contains(&caller.agent_id),
-            "agent query target is not the caller or its descendant"
-        );
-        path.reverse();
-        Ok(path)
     }
 }
 fn generation_product(
@@ -416,6 +361,7 @@ impl crate::thread_assembler::SessionAssignment {
         let product = generation_product(&store, &events, &statistics, &factory);
         Self(AssignmentKind::Installation {
             services: Some(Arc::new(StudioSessionOwner {
+                product: product.clone(),
                 factory,
                 config,
                 store,
@@ -447,6 +393,7 @@ impl SessionRuntime {
         self.0.install_product_for_test(
             crate::thread_assembler::RuntimeAssembly {
                 agent_services: Some(Arc::new(StudioSessionOwner {
+                    product: product.clone(),
                     factory,
                     config,
                     store,
@@ -1003,8 +950,8 @@ mod tests {
         );
         assert!(owner.thread("cold").is_none());
         let services = owner.0.state().host.agent_services.clone().unwrap();
-        assert!(services.authorize("cold", "sibling").await.is_err());
-        assert!(services.authorize("cold", "root").await.is_err());
+        assert!(services.product.authorize("cold", "sibling").is_err());
+        assert!(services.product.authorize("cold", "root").is_err());
         // Exercise the tool against the frozen v5 wire cursor, without opening
         // Session's private cursor implementation for this fixture.
         let cursor = serde_json::json!({

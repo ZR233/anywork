@@ -8,12 +8,12 @@ use tokio::time::timeout;
 
 use crate::acp_schema::{ContentBlock, ImageContent, ResourceLink, TextContent};
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
-use crate::studio::catalog::CatalogStore;
 use crate::studio::records::AcpPeerTitle;
 use crate::{
     AcpBusinessFailureKind, AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpSessionEvent,
     AcpSessionOpen, ListSessionsRequest, OpenAcpSessionRequest, ThreadMetadataObservation,
 };
+use pl_studio_storage::catalog::CatalogStore;
 
 const DEADLINE: Duration = Duration::from_secs(15);
 

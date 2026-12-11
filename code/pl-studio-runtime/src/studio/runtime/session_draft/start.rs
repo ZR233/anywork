@@ -15,44 +15,6 @@ mod tests;
 use pl_studio_session::session_draft::{DraftStart, FrozenRoot, Journal, StartClaim};
 pub use pl_studio_session::session_draft::{DraftStartRequest, DraftStartState};
 
-impl super::super::SessionCommandOwner {
-    pub(in crate::studio::runtime) fn published_draft_start(
-        &self,
-        thread_id: &ThreadId,
-    ) -> Result<Option<DraftStart>> {
-        let Some((session, _)) = self.directory.directory_facts(thread_id.as_str()) else {
-            return Ok(None);
-        };
-        if session.archived || session.last_user_message_at.is_some() {
-            return Ok(None);
-        }
-        DraftStart::read_published(self.store.paths(), thread_id, &session.workspace_id)
-    }
-
-    pub(in crate::studio::runtime) fn consume_session_retry_input(
-        &self,
-        thread_id: &ThreadId,
-        expected_operation: Option<&str>,
-    ) -> Result<()> {
-        let Some(start) = self.published_draft_start(thread_id)? else {
-            return Ok(());
-        };
-        start.consume_retry_input(expected_operation)
-    }
-
-    pub(in crate::studio::runtime) async fn finish_session_retry_input(&self, thread_id: &str) {
-        let studio = self.clone();
-        let thread_id = thread_id.to_owned();
-        let result = tokio::task::spawn_blocking(move || -> Result<()> {
-            studio.consume_session_retry_input(&ThreadId::new(thread_id)?, None)
-        })
-        .await;
-        if !matches!(result, Ok(Ok(()))) {
-            tracing::warn!("unable to record consumption of a rejected first input");
-        }
-    }
-}
-
 impl StudioRuntime {
     /// Freeze the exact draft revision before preparing its business workspace.
     /// Any returned worktree lease is durable; the backend's execution owner
@@ -123,28 +85,9 @@ impl StudioRuntime {
         &self,
         thread_id: ThreadId,
     ) -> Result<Option<SessionDraft>> {
-        let studio = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let Some(start) = studio.session_commands.published_draft_start(&thread_id)? else {
-                return Ok(None);
-            };
-            let Some(journal) = start.journal()? else {
-                return Ok(None);
-            };
-            if journal.retry_input_consumed
-                || !matches!(
-                    journal.state,
-                    DraftStartState::NativeNeedsInput { .. }
-                        | DraftStartState::AcpNeedsInput { .. }
-                )
-            {
-                return Ok(None);
-            }
-            let mut draft = start.read_draft()?;
-            draft.active_start = Some(journal.request);
-            Ok(Some(draft))
-        })
-        .await?
+        self.session_service
+            .read_session_retry_input(thread_id)
+            .await
     }
 
     pub async fn discard_session_retry_input(
@@ -157,7 +100,7 @@ impl StudioRuntime {
         self.run_draft_command(async move {
             tokio::task::spawn_blocking(move || {
                 studio
-                    .session_commands
+                    .session_service
                     .consume_session_retry_input(&thread_id, Some(&operation_id))
             })
             .await?

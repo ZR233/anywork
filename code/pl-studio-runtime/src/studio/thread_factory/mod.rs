@@ -266,12 +266,6 @@ impl StudioThreadFactory {
             .collect()
     }
 
-    /// Fresh allowance for each child Turn, including explicit continuation after a step limit.
-    pub(crate) const CHILD_MODEL_STEP_LIMIT: any_agent::thread::ModelStepLimit =
-        any_agent::thread::ModelStepLimit::Limited(
-            std::num::NonZeroU32::new(256).expect("positive child step limit"),
-        );
-
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
     pub(in crate::studio) fn thread_modes(&self) -> &crate::mode::ThreadModeManager {
         &self.services.thread_modes

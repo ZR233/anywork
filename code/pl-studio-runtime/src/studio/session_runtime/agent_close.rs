@@ -1,21 +1,14 @@
 //! Managed final child close: permanent execution seal, real joins/save ACKs, one owned worktree.
 
 use super::{
-    CloseStorage, EntryPurpose, SessionRuntime, ThreadAssemblyError,
-    agent_evaluation::EvaluationAdmission, owner::StudioSessionOwner,
+    EntryPurpose, SessionRuntime, agent_evaluation::EvaluationAdmission, owner::StudioSessionOwner,
 };
 use crate::studio::{agent_close::state_error, thread_factory::PreparedChildClose};
-use any_agent::{
-    Agent,
-    thread::{AgentHost, ThreadLifecycle, current::ThreadCurrent},
-};
+use any_agent::thread::{AgentHost, ThreadLifecycle};
 use anyhow::{Context, Result, ensure};
 use pl_tool::collaboration::control::{AgentCloseOutcome, AgentCloseResult, AgentWorktreeCleanup};
 use pl_tool::collaboration::thread::{AgentCloseOptions, CloseEvaluation, WorkspaceRelease};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) enum CloseMember {
     Native(Box<crate::Thread>),
@@ -50,9 +43,9 @@ impl StudioSessionOwner {
     ) -> Result<AgentCloseOutcome> {
         owner.ensure_agent_admission_open(&caller)?;
         ensure!(caller != target, "close target must be a strict descendant");
-        self.authorize(&caller, &target).await?;
-        let root = self.identity(&caller)?;
-        let target_identity = self.identity(&target)?;
+        self.product.authorize(&caller, &target)?;
+        let root = self.product.identity(&caller)?;
+        let target_identity = self.product.identity(&target)?;
         ensure!(
             root.parent_agent_id.is_none(),
             "close caller must be an active root"
@@ -61,7 +54,7 @@ impl StudioSessionOwner {
             CloseEvaluation::Record(evaluation) => {
                 evaluation.validate()?;
                 ensure!(
-                    self.direct_child(&caller, &target)?,
+                    self.product.direct_child(&caller, &target)?,
                     "only direct Native children can be evaluated; set skipEvaluation to close this descendant"
                 );
                 Some(crate::EvaluateAgentRequest {
@@ -72,8 +65,8 @@ impl StudioSessionOwner {
             CloseEvaluation::Skip => None,
         };
         let targets = self
-            .child_close_scope(&caller, &target_identity.agent_id)
-            .await?;
+            .product
+            .child_close_scope(&caller, &target_identity.agent_id)?;
         let target_backend = targets
             .iter()
             .find(|(_, id, _)| id == &target)
@@ -94,8 +87,8 @@ impl StudioSessionOwner {
         ensure!(
             targets
                 == self
-                    .child_close_scope(&caller, &target_identity.agent_id)
-                    .await?,
+                    .product
+                    .child_close_scope(&caller, &target_identity.agent_id)?,
             "child close scope changed during admission; retry"
         );
         let backends = targets
@@ -161,7 +154,7 @@ impl StudioSessionOwner {
         for (member, candidate) in prepared {
             let id = member.id();
             let mut fact = AgentCloseResult {
-                agent_id: self.identity(id)?.agent_id.to_string(),
+                agent_id: self.product.identity(id)?.agent_id.to_string(),
                 execution_closed: false,
                 worktree_cleanup: AgentWorktreeCleanup::Pending,
             };
@@ -220,28 +213,6 @@ impl StudioSessionOwner {
         })
     }
 
-    async fn child_close_scope(
-        &self,
-        caller: &str,
-        target: &crate::AgentId,
-    ) -> Result<Vec<(usize, String, crate::AgentBackendKind)>> {
-        let mut scope = Vec::new();
-        for (member, _) in self.factory.directory_rows_for_root(caller).await? {
-            if member.thread_id != caller {
-                let path = self.authorize(caller, &member.thread_id).await?;
-                if path.contains(target) {
-                    let backend = match member.backend {
-                        crate::AgentBackend::Native { .. } => crate::AgentBackendKind::Native,
-                        crate::AgentBackend::Acp { .. } => crate::AgentBackendKind::Acp,
-                    };
-                    scope.push((path.len(), member.thread_id, backend));
-                }
-            }
-        }
-        scope.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-        Ok(scope)
-    }
-
     async fn prepare_close_member(
         &self,
         owner: &SessionRuntime,
@@ -250,7 +221,7 @@ impl StudioSessionOwner {
     ) -> Result<(CloseMember, PreparedChildClose)> {
         match backend {
             crate::AgentBackendKind::Native => {
-                let record = self.record(&id).await?;
+                let record = self.product.record(&id)?;
                 let snapshot = if self.store.agent_close(&id).await?.is_some() {
                     None
                 } else if let Some(thread) = owner.observed_thread(&id) {
@@ -284,12 +255,9 @@ impl StudioSessionOwner {
         backend: crate::AgentBackendKind,
         resources: Option<&crate::studio::runtime::acp_business::AcpResources>,
     ) -> Result<()> {
-        let state = owner.0.state();
-        ensure!(
-            !(state.session.is_held(id) || state.session.activation.is_failed(id)),
-            "child worktree preparation is still settling; wait before closing"
-        );
-        drop(state);
+        owner
+            .0
+            .ensure_child_preparation_settled_for_worktree_close(id)?;
         match backend {
             crate::AgentBackendKind::Native => {
                 if let Some(thread) = owner.observed_thread(id) {
@@ -423,7 +391,7 @@ impl StudioSessionOwner {
             owner.acknowledge_parent_reports(record).await?;
             return self.factory.finish_child_execution(record).await;
         }
-        self.install_storage_owner(owner, record, current, EntryPurpose::CloseStorage)?;
+        owner.install_storage_only_member(record, current, EntryPurpose::CloseStorage)?;
         owner.attach_close_storage(&record.id).await?;
         let thread = owner
             .observed_thread(&record.id)
@@ -450,36 +418,13 @@ impl StudioSessionOwner {
             .agent_close(&record.id)
             .await?
             .context("child has no close intent")?;
-        let closing = owner
-            .0
-            .state()
-            .session
-            .members
-            .entries
-            .get_mut(&record.id)
-            .and_then(|entry| {
-                let native = entry.native_mut().ok()?;
-                Some({
-                    native.ready = false;
-                    native.thread.clone()
-                })
-            });
+        let closing = owner.0.unpublish_saved_closing_native(&record.id);
         if let Some(thread) = closing {
             drop(owner.prepare_close(&record.id, &thread));
         }
         owner.release_all_child_wake_leases(&record.id);
         let operation = owner.agent_operation(&record.id).await;
-        let receiver = owner
-            .0
-            .state()
-            .session
-            .members
-            .entries
-            .get(&record.id)
-            .and_then(|entry| {
-                (entry.native().ok()?.purpose == EntryPurpose::ReportReceiver)
-                    .then_some(entry.native().ok()?.incarnation.clone())
-            });
+        let receiver = owner.0.report_receiver_incarnation(&record.id);
         if let Some(incarnation) = receiver {
             // A parent selected for final close may itself retain a failed report receiver.
             // Settle that exact temporary core before replacing or closing its canonical owner.
@@ -589,114 +534,5 @@ impl StudioSessionOwner {
                 }
             }
         })
-    }
-
-    /// The caller holds this identity's operation permit. A normal activation can reserve before
-    /// taking that permit, so adjudicate its reservation and install the retained owner atomically.
-    /// Replacing a closed owner additionally requires the caller to have drained its observation
-    /// and joined its retained binding; Attached alone is not a release acknowledgement.
-    pub(crate) fn install_storage_owner(
-        &self,
-        owner: &SessionRuntime,
-        record: &crate::Thread,
-        current: ThreadCurrent,
-        purpose: EntryPurpose,
-    ) -> Result<AgentHost, ThreadAssemblyError> {
-        let (identity, binding, parent_thread) =
-            self.events
-                .agent_execution_identity(&record.id)
-                .ok_or_else(|| ThreadAssemblyError::Identity(record.id.clone()))?;
-        if &identity.session_id != owner.id()
-            || parent_thread.as_ref().map(crate::ThreadId::as_str)
-                != record.parent_thread_id.as_deref()
-        {
-            return Err(ThreadAssemblyError::Identity(record.id.clone()));
-        }
-        if matches!(binding, crate::AgentBinding::Acp(_)) {
-            return Err(ThreadAssemblyError::UnsupportedBackend {
-                backend: crate::AgentBackendKind::Acp,
-            });
-        }
-        if current.thread_id != record.id {
-            return Err(ThreadAssemblyError::Identity(record.id.clone()));
-        }
-        let thread = Agent::restore_without_model(current.clone().into())?
-            .host()
-            .clone();
-        let mut state = owner.0.state();
-        if state
-            .session
-            .activation
-            .preparation(&record.id)
-            .is_some_and(|preparation| preparation.settlement.is_none())
-        {
-            return Err(ThreadAssemblyError::Preparing(record.id.clone()));
-        }
-        if let Some(entry) = state.session.members.entries.get(&record.id)
-            && (purpose == EntryPurpose::ReportReceiver
-                || entry.native()?.thread.snapshot().lifecycle != ThreadLifecycle::Closed
-                || !matches!(
-                    entry.native()?.attachment.close_storage.as_ref(),
-                    None | Some(CloseStorage::Attached(_))
-                        | Some(CloseStorage::Execution { joined: true, .. })
-                ))
-        {
-            return Err(ThreadAssemblyError::Unpublished(record.id.clone()));
-        }
-        let previous = state.session.members.remove_entry(&record.id);
-        let cleanup = previous
-            .as_ref()
-            .map(|entry| entry.native().map(|native| native.cleanup.clone()))
-            .transpose()?
-            .unwrap_or_default();
-        state.session.members.insert_entry(
-            record.id.clone(),
-            crate::session::AgentInstance {
-                identity,
-                binding,
-                runtime: crate::session::AgentRuntime::Native(Box::new(
-                    crate::session::NativeThreadRuntime {
-                        attachment: pl_studio_session::members::NativeMemberAttachment {
-                            resources: previous
-                                .as_ref()
-                                .and_then(|entry| {
-                                    let native = entry.native().ok()?;
-                                    Some(native.attachment.resources.clone())
-                                })
-                                .unwrap_or_else(|| {
-                                    Arc::new(crate::session::NativeResources::default())
-                                }),
-                            workspace_usage: previous.as_ref().and_then(|entry| {
-                                entry.native().ok()?.attachment.workspace_usage.clone()
-                            }),
-                            close_storage: Some(CloseStorage::Pending {
-                                record: Box::new(record.clone()),
-                                current: Box::new(current),
-                            }),
-                        },
-                        purpose,
-                        published_resources_closed: previous.as_ref().is_some_and(|entry| {
-                            entry
-                                .native()
-                                .is_ok_and(|native| native.published_resources_closed)
-                        }),
-                        workspace_disposition: previous
-                            .as_ref()
-                            .and_then(|entry| entry.native().ok()?.workspace_disposition),
-                        cleanup,
-                        execution: any_agent::thread::input::InputDriverOptions {
-                            max_model_steps:
-                                crate::studio::StudioThreadFactory::CHILD_MODEL_STEP_LIMIT,
-                        },
-                        incarnation: Arc::new(()),
-                        parent_id: record.parent_thread_id.clone(),
-                        ready: false,
-                        thread: thread.clone(),
-                    },
-                )),
-            },
-        );
-        drop(state);
-        Ok(thread)
     }
 }

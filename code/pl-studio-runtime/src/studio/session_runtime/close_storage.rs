@@ -1,9 +1,11 @@
 //! A cold owner's exact storage binding and one retained AttachCold operation.
 
 use super::{ClosePurpose, EntryPurpose, SessionRuntime, ThreadAssemblyError};
-pub(crate) use pl_studio_session::close_storage::{CloseStorage, wait_with_confirmed_current};
+pub(crate) use pl_studio_session::close_storage::wait_with_confirmed_current;
 #[cfg(test)]
-pub(crate) use pl_studio_session::close_storage::{NativeStorageAttachment, StorageAttachment};
+pub(crate) use pl_studio_session::close_storage::{
+    CloseStorage, NativeStorageAttachment, StorageAttachment,
+};
 use pl_studio_session::{
     close_storage::preparation_storage_error, conversation_store::ProjectionBinding,
 };
@@ -141,8 +143,22 @@ impl SessionRuntime {
                 record.id
             ))
         })?;
-        services.install_storage_owner(self, record, current, EntryPurpose::CloseStorage)?;
+        self.install_storage_only_member(record, current, EntryPurpose::CloseStorage)?;
         Ok(())
+    }
+
+    /// Cold owners have no live tools. Allocate the Runtime's empty resource slots only when
+    /// the registry cannot inherit the exact physical scope from the previous storage owner.
+    pub(super) fn install_storage_only_member(
+        &self,
+        record: &crate::Thread,
+        current: any_agent::thread::current::ThreadCurrent,
+        purpose: EntryPurpose,
+    ) -> Result<pl_studio_session::generation_storage::StorageOnlyMember, ThreadAssemblyError> {
+        self.0
+            .install_storage_only_member(record, current, purpose, || {
+                std::sync::Arc::new(crate::session::NativeResources::default())
+            })
     }
 
     pub(crate) async fn confirm_preparation_close_for_purpose(

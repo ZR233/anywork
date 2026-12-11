@@ -15,45 +15,10 @@ use crate::studio::{
 };
 use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::{Context, Result, ensure};
+use pl_studio_session::agent_close::{
+    ChildCloseIdentity, CloseIntents, agent_close_recovery_issue,
+};
 use pl_tool::collaboration::control::{AgentCloseResult, AgentWorktreeCleanup};
-
-/// The collaboration-tree identity a saved close intent must still describe.
-pub(super) struct ChildCloseIdentity {
-    agent_id: String,
-    parent_id: String,
-    root_id: String,
-    workspace_id: String,
-}
-
-impl ChildCloseIdentity {
-    fn native(thread: &Thread) -> Result<Self> {
-        Ok(Self {
-            agent_id: thread.id.clone(),
-            parent_id: thread
-                .parent_thread_id
-                .clone()
-                .context("cannot close a root as a child")?,
-            root_id: thread.root_thread_id.clone(),
-            workspace_id: thread.workspace_id.clone(),
-        })
-    }
-
-    fn acp(member: &crate::studio::records::DirectoryMember) -> Result<Self> {
-        ensure!(
-            matches!(&member.agent.backend, crate::AgentBackend::Acp { .. }),
-            "ACP close requires an ACP member"
-        );
-        Ok(Self {
-            agent_id: member.agent.thread_id.clone(),
-            parent_id: member
-                .parent_thread_id
-                .clone()
-                .context("cannot close root as child")?,
-            root_id: member.root_thread_id.clone(),
-            workspace_id: member.session.workspace_id.clone(),
-        })
-    }
-}
 
 /// The exact binding that was qualified under the reversible close admission.
 pub(crate) struct PreparedChildClose {
@@ -133,6 +98,15 @@ pub(super) struct ChildCloseCoordinator<'a> {
 }
 
 impl StudioThreadFactory {
+    fn close_intents(&self) -> CloseIntents<'_> {
+        CloseIntents::new(
+            self.services.store.product(),
+            &self.services.directory_state,
+            crate::studio::store::agent_close::validate_lease,
+            crate::studio::startup::input_error,
+        )
+    }
+
     pub(super) fn child_close<'a>(
         &'a self,
         identity: &'a ChildCloseIdentity,
@@ -151,42 +125,19 @@ impl ChildCloseCoordinator<'_> {
     pub(super) async fn resume(&self, force: bool) -> Result<Option<AgentCloseRecord>> {
         let Some(mut record) = self
             .factory
-            .services
-            .store
-            .agent_close(&self.identity.agent_id)
+            .close_intents()
+            .read(self.identity.agent_id())
             .await?
         else {
             return Ok(None);
         };
         self.validate_saved(&record)?;
-        let mut updated = false;
-        if force && !record.force && !record.worktree_cleanup.is_terminal() {
-            record.force = true;
-            updated = true;
-        }
-        if !record.execution_closed || !record.worktree_cleanup.is_terminal() {
-            if record.error.take().is_some() {
-                updated = true;
-            }
-            if record.execution_closed
-                && matches!(record.worktree_cleanup, AgentWorktreeCleanup::Failed { .. })
-            {
-                record.worktree_cleanup = AgentWorktreeCleanup::Pending;
-                updated = true;
-            }
-        }
-        if updated {
-            record.changed()?;
-            self.factory
-                .services
-                .store
-                .save_agent_close(&record)
-                .await?;
-            self.factory
-                .services
-                .directory_state
-                .commit_explicit_close(&record.agent_id)
-                .await?;
+        if self
+            .factory
+            .close_intents()
+            .retry(&mut record, force)
+            .await?
+        {
             self.factory.sync_agent_close_recovery(&record);
         }
         if let Some(binding) = &record.worktree
@@ -203,14 +154,8 @@ impl ChildCloseCoordinator<'_> {
     /// Prove the saved record still describes this child and its immutable lease binding.
     /// Generic shutdown may settle Preserve, but can never change that binding.
     pub(super) fn validate_saved(&self, record: &AgentCloseRecord) -> Result<()> {
-        let id = &self.identity.agent_id;
-        ensure!(
-            record.agent_id == *id
-                && record.parent_id == self.identity.parent_id
-                && record.root_id == self.identity.root_id
-                && record.workspace_id == self.identity.workspace_id,
-            "saved close identity differs from the original collaboration tree"
-        );
+        self.identity.ensure_matches(record)?;
+        let id = self.identity.agent_id();
         if let Some(binding) = &record.worktree {
             let current = self
                 .factory
@@ -240,78 +185,25 @@ impl ChildCloseCoordinator<'_> {
         worktree: Option<OwnedWorktreeBinding>,
         force: bool,
     ) -> Result<AgentCloseRecord> {
-        let record = AgentCloseRecord {
-            agent_id: self.identity.agent_id.clone(),
-            parent_id: self.identity.parent_id.clone(),
-            root_id: self.identity.root_id.clone(),
-            workspace_id: self.identity.workspace_id.clone(),
-            revision: 1,
-            force,
-            worktree,
-            git: None,
-            execution_closed: false,
-            worktree_cleanup: AgentWorktreeCleanup::Pending,
-            error: None,
-        };
-        if let Some(binding) = &record.worktree
-            && let Some(frozen) = self
-                .factory
-                .services
-                .store
-                .workspace_identity(&record.agent_id)
-                .await?
-        {
-            ensure!(
-                frozen == binding.identity,
-                "closed child physical identity changed"
-            );
-        }
-        // The product transaction is the permanent execution seal. A readback error is not rollback.
-        let saved = self.factory.services.store.save_agent_close(&record).await;
-        if let Some(binding) = &record.worktree {
-            match self
-                .factory
-                .services
-                .store
-                .agent_close(&record.agent_id)
-                .await
-            {
-                Ok(Some(actual)) if actual == record => self
-                    .factory
+        self.factory
+            .close_intents()
+            .create(self.identity, worktree, force, |id, identity| {
+                self.factory
                     .services
                     .worktrees
-                    .restore_workspace_seal(&record.agent_id, binding.identity.clone())?,
-                Ok(None) => {}
-                Ok(_) => anyhow::bail!("close intent changed during save; resources preserved"),
-                Err(error) => {
-                    self.factory
-                        .services
-                        .worktrees
-                        .restore_workspace_seal(&record.agent_id, binding.identity.clone())?;
-                    return Err(error.context(
-                        "close save outcome unresolved; physical workspace remains sealed",
-                    ));
-                }
-            }
-        }
-        saved?;
-        self.factory
-            .services
-            .directory_state
-            .commit_explicit_close(&record.agent_id)
-            .await?;
-        Ok(record)
+                    .restore_workspace_seal(id, identity)
+            })
+            .await
     }
 
     /// Advance the saved intent to execution-closed once every owner joined, then release the
     /// physical resources of a child that owns no worktree. Worktree cleanup stays with the caller.
     pub(super) async fn mark_execution_closed(&self) -> Result<AgentCloseRecord> {
-        let id = &self.identity.agent_id;
+        let id = self.identity.agent_id();
         let mut record = self
             .factory
-            .services
-            .store
-            .agent_close(id)
+            .close_intents()
+            .read(id)
             .await?
             .context("close intent is missing")?;
         self.validate_saved(&record)?;
@@ -319,20 +211,9 @@ impl ChildCloseCoordinator<'_> {
             .services
             .worktrees
             .ensure_thread_workspace_idle(id)?;
-        if !record.execution_closed {
-            record.execution_closed = true;
-            record.error = None;
-            record.changed()?;
-            self.factory
-                .services
-                .store
-                .save_agent_close(&record)
-                .await?;
-        }
         self.factory
-            .services
-            .directory_state
-            .commit_explicit_close(id)
+            .close_intents()
+            .mark_execution_closed(&mut record)
             .await?;
         self.factory.sync_agent_close_recovery(&record);
         if record.worktree.is_none()
@@ -365,7 +246,7 @@ impl StudioThreadFactory {
             let record = self
                 .services
                 .store
-                .agent_close(&identity.agent_id)
+                .agent_close(identity.agent_id())
                 .await?
                 .context("saved close intent disappeared")?;
             self.child_close(&identity).validate_saved(&record)?;
@@ -541,7 +422,7 @@ impl StudioThreadFactory {
     /// advances to a failure or terminal completion.
     pub(crate) fn sync_agent_close_recovery(&self, record: &AgentCloseRecord) {
         let issue_id = format!("agent-close:{}", record.agent_id);
-        let issue = crate::studio::store::agent_close::agent_close_recovery_issue(record);
+        let issue = agent_close_recovery_issue(record);
         self.services
             .recovery
             .update_if_current(&issue_id, issue, || true);
@@ -562,14 +443,11 @@ impl StudioThreadFactory {
         id: &str,
         error: &anyhow::Error,
     ) -> Result<()> {
-        if let Some(mut record) = self.services.store.agent_close(id).await? {
-            record.error = Some(state_error(error));
-            record.changed()?;
-            self.services.store.save_agent_close(&record).await?;
-            self.services
-                .directory_state
-                .commit_explicit_close(id)
-                .await?;
+        if let Some(record) = self
+            .close_intents()
+            .record_failure(id, || state_error(error))
+            .await?
+        {
             self.sync_agent_close_recovery(&record);
         }
         Ok(())

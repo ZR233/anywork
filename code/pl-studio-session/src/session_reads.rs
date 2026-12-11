@@ -153,6 +153,80 @@ pub fn read_catalog_thread(storage: &StudioStorage, id: &str) -> Result<Option<T
         .transpose()
 }
 
+/// Saved directory facts for one project; callers decide how to combine live rows.
+pub fn read_catalog_members_for_project(
+    storage: &StudioStorage,
+    workspace_id: &str,
+) -> Result<Vec<crate::records::DirectoryMember>> {
+    let catalog = storage.catalog();
+    catalog
+        .sessions()
+        .into_iter()
+        .filter(|session| session.workspace_id == workspace_id)
+        .flat_map(|session| {
+            catalog
+                .agents_for_session(&session.session_id)
+                .into_iter()
+                .map(move |agent| (session.clone(), agent))
+        })
+        .map(|(session, agent)| {
+            crate::records::DirectoryMember::resolve(session, agent, |id| catalog.get_agent(id))
+        })
+        .collect()
+}
+
+/// Saved members of the exact root, including archived descendants.
+pub fn read_directory_tree(
+    storage: &StudioStorage,
+    root_id: &str,
+) -> Result<Vec<crate::records::DirectoryMember>> {
+    let catalog = storage.catalog();
+    root_members(storage, root_id, |session, agent| {
+        crate::records::DirectoryMember::resolve(session.clone(), agent, |id| catalog.get_agent(id))
+    })
+}
+
+/// Saved thread summaries without restoring a generation or opening Current.
+pub fn read_catalog_threads_for_root(
+    storage: &StudioStorage,
+    root_id: &str,
+) -> Result<Vec<ThreadRecord>> {
+    let catalog = storage.catalog();
+    root_members(storage, root_id, |session, agent| {
+        thread_projection(session, &agent, |id| {
+            catalog.get_agent(id).map(|agent| agent.thread_id)
+        })
+        .map(ThreadRecord::from_directory_thread)
+    })
+}
+
+fn root_members<T>(
+    storage: &StudioStorage,
+    root_id: &str,
+    mut project: impl FnMut(
+        &crate::records::SessionDirectoryRecord,
+        crate::records::AgentDirectoryRecord,
+    ) -> Result<T>,
+) -> Result<Vec<T>> {
+    let catalog = storage.catalog();
+    let Some(session) = catalog
+        .agent_by_thread(root_id)
+        .filter(|agent| agent.is_root_agent())
+        .and_then(|agent| {
+            catalog
+                .get_session(&agent.session_id)
+                .filter(|session| session.root_agent_id == agent.agent_id)
+        })
+    else {
+        return Ok(Vec::new());
+    };
+    catalog
+        .agents_for_session(&session.session_id)
+        .into_iter()
+        .map(|agent| project(&session, agent))
+        .collect()
+}
+
 impl<G: SessionGeneration> SessionTable<G> {
     /// Only an absent directory identity may fall back to an unpublished resident preparation.
     /// A known but cold session remains absent, even if another generation holds this address.

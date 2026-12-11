@@ -533,7 +533,7 @@ impl SessionRuntime {
         if let Some(parent) = reviewer.parent_thread_id.as_deref()
             && !self.parent_is_acp(parent)
         {
-            let parent = services.record(parent).await?;
+            let parent = services.product.record(parent)?;
             self.recover_pending_native_deliveries(&parent).await?;
         }
         // Recipient markers retain the original live wake policy. Settle those exact markers
@@ -1060,7 +1060,7 @@ impl SessionRuntime {
             return Ok(());
         };
         if self.review_dispatcher().has_failed_producer(id) {
-            let record = services.record(id).await?;
+            let record = services.product.record(id)?;
             Box::pin(self.recover_saved_review_deliveries(&record)).await?;
         }
         Ok(())
@@ -1072,7 +1072,7 @@ impl SessionRuntime {
         let Some(services) = self.0.state().host.agent_services.clone() else {
             return Ok(());
         };
-        let record = services.record(id).await?;
+        let record = services.product.record(id)?;
         let records = if record.parent_thread_id.is_none() {
             services
                 .store

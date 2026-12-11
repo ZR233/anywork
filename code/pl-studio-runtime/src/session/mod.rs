@@ -11,7 +11,9 @@ mod table;
 pub(crate) use agent_runtime::AcpHostExt;
 pub(crate) use agent_runtime::NativeResources;
 pub(crate) use agent_runtime::{PreparedResourcesExt, native_preparation_scope};
-pub(crate) use pl_studio_session::members::{AgentInstance, AgentRuntime, NativeThreadRuntime};
+pub(crate) use pl_studio_session::members::AgentRuntime;
+#[cfg(test)]
+pub(crate) use pl_studio_session::members::{AgentInstance, NativeThreadRuntime};
 pub(crate) use pl_studio_session::session_state::{PreparedResources, Reservation};
 pub(crate) use table::SessionTable;
 pub(crate) use table::WeakSessionTable;

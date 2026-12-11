@@ -1,4 +1,7 @@
 //! Generation-owned Native installation and private storage acknowledgements.
+mod directory;
+mod storage_member;
+
 use crate::{
     ThreadAssemblyError,
     close_storage::{
@@ -19,6 +22,7 @@ use pl_studio_storage::{
     thread_preparation::{PreparationBinding, PreparationDisposition},
 };
 use std::sync::Arc;
+pub use storage_member::{ReportRecipient, StorageOnlyMember};
 
 /// Exact concrete application dependencies used by a generation. These are handles to
 /// the one directory, persistence and statistics owners, not per-generation copies of them.

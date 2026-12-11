@@ -1,5 +1,8 @@
 //! Application owner for cold reads, drafts, residency and the single generation table.
+mod lifecycle;
+mod prompt;
 use anyhow::{Context, Result};
+pub use lifecycle::{ThreadArchiveSelection, ThreadDeletePublication};
 use pl_protocol::ThreadId;
 use pl_studio_protocol::{
     CommandEffectPoint, DraftAttachment, SessionDraft, SessionDraftContent, StopThreadRequest,

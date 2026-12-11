@@ -850,21 +850,12 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     // executable Fixture::add owner; normal activation must settle this very same pending owner.
     {
         let _operation = fixture.owner.agent_operation("parent").await;
-        let services = fixture
-            .owner
-            .0
-            .state()
-            .host
-            .agent_services
-            .clone()
-            .context("close services")?;
         let current = store
             .state_for("project-test", "parent")?
             .load_current()
             .await?
             .context("cold original parent")?;
-        services.install_storage_owner(
-            &fixture.owner,
+        fixture.owner.install_storage_only_member(
             &Fixture::protocol("parent", None),
             current,
             EntryPurpose::ReportReceiver,
@@ -968,20 +959,10 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
         .await?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner).await?;
-    let services = fixture
+    let installed = fixture
         .owner
-        .0
-        .state()
-        .host
-        .agent_services
-        .clone()
-        .context("real report services")?;
-    let installed = services.install_storage_owner(
-        &fixture.owner,
-        &child,
-        current,
-        EntryPurpose::CloseStorage,
-    )?;
+        .install_storage_only_member(&child, current, EntryPurpose::CloseStorage)?
+        .thread;
     fixture.owner.attach_close_storage(&child.id).await?;
     crate::studio::agent_close::commit(&installed).await?;
     installed.close().await?;

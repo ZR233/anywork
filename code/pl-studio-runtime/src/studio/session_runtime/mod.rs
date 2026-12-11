@@ -11,7 +11,6 @@ pub(crate) use crate::thread_assembler::{
 };
 pub(crate) use agents::StudioAgentHost;
 use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle};
-pub(crate) use close_storage::CloseStorage;
 use std::sync::Arc;
 pub(crate) mod acp;
 pub(crate) mod agent_close;
