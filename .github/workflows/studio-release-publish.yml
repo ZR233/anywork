@@ -305,6 +305,15 @@ jobs:
           merge-multiple: true
           path: dist/remote-helper/aarch64-unknown-linux-musl
 
+      - name: Ensure unzip is available to Flutter Action
+        shell: bash
+        run: |
+          # Git for Windows no longer bundles unzip (actions/runner-images#15504).
+          if ! command -v unzip >/dev/null 2>&1; then
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          fi
+          unzip -v
+
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
