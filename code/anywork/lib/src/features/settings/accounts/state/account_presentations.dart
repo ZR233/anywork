@@ -1,5 +1,5 @@
 import 'package:anywork_client/models.dart'
-    show BillingPolicy, ModelPricingView;
+    show BillingPolicy, ModelPricingView, RemoteCompactionPolicy;
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 part 'account_presentations.freezed.dart';
@@ -709,6 +709,9 @@ abstract class NativeAccountEditorPresentation
     @Default(false) bool canChangeTemplate,
     @Default(false) bool hasStoredCredential,
     @Default(true) bool credentialRequired,
+    @Default(false) bool showRemoteCompactionPolicy,
+    @Default(RemoteCompactionPolicy.auto)
+    RemoteCompactionPolicy remoteCompactionPolicy,
     @Default(false) bool dirty,
     @Default(false) bool saving,
     @Default(false) bool canSave,

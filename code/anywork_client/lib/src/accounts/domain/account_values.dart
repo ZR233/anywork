@@ -1,7 +1,8 @@
 import '../../statistics/agent/domain/agent_statistics_models.dart'
     show BillingKind, BillingPolicy;
 import '../../contracts/stamps.dart';
-import '../../models/account_models.dart';
+import '../../models/account_models.dart'
+    show AccountCatalogView, RemoteCompactionPolicy;
 import '../../models/acp_models.dart';
 import '../../models/failure_models.dart';
 import '../../models/studio_commands.dart';
@@ -124,6 +125,8 @@ final class NativeAccountDetails extends AccountDetails {
     required this.credentialRequired,
     required this.usageQueryRevision,
     required Iterable<AccountModelCommand> customModels,
+    this.remoteCompactionPolicy = RemoteCompactionPolicy.auto,
+    this.hasResponsesModels = false,
   }) : customModels = List.unmodifiable(customModels);
 
   @override
@@ -132,6 +135,8 @@ final class NativeAccountDetails extends AccountDetails {
   final bool enabled;
   final AccountAuthenticationMethod authentication;
   final ChatGptAccountInfo? chatgptAccount;
+  final RemoteCompactionPolicy remoteCompactionPolicy;
+  final bool hasResponsesModels;
   final String protocol;
   final String? templateId;
   final String baseUrl;

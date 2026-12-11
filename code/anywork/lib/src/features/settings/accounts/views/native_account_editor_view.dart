@@ -1,4 +1,5 @@
-import 'package:anywork_client/models.dart' show BillingPolicy;
+import 'package:anywork_client/models.dart'
+    show BillingPolicy, RemoteCompactionPolicy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
@@ -16,6 +17,7 @@ class NativeAccountEditorView extends StatelessWidget {
     required this.onFieldChanged,
     required this.onTemplateChanged,
     required this.onBillingChanged,
+    this.onRemoteCompactionPolicyChanged,
     required this.onResetBilling,
     required this.onAddModel,
     required this.onManualModelFieldChanged,
@@ -42,6 +44,7 @@ class NativeAccountEditorView extends StatelessWidget {
   final void Function(NativeAccountField field, String raw) onFieldChanged;
   final ValueChanged<AccountTemplateKey> onTemplateChanged;
   final ValueChanged<BillingPolicy> onBillingChanged;
+  final ValueChanged<RemoteCompactionPolicy>? onRemoteCompactionPolicyChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onAddModel;
   final void Function(String editorKey, ManualModelField field, String raw)
@@ -151,6 +154,8 @@ class NativeAccountEditorView extends StatelessWidget {
                   onChanged: onBillingChanged,
                   onReset: onResetBilling,
                 ),
+                onRemoteCompactionPolicyChanged:
+                    onRemoteCompactionPolicyChanged,
               ),
               if (value.showSetDefaultOnCreate) ...[
                 const SizedBox(height: 16),

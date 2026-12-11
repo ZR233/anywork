@@ -614,6 +614,8 @@ class DemoStudioTransport extends StudioTransport
       NativeAccountDetails(
         identity: NativeAccountIdentity(account.id),
         name: account.name,
+        remoteCompactionPolicy: account.remoteCompactionPolicy,
+        hasResponsesModels: account.hasResponsesModels,
         enabled: account.enabled,
         protocol: account.protocol,
         templateId: account.templateId,
@@ -871,6 +873,8 @@ class DemoStudioTransport extends StudioTransport
       baseUrl: text(command.baseUrl, current.baseUrl, template?.baseUrl),
       protocol: text(command.protocol, current.protocol, template?.protocol),
       templateId: templateId,
+      remoteCompactionPolicy:
+          command.remoteCompactionPolicy ?? current.remoteCompactionPolicy,
       credentialRequired: template?.credentialEnv.isNotEmpty ?? true,
       hasBearerToken: switch (command.secret.action) {
         AccountSecretAction.preserve => current.hasBearerToken,

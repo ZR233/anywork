@@ -481,6 +481,8 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       baseUrl: account.baseUrl,
       bearerToken: '',
       hasBearerToken: hasToken,
+      remoteCompactionPolicy: account.remoteCompactionPolicy,
+      hasResponsesModels: models.any((model) => model.wireApi == 'responses'),
       credentialRequired: template?.credentialEnv.isNotEmpty ?? true,
       modelCatalog: ModelCatalogStatusView(
         supported: template?.supportsModelDiscovery ?? true,

@@ -8,7 +8,7 @@ export 'src/accounts/domain/account_intents.dart';
 export 'src/accounts/domain/accounts_repository.dart';
 export 'src/observation/latest_value.dart' show ValueObservation, Observation;
 export 'src/models/account_models.dart'
-    show AccountCatalogView, AccountTemplateView;
+    show AccountCatalogView, AccountTemplateView, RemoteCompactionPolicy;
 export 'src/models/studio_commands.dart'
     show
         AccountSecretAction,

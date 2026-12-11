@@ -21,6 +21,7 @@ fn patch(account: &str, enabled: bool, revision: u64) -> PatchAccountRequest {
         account_id: account.into(),
         enabled: Some(enabled),
         authentication: Default::default(),
+        remote_compaction_policy: None,
         name: Default::default(),
         base_url: Default::default(),
         template_id: Default::default(),

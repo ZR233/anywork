@@ -327,12 +327,16 @@ pub(crate) fn account_settings(
     Ok(StudioAccountSettings {
         enabled: account.enabled,
         authentication: account.authentication,
+        remote_compaction_policy: account.remote_compaction_policy,
         chatgpt_account: account.chatgpt_account.clone(),
         billing_kind: account.billing_kind()?,
         billing_policy: account.billing_policy()?,
         inferred_billing_policy: account.inferred_billing_policy()?,
         billing_policy_override: account.billing_policy.clone(),
         model_enabled_overrides: account.model_enabled_overrides().clone(),
+        has_responses_models: models
+            .iter()
+            .any(|model| model.transport.protocol == "responses"),
         account_id: id.to_string(),
         template_id: account.template_id().map(ToString::to_string),
         protocol: account.protocol.as_str().to_string(),

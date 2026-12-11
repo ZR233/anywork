@@ -209,6 +209,7 @@ pub(crate) fn account_settings_request(
         account: pl_studio_runtime::AccountSettingsUpdate {
             account_id: account.account_id,
             authentication: account.authentication.into(),
+            remote_compaction_policy: account.remote_compaction_policy.map(Into::into),
             template_id: account.template_id,
             protocol: account.protocol,
             name: account.name,
@@ -245,6 +246,8 @@ pub(crate) fn bridge_account_settings(
     BridgeAccountSettingsDto {
         enabled: account.enabled,
         authentication: account.authentication.into(),
+        remote_compaction_policy: account.remote_compaction_policy.into(),
+        has_responses_models: account.has_responses_models,
         chatgpt_account: account.chatgpt_account.map(Into::into),
         billing_kind: account.billing_kind.into(),
         billing_policy: account.billing_policy.into(),

@@ -3,6 +3,7 @@ import '../../statistics/agent/domain/agent_statistics_models.dart'
 import '../../models/studio_commands.dart';
 import 'account_identity.dart';
 import 'account_authentication.dart';
+import '../../models/account_models.dart' show RemoteCompactionPolicy;
 
 sealed class AccountTextPatch {
   const AccountTextPatch();
@@ -56,6 +57,7 @@ final class CreateAccountCommand {
     required this.baseUrl,
     required this.secret,
     this.initialBillingPolicy,
+    this.remoteCompactionPolicy = RemoteCompactionPolicy.auto,
     Iterable<AccountModelCommand> customModels = const [],
     Iterable<AccountModelConnectionCommand> modelConnectionModes = const [],
     Iterable<AccountModelAutoCompactCommand> modelAutoCompactLimits = const [],
@@ -70,6 +72,7 @@ final class CreateAccountCommand {
   final String baseUrl;
   final AccountSecretCommand secret;
   final BillingPolicy? initialBillingPolicy;
+  final RemoteCompactionPolicy remoteCompactionPolicy;
   final List<AccountModelCommand> customModels;
   final List<AccountModelConnectionCommand> modelConnectionModes;
   final List<AccountModelAutoCompactCommand> modelAutoCompactLimits;
@@ -86,6 +89,7 @@ final class PatchAccountCommand {
     this.baseUrl = const AccountTextPatch.keep(),
     this.secret = const AccountSecretCommand.preserve(),
     this.customModels = const AccountModelsPatch.keep(),
+    this.remoteCompactionPolicy,
   });
   final NativeAccountIdentity identity;
 
@@ -98,6 +102,9 @@ final class PatchAccountCommand {
   final AccountTextPatch baseUrl;
   final AccountSecretCommand secret;
   final AccountModelsPatch customModels;
+
+  /// Null keeps the backend's canonical value; explicit Auto clears override.
+  final RemoteCompactionPolicy? remoteCompactionPolicy;
 }
 
 sealed class AutoCompactIntent {

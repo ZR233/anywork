@@ -221,6 +221,7 @@ pub struct BridgePatchAccountInput {
     pub protocol: BridgeAccountTextPatch,
     pub secret: AccountSecretInput,
     pub custom_models: BridgeAccountModelsPatch,
+    pub remote_compaction_policy: Option<crate::api::studio::types::BridgeRemoteCompactionPolicy>,
 }
 
 #[derive(Debug, Clone, Copy)]

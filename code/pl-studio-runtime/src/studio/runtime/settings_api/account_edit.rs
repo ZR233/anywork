@@ -116,6 +116,13 @@ pub(super) fn account_edit(
         .parse::<ProtocolId>()
         .map_err(|_| invalid_settings_argument("Invalid account protocol"))?;
     let account_id = input.account_id.trim();
+    let current_account_id = pl_model::config::AccountId::new(account_id)?;
+    let current_policy = current
+        .models
+        .accounts
+        .get(&current_account_id)
+        .map(|account| account.remote_compaction_policy)
+        .unwrap_or_default();
     let current_token = current
         .models
         .accounts
@@ -141,6 +148,7 @@ pub(super) fn account_edit(
         base_url: Some(input.base_url),
         bearer_token,
         initial_billing_policy: input.initial_billing_policy.clone(),
+        remote_compaction_policy: input.remote_compaction_policy.unwrap_or(current_policy),
         custom_models: input
             .custom_models
             .into_iter()

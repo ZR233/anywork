@@ -1,6 +1,8 @@
 import '../statistics/agent/domain/agent_statistics_models.dart';
 import 'model_catalog.dart';
 
+enum RemoteCompactionPolicy { auto, enabled, disabled }
+
 enum ModelModalityView { text, image, audio, video, file }
 
 enum ModelType { text }
@@ -271,6 +273,8 @@ class AccountSettingsView {
     this.standaloneWebSearch = '',
     this.promptCacheDialect = 'none',
     this.responsesProgrammaticToolCalling = false,
+    this.remoteCompactionPolicy = RemoteCompactionPolicy.auto,
+    this.hasResponsesModels = false,
     this.iconKey,
   });
 
@@ -323,6 +327,8 @@ class AccountSettingsView {
   final String standaloneWebSearch;
   final String promptCacheDialect;
   final bool responsesProgrammaticToolCalling;
+  final RemoteCompactionPolicy remoteCompactionPolicy;
+  final bool hasResponsesModels;
   final String? iconKey;
 
   List<AccountModelView> modelsWithOrigin(ModelOrigin origin) => [
@@ -396,6 +402,8 @@ class AccountSettingsView {
     String? standaloneWebSearch,
     String? promptCacheDialect,
     bool? responsesProgrammaticToolCalling,
+    RemoteCompactionPolicy? remoteCompactionPolicy,
+    bool? hasResponsesModels,
     Object? iconKey = _accountSettingsUnset,
   }) {
     return AccountSettingsView(
@@ -442,6 +450,9 @@ class AccountSettingsView {
       responsesProgrammaticToolCalling:
           responsesProgrammaticToolCalling ??
           this.responsesProgrammaticToolCalling,
+      remoteCompactionPolicy:
+          remoteCompactionPolicy ?? this.remoteCompactionPolicy,
+      hasResponsesModels: hasResponsesModels ?? this.hasResponsesModels,
       iconKey: identical(iconKey, _accountSettingsUnset)
           ? this.iconKey
           : iconKey as String?,

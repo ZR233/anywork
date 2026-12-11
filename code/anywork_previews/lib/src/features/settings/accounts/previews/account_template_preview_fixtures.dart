@@ -1,4 +1,5 @@
 import 'package:anywork/src/features/settings/accounts/accounts_views.dart';
+import 'package:anywork_client/models.dart' show RemoteCompactionPolicy;
 import 'package:anywork/src/features/settings/accounts/state/account_gemini_connection.dart';
 
 import 'account_preview_fixtures.dart';
@@ -232,6 +233,11 @@ abstract final class AccountTemplatePreviewFixtures {
         credentialRequired: id != 'openai-compatible',
         isOpenAiTemplate: id == 'openai',
         protocolLabel: protocol(id),
+        showRemoteCompactionPolicy: declaredModels(id)
+            .any((model) => model.wireApi == AccountWireApi.responses),
+        remoteCompactionPolicy: id == 'openai-compatible'
+            ? RemoteCompactionPolicy.disabled
+            : RemoteCompactionPolicy.auto,
         geminiConnection: geminiConnection(id),
         canSave: true,
         canAddModel: true,
