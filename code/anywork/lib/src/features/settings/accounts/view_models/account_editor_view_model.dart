@@ -1444,8 +1444,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   false,
               showRemoteCompactionPolicy:
                   draft.hasResponsesModels ||
-                  (catalog.modelCatalogs[template?.modelCatalogId]
-                          ?.any((model) => model.wireApi == 'responses') ??
+                  (catalog.modelCatalogs[template?.modelCatalogId]?.any(
+                        (model) => model.wireApi == 'responses',
+                      ) ??
                       false) ||
                   draft.rows.any(
                     (model) => model.wireApi == AccountWireApi.responses,
