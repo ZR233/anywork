@@ -85,14 +85,21 @@ impl EntryRegistry {
     }
 }
 
-/// ACP's local connection owner is kept alive by the entry. Admission uses
-/// only cancellation, the exact connection incarnation and session availability.
+/// ACP's local connection owner is kept alive by the entry. Session owns the
+/// admission and retirement decision; the physical owner settles its original
+/// local close task and reports the actual outcome, without exposing peer state.
 pub trait AcpMemberHost: Any + fmt::Debug + Send + Sync {
     fn cancel(&self);
     fn is_cancelled(&self) -> bool;
     fn instance(&self) -> u64;
     fn has_session(&self) -> bool;
     fn has_preparation_obligations(&self) -> bool;
+
+    fn close_member(
+        self: Arc<Self>,
+        purpose: pl_studio_storage::ClosePurpose,
+        wait: crate::shutdown::CloseWait,
+    ) -> futures::future::BoxFuture<'static, Result<(), crate::ThreadAssemblyError>>;
 }
 
 /// The host's per-member workspace lease, close storage and physical tool attachments.

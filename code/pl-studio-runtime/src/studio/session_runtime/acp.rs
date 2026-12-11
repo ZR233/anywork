@@ -1,4 +1,5 @@
 //! ACP materialization uses the original membership reservation and close owner.
+use pl_studio_session::members::AcpMemberHost;
 use std::sync::Arc;
 
 use crate::session::{AcpHostExt, AgentRuntime, PreparedResources};
@@ -250,7 +251,8 @@ impl SessionRuntime {
         }
         let purpose =
             self.operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-        Self::close_acp_resources(acp, purpose, crate::thread_assembler::AcpCloseWait::Bounded)
+        acp.clone()
+            .close_member(purpose, crate::thread_assembler::AcpCloseWait::Bounded)
             .await?;
         #[cfg(all(test, target_os = "linux"))]
         acp.retirement_pause.reach(id).await;

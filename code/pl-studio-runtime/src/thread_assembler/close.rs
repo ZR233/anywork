@@ -1,7 +1,7 @@
 //! Close admission and operation serialization; guarded by the session transaction lock.
 
 use super::*;
-use crate::session::{AcpHostExt, NativeHostExt, PreparedResourcesExt};
+use crate::session::{NativeHostExt, PreparedResourcesExt};
 
 impl SessionRuntime {
     /// Evicts a leaf only after core atomically seals idle admission and saves its final facts.
@@ -535,14 +535,14 @@ impl SessionRuntime {
                     .entries
                     .get(id)
                     .and_then(|entry| match &entry.runtime {
-                        crate::session::AgentRuntime::Acp(acp) => Some(acp.host_arc()),
+                        crate::session::AgentRuntime::Acp(acp) => Some(acp.clone()),
                         crate::session::AgentRuntime::Native(_) => None,
                     });
             (thread, acp)
         };
         if let Some(acp) = acp {
             drop(operation);
-            Self::close_acp_resources(&acp, purpose, wait).await?;
+            acp.clone().close_member(purpose, wait).await?;
             let _operation = self.agent_operation(id).await;
             let mut state = self.0.state();
             state

@@ -1,21 +1,8 @@
 //! Studio resource handoff, preservation and publication around Core transactions.
 use super::*;
-use crate::session::{AcpHostExt, native_preparation_scope};
+use crate::session::native_preparation_scope;
 
 impl SessionRuntime {
-    pub(crate) async fn close_acp_resources(
-        acp: &Arc<crate::studio::runtime::acp_business::AcpResources>,
-        purpose: crate::thread_assembler::ClosePurpose,
-        wait: crate::thread_assembler::AcpCloseWait,
-    ) -> Result<(), ThreadAssemblyError> {
-        use crate::thread_assembler::AcpCloseWait;
-        let outcome = match wait {
-            AcpCloseWait::Bounded => acp.close_with_purpose(purpose).await,
-            AcpCloseWait::Join => acp.join_close(purpose).await,
-        };
-        outcome.require_complete()
-    }
-
     pub(crate) async fn close_prepared_resources(
         &self,
         id: &str,
@@ -27,7 +14,7 @@ impl SessionRuntime {
             crate::session::PreparedResources::Acp(acp) => {
                 let purpose = self
                     .operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-                return Self::close_acp_resources(&acp.host_arc(), purpose, wait).await;
+                return acp.clone().close_member(purpose, wait).await;
             }
         };
         scope

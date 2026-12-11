@@ -55,6 +55,22 @@ impl AcpMemberHost for AcpResources {
     fn has_preparation_obligations(&self) -> bool {
         self.has_obligations()
     }
+
+    fn close_member(
+        self: Arc<Self>,
+        purpose: pl_studio_storage::ClosePurpose,
+        wait: pl_studio_session::shutdown::CloseWait,
+    ) -> futures::future::BoxFuture<'static, Result<(), pl_studio_session::ThreadAssemblyError>>
+    {
+        use pl_studio_session::shutdown::CloseWait;
+        Box::pin(async move {
+            let outcome = match wait {
+                CloseWait::Bounded => self.close_with_purpose(purpose).await,
+                CloseWait::Join => self.join_close(purpose).await,
+            };
+            outcome.require_complete()
+        })
+    }
 }
 
 pub(crate) trait AcpHostExt {
