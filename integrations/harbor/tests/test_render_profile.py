@@ -47,7 +47,7 @@ PROFILE = Path(__file__).resolve().parents[1] / "profiles/fixture.toml"
         {"kind": "subscription", "overage": {"kind": "metered", "value": {"kind": "standard"}}},
     ],
 )
-def test_v36_billing_policy_is_preserved_without_materializing_inference(tmp_path, policy):
+def test_current_billing_policy_is_preserved_without_materializing_inference(tmp_path, policy):
     config = load_profile(PROFILE)
     account = config["models"]["accounts"]["fixture"]
     account.pop("billing_policy")
@@ -60,7 +60,7 @@ def test_v36_billing_policy_is_preserved_without_materializing_inference(tmp_pat
         rendered = render_profile(
             load_profile(path), variant, "fixture", "vendor/harbor-fixture", "high"
         )
-        assert rendered["schema_version"] == 36
+        assert rendered["schema_version"] == 37
         assert rendered["models"]["accounts"]["fixture"] == account
         assert ("billing_policy" in rendered["models"]["accounts"]["fixture"]) == (
             policy is not None
@@ -68,15 +68,15 @@ def test_v36_billing_policy_is_preserved_without_materializing_inference(tmp_pat
     assert config == original
 
 
-@pytest.mark.parametrize("version", [33, 35, 37, 36.0, "36"])
+@pytest.mark.parametrize("version", [33, 36, 38, 37.0, "37"])
 def test_profile_rejects_old_future_and_noninteger_schema(tmp_path, version):
     config = load_profile(PROFILE)
     config["schema_version"] = version
     path = tmp_path / "config.toml"
     path.write_text(tomlkit.dumps(config))
-    with pytest.raises(ValueError, match="schema_version=36"):
+    with pytest.raises(ValueError, match="schema_version=37"):
         load_profile(path)
-    with pytest.raises(ValueError, match="schema_version=36"):
+    with pytest.raises(ValueError, match="schema_version=37"):
         render_profile(config, "B", "fixture", "vendor/harbor-fixture", None)
 
 

@@ -237,6 +237,52 @@ mod tests {
     }
 
     #[test]
+    fn startup_migrates_explicit_v36_local_policy_and_keeps_original_bytes() -> Result<()> {
+        use pl_model::config::{AccountId, RemoteCompactionPolicy, builtin_account_catalog};
+
+        let mut config = StudioConfig::default_config()?;
+        let responses_id = AccountId::new("responses-subject")?;
+        let account = builtin_account_catalog()?
+            .templates
+            .into_iter()
+            .find(|template| template.id.as_str() == "openai")
+            .expect("official OpenAI template")
+            .account;
+        let expected_url = account.base_url.clone();
+        config.models.accounts.insert(responses_id.clone(), account);
+
+        let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)?;
+        let mut document: toml::Value = toml::from_str(&base)?;
+        document["schema_version"] = 36.into();
+        document.as_table_mut().unwrap().insert(
+            "runtime".into(),
+            toml::from_str("openai_compaction_mode = 'local'")?,
+        );
+        let legacy = toml::to_string(&document)?;
+        let (_dir, store) = make_fixture(&legacy);
+
+        let migrated = store.load_for_startup()?;
+        let responses = &migrated.models.accounts[&responses_id];
+        assert_eq!(responses.base_url, expected_url);
+        assert_eq!(
+            responses.remote_compaction_policy,
+            RemoteCompactionPolicy::Disabled
+        );
+        assert!(migrated.models.accounts.iter().all(|(id, account)| {
+            id == &responses_id || account.remote_compaction_policy == RemoteCompactionPolicy::Auto
+        }));
+        let current = fs::read_to_string(store.paths().config_file())?;
+        assert!(!current.contains("openai_compaction_mode"));
+        let backups = config_backups(store.paths());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(&backups[0])?, legacy);
+        assert_eq!(store.load_for_startup()?, migrated);
+        assert_eq!(fs::read_to_string(store.paths().config_file())?, current);
+        assert_eq!(config_backups(store.paths()), backups);
+        Ok(())
+    }
+
+    #[test]
     fn pre_cutoff_main_and_v1_journal_fail_closed_preserving_originals() {
         let config = StudioConfig::default_config().expect("default config");
         let current = pl_studio_config::current_document::main::serialize_persisted_config(&config)

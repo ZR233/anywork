@@ -36,7 +36,7 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 启动时校验版本键并直接解码当前主配置和用户 Profile。Settings、Catalog、附件清单和会话布局各自采用同样的当前版本读取方式。升级入口复用已构建的迁移链。配置迁移准备阶段共享同一次主文档解析的结果，用于目标配置与旧资源提取。
 
 现役配置迁移窗口（更早的历史版本已在截断点正式退役，遇到时按 fail-closed 返回明确错误，绝不删除或静默覆盖磁盘原件）：
-- **主配置 `34 → 35 → 36`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
+- **主配置 `34 → 35 → 36 → 37`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
   - `34 → 35`：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
   - `35 → 36`：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered`、`subscription`、`noCharge`、`unknown`），保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 默认保持 `overage = unknown`，同时模型费率字段升级为精确十进制 `Decimal`。
 - **用户 Profile `1 → 2 → 3`**（并继续保留专属无版本旧 `provider/model` 单文件导入）：`1 → 2` 将 Native 账号、模型、effort 与指令迁入封闭 `binding`；`2 → 3` 移除 ACP 进程内 `connection_revision`，改为直接引用稳定用户级 ACP ID。

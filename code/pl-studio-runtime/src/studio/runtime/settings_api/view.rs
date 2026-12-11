@@ -403,7 +403,7 @@ mod billing_catalog_tests {
     use pl_model::model::Decimal;
 
     #[test]
-    fn v35_account_override_source_and_exact_price_survive_v36_restart_and_catalog_projection()
+    fn v35_account_override_source_and_exact_price_survive_current_schema_restart_and_catalog_projection()
     -> Result<()> {
         let temp = tempfile::tempdir()?;
         let paths = ConfigPaths::from_config_dir(temp.path());
@@ -441,7 +441,10 @@ outputPerMtok = 3
         let historical = historical.replace("\"exact v35 rate\"", EXACT_RATE);
         std::fs::write(config_path, historical)?;
         let migrated = store.load_for_startup()?;
-        assert_eq!(migrated.schema_version, 36);
+        assert_eq!(
+            migrated.schema_version,
+            crate::config::STUDIO_CONFIG_SCHEMA_VERSION
+        );
         let current = std::fs::read(config_path)?;
         let reopened = ConfigStore::new(paths.clone(), crate::config::test_config_environment())
             .load_for_startup()?;
