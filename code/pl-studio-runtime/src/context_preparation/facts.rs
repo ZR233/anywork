@@ -3,38 +3,47 @@ use any_agent::thread::context_preparation::ContextPreparationRequest;
 
 use super::compaction::receipt_error;
 
-pub(super) fn append_preview_facts(
-    records: &mut Vec<any_agent::context::ContextRecord>,
-    facts: &[any_agent::thread::RuntimeFact],
-    sequence: u64,
-) {
-    use any_agent::context::{ContextRecord, ContextSource};
-    for fact in facts {
-        let source = ContextSource::RuntimeFact {
-            source_id: fact.source_id.clone(),
-        };
-        if !records
-            .iter()
-            .rev()
-            .find(|record| record.source == source)
-            .is_some_and(|record| record.content == fact.content)
-        {
-            records.push(ContextRecord {
-                tool_data: Default::default(),
-                id: format!("preview:{sequence}:{}", fact.source_id),
-                turn_id: None,
-                source,
-                content: fact.content.clone(),
-                tool_calls: vec![],
-            });
-        }
+pub(super) const RESIDENT_SOURCE: &str = "studio.native.tool_sdk.resident";
+pub(super) const ON_DEMAND_SOURCE: &str = "studio.native.tool_sdk.on_demand_revision";
+
+pub(super) fn tool_sdk_facts(
+    catalog: &[any_agent::tool::opaque::ProgramCatalogEntry],
+) -> Result<Vec<any_agent::thread::RuntimeFact>, serde_json::Error> {
+    use any_agent::{
+        context::ContextContent,
+        thread::RuntimeFact,
+        tool::documentation::{on_demand_documentation_digest, render_resident},
+    };
+
+    let mut facts = Vec::new();
+    if let Some(reference) = render_resident(catalog)? {
+        facts.push(RuntimeFact {
+            source_id: RESIDENT_SOURCE.into(),
+            content: vec![ContextContent::Text {
+                text: format!("Current resident Lua interfaces. This reference supersedes earlier versions. Use these directly in run_code.\n\n{reference}").into(),
+            }],
+        });
     }
+    if let Some(revision) = on_demand_documentation_digest(catalog)? {
+        facts.push(RuntimeFact {
+            source_id: ON_DEMAND_SOURCE.into(),
+            content: vec![ContextContent::Text {
+                text: format!("On-demand Lua interface revision: {revision}. If the revision changes, recheck a previously discovered on-demand interface only when you need it again. Resident interfaces have a separate reference.").into(),
+            }],
+        });
+    }
+    Ok(facts)
+}
+
+pub(super) fn is_tool_sdk_source(source: &str) -> bool {
+    matches!(source, RESIDENT_SOURCE | ON_DEMAND_SOURCE)
 }
 
 /// Each projection consumes only this Thread's frozen extensions, never a parent's state.
 pub(super) fn current_facts(
     request: &ContextPreparationRequest,
     mode: Option<&crate::mode::RegisteredThreadMode>,
+    supports_function_calling: bool,
 ) -> Result<Vec<any_agent::thread::RuntimeFact>, any_agent::model::ModelError> {
     use any_agent::{context::ContextContent, thread::RuntimeFact};
     let mut facts = request
@@ -45,10 +54,16 @@ pub(super) fn current_facts(
                 fact.source_id.as_str(),
                 "studio.plan" | "studio.plan.document" | "studio.workflow" | "studio.workspace"
             ) && !fact.source_id.starts_with("studio.instructions:")
+                && !is_tool_sdk_source(&fact.source_id)
         })
         .cloned()
         .map(|fact| (fact.source_id.clone(), fact))
         .collect::<std::collections::BTreeMap<_, _>>();
+    if supports_function_calling {
+        for fact in tool_sdk_facts(request.program_catalog()).map_err(receipt_error)? {
+            facts.insert(fact.source_id.clone(), fact);
+        }
+    }
     let mut put = |source_id: &str, content: String| {
         facts.insert(
             source_id.into(),

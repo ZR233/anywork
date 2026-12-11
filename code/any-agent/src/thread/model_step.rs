@@ -32,6 +32,7 @@ pub(super) struct StepWork {
     pub(super) pending_input_ids: Vec<String>,
     pub(super) context: ContextSnapshot,
     pub(super) base_context_revision: u64,
+    base_runtime_revision: u64,
     pub(super) tool_projection: Option<OpaquePayload>,
     pub(super) interaction_generation: u64,
     pub(super) admitted_attempt: Option<RequestAttempt>,
@@ -291,7 +292,9 @@ impl Owner {
                     continue;
                 }
                 Err(
-                    ThreadError::ContextConflict { .. } | ThreadError::ExtensionConflict { .. },
+                    ThreadError::ContextConflict { .. }
+                    | ThreadError::ExtensionConflict { .. }
+                    | ThreadError::StaleRuntimeBundle,
                 ) if !refreshed && !step.compaction_applied => {
                     refreshed = true;
                     self.finish_step(&input.attempt_id);
@@ -358,7 +361,9 @@ impl Owner {
                     let repair = step.recovery_error.clone();
                     match self.admit_prepared_model(step, prepared) {
                         Ok(()) => return Ok(()),
-                        Err(ThreadError::ContextConflict { .. }) if !refreshed => refreshed = true,
+                        Err(
+                            ThreadError::ContextConflict { .. } | ThreadError::StaleRuntimeBundle,
+                        ) if !refreshed => refreshed = true,
                         Err(error) => return Err(with_model_repair(repair, error)),
                     }
                 }
@@ -420,7 +425,9 @@ impl Owner {
         if has_candidate
             && matches!(
                 result,
-                Err(ThreadError::ContextConflict { .. } | ThreadError::ExtensionConflict { .. })
+                Err(ThreadError::ContextConflict { .. }
+                    | ThreadError::ExtensionConflict { .. }
+                    | ThreadError::StaleRuntimeBundle)
             )
         {
             step.compaction_applied = true;
@@ -491,6 +498,7 @@ impl Owner {
             pending_input_ids: Vec::new(),
             context: self.state.context.clone(),
             base_context_revision: self.state.context.revision,
+            base_runtime_revision: self.state.runtime_bundle.revision,
             tool_projection: None,
             interaction_generation: self.interaction_generation,
             admitted_attempt: None,
@@ -705,6 +713,11 @@ impl Owner {
                 expected: step.base_context_revision,
                 actual: self.state.context.revision,
             });
+        }
+        if self.state.runtime_bundle.revision != step.base_runtime_revision
+            || (self.context_preparation.is_some() && !plan.program_catalog_is_current(&self.tools))
+        {
+            return Err(ThreadError::StaleRuntimeBundle);
         }
         let tools = plan.declarations();
         let input_estimate = prepared.input_estimate();

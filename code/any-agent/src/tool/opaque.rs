@@ -41,9 +41,44 @@ pub struct CallContext {
 #[derive(Debug, Clone)]
 pub struct ToolCatalogEntry {
     pub(crate) instance_id: uuid::Uuid,
+    pub(crate) document: ProgramCatalogEntry,
+}
+
+impl std::ops::Deref for ToolCatalogEntry {
+    type Target = ProgramCatalogEntry;
+
+    fn deref(&self) -> &Self::Target {
+        &self.document
+    }
+}
+
+/// Frozen Program declaration without instance identity or execution authority.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramCatalogEntry {
     pub declaration: Arc<ModelToolDeclaration>,
     pub exposure: ToolExposure,
     pub execution: ExecutionMode,
+    pub documentation: ToolDocumentation,
+    pub(crate) required_review_report: bool,
+}
+
+/// Controls where the model learns a Program tool's interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolDocumentation {
+    Resident,
+    #[default]
+    OnDemand,
+}
+
+impl ProgramCatalogEntry {
+    pub(crate) fn excluded_by(&self, ids: &[String]) -> bool {
+        can_exclude(self.exposure, self.required_review_report)
+            && ids.contains(&self.declaration.tool_id)
+    }
+}
+
+fn can_exclude(exposure: ToolExposure, required_review_report: bool) -> bool {
+    !exposure.top_level() && !required_review_report
 }
 
 impl CallContext {
@@ -255,6 +290,7 @@ impl PreparedRegistration {
                 executor: ExecutorLease::new(tool),
                 capabilities: ToolCapabilities::default(),
                 exposure: ToolExposure::default(),
+                documentation: ToolDocumentation::default(),
                 execution: BindingExecution::Awaited,
                 review_report: None,
             },
@@ -551,6 +587,7 @@ pub(crate) struct FrozenTool {
     executor: ExecutorLease,
     capabilities: ToolCapabilities,
     exposure: ToolExposure,
+    documentation: ToolDocumentation,
     execution: BindingExecution,
     review_report: Option<fn(&ToolOutput) -> bool>,
 }
@@ -598,6 +635,20 @@ impl Registration {
 
     pub fn exposure(&self) -> ToolExposure {
         self.binding.exposure
+    }
+
+    /// Selects model documentation visibility for a Program tool.
+    #[must_use]
+    pub fn with_documentation(mut self, documentation: ToolDocumentation) -> Self {
+        self.binding.documentation = documentation;
+        self
+    }
+
+    pub fn documentation(&self) -> ToolDocumentation {
+        match self.binding.exposure {
+            ToolExposure::Control => ToolDocumentation::OnDemand,
+            _ => self.binding.documentation,
+        }
     }
 
     pub fn execution_mode(&self) -> ExecutionMode {
@@ -730,6 +781,16 @@ impl Registration {
 }
 
 impl FrozenTool {
+    fn program_document(&self) -> ProgramCatalogEntry {
+        ProgramCatalogEntry {
+            declaration: self.declaration.clone(),
+            exposure: self.exposure,
+            execution: self.execution.mode(),
+            documentation: self.documentation,
+            required_review_report: self.review_report.is_some(),
+        }
+    }
+
     fn permits_nesting(&self) -> bool {
         matches!(
             self.execution,
@@ -1072,42 +1133,35 @@ impl ToolManager {
     }
 
     pub(crate) fn freeze(&self) -> ToolPlan {
-        let eligible = self
-            .tools
-            .iter()
-            .filter(|(_, tool)| tool.authorization_active());
-        let discovery = eligible
-            .clone()
-            .any(|(_, tool)| tool.may_discover_tools())
-            .then(|| {
-                DiscoveryPlan(Arc::new(
-                    eligible
-                        .clone()
-                        .filter(|(_, tool)| tool.permits_nesting())
-                        .map(|(id, tool)| {
-                            (
-                                id.clone(),
-                                FrozenDiscoveryEntry {
-                                    entry: ToolCatalogEntry {
-                                        instance_id: tool.instance_id,
-                                        declaration: tool.declaration.clone(),
-                                        exposure: tool.exposure,
-                                        execution: tool.execution.mode(),
-                                    },
-                                    authority: tool.authority(),
-                                },
-                            )
-                        })
-                        .collect(),
-                ))
-            });
-        ToolPlan {
-            excluded_tool_ids: Default::default(),
-            tools: eligible
+        let mut plan = ToolPlan {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(_, tool)| tool.authorization_active())
                 .map(|(id, tool)| (id.clone(), tool.clone()))
                 .collect(),
-            discovery,
+            excluded_tool_ids: Default::default(),
+            discovery: None,
+        };
+        if plan.top_level().any(FrozenTool::may_discover_tools) {
+            plan.discovery = Some(DiscoveryPlan(Arc::new(
+                plan.documented_tools()
+                    .map(|tool| {
+                        (
+                            tool.declaration.tool_id.clone(),
+                            FrozenDiscoveryEntry {
+                                entry: ToolCatalogEntry {
+                                    instance_id: tool.instance_id,
+                                    document: tool.program_document(),
+                                },
+                                authority: tool.authority(),
+                            },
+                        )
+                    })
+                    .collect(),
+            )));
         }
+        plan
     }
 }
 
@@ -1128,15 +1182,12 @@ impl FrozenDiscoveryEntry {
             return None;
         }
         let tool = current?;
-        (tool.declaration == self.entry.declaration
-            && tool.exposure == self.entry.exposure
-            && tool.execution.mode() == self.entry.execution)
-            .then(|| ToolCatalogEntry {
-                // Keep the authorized frozen guide, but invalidate a page from another
-                // registration instance even if its public description is identical.
-                instance_id: tool.instance_id,
-                ..self.entry.clone()
-            })
+        (tool.program_document() == self.entry.document).then(|| ToolCatalogEntry {
+            // Keep the authorized frozen guide, but invalidate a page from another
+            // registration instance even if its public description is identical.
+            instance_id: tool.instance_id,
+            ..self.entry.clone()
+        })
     }
 }
 
@@ -1157,6 +1208,36 @@ pub(crate) struct ToolPlan {
     discovery: Option<DiscoveryPlan>,
 }
 impl ToolPlan {
+    fn documented_tools(&self) -> impl Iterator<Item = &FrozenTool> {
+        let can_run_program = self.top_level().any(FrozenTool::may_call_nested);
+        self.nested()
+            .filter(move |_| can_run_program)
+            .map(|(tool, _)| tool)
+    }
+
+    pub(crate) fn program_catalog(&self) -> Arc<[ProgramCatalogEntry]> {
+        self.documented_tools()
+            .map(FrozenTool::program_document)
+            .collect()
+    }
+
+    pub(crate) fn program_catalog_is_current(&self, manager: &ToolManager) -> bool {
+        let visible = manager.tools.iter().filter(|(id, tool)| {
+            tool.authorization_active()
+                && (!can_exclude(tool.exposure, tool.review_report.is_some())
+                    || !self.excluded_tool_ids.contains(*id))
+        });
+        let can_run_program = visible
+            .clone()
+            .any(|(_, tool)| tool.exposure.top_level() && tool.may_call_nested());
+        let current = visible
+            .filter(|(_, tool)| can_run_program && tool.nested_parallel().is_some())
+            .map(|(_, tool)| tool.program_document());
+        self.documented_tools()
+            .map(FrozenTool::program_document)
+            .eq(current)
+    }
+
     pub(crate) fn model_tool_ids(&self) -> Vec<String> {
         let can_run_program = self.top_level().any(FrozenTool::may_call_nested);
         self.tools
@@ -1170,11 +1251,10 @@ impl ToolPlan {
 
     pub(crate) fn exclude_tools<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
         for id in ids {
-            if self.get(id).is_some()
-                || self
-                    .tools
-                    .get(id)
-                    .is_some_and(|tool| tool.review_report.is_some())
+            if self
+                .tools
+                .get(id)
+                .is_some_and(|tool| !can_exclude(tool.exposure, tool.review_report.is_some()))
             {
                 continue;
             }
@@ -1223,6 +1303,8 @@ impl ToolPlan {
                     previous.declaration == next.declaration
                         && previous.capabilities == next.capabilities
                         && previous.exposure == next.exposure
+                        && (previous.exposure == ToolExposure::Control
+                            || previous.documentation == next.documentation)
                         && previous.authority().matches_registration(Some(next))
                 })
             })

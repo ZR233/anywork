@@ -2,6 +2,7 @@
 use super::host_workspace_tools::{self, HostToolMetadata};
 use super::{StudioThreadSpec, ThreadAssemblyError};
 use crate::resource_store::FileResourceStore;
+use any_agent::tool::opaque::ToolDocumentation;
 use any_agent::{
     context::ResourceAccess,
     model::ToolPresentationContract,
@@ -312,6 +313,7 @@ fn view_image_tool<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
         .attach(ToolHandle::new(view_image.attach(
             pl_tool::image::ThreadViewImageTool::new(backend, media),
         )))
+        .with_documentation(ToolDocumentation::Resident)
         .with_presentation_contract(ToolPresentationContract::new("builtin.view_image@1"))
         .with_authorization(workspace.authorization()))
 }
@@ -339,6 +341,7 @@ pub(crate) fn show_files_tool<B: pl_tool::workspace_file::WorkspaceFileBackend +
         .attach(ToolHandle::new(show_files.attach(
             pl_tool::file_display::ThreadShowFilesTool::new(backend, media),
         )))
+        .with_documentation(ToolDocumentation::Resident)
         .with_presentation_contract(ToolPresentationContract::new(
             pl_tool::file_display::FILE_DISPLAY_PRESENTATION,
         ))
@@ -421,7 +424,9 @@ impl WorkspaceRegistrationSink<'_> {
             registration,
             metadata,
         } = prepared;
-        let mut registration = registration.attach(ToolHandle::new(author));
+        let mut registration = registration
+            .attach(ToolHandle::new(author))
+            .with_documentation(metadata.documentation);
         if let Some(contract) = metadata.presentation {
             registration =
                 registration.with_presentation_contract(ToolPresentationContract::new(contract));

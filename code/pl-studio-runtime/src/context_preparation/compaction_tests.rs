@@ -29,8 +29,40 @@ fn turn(id: &str, text: &str) -> TurnInput {
 }
 
 async fn install_native_controls(thread: &AgentHost) -> Result<()> {
+    use any_agent::{
+        context::OpaquePayload,
+        tool::{
+            ToolOutput,
+            opaque::{CallContext, Registration, ToolDocumentation, ToolError},
+        },
+    };
+    use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
+    struct Resident(ToolDefinition);
+    impl Tool for Resident {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            &self.0
+        }
+
+        async fn execute(
+            &self,
+            _: Self::Input,
+            _: Self::Context,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(ToolOutput::json(json!("resident")))
+        }
+    }
+    let definition = ToolDefinition::text("resident_fixture", "RESIDENT_CURRENT interface.")?;
+    let resident = Registration::prepare("resident_fixture".into(), definition.clone(), false)?
+        .attach(ToolHandle::new(Resident(definition)))
+        .with_documentation(ToolDocumentation::Resident);
     thread
         .register_tools(vec![
+            resident,
             pl_tool::lua::LuaTool::new().registration()?,
             crate::agent_host::tools::discovery()?,
             pl_tool::task_control::register()?,
@@ -157,6 +189,10 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     )?;
     install_native_controls(&thread).await?;
     let dynamic_facts = [
+        (
+            crate::context_preparation::facts::RESIDENT_SOURCE,
+            "RESIDENT_OBSOLETE",
+        ),
         (
             crate::instruction::PROJECT_INSTRUCTIONS_SOURCE,
             "CURRENT_PROJECT_RULE",
@@ -298,7 +334,12 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         assert!(sent[0].contains(text));
         assert!(!sent[1].contains(text));
         if let Some(next) = sent.get(2) {
-            assert!(next.contains(text));
+            if text == "RESIDENT_OBSOLETE" {
+                assert!(!next.contains(text));
+                assert_eq!(next.matches("RESIDENT_CURRENT").count(), 1);
+            } else {
+                assert!(next.contains(text));
+            }
         }
     }
     if change_skill {
@@ -564,6 +605,126 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
         assert!(continuation.contains("source handoff summary"));
         assert!(continuation.contains("TARGET_BASE"));
         assert!(!continuation.contains(ledger));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_protocols() -> Result<()>
+{
+    for protocol in [Protocol::Chat, Protocol::ResponsesHttp] {
+        let steps = (0..20)
+            .map(|index| {
+                let id = format!("reply-{index}");
+                let reply = if protocol == Protocol::Chat {
+                    vec![
+                        json!({"id":id,"model":"sdk-fixture","choices":[{"index":0,"delta":{"role":"assistant","content":"received"},"finish_reason":"stop"}]}),
+                        json!({"id":id,"model":"sdk-fixture","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":1,"total_tokens":12}}),
+                    ]
+                } else {
+                    responses_text("received", &id, "sdk-fixture")
+                };
+                Step::prompt(protocol, format!("user turn {index}"), index, Reply::Sse(reply))
+            })
+            .collect();
+        let fixture = FixtureServer::start(steps).await?;
+        let mut config = crate::StudioConfig::default_config()?;
+        config.models.accounts.clear();
+        let account = AccountId::new("sdk-fixture")?;
+        let mut definition = ModelDefinition::compatible("sdk-fixture");
+        definition
+            .extra
+            .binding
+            .set_transport(if protocol == Protocol::Chat {
+                ModelTransportProfile::chat_completions_http()
+            } else {
+                ModelTransportProfile::responses_http()
+            });
+        config.models.accounts.insert(
+            account.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model_openai::endpoint::endpoint(Some(fixture.base_url())),
+                vec![definition],
+            ),
+        );
+        let route = config.models.resolve_route(
+            crate::config::root_agent_route_id(),
+            &ModelRouteConfig {
+                account_id: account,
+                model_id: "sdk-fixture".into(),
+                effort: None,
+            },
+        )?;
+        let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
+        let thread = AgentHost::start(
+            "sdk-stability".into(),
+            ModelFactory::new(model.clone()).open_session().await?,
+        )?;
+        install_native_controls(&thread).await?;
+        thread
+            .set_context_preparation(Some(preparer(
+                &route,
+                model,
+                OpenAiCompactionMode::Local,
+                None,
+                &config.models,
+                Arc::new(load_builtin_catalog()),
+                None,
+            )))
+            .await?;
+        for index in 0..20 {
+            thread
+                .run_turn(turn(
+                    &format!("sdk-turn-{index}"),
+                    &format!("user turn {index}"),
+                ))
+                .await?;
+        }
+        let snapshot = thread.snapshot();
+        assert_eq!(
+            snapshot.context.records.iter().filter(|record| {
+                matches!(&record.source, any_agent::context::ContextSource::RuntimeFact { source_id }
+                    if source_id == crate::context_preparation::facts::RESIDENT_SOURCE)
+            }).count(),
+            1,
+        );
+        thread.close().await?;
+        let requests = fixture.finish().await?;
+        assert_eq!(requests.len(), 20);
+        let mut prior_fact = None;
+        for request in requests {
+            let messages = request.body[if protocol == Protocol::Chat {
+                "messages"
+            } else {
+                "input"
+            }]
+            .as_array()
+            .context("model request messages")?;
+            let matching = messages
+                .iter()
+                .filter(|item| item.to_string().contains("RESIDENT_CURRENT"))
+                .collect::<Vec<_>>();
+            let [fact] = matching.as_slice() else {
+                anyhow::bail!("expected one resident fact in {protocol:?}");
+            };
+            assert!(
+                fact.to_string()
+                    .contains(crate::context_preparation::facts::RESIDENT_SOURCE)
+            );
+            if let Some(prior) = &prior_fact {
+                assert_eq!(prior, *fact);
+            }
+            prior_fact = Some((*fact).clone());
+            let tools = request.body["tools"]
+                .as_array()
+                .context("model request tools")?;
+            assert_eq!(tools.len(), 5);
+            assert!(
+                !tools
+                    .iter()
+                    .any(|tool| tool.to_string().contains("resident_fixture"))
+            );
+        }
     }
     Ok(())
 }

@@ -1,6 +1,9 @@
 //! Optional host-owned context transformation before an ordinary model request is admitted.
 use super::*;
-use crate::model::{ModelFailureKind, ModelMemberSender};
+use crate::{
+    model::{ModelFailureKind, ModelMemberSender},
+    tool::opaque::ProgramCatalogEntry,
+};
 use extensions::{ExtensionMutation, ExtensionRecord};
 use std::{collections::BTreeMap, fmt, future::Future};
 
@@ -20,6 +23,8 @@ pub struct ContextPreparationRequest {
     pub current_facts: Arc<[RuntimeFact]>,
     runtime_binding: Option<RuntimeBinding>,
     tool_ids: Vec<String>,
+    program_catalog: Arc<[ProgramCatalogEntry]>,
+    first_input_record: Option<String>,
     pub extensions: Arc<BTreeMap<String, ExtensionRecord>>,
     pub extension_sequence: u64,
     pub previous_usage: Option<PreviousContextUsage>,
@@ -37,6 +42,54 @@ impl ContextPreparationRequest {
         self.tool_ids
             .binary_search_by(|candidate| candidate.as_str().cmp(id))
             .is_ok()
+    }
+
+    /// Program declarations admitted by the same plan as the model request.
+    pub fn program_catalog(&self) -> &[ProgramCatalogEntry] {
+        &self.program_catalog
+    }
+
+    /// Applies the Core plan's exclusions to the preview. Control tools and the required
+    /// reviewer report retain their existing protection against workflow exclusions.
+    pub fn exclude_tools(&mut self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.tool_ids.retain(|id| {
+            !self
+                .program_catalog
+                .iter()
+                .any(|entry| entry.declaration.tool_id == *id && entry.excluded_by(ids))
+        });
+        self.program_catalog = self
+            .program_catalog
+            .iter()
+            .filter(|entry| !entry.excluded_by(ids))
+            .cloned()
+            .collect();
+    }
+
+    /// Previews the same snapshots and clears staged by the owner, before frozen input.
+    pub fn preview_with_facts(&self, facts: &[RuntimeFact]) -> Result<ModelRequest, ThreadError> {
+        let facts = super::facts::complete_facts(&self.current_facts, facts.iter().cloned())?;
+        let mut preview = self.model.clone();
+        let mut records = preview.context.records.to_vec();
+        let input = self
+            .first_input_record
+            .as_ref()
+            .and_then(|id| records.iter().position(|record| &record.id == id))
+            .map(|start| records.split_off(start));
+        let revision = self
+            .committed_context
+            .revision
+            .checked_add(1)
+            .ok_or(ThreadError::RevisionExhausted)?;
+        super::facts::restore_facts(&mut records, &facts, revision);
+        if let Some(input) = input {
+            records.extend(input);
+        }
+        preview.context.records = records.into();
+        Ok(preview)
     }
 
     /// Reports that context preparation has entered active context compaction.
@@ -127,6 +180,15 @@ pub enum ContextPreparation {
 
 /// An optional context policy; implementation owns model protocols and its reduction algorithm.
 pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
+    /// Checks that the staged facts agree with the plan after applying the host's exclusions.
+    fn validate_program_facts(
+        &self,
+        _catalog: &[ProgramCatalogEntry],
+        _facts: &[RuntimeFact],
+    ) -> Result<(), ThreadError> {
+        Ok(())
+    }
+
     /// Produces a candidate without mutating its caller. Must finish cleanup on cancellation.
     fn before_step(
         &self,
@@ -134,12 +196,26 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = ContextPreparation> + Send;
 }
 trait ErasedHook: Send + Sync + fmt::Debug {
+    fn validate_program_facts(
+        &self,
+        catalog: &[ProgramCatalogEntry],
+        facts: &[RuntimeFact],
+    ) -> Result<(), ThreadError>;
+
     fn before_step(
         &self,
         request: ContextPreparationRequest,
     ) -> futures::future::BoxFuture<'_, ContextPreparation>;
 }
 impl<T: ContextPreparationHook> ErasedHook for T {
+    fn validate_program_facts(
+        &self,
+        catalog: &[ProgramCatalogEntry],
+        facts: &[RuntimeFact],
+    ) -> Result<(), ThreadError> {
+        ContextPreparationHook::validate_program_facts(self, catalog, facts)
+    }
+
     fn before_step(
         &self,
         request: ContextPreparationRequest,
@@ -161,6 +237,8 @@ impl ContextPreparer {
 pub(super) type PreparationWork = futures::future::BoxFuture<'static, PreparationCompletion>;
 pub(super) struct PreparationCompletion {
     expected_context_revision: u64,
+    expected_runtime_revision: u64,
+    hook: ContextPreparer,
     previous_phase: Option<ModelExecutionPhase>,
     result: Result<ContextPreparation, ThreadError>,
     compaction_applied: bool,
@@ -197,6 +275,7 @@ impl Owner {
         let previous_phase = self.state.model_execution;
         let preview = self.freeze_request_context(frozen_input)?;
         let expected_context_revision = self.state.context.revision;
+        let expected_runtime_revision = self.state.runtime_bundle.revision;
         let expected_extension_sequence = self.state.extension_sequence;
         let (compacting_sender, receiver) = tokio::sync::mpsc::channel(1);
         // The preview may borrow an old turn id for protocol replay during idle compaction.
@@ -254,6 +333,8 @@ impl Owner {
             current_facts: self.state.runtime_facts.clone(),
             runtime_binding: self.runtime_binding.clone(),
             tool_ids: plan.model_tool_ids(),
+            program_catalog: plan.program_catalog(),
+            first_input_record: frozen_input.first().map(|record| record.id.clone()),
             extensions: Arc::new(self.state.extensions.clone()),
             extension_sequence: expected_extension_sequence,
             // Validation needs the final tool plan, including host exclusions. The model checks
@@ -287,7 +368,7 @@ impl Owner {
             interaction_generation: self.interaction_generation,
         });
         Ok(Some(Box::pin(async move {
-            let result = crate::error_record::catch_boundary("context preparation", async move {
+            let result = crate::error_record::catch_boundary("context preparation", async {
                 if force_compaction {
                     request.enter_compacting().await?;
                 }
@@ -306,6 +387,8 @@ impl Owner {
             .and_then(|result| result);
             PreparationCompletion {
                 expected_context_revision,
+                expected_runtime_revision,
+                hook,
                 previous_phase,
                 result,
                 compaction_applied,
@@ -323,6 +406,8 @@ impl Owner {
         let has_compaction_candidate = completion.has_compaction_candidate();
         let PreparationCompletion {
             expected_context_revision,
+            expected_runtime_revision,
+            hook,
             previous_phase,
             result,
             compaction_applied,
@@ -443,11 +528,20 @@ impl Owner {
                         replacement.reason == ContextReplacementReason::Compaction
                     });
                     let replaces_context = replacement.is_some();
+                    let mut final_plan = plan.clone();
+                    final_plan.exclude_tools(&excluded_tool_ids);
                     let mut candidate = self.state.clone();
                     let staged = (|| {
+                        if self.state.runtime_bundle.revision != expected_runtime_revision
+                            || !final_plan.program_catalog_is_current(&self.tools)
+                        {
+                            return Err(ThreadError::StaleRuntimeBundle);
+                        }
                         if compacted && compaction_applied {
                             return Err(ThreadError::InvalidContext);
                         }
+                        hook.0
+                            .validate_program_facts(&final_plan.program_catalog(), &facts)?;
                         extensions::stage_extensions(&mut candidate, mutations)?;
                         if let Some(mut replacement) = replacement {
                             if let Some(binding) = instruction_binding {
@@ -502,7 +596,7 @@ impl Owner {
                         self.retain_preparation_storage_error(&mut preparation_storage_error);
                     }
                     replacement_accepted = replaces_context;
-                    plan.exclude_tools(&excluded_tool_ids);
+                    *plan = final_plan;
                     Ok(compacted)
                 }
             }

@@ -5,11 +5,9 @@ description: "Native 后端工具调用、交付与 Turn 控制规则"
 
 ## Native 工具与通道
 
-职责内工具操作先直接调用 `discover_tools`，再把回执中的 Lua 调用交给 `run_code`。用 `op=list` 按名称搜索，用 `op=details` 和 `ids` 一次取得已知工具的声明。只使用声明中可用的工具和参数。`run_code` 执行标准 Lua，标记为 `awaited` 的工具由宿主同步返回结果，直接赋值或返回即可（Lua 没有 `await` 关键字）。
+业务工具通过 `run_code` 执行标准 Lua。当前 SDK 或上下文中已有适用声明时，直接调用。仅在工具未知、缺少接口声明或确需核对变化时使用 `discover_tools`。用 `op=list` 搜索未知 ID，用 `op=details` 直接批量读取已知 ID 的声明。使用当前可用的工具及合法参数。标记为 `awaited` 的工具直接返回结果，Lua 无需 await。
 
-
-
-向用户交付文件、图片和导出产物时，发现 `show_files` 并在一次 `run_code` 中批量展示。模型自身查看图片使用可用的 `view_image`。
+向用户交付文件、图片和导出产物时，通过已知的 `show_files` 调用在一次 `run_code` 中批量展示。缺少接口声明时才查询。模型自身查看图片使用可用的 `view_image`。
 
 局部问题调用 `request_user_input`，整体方案审批调用 `plan_transition(targetState="awaitingConfirmation", force=false, content=...)`。每次阻塞交互单独通过 `run_code` 发起，拿到用户答复后再继续依赖该决定的后续工作。
 

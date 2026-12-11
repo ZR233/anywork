@@ -124,3 +124,94 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
     assert_eq!(complete(running).await.model_steps, 5);
     thread.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn frozen_program_docs_track_eligible_declarations_not_instances() {
+    use crate::tool::{
+        documentation::{on_demand_documentation_digest, render_resident},
+        opaque::{ToolDocumentation, ToolManager},
+    };
+
+    let mut registry = ToolManager::default();
+    let authority = ToolAuthorization::unique();
+    let tools = |reversed: bool| {
+        let program = ProgramAuthor(|_, _| async { Ok(ToolOutput::json(json!(null))) });
+        let control = register_run_code(
+            Registration::prepare("run_code".into(), program.definition().clone(), false)
+                .unwrap()
+                .attach(ToolHandle::new(program)),
+            |_| {
+                Ok(ProgramTiming {
+                    wake_interval: None,
+                    timeout: None,
+                })
+            },
+        )
+        .unwrap();
+        let probe = |id: &str, documentation, authorization: &ToolAuthorization| {
+            let author = ProbeProcess {
+                started: CancellationToken::new(),
+                finish: CancellationToken::new(),
+            };
+            Registration::prepare(id.into(), author.definition().clone(), false)
+                .unwrap()
+                .attach(ToolHandle::new(author))
+                .with_documentation(documentation)
+                .with_authorization(authorization.clone())
+        };
+        let mut registrations = vec![
+            control,
+            discover_tools::register().unwrap(),
+            probe("read", ToolDocumentation::Resident, &authority),
+            probe(
+                "query",
+                ToolDocumentation::OnDemand,
+                &ToolAuthorization::unique(),
+            ),
+        ];
+        if reversed {
+            registrations.reverse();
+        }
+        registrations
+    };
+    registry.replace(tools(false)).unwrap();
+    let plan = registry.freeze();
+    let original = plan.program_catalog();
+    let sdk = render_resident(&original).unwrap();
+    let revision = on_demand_documentation_digest(&original).unwrap();
+    assert!(sdk.as_ref().unwrap().contains("id: read"));
+    assert!(revision.is_some());
+
+    registry.replace(tools(true)).unwrap();
+    for _ in 0..100 {
+        let next = registry.freeze().program_catalog();
+        assert_eq!(render_resident(&next).unwrap(), sdk);
+        assert_eq!(on_demand_documentation_digest(&next).unwrap(), revision);
+    }
+    assert!(plan.program_catalog_is_current(&registry));
+    let mut excluded = registry.freeze();
+    excluded.exclude_tools(&["run_code".into(), "query".into()]);
+    assert!(
+        render_resident(&excluded.program_catalog())
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        on_demand_documentation_digest(&excluded.program_catalog())
+            .unwrap()
+            .is_none()
+    );
+
+    authority.revoke();
+    assert!(!plan.program_catalog_is_current(&registry));
+    assert!(
+        render_resident(&registry.freeze().program_catalog())
+            .unwrap()
+            .is_none()
+    );
+    registry
+        .replace(vec![discover_tools::register().unwrap()])
+        .unwrap();
+    assert!(registry.freeze().program_catalog().is_empty());
+    registry.close().await.unwrap();
+}

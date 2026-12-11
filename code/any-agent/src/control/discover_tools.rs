@@ -1,4 +1,6 @@
 //! Read-only guidance from the Native Program catalog.
+use crate::tool::documentation::SelectedTool;
+pub use crate::tool::documentation::{EXTERNAL_MCP_PREFIX, binding_kind, call_form};
 use crate::{
     binding::{
         BindingError, PreparedNativeTool, ToolCallPolicy, prepare_native_tool,
@@ -6,16 +8,12 @@ use crate::{
     },
     tool::{
         ToolOutput,
-        opaque::{
-            CallContext, ExecutionMode, Registration, ToolCatalogEntry, ToolError, ToolExposure,
-        },
+        opaque::{CallContext, Registration, ToolCatalogEntry, ToolError, ToolExposure},
     },
 };
-use pl_agent_tool::{
-    BindingKind, DefinitionError, InputFormat, MAX_TOOL_SUMMARY_CHARS, ToolDefinition,
-};
+use pl_agent_tool::{DefinitionError, MAX_TOOL_SUMMARY_CHARS, ToolDefinition};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -125,39 +123,6 @@ pub struct ListedTool<'a> {
     pub summary: Cow<'a, str>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SelectedTool<'a> {
-    id: &'a str,
-    name: &'a str,
-    description: &'a str,
-    call: String,
-    parallel: bool,
-    execution: ProgramExecution,
-    input: LuaInput<'a>,
-    output_schema: Option<&'a Map<String, Value>>,
-}
-
-#[derive(Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum ProgramExecution {
-    Awaited,
-    Spawned,
-}
-
-#[derive(Serialize, schemars::JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum LuaInput<'a> {
-    Json {
-        schema: &'a Map<String, Value>,
-    },
-    Text,
-    Grammar {
-        syntax: &'a str,
-        definition: &'a str,
-    },
-}
-
 impl DiscoverTools {
     pub fn prepare() -> Result<PreparedNativeTool<Self>, DefinitionError> {
         prepare_native_tool::<Self>()?.with_output_schema(program_schema::<DiscoveryResult<'_>>())
@@ -166,9 +131,9 @@ impl DiscoverTools {
 
 impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     const NAME: &'static str = NAME;
-    const DESCRIPTION: &'static str = r#"Find authorized tools and their Lua invocation.
+    const DESCRIPTION: &'static str = r#"Find available tools and their Lua signatures.
 
-Call this tool directly before run_code. Browse with {"op":"list","query":"skill"}, or load exact calls and input schemas with {"op":"details","ids":["exec","apply_patch"]}. Copy the returned call into run_code. Awaited tools return their results directly."#;
+Use only when a needed tool or its interface is unknown or has changed. Reuse known signatures directly in run_code. Search with {"op":"list","query":"skill"}, or get exact declarations by ID with {"op":"details","ids":["git_status"]}."#;
     type Args = DiscoveryInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -262,7 +227,7 @@ pub(crate) fn discover(
                 match catalog
                     .binary_search_by_key(&id.as_str(), |entry| entry.declaration.tool_id.as_str())
                 {
-                    Ok(index) => tools.push(SelectedTool::from(catalog[index])),
+                    Ok(index) => tools.push(SelectedTool::from(&**catalog[index])),
                     Err(_) => unavailable.push(id.clone()),
                 }
             }
@@ -275,72 +240,6 @@ pub(crate) fn discover(
     serde_json::to_value(result)
         .map(ToolOutput::json)
         .map_err(ToolError::new)
-}
-
-impl<'a> From<&'a ToolCatalogEntry> for SelectedTool<'a> {
-    fn from(entry: &'a ToolCatalogEntry) -> Self {
-        let definition = &entry.declaration.definition;
-        let execution = match entry.execution {
-            ExecutionMode::Awaited => ProgramExecution::Awaited,
-            ExecutionMode::Spawned => ProgramExecution::Spawned,
-            ExecutionMode::Inline => unreachable!("discovery details require a Program binding"),
-        };
-        Self {
-            id: &entry.declaration.tool_id,
-            name: definition.name(),
-            description: definition.description(),
-            call: call_form(definition),
-            parallel: matches!(entry.exposure, ToolExposure::Program { parallel: true }),
-            execution,
-            input: match definition.input() {
-                InputFormat::JsonSchema(schema) => LuaInput::Json {
-                    schema: schema_object(schema),
-                },
-                InputFormat::Text => LuaInput::Text,
-                InputFormat::Grammar { syntax, definition } => {
-                    LuaInput::Grammar { syntax, definition }
-                }
-            },
-            output_schema: definition.output_schema().map(schema_object),
-        }
-    }
-}
-
-fn schema_object(schema: &Value) -> &Map<String, Value> {
-    schema.as_object().expect("tool schema has an object root")
-}
-
-pub const EXTERNAL_MCP_PREFIX: &str = "mcp__";
-
-/// Determines the binding used by both discovery and Lua execution.
-pub fn binding_kind(definition: &ToolDefinition) -> BindingKind {
-    match definition.input() {
-        InputFormat::JsonSchema(_) if definition.name().starts_with(EXTERNAL_MCP_PREFIX) => {
-            BindingKind::McpJson
-        }
-        InputFormat::JsonSchema(_) => BindingKind::JsonValue,
-        InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
-    }
-}
-
-/// Lua invocation text derived from the same input format as the execution binding.
-pub fn call_form(definition: &ToolDefinition) -> String {
-    let name = definition.name();
-    let mut key = String::with_capacity(name.len() + 2);
-    key.push('"');
-    for ch in name.chars() {
-        if ch.is_control() || matches!(ch, '"' | '\\') {
-            key.extend(ch.escape_default());
-        } else {
-            key.push(ch);
-        }
-    }
-    key.push('"');
-    match binding_kind(definition) {
-        BindingKind::McpJson => format!("mcp.call({key}, json_text)"),
-        BindingKind::JsonValue => format!("tools[{key}](args)"),
-        BindingKind::Text => format!("tools[{key}](text)"),
-    }
 }
 
 pub fn discover_tools_definition() -> ToolDefinition {
