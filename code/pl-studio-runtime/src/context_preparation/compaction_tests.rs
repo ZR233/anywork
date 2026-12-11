@@ -631,7 +631,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
 async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_protocols() -> Result<()>
 {
     for protocol in [Protocol::Chat, Protocol::ResponsesHttp] {
-        let steps = (0..20)
+        let steps = (0..21)
             .map(|index| {
                 let id = format!("reply-{index}");
                 let reply = if protocol == Protocol::Chat {
@@ -706,9 +706,35 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
             }).count(),
             1,
         );
+        thread
+            .register_tools(vec![
+                pl_tool::lua::LuaTool::new().registration()?,
+                crate::agent_host::tools::discovery()?,
+                pl_tool::task_control::register()?,
+                pl_tool::return_control_now::register()?,
+                pl_tool::wait::register()?,
+            ])
+            .await?;
+        thread.run_turn(turn("sdk-cleared", "user turn 20")).await?;
+        assert!(
+            thread.snapshot().runtime_facts.iter().any(|fact| {
+                fact.source_id == crate::context_preparation::facts::RESIDENT_SOURCE
+                    && fact.content.is_empty()
+            }),
+            "the latest SDK fact must clear the old snapshot"
+        );
         thread.close().await?;
-        let requests = fixture.finish().await?;
-        assert_eq!(requests.len(), 20);
+        let mut requests = fixture.finish().await?;
+        assert_eq!(requests.len(), 21);
+        let cleared = requests
+            .pop()
+            .context("request after removing resident tools")?;
+        assert!(
+            cleared
+                .body
+                .to_string()
+                .contains("This source has no active facts")
+        );
         let mut prior_fact = None;
         for request in requests {
             let messages = request.body[if protocol == Protocol::Chat {
