@@ -242,7 +242,8 @@ mod tests {
         }
         assert!(user_only.contains("能够直接执行和核验的简单任务优先亲自完成"));
         assert!(user_only.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
-        assert!(user_only.contains("给子智能体目标、已定契约、范围、停止条件"));
+        assert!(user_only.contains("交代目标、实际基线、已定方案及关键理由、范围与非目标"));
+        assert!(user_only.contains("自主决策边界、停止条件和可验证的完成标准"));
     }
 
     #[test]
