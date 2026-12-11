@@ -1029,7 +1029,13 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
                     .collect();
                 assert_eq!(
                     ids,
-                    ["discover_tools", "return_control_now", "run_code", "task", "wait"]
+                    [
+                        "discover_tools",
+                        "return_control_now",
+                        "run_code",
+                        "task",
+                        "wait"
+                    ]
                 );
             }
         }

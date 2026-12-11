@@ -671,7 +671,7 @@ impl Registration {
         self
     }
 
-    /// Grants explicit Turn ending to the framework `end_turn` control.
+    /// Grants explicit Turn ending to the framework `return_control_now` control.
     pub(crate) fn with_turn_ending(mut self) -> Self {
         self.binding.capabilities.end_turn = true;
         self
@@ -945,7 +945,7 @@ impl PreparedTools {
                                 BindingExecution::Inline => {
                                     matches!(
                                         id.as_str(),
-                                        "task" | "discover_tools" | "wait" | "end_turn"
+                                        "task" | "discover_tools" | "wait" | crate::control::return_control_now::TOOL_RETURN_CONTROL_NOW
                                     )
                                 }
                                 BindingExecution::Program(_) => id == "run_code",
@@ -955,7 +955,11 @@ impl PreparedTools {
                     ToolExposure::Program { .. } => {
                         !matches!(
                             id.as_str(),
-                            "run_code" | "task" | "discover_tools" | "wait" | "end_turn"
+                            "run_code"
+                                | "task"
+                                | "discover_tools"
+                                | "wait"
+                                | crate::control::return_control_now::TOOL_RETURN_CONTROL_NOW
                         ) && tool.permits_nesting()
                     }
                 };

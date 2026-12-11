@@ -131,7 +131,14 @@ fn assert_native_catalog(body: &serde_json::Value) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     names.sort_unstable();
     ensure!(
-        names == ["discover_tools", "return_control_now", "run_code", "task", "wait"],
+        names
+            == [
+                "discover_tools",
+                "return_control_now",
+                "run_code",
+                "task",
+                "wait"
+            ],
         "unexpected Native declarations: {names:?}"
     );
     Ok(())

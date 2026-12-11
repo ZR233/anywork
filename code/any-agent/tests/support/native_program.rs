@@ -125,7 +125,13 @@ pub fn assert_controls(body: &Value) {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["discover_tools", "return_control_now", "run_code", "task", "wait"],
+        [
+            "discover_tools",
+            "return_control_now",
+            "run_code",
+            "task",
+            "wait"
+        ],
         "{body}"
     );
 }

@@ -1,7 +1,9 @@
 //! Controlled model and author futures around the real serial Thread Owner.
 use super::*;
 use crate::{
-    control::{ProgramTiming, discover_tools, register_run_code, return_control_now, task_control, wait},
+    control::{
+        ProgramTiming, discover_tools, register_run_code, return_control_now, task_control, wait,
+    },
     model::{ModelSession, ModelToolCall, PreparedModelCall},
     tool::{
         ToolOutput,
@@ -200,7 +202,13 @@ async fn next_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) -> ModelStep 
     names.sort_unstable();
     assert_eq!(
         names,
-        ["discover_tools", "return_control_now", "run_code", "task", "wait"]
+        [
+            "discover_tools",
+            "return_control_now",
+            "run_code",
+            "task",
+            "wait"
+        ]
     );
     step
 }

@@ -2461,7 +2461,13 @@ mod tests {
                 tools.sort_unstable();
                 assert_eq!(
                     tools,
-                    ["discover_tools", "return_control_now", "run_code", "task", "wait"]
+                    [
+                        "discover_tools",
+                        "return_control_now",
+                        "run_code",
+                        "task",
+                        "wait"
+                    ]
                 );
                 let (tool_calls, content) = match self.0.take() {
                     Some(args) => (

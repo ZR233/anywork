@@ -445,7 +445,13 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
             .iter()
             .map(|tool| tool.tool_id.as_str())
             .collect::<Vec<_>>()
-            == ["discover_tools", "return_control_now", "run_code", "task", "wait"]
+            == [
+                "discover_tools",
+                "return_control_now",
+                "run_code",
+                "task",
+                "wait",
+            ]
     }));
     thread.close().await.unwrap();
 }
