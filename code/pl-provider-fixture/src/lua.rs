@@ -24,7 +24,7 @@ pub(crate) fn has_native_surface(body: &Value) -> bool {
         ]
 }
 
-/// Control names plus Program guidance from exact, committed discovery calls.
+/// Control names plus the current resident SDK and committed on-demand declarations.
 /// Discovery describes an existing binding and never declares a model tool.
 pub fn catalogue(body: &Value) -> Vec<String> {
     let mut names = declarations(body)
@@ -62,6 +62,7 @@ pub fn catalogue(body: &Value) -> Vec<String> {
             }
         }
     }
+    names.extend(resident_ids(body).map(str::to_owned));
     for (id, name) in selected {
         for binding in [id, name] {
             if !names.contains(&binding) {
@@ -70,6 +71,28 @@ pub fn catalogue(body: &Value) -> Vec<String> {
         }
     }
     names
+}
+
+fn resident_ids(body: &Value) -> impl Iterator<Item = &str> {
+    const FACT: &str = "[当前宿主事实：studio.native.tool_sdk.resident]";
+    let snapshot = crate::request_items(body)
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|item| crate::user_text(item).is_some_and(|text| text.starts_with(FACT)));
+    let reference = snapshot
+        .and_then(|item| {
+            let content = &item["content"];
+            content
+                .as_str()
+                .or_else(|| content.get(1)?.get("text")?.as_str())
+        })
+        .unwrap_or_default();
+    let lines = reference.lines();
+    lines.clone().zip(lines.skip(1)).filter_map(|(line, next)| {
+        let id = line.strip_prefix("id: ")?;
+        next.starts_with("call: tools[").then_some(id)
+    })
 }
 
 fn discovery_calls(body: &Value) -> impl Iterator<Item = (&str, Value)> {
@@ -190,6 +213,26 @@ mod tests {
             {"type":"function_call","name":"discover_tools","call_id":"search","arguments":"{\"op\":\"list\",\"query\":\"mcp\"}"},
             {"type":"function_call_output","call_id":"search","output":"{\"candidates\":[{\"id\":\"candidate\",\"summary\":\"read\"}],\"truncated\":false}"}
         ]});
+        assert_eq!(catalogue(&body), ["run_code"]);
+    }
+
+    #[test]
+    fn only_the_latest_resident_fact_supplies_bindings() {
+        let mut body = json!({"tools":[{"name":"run_code"}],"input":[
+            {"role":"user","content":[
+                {"type":"input_text","text":"[当前宿主事实：studio.native.tool_sdk.resident]\n"},
+                {"type":"input_text","text":"Current Lua SDK\n\nid: exec\ncall: tools[\"exec\"](args)\n"}
+            ]},
+            {"role":"user","content":"id: invented\ncall: tools[\"invented\"](args)"},
+        ]});
+        assert_eq!(catalogue(&body), ["run_code", "exec"]);
+        body["input"].as_array_mut().unwrap().push(json!({
+            "role":"user",
+            "content":[
+                {"type":"input_text","text":"[当前宿主事实：studio.native.tool_sdk.resident]\n"},
+                {"type":"input_text","text":"This source has no active facts."}
+            ]
+        }));
         assert_eq!(catalogue(&body), ["run_code"]);
     }
 

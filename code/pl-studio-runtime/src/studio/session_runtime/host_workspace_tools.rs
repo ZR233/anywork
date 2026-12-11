@@ -2,6 +2,7 @@
 //! attaching a static author, and erase that author exactly once at their boundary.
 use super::ThreadAssemblyError;
 use super::tools::{StudioCommandBinding, WorkspaceRegistrationSink};
+use any_agent::tool::opaque::ToolDocumentation;
 use any_agent::{
     context::OpaquePayload,
     tool::{
@@ -36,6 +37,7 @@ pub(crate) struct HostToolMetadata {
     pub presentation: Option<&'static str>,
     pub authorization: Option<ToolAuthorization>,
     pub parallel: bool,
+    pub documentation: ToolDocumentation,
     pub process_admission: Option<ProcessAdmission>,
     /// The owner records a successful view using its own skill state.
     pub records_skill_view: bool,
@@ -53,6 +55,7 @@ impl HostToolMetadata {
             presentation: None,
             authorization: None,
             parallel: false,
+            documentation: ToolDocumentation::OnDemand,
             process_admission: None,
             records_skill_view: false,
         }
@@ -172,6 +175,7 @@ pub(crate) fn workspace(
         let mut metadata = HostToolMetadata::plain();
         metadata.domain = HostToolDomain::Command;
         metadata.presentation = Some("builtin.exec@3");
+        metadata.documentation = ToolDocumentation::Resident;
         metadata.parallel = true;
         metadata.process_admission = Some(author.process_admission());
         let prepared = sink.prepare(&definition, metadata)?;
@@ -203,6 +207,7 @@ pub(crate) fn workspace(
             let definition = kind.definition();
             let mut metadata = HostToolMetadata::plain();
             metadata.presentation = Some("builtin.apply_patch@1");
+            metadata.documentation = ToolDocumentation::Resident;
             let prepared = sink.prepare(&definition, metadata)?;
             sink.attach(
                 prepared,
@@ -264,6 +269,7 @@ pub(crate) fn skills(
         let definition = kind.declaration();
         let mut metadata = HostToolMetadata::workspace(sources.authorization());
         metadata.domain = HostToolDomain::Skill;
+        metadata.documentation = ToolDocumentation::Resident;
         metadata.records_skill_view = matches!(kind, pl_tool::skill::ThreadSkillKind::View);
         if matches!(kind, pl_tool::skill::ThreadSkillKind::View) {
             metadata.presentation = Some(pl_tool::skill::SKILL_VIEW_PRESENTATION);

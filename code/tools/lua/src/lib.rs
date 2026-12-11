@@ -228,10 +228,17 @@ pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> S
     const SUMMARY: &str = pl_agent_tool::checked_tool_description(
         "Run one Lua program that can call authorized tools.",
     );
+    let discovery = if discover_tool == "discover_tools" {
+        "Use known Lua calls directly. Call discover_tools outside the program for missing parameters or an unknown or changed interface.".to_owned()
+    } else {
+        format!(
+            "Call {discover_tool} directly, outside the program. Copy the Lua call and argument shape it returns."
+        )
+    };
     format!(
         r#"{SUMMARY}
 
-Call {discover_tool} and {task_tool} directly, outside the program. Copy the Lua call and argument shape returned by {discover_tool}. Submit source without Markdown fences. Use plain Lua for tables, simple text and ordinary tool calls; tools marked awaited return their results directly (Lua has no await keyword). Add --! args=raw only when the program reads a named raw text block.
+{discovery} Call {task_tool} directly, outside the program. Submit source without Markdown fences. Use plain Lua for tables, simple text and ordinary tool calls; tools marked awaited return their results directly (Lua has no await keyword). Add --! args=raw only when the program reads a named raw text block.
 
 For a shell process, pass the PID from tools.exec to proc.wait:
 ```lua
@@ -556,7 +563,7 @@ async fn run<H: ToolHost>(
                     local fn = rawget(handlers, name)
                     if fn == nil then
                         if type(rawget(native, name)) == "function" then
-                            error(string.format("%q is a Native tool. Call tools[%q] with the argument described by discover_tools.", name, name), 0)
+                            error(string.format("%q is a Native tool. Call tools[%q] with its declared input.", name, name), 0)
                         end
                         error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use discover_tools to inspect available calls.", name), 0)
                     end

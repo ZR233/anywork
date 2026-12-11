@@ -89,27 +89,14 @@ pub(super) fn stage_facts(
     if state.lifecycle != ThreadLifecycle::Open {
         return Err(ThreadError::Closed);
     }
-    let mut next = BTreeMap::new();
-    for fact in facts {
-        if fact.source_id.is_empty() || next.insert(fact.source_id.clone(), fact).is_some() {
-            return Err(ThreadError::InvalidContext);
-        }
-    }
-    // An omitted known source is a cleared fact, kept as a tombstone for rewind/compaction.
-    for old in state.runtime_facts.iter() {
-        next.entry(old.source_id.clone())
-            .or_insert_with(|| RuntimeFact {
-                source_id: old.source_id.clone(),
-                content: Vec::new(),
-            });
-    }
+    let next = complete_facts(&state.runtime_facts, facts)?;
     let mut records = Cow::Borrowed(state.context.records.as_ref());
     let revision = state
         .context
         .revision
         .checked_add(1)
         .ok_or(ThreadError::RevisionExhausted)?;
-    for fact in next.values() {
+    for fact in &next {
         if let Some(record) = changed_fact(&records, fact, revision) {
             records.to_mut().push(record);
         }
@@ -120,8 +107,29 @@ pub(super) fn stage_facts(
             records: records.into(),
         };
     }
-    state.runtime_facts = next.into_values().collect();
+    state.runtime_facts = next.into();
     Ok(state.context.clone())
+}
+
+pub(super) fn complete_facts(
+    current: &[RuntimeFact],
+    facts: impl IntoIterator<Item = RuntimeFact>,
+) -> Result<Vec<RuntimeFact>, ThreadError> {
+    let mut next = BTreeMap::new();
+    for fact in facts {
+        if fact.source_id.is_empty() || next.insert(fact.source_id.clone(), fact).is_some() {
+            return Err(ThreadError::InvalidContext);
+        }
+    }
+    // An omitted known source is a cleared fact, kept as a tombstone for rewind/compaction.
+    for old in current {
+        next.entry(old.source_id.clone())
+            .or_insert_with(|| RuntimeFact {
+                source_id: old.source_id.clone(),
+                content: Vec::new(),
+            });
+    }
+    Ok(next.into_values().collect())
 }
 
 pub(super) fn restore_facts(

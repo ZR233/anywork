@@ -44,6 +44,7 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         };
         ToolCatalogEntry {
         instance_id: uuid::Uuid::new_v4(),
+        document: crate::tool::opaque::ProgramCatalogEntry {
         declaration: Arc::new(ModelToolDeclaration {
             tool_id: id.into(),
             definition: ToolDefinition::json(
@@ -55,6 +56,9 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         }),
         exposure,
         execution,
+        documentation: Default::default(),
+        required_review_report: false,
+        },
     }
     };
     let mut context = context();
@@ -151,4 +155,99 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     assert_eq!(lookup["parallel"], json!(true));
     assert_eq!(lookup["execution"], json!("spawned"));
     assert_eq!(details["tools"][1]["description"], json!(long_description));
+}
+
+#[test]
+fn compact_reference_keeps_complex_arguments_in_full_discovery() {
+    use crate::tool::{
+        documentation::render_resident_reference,
+        opaque::{ProgramCatalogEntry, ToolDocumentation},
+    };
+    use discover_tools::{DiscoveryInput, discover};
+
+    let schema = json!({
+        "type": "object",
+        "required": ["mode"],
+        "properties": {"mode": {"oneOf": [{"$ref": "#/$defs/mode"}, {"type": "null"}]}},
+        "$defs": {"mode": {"enum": ["one", "two"]}}
+    });
+    let entries = [
+        ToolDefinition::json("typed", "Choose a mode.", schema.clone())
+            .unwrap()
+            .with_output_schema(json!({"type": "string"}))
+            .unwrap(),
+        ToolDefinition::text("raw", "Read raw text.").unwrap(),
+        ToolDefinition::grammar("patch", "Read a patch.", "lark", "start: \"patch\"").unwrap(),
+        ToolDefinition::json("mcp__remote", "Read a remote value.", schema.clone()).unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, definition)| {
+        let external = index == 3;
+        ToolCatalogEntry {
+            instance_id: uuid::Uuid::new_v4(),
+            document: ProgramCatalogEntry {
+                declaration: Arc::new(ModelToolDeclaration {
+                    tool_id: definition.name().into(),
+                    definition,
+                    allow_programmatic: false,
+                    presentation_contract: None,
+                }),
+                exposure: ToolExposure::Program {
+                    parallel: index == 0,
+                },
+                execution: if index == 0 {
+                    ExecutionMode::Spawned
+                } else {
+                    ExecutionMode::Awaited
+                },
+                documentation: if external {
+                    ToolDocumentation::OnDemand
+                } else {
+                    ToolDocumentation::Resident
+                },
+                required_review_report: false,
+            },
+        }
+    })
+    .collect::<Vec<_>>();
+
+    let result = discover(
+        DiscoveryInput::Details {
+            ids: ["typed", "raw", "patch", "mcp__remote"]
+                .map(str::to_owned)
+                .to_vec(),
+        },
+        &entries,
+    )
+    .unwrap();
+    let tools = result.data().unwrap()["tools"].as_array().unwrap();
+    assert_eq!(tools[0]["input"]["schema"], schema);
+    assert_eq!(tools[0]["outputSchema"], json!({"type": "string"}));
+    assert_eq!(tools[0]["call"], r#"tools["typed"](args)"#);
+    assert_eq!(tools[0]["execution"], "spawned");
+    assert_eq!(tools[0]["parallel"], true);
+    assert_eq!(tools[1]["input"], json!({"kind":"text"}));
+    assert_eq!(
+        tools[2]["input"],
+        json!({"kind":"grammar","syntax":"lark","definition":"start: \"patch\""})
+    );
+    assert_eq!(tools[3]["call"], r#"mcp.call("mcp__remote", json_text)"#);
+
+    let mut catalog = entries
+        .iter()
+        .map(|entry| entry.document.clone())
+        .collect::<Vec<_>>();
+    let reference = render_resident_reference(&catalog).unwrap();
+    assert!(reference.contains("Complex input; use discover_tools details"));
+    assert!(reference.contains("returns: string"));
+    assert!(reference.contains("execution: spawned; parallel: true"));
+    assert!(reference.contains("input: raw text"));
+    assert!(reference.contains("input: raw lark grammar\nstart: \"patch\""));
+    assert!(!reference.contains("$defs"));
+    assert!(!reference.contains("mcp__remote"));
+    catalog.reverse();
+    assert_eq!(render_resident_reference(&catalog), Some(reference.clone()));
+    catalog[0].execution = ExecutionMode::Spawned;
+    assert_eq!(render_resident_reference(&catalog), Some(reference));
 }

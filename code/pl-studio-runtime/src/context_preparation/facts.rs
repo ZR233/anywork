@@ -3,38 +3,29 @@ use any_agent::thread::context_preparation::ContextPreparationRequest;
 
 use super::compaction::receipt_error;
 
-pub(super) fn append_preview_facts(
-    records: &mut Vec<any_agent::context::ContextRecord>,
-    facts: &[any_agent::thread::RuntimeFact],
-    sequence: u64,
-) {
-    use any_agent::context::{ContextRecord, ContextSource};
-    for fact in facts {
-        let source = ContextSource::RuntimeFact {
-            source_id: fact.source_id.clone(),
-        };
-        if !records
-            .iter()
-            .rev()
-            .find(|record| record.source == source)
-            .is_some_and(|record| record.content == fact.content)
-        {
-            records.push(ContextRecord {
-                tool_data: Default::default(),
-                id: format!("preview:{sequence}:{}", fact.source_id),
-                turn_id: None,
-                source,
-                content: fact.content.clone(),
-                tool_calls: vec![],
-            });
-        }
-    }
+pub(super) const RESIDENT_SOURCE: &str = "studio.native.tool_sdk.resident";
+pub(super) fn resident_fact(
+    catalog: &[any_agent::tool::opaque::ProgramCatalogEntry],
+) -> Option<any_agent::thread::RuntimeFact> {
+    use any_agent::{
+        context::ContextContent, thread::RuntimeFact,
+        tool::documentation::render_resident_reference,
+    };
+    render_resident_reference(catalog).map(|text| RuntimeFact {
+        source_id: RESIDENT_SOURCE.into(),
+        content: vec![ContextContent::Text { text: text.into() }],
+    })
+}
+
+pub(super) fn is_tool_sdk_source(source: &str) -> bool {
+    source.starts_with("studio.native.tool_sdk.")
 }
 
 /// Each projection consumes only this Thread's frozen extensions, never a parent's state.
 pub(super) fn current_facts(
     request: &ContextPreparationRequest,
     mode: Option<&crate::mode::RegisteredThreadMode>,
+    supports_function_calling: bool,
 ) -> Result<Vec<any_agent::thread::RuntimeFact>, any_agent::model::ModelError> {
     use any_agent::{context::ContextContent, thread::RuntimeFact};
     let mut facts = request
@@ -45,10 +36,14 @@ pub(super) fn current_facts(
                 fact.source_id.as_str(),
                 "studio.plan" | "studio.plan.document" | "studio.workflow" | "studio.workspace"
             ) && !fact.source_id.starts_with("studio.instructions:")
+                && !is_tool_sdk_source(&fact.source_id)
         })
         .cloned()
         .map(|fact| (fact.source_id.clone(), fact))
         .collect::<std::collections::BTreeMap<_, _>>();
+    if supports_function_calling && let Some(fact) = resident_fact(request.program_catalog()) {
+        facts.insert(fact.source_id.clone(), fact);
+    }
     let mut put = |source_id: &str, content: String| {
         facts.insert(
             source_id.into(),
