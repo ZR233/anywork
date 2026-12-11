@@ -156,7 +156,7 @@ impl Default for State {
 
 pub(crate) use pl_studio_session::members::EntryPurpose;
 
-pub(crate) type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
+pub(crate) use pl_studio_session::generation::SessionCloseReport;
 
 /// Prepared session installation data. The table checks and commits these slots; it does not run callbacks.
 #[derive(Clone)]
@@ -266,8 +266,7 @@ impl AssignmentGuard<'_> {
     }
 }
 
-pub(crate) type Registry =
-    pl_studio_session::generation::GenerationRegistry<State, SessionCloseReport>;
+pub(crate) type Registry = pl_studio_session::generation::GenerationRegistry<State>;
 
 impl pl_studio_session::generation::GenerationResources for State {
     fn seal(&mut self) {

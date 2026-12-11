@@ -4,7 +4,6 @@ use super::{
     CloseStorage, EntryPurpose, SessionRuntime, ThreadAssemblyError,
     agent_evaluation::EvaluationAdmission, owner::StudioSessionOwner,
 };
-use crate::session::NativeHostExt;
 use crate::studio::{agent_close::state_error, thread_factory::PreparedChildClose};
 use any_agent::{
     Agent,
@@ -637,7 +636,7 @@ impl StudioSessionOwner {
             && (purpose == EntryPurpose::ReportReceiver
                 || entry.native()?.thread.snapshot().lifecycle != ThreadLifecycle::Closed
                 || !matches!(
-                    entry.native()?.host().close_storage.as_ref(),
+                    entry.native()?.attachment.close_storage.as_ref(),
                     None | Some(CloseStorage::Attached(_))
                         | Some(CloseStorage::Execution { joined: true, .. })
                 ))
@@ -657,24 +656,24 @@ impl StudioSessionOwner {
                 binding,
                 runtime: crate::session::AgentRuntime::Native(Box::new(
                     crate::session::NativeThreadRuntime {
-                        attachment: pl_studio_session::members::NativeMemberAttachment::new(
-                            crate::session::NativeHostResources {
-                                resources: previous
-                                    .as_ref()
-                                    .and_then(|entry| {
-                                        let native = entry.native().ok()?;
-                                        Some(native.host().resources.clone())
-                                    })
-                                    .unwrap_or_default(),
-                                workspace_usage: previous.as_ref().and_then(|entry| {
-                                    entry.native().ok()?.host().workspace_usage.clone()
+                        attachment: pl_studio_session::members::NativeMemberAttachment {
+                            resources: previous
+                                .as_ref()
+                                .and_then(|entry| {
+                                    let native = entry.native().ok()?;
+                                    Some(native.attachment.resources.clone())
+                                })
+                                .unwrap_or_else(|| {
+                                    Arc::new(crate::session::NativeResources::default())
                                 }),
-                                close_storage: Some(CloseStorage::Pending {
-                                    record: Box::new(record.clone()),
-                                    current: Box::new(current),
-                                }),
-                            },
-                        ),
+                            workspace_usage: previous.as_ref().and_then(|entry| {
+                                entry.native().ok()?.attachment.workspace_usage.clone()
+                            }),
+                            close_storage: Some(CloseStorage::Pending {
+                                record: Box::new(record.clone()),
+                                current: Box::new(current),
+                            }),
+                        },
                         purpose,
                         published_resources_closed: previous.as_ref().is_some_and(|entry| {
                             entry

@@ -722,13 +722,11 @@ mod archive_scope_tests {
                     binding: activation.binding,
                     runtime: crate::session::AgentRuntime::Native(Box::new(
                         crate::session::NativeThreadRuntime {
-                            attachment: pl_studio_session::members::NativeMemberAttachment::new(
-                                crate::session::NativeHostResources {
-                                    resources: Arc::new(crate::session::NativeResources::default()),
-                                    workspace_usage: None,
-                                    close_storage: None,
-                                },
-                            ),
+                            attachment: pl_studio_session::members::NativeMemberAttachment {
+                                resources: Arc::new(crate::session::NativeResources::default()),
+                                workspace_usage: None,
+                                close_storage: None,
+                            },
                             purpose: EntryPurpose::Execution,
                             published_resources_closed: false,
                             workspace_disposition: None,

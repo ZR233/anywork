@@ -57,13 +57,11 @@ impl SessionRuntime {
             thread.clone(),
             spec.execution,
             spec.parent_id.clone(),
-            pl_studio_session::members::NativeMemberAttachment::new(
-                crate::session::NativeHostResources {
-                    resources: resources.clone(),
-                    workspace_usage: spec.workspace_usage.take(),
-                    close_storage,
-                },
-            ),
+            pl_studio_session::members::NativeMemberAttachment {
+                resources: resources.clone(),
+                workspace_usage: spec.workspace_usage.take(),
+                close_storage,
+            },
         );
         Ok((thread, resources))
     }

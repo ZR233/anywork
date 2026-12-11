@@ -1,7 +1,6 @@
 //! Close admission and operation serialization; guarded by the session transaction lock.
 
 use super::*;
-use crate::session::{NativeHostExt, PreparedResourcesExt};
 
 impl SessionRuntime {
     /// Evicts a leaf only after core atomically seals idle admission and saves its final facts.
@@ -632,111 +631,12 @@ impl SessionRuntime {
     /// 会话收束。等待者取消只放弃自己的等待，不取消已启动的共享任务；重复调用加入同一次运行。
     /// 失败留在 Closing，旧任务结束后才允许重试剩余义务。成功后对象进入 Closed，不能 reopen。
     pub(crate) async fn close_session(&self) -> SessionCloseReport {
-        let owner = self.clone();
-        self.0
-            .join_close(
-                move || async move {
-                    Arc::new(
-                        pl_studio_session::shutdown::close_generation(&owner)
-                            .await
-                            .into_iter()
-                            .map(|(id, error)| (id, Arc::new(error)))
-                            .collect(),
-                    )
-                },
-                |id, source| {
-                    Arc::new(vec![(
-                        id,
-                        Arc::new(ThreadAssemblyError::Resource {
-                            operation: "join session close task",
-                            source: Box::new(source),
-                        }),
-                    )])
-                },
-                |report| report.is_empty(),
-            )
-            .await
+        self.0.close_session(self.clone()).await
     }
 
     pub(crate) fn broadcast_close_cancellation(&self) {
-        let (preparing, executing, resources) = {
-            let mut state = self.0.state();
-            state.session.close.closing = true;
-            for (_, preparation) in state.session.activation.preparations() {
-                preparation.resources.cancel();
-            }
-            for (_, failed) in state.session.activation.failures() {
-                failed.resources.cancel();
-            }
-            let preparing = state
-                .session
-                .activation
-                .preparing_children()
-                .map(|(_, child)| child.cancellation.clone())
-                .chain(
-                    state
-                        .session
-                        .activation
-                        .preparations()
-                        .map(|(_, preparation)| preparation.cancellation.clone()),
-                )
-                .collect::<Vec<_>>();
-            for entry in state.session.members.entries.values() {
-                if let crate::session::AgentRuntime::Acp(acp) = &entry.runtime {
-                    acp.cancel();
-                }
-            }
-            let executing = state
-                .session
-                .members
-                .entries
-                .values_mut()
-                .filter_map(|entry| {
-                    let native = entry.native_mut().ok()?;
-                    Some({
-                        native.ready = false;
-                        native.thread.clone()
-                    })
-                })
-                .collect::<Vec<_>>();
-            let resources = state
-                .session
-                .members
-                .entries
-                .values()
-                .filter_map(|entry| {
-                    let native = entry.native().ok()?;
-                    Some(native.host().resources.clone())
-                })
-                .chain(
-                    state
-                        .session
-                        .activation
-                        .preparations()
-                        .filter_map(|(_, preparation)| preparation.resources.native_scope()),
-                )
-                .chain(state.session.unpublished_children().map(|(_, child)| {
-                    crate::session::native_preparation_scope(&child.workspace.native_resources())
-                }))
-                .chain(
-                    state
-                        .session
-                        .activation
-                        .failures()
-                        .filter_map(|(_, failed)| failed.resources.native_scope()),
-                )
-                .collect::<Vec<_>>();
-            (preparing, executing, resources)
-        };
-        for cancellation in preparing {
-            cancellation.cancel();
-        }
-        for thread in executing {
-            thread.request_shutdown();
-        }
-        for resources in resources {
-            resources.cancel_tool_producers();
-        }
+        let signals = self.0.state().session.prepare_shutdown();
+        signals.cancel();
     }
 
     /// 全局最终 ACK：等待**全部**已准入的 `creating`/`preparing_children` owner 真实排空。

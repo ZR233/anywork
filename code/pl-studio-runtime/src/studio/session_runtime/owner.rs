@@ -1,7 +1,5 @@
 //! Saved agent identities, explicit cold activation and read-only history/Profile queries.
 
-#[cfg(test)]
-use crate::session::NativeHostExt;
 pub(crate) mod query;
 use super::*;
 use crate::studio::thread_factory::is_workspace_preparation_failure;
@@ -522,7 +520,7 @@ mod tests {
                 .with_context(|| format!("{id} is not assembled"))?;
             (
                 entry.identity.clone(),
-                entry.native()?.host().resources.clone(),
+                crate::session::native_preparation_scope(&entry.native()?.attachment.resources),
             )
         };
         let host = owner.native_agent_host(

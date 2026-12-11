@@ -1,6 +1,6 @@
 //! Runtime adapters for the Session generation: physical retirement and service installation.
 
-use crate::session::{NativeHostExt, PreparedResourcesExt};
+use crate::session::PreparedResourcesExt;
 use std::sync::Arc;
 
 use any_agent::thread::AgentHost;
@@ -84,7 +84,9 @@ impl SessionRuntime {
             })
             .and_then(|entry| {
                 let native = entry.native().ok()?;
-                Some(native.host().resources.clone())
+                Some(crate::session::native_preparation_scope(
+                    &native.attachment.resources,
+                ))
             })
             .ok_or(ThreadAssemblyError::Closed)
     }
@@ -141,7 +143,9 @@ impl SessionRuntime {
             .values()
             .filter_map(|entry| {
                 let native = entry.native().ok()?;
-                Some(native.host().resources.clone())
+                Some(crate::session::native_preparation_scope(
+                    &native.attachment.resources,
+                ))
             })
             .chain(
                 state

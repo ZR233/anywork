@@ -561,3 +561,90 @@ impl SessionState {
         }
     }
 }
+
+/// Synchronous cancellation signals captured by the closing cut, delivered after the lock releases.
+pub struct ShutdownSignals {
+    preparing: Vec<CancellationToken>,
+    executing: Vec<AgentHost>,
+    resources: Vec<Arc<dyn NativePreparationHost>>,
+}
+impl ShutdownSignals {
+    pub fn cancel(self) {
+        for cancellation in self.preparing {
+            cancellation.cancel();
+        }
+        for thread in self.executing {
+            thread.request_shutdown();
+        }
+        for resources in self.resources {
+            resources.cancel_tool_producers();
+        }
+    }
+}
+
+impl SessionState {
+    pub fn prepare_shutdown(&mut self) -> ShutdownSignals {
+        self.close.closing = true;
+        for (_, preparation) in self.activation.preparations() {
+            preparation.resources.cancel();
+        }
+        for (_, failed) in self.activation.failures() {
+            failed.resources.cancel();
+        }
+        let preparing = self
+            .activation
+            .preparing_children()
+            .map(|(_, child)| child.cancellation.clone())
+            .chain(
+                self.activation
+                    .preparations()
+                    .map(|(_, preparation)| preparation.cancellation.clone()),
+            )
+            .collect::<Vec<_>>();
+        for entry in self.members.entries.values() {
+            if let crate::members::AgentRuntime::Acp(acp) = &entry.runtime {
+                acp.cancel();
+            }
+        }
+        let executing = self
+            .members
+            .entries
+            .values_mut()
+            .filter_map(|entry| {
+                let native = entry.native_mut().ok()?;
+                Some({
+                    native.ready = false;
+                    native.thread.clone()
+                })
+            })
+            .collect::<Vec<_>>();
+        let resources = self
+            .members
+            .entries
+            .values()
+            .filter_map(|entry| {
+                let native = entry.native().ok()?;
+                Some(native.attachment.resources.clone())
+            })
+            .chain(
+                self.activation
+                    .preparations()
+                    .filter_map(|(_, preparation)| preparation.resources.native().cloned()),
+            )
+            .chain(
+                self.unpublished_children()
+                    .map(|(_, child)| child.workspace.native_resources()),
+            )
+            .chain(
+                self.activation
+                    .failures()
+                    .filter_map(|(_, failed)| failed.resources.native().cloned()),
+            )
+            .collect::<Vec<_>>();
+        ShutdownSignals {
+            preparing,
+            executing,
+            resources,
+        }
+    }
+}

@@ -102,29 +102,12 @@ pub trait AcpMemberHost: Any + fmt::Debug + Send + Sync {
     ) -> futures::future::BoxFuture<'static, Result<(), crate::ThreadAssemblyError>>;
 }
 
-/// The host's per-member workspace lease, close storage and physical tool attachments.
-/// Only the host that attached them reads or mutates these handles, under the same lock.
-pub struct NativeMemberAttachment(Box<dyn Any + Send + Sync>);
-
-impl NativeMemberAttachment {
-    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
-        Self(Box::new(value))
-    }
-
-    pub fn get<T: Any>(&self) -> Option<&T> {
-        self.0.downcast_ref()
-    }
-
-    pub fn get_mut<T: Any>(&mut self) -> Option<&mut T> {
-        self.0.downcast_mut()
-    }
-}
-
-impl fmt::Debug for NativeMemberAttachment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NativeMemberAttachment")
-            .finish_non_exhaustive()
-    }
+/// Exact Native preparation scope, workspace use and attached storage retained by an entry.
+#[derive(Debug)]
+pub struct NativeMemberAttachment {
+    pub resources: Arc<dyn crate::session_state::NativePreparationHost>,
+    pub workspace_usage: Option<crate::workspace_preparation::WorkspaceUsageLease>,
+    pub close_storage: Option<crate::close_storage::CloseStorage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

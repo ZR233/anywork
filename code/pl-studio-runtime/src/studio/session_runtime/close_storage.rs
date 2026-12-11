@@ -1,7 +1,6 @@
 //! A cold owner's exact storage binding and one retained AttachCold operation.
 
 use super::{ClosePurpose, EntryPurpose, SessionRuntime, ThreadAssemblyError};
-use crate::session::NativeHostExt;
 use any_agent::thread::{ThreadError, ThreadLifecycle};
 pub(crate) use pl_studio_session::close_storage::{
     CloseStorage, NativeStorageAttachment, StorageAttachment, wait_with_confirmed_current,
@@ -192,7 +191,7 @@ impl SessionRuntime {
                 binding: Some(binding),
                 completion,
                 ..
-            }) = native.host().close_storage.as_ref()
+            }) = native.attachment.close_storage.as_ref()
             else {
                 return Err(ThreadAssemblyError::Identity(id.into()));
             };
@@ -246,7 +245,7 @@ impl SessionRuntime {
                 preparation_storage: token,
                 statistics: execution,
                 ..
-            }) = native.host_mut().close_storage.as_mut()
+            }) = native.attachment.close_storage.as_mut()
             else {
                 return Err(ThreadAssemblyError::Identity(id.into()));
             };
@@ -314,7 +313,7 @@ impl SessionRuntime {
                 .entries
                 .get_mut(id)
                 .and_then(|entry| entry.native_mut().ok())
-                .and_then(|native| match native.host_mut().close_storage.as_mut() {
+                .and_then(|native| match native.attachment.close_storage.as_mut() {
                     Some(CloseStorage::Execution { statistics, .. }) => statistics.take(),
                     _ => None,
                 });
@@ -418,7 +417,7 @@ impl SessionRuntime {
                         (
                             native.incarnation.clone(),
                             native.thread.clone(),
-                            native.host().close_storage.clone(),
+                            native.attachment.close_storage.clone(),
                         )
                     })
                 });
@@ -525,7 +524,7 @@ impl SessionRuntime {
                                 })
                             })
                             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                        entry.native_mut()?.host_mut().close_storage =
+                        entry.native_mut()?.attachment.close_storage =
                             Some(CloseStorage::Initialized(binding));
                     }
                 }
@@ -553,7 +552,7 @@ impl SessionRuntime {
                                 })
                             })
                             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                        if !matches!(entry.native()?.host().close_storage.as_ref(), Some(CloseStorage::Initialized(current))
+                        if !matches!(entry.native()?.attachment.close_storage.as_ref(), Some(CloseStorage::Initialized(current))
                         if Arc::ptr_eq(current, &binding))
                         {
                             continue;
@@ -571,7 +570,7 @@ impl SessionRuntime {
                             .entries
                             .get_mut(id)
                             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                        entry.native_mut()?.host_mut().close_storage =
+                        entry.native_mut()?.attachment.close_storage =
                             Some(CloseStorage::Attaching {
                                 binding,
                                 completion,
@@ -612,7 +611,7 @@ impl SessionRuntime {
                                 .is_ok_and(|native| Arc::ptr_eq(&native.incarnation, &incarnation))
                         })
                         .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                    entry.native_mut()?.host_mut().close_storage =
+                    entry.native_mut()?.attachment.close_storage =
                         Some(CloseStorage::Attached(binding));
                     return Ok(());
                 }
@@ -662,7 +661,7 @@ impl SessionRuntime {
             .entries
             .get(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        match entry.native()?.host().close_storage.as_ref() {
+        match entry.native()?.attachment.close_storage.as_ref() {
             Some(CloseStorage::Execution { binding, .. }) => Ok(binding.clone()),
             Some(CloseStorage::Attaching { binding, .. } | CloseStorage::Attached(binding)) => {
                 Ok(Some(binding.clone()))
@@ -685,7 +684,7 @@ impl SessionRuntime {
             .entries
             .get(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        match entry.native()?.host().close_storage.as_ref() {
+        match entry.native()?.attachment.close_storage.as_ref() {
             Some(CloseStorage::Execution { binding, .. }) => Ok(binding.clone()),
             Some(CloseStorage::Attached(binding)) => Ok(Some(binding.clone())),
             None if entry.native()?.purpose == EntryPurpose::Execution => Ok(None),
@@ -705,7 +704,7 @@ impl SessionRuntime {
             .get(id)?
             .native()
             .ok()?
-            .host()
+            .attachment
             .close_storage
             .as_ref()?
         {
@@ -770,7 +769,7 @@ impl SessionRuntime {
                 .members
                 .entries
                 .get_mut(id)
-                .and_then(|entry| entry.native_mut().ok()?.host_mut().close_storage.as_mut())
+                .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
             {
                 *joined = true;
             }
@@ -783,7 +782,7 @@ impl SessionRuntime {
                 .members
                 .entries
                 .get(id)
-                .and_then(|entry| entry.native().ok()?.host().close_storage.as_ref())
+                .and_then(|entry| entry.native().ok()?.attachment.close_storage.as_ref())
             {
                 Some(CloseStorage::Execution {
                     preparation_storage: Some(token),
@@ -816,7 +815,7 @@ impl SessionRuntime {
             .members
             .entries
             .get_mut(id)
-            .and_then(|entry| entry.native_mut().ok()?.host_mut().close_storage.as_mut())
+            .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
         {
             *joined = true;
         }

@@ -1,14 +1,16 @@
 //! The one registry and retained close task of a Session generation.
 
-use std::{
-    future::Future,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::FutureExt;
-use tokio::{sync::Notify, task::JoinError};
+use tokio::sync::Notify;
 
-use crate::{CloseAdmission, CloseLife, SessionId, SessionPhase};
+use crate::{
+    CloseAdmission, CloseLife, SessionId, SessionPhase, ThreadAssemblyError,
+    shutdown::{ShutdownResources, close_generation},
+};
+
+pub type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 
 /// Physical resources of one backend-composed generation. Both operations are synchronous:
 /// sealing runs under the registry lock, and fallback cancellation only in its final drop.
@@ -20,14 +22,14 @@ pub trait GenerationResources: Default + Send + 'static {
 /// Owns one session identity, its single member/activation transaction lock, and its single
 /// shared close completion. None of these can be recreated by a suspended waiter or an observer.
 #[derive(Debug)]
-pub struct GenerationRegistry<S: GenerationResources, R> {
+pub struct GenerationRegistry<S: GenerationResources> {
     id: SessionId,
     state: Mutex<S>,
     pub changed: Notify,
-    life: Mutex<CloseLife<R>>,
+    life: Mutex<CloseLife<SessionCloseReport>>,
 }
 
-impl<S: GenerationResources, R> GenerationRegistry<S, R> {
+impl<S: GenerationResources> GenerationRegistry<S> {
     pub fn open(id: SessionId) -> Self {
         Self {
             id,
@@ -45,7 +47,7 @@ impl<S: GenerationResources, R> GenerationRegistry<S, R> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn life(&self) -> MutexGuard<'_, CloseLife<R>> {
+    fn life(&self) -> MutexGuard<'_, CloseLife<SessionCloseReport>> {
         self.life.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -59,22 +61,13 @@ impl<S: GenerationResources, R> GenerationRegistry<S, R> {
     }
 }
 
-impl<S, R> GenerationRegistry<S, R>
-where
-    S: GenerationResources,
-    R: Clone + Send + Sync + 'static,
-{
-    /// Admit or join the existing close task. The first caller seals admission and starts the
-    /// cleanup. Dropping any wait does not stop it; a failed task must really finish before retry.
-    pub async fn join_close<F>(
+impl<S: GenerationResources> GenerationRegistry<S> {
+    /// Admit or join the real generation close. A cancelled observer leaves the task and
+    /// original report with this registry; a completed failure permits another attempt.
+    pub async fn close_session(
         self: &Arc<Self>,
-        run: impl FnOnce() -> F + Send + 'static,
-        join_failed: impl FnOnce(String, JoinError) -> R + Send + 'static,
-        succeeded: fn(&R) -> bool,
-    ) -> R
-    where
-        F: Future<Output = R> + Send + 'static,
-    {
+        resources: impl ShutdownResources<Error = ThreadAssemblyError> + Send + Sync + 'static,
+    ) -> SessionCloseReport {
         let completion = {
             let mut life = self.life();
             match life.admit() {
@@ -84,9 +77,15 @@ where
                     self.state().seal();
                     let owner = Arc::clone(self);
                     let task = tokio::spawn(async move {
-                        let report = run().await;
+                        let report: SessionCloseReport = Arc::new(
+                            close_generation(&resources)
+                                .await
+                                .into_iter()
+                                .map(|(id, error)| (id, Arc::new(error)))
+                                .collect(),
+                        );
                         // Publish normal terminal state even if every waiter left.
-                        owner.life().publish(report.clone(), succeeded(&report));
+                        owner.life().publish(report.clone(), report.is_empty());
                         report
                     });
                     let registry = Arc::downgrade(self);
@@ -94,10 +93,16 @@ where
                     let completion = async move {
                         let report = match task.await {
                             Ok(report) => report,
-                            Err(source) => join_failed(id, source),
+                            Err(source) => Arc::new(vec![(
+                                id,
+                                Arc::new(ThreadAssemblyError::Resource {
+                                    operation: "join session close task",
+                                    source: Box::new(source),
+                                }),
+                            )]),
                         };
                         if let Some(registry) = registry.upgrade() {
-                            registry.life().publish(report.clone(), succeeded(&report));
+                            registry.life().publish(report.clone(), report.is_empty());
                         }
                         report
                     }
@@ -112,7 +117,7 @@ where
     }
 }
 
-impl<S: GenerationResources, R> Drop for GenerationRegistry<S, R> {
+impl<S: GenerationResources> Drop for GenerationRegistry<S> {
     fn drop(&mut self) {
         self.state().cancel_on_drop();
     }

@@ -2,7 +2,7 @@
 
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
-use crate::session::{AcpHostExt, AgentRuntime, NativeHostExt};
+use crate::session::{AcpHostExt, AgentRuntime};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
@@ -65,9 +65,10 @@ impl StudioAgentHost {
         state
             .session
             .require_control_caller(&self.identity, |runtime| match (&self.resources, runtime) {
-                (AgentHostResources::Native(physical), AgentRuntime::Native(native)) => {
-                    physical.ptr_eq(&Arc::downgrade(&native.host().resources))
-                }
+                (AgentHostResources::Native(physical), AgentRuntime::Native(native)) => physical
+                    .ptr_eq(&Arc::downgrade(&crate::session::native_preparation_scope(
+                        &native.attachment.resources,
+                    ))),
                 (AgentHostResources::Acp(physical), AgentRuntime::Acp(acp)) => {
                     physical.ptr_eq(&Arc::downgrade(&acp.host_arc()))
                 }
@@ -1613,7 +1614,7 @@ impl SessionRuntime {
             .ok_or(ThreadAssemblyError::Closed)?;
         Ok((
             entry.identity.clone(),
-            entry.native()?.host().resources.clone(),
+            crate::session::native_preparation_scope(&entry.native()?.attachment.resources),
         ))
     }
 
@@ -1706,7 +1707,9 @@ pub(crate) mod archive_tests {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(
-                &entry.native().unwrap().host().resources,
+                &crate::session::native_preparation_scope(
+                    &entry.native().unwrap().attachment.resources,
+                ),
             )),
             catalog: Default::default(),
             selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
@@ -2103,7 +2106,7 @@ pub(crate) mod archive_tests {
                 .unwrap()
                 .native_mut()
                 .unwrap()
-                .host_mut()
+                .attachment
                 .close_storage = Some(if execution {
                 CloseStorage::Execution {
                     completion: completion.clone(),
@@ -2169,7 +2172,7 @@ pub(crate) mod archive_tests {
                         owner.0.state().session.members.entries[&protocol.id]
                             .native()
                             .unwrap()
-                            .host()
+                            .attachment
                             .close_storage,
                         Some(CloseStorage::Attaching { .. })
                     ),
@@ -2277,7 +2280,7 @@ pub(crate) mod archive_tests {
                 state.session.members.entries[&protocol.id]
                     .native()
                     .unwrap()
-                    .host()
+                    .attachment
                     .close_storage,
                 Some(crate::thread_assembler::CloseStorage::Execution {
                     observation_installed: false,
@@ -2360,7 +2363,9 @@ mod control_tests {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(
-                &entry.native().unwrap().host().resources,
+                &crate::session::native_preparation_scope(
+                    &entry.native().unwrap().attachment.resources,
+                ),
             )),
             catalog: Default::default(),
             selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())

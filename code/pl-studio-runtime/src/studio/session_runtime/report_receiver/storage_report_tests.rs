@@ -1,4 +1,3 @@
-use crate::session::NativeHostExt;
 use crate::thread_assembler::test_support::*;
 use crate::thread_assembler::*;
 use any_agent::thread::{AgentHost, ThreadError};
@@ -873,7 +872,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         fixture.owner.0.state().session.members.entries["parent"]
             .native()
             .unwrap()
-            .host()
+            .attachment
             .close_storage,
         Some(CloseStorage::Pending { .. })
     ));
@@ -913,7 +912,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         let Some(CloseStorage::Attaching {
             binding,
             completion,
-        }) = &entry.native().unwrap().host().close_storage
+        }) = &entry.native().unwrap().attachment.close_storage
         else {
             anyhow::bail!("effective attachment must retain its original shared completion");
         };
@@ -926,7 +925,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         fixture.owner.0.state().session.members.entries["parent"]
             .native()
             .unwrap()
-            .host()
+            .attachment
             .close_storage,
         Some(CloseStorage::Attaching { .. })
     ));

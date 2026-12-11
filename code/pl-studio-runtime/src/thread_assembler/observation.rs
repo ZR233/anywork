@@ -1,6 +1,5 @@
 //! Product observation registration; callbacks execute outside the registry lock.
 use super::*;
-use crate::session::NativeHostExt;
 use crate::studio::session_runtime::native_delivery::WeakNativeDelivery;
 
 #[cfg(test)]
@@ -225,7 +224,7 @@ impl SessionRuntime {
                     ..
                 }) =
                     state.session.members.entries.get_mut(id).and_then(|entry| {
-                        entry.native_mut().ok()?.host_mut().close_storage.as_mut()
+                        entry.native_mut().ok()?.attachment.close_storage.as_mut()
                     })
                 {
                     *observation_installed = true;
@@ -300,7 +299,7 @@ impl SessionRuntime {
             state.session.members.entries.get(id).and_then(|entry| entry
                 .native()
                 .ok()?
-                .host()
+                .attachment
                 .close_storage
                 .as_ref()),
             Some(super::CloseStorage::Execution {
