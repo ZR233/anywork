@@ -24,7 +24,7 @@ pub(super) fn directory_row(
     product: &SessionReadOwner,
     session: &str,
 ) -> Result<Option<SessionDirectoryRow>> {
-    Ok(product.directory.read_thread_metadata(session, "")?.row)
+    product.domain.directory_row(session)
 }
 
 pub(super) fn resident(
@@ -446,9 +446,9 @@ pub(super) async fn send(
 ) -> Result<bool> {
     ensure!(row.is_root_row(), "messages can only target a root session");
     let product = &commands.reads;
-    let (identity, _, _) = product
-        .directory
-        .agent_execution_identity(&row.thread_id)
+    let identity = product
+        .domain
+        .directory_member_identity(&row.thread_id)
         .context("session is missing")?;
     let target = match resident(product, row)? {
         Some(resident) => resident.target,

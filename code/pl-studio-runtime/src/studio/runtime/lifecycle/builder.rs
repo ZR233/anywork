@@ -221,7 +221,6 @@ impl StudioRuntime {
         ));
         let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
             domain: session_service.read_lease().clone(),
-            directory: directory_state.clone(),
             store: store.clone(),
             observations: thread_observations.conversation_source(),
             config: config_runtime.clone(),

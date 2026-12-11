@@ -248,7 +248,7 @@ impl SessionRuntime {
     /// A resident owner's real state, including an unpublished or retryable closing owner.
     /// Reading this never activates a cold Thread or opens its history.
     pub(crate) fn observed_thread(&self, id: &str) -> Option<AgentHost> {
-        self.0.state().session.members.observed_thread(id)
+        self.0.observed_thread(id)
     }
 
     /// Returns read-only handles for all published or closing owners, including failed shutdowns.

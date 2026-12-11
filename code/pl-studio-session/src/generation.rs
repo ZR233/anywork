@@ -539,6 +539,10 @@ impl<H> GenerationRegistry<H> {
             .ensure_execution_open(&state.session.members, id)
     }
 
+    pub fn observed_thread(&self, id: &str) -> Option<AgentHost> {
+        self.state().session.members.observed_thread(id)
+    }
+
     pub fn native_thread(&self, id: &str) -> Option<AgentHost> {
         let state = self.state();
         state

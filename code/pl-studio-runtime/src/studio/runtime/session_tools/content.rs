@@ -122,7 +122,7 @@ impl ReadOwners {
         };
         let history_result = tokio::select! { biased;
             _=self.stopping.cancelled()=>return Err(stale_scope()),
-            result=product.open_history_reader(session, crate::history::HISTORY_PROTOCOL_VERSION)=>result
+            result=product.domain.open_history_reader(session, crate::history::HISTORY_PROTOCOL_VERSION)=>result
         };
         let history = match history_result {
             Ok(history) => history,
@@ -717,7 +717,9 @@ pub(super) async fn search(
         ensure!(cursor.acp.is_none(), "search history owner changed");
         let reader = search_read(
             cancel,
-            product.open_history_reader(&session, crate::history::HISTORY_PROTOCOL_VERSION),
+            product
+                .domain
+                .open_history_reader(&session, crate::history::HISTORY_PROTOCOL_VERSION),
         )
         .await?;
         let observed = async {

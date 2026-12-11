@@ -8,7 +8,6 @@ use pl_studio_protocol::{
 };
 use pl_studio_storage::{
     history::{HistoryReader, HistoryTurnHead},
-    resource_store::FileResourceStore,
     studio_store::StudioStorage,
     thread_delete::ThreadDeleteOperation,
 };
@@ -19,7 +18,7 @@ use crate::{
     SessionGeneration, SessionTable, ThreadAssemblyError, WeakSessionTable,
     command_receipts::{command_receipt, resource_stamp, validate_operation_id},
     composer_staging::Operation,
-    conversation_store::{ConversationRegistry, ConversationStore},
+    conversation_store::ConversationRegistry,
     directory_state::StudioDirectoryState,
     interaction_command::{UserThreadAction, ensure_thread_not_archived, ensure_user_root_target},
     records::ThreadRecord,
@@ -78,6 +77,22 @@ impl<G: SessionGeneration> SessionReadLease<G> {
         self.sessions
             .upgrade()?
             .resident_for_thread(&self.directory, thread_id)
+    }
+
+    pub fn directory_row(
+        &self,
+        id: &str,
+    ) -> Result<Option<pl_studio_protocol::SessionDirectoryRow>> {
+        Ok(self.directory.read_thread_metadata(id, "")?.row)
+    }
+
+    pub fn directory_member_identity(
+        &self,
+        id: &str,
+    ) -> Option<pl_studio_protocol::AgentThreadIdentity> {
+        self.directory
+            .agent_execution_identity(id)
+            .map(|(identity, _, _)| identity)
     }
 
     pub async fn open_history_reader(&self, id: &str, protocol: u32) -> Result<HistoryReader> {
@@ -527,15 +542,6 @@ impl<G: SessionGeneration> SessionService<G> {
     pub fn forget_deleted_persistence(&self, id: &str) -> Result<()> {
         self.conversations
             .forget_deleted(self.reads.storage.thread_persistence(), id)
-    }
-
-    /// Read a registered projection if its current owner still exists. No writer is opened.
-    pub fn resident_conversation(&self, thread_id: &str) -> Option<Arc<ConversationStore>> {
-        self.conversations.resident(thread_id)
-    }
-
-    pub fn session_resources(&self, thread_id: &str) -> Result<FileResourceStore> {
-        self.reads.storage.session_resources(thread_id)
     }
 
     #[doc(hidden)]

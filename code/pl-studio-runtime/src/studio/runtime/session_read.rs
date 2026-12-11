@@ -15,16 +15,15 @@ use anyhow::Result;
 
 use crate::config::ConfigRuntime;
 use crate::session::SessionRuntime;
+use crate::studio::StudioStore;
 use crate::studio::runtime::StatisticsService;
 use crate::studio::session_runtime::native_delivery::ConversationSource;
-use crate::studio::{StudioDirectoryState, StudioStore};
 use crate::{StudioThreadDirectoryPage, ThreadDirectoryQuery};
 use pl_studio_session::session_reads::SessionReads;
 use pl_studio_storage::resource_store::FileResourceStore;
 
 /// Immutable leases of the existing read owners; never holds a `StudioRuntime` or `SessionTable`.
 pub(crate) struct SessionReadOwner {
-    pub(in crate::studio::runtime) directory: StudioDirectoryState,
     pub(in crate::studio::runtime) store: StudioStore,
     pub(in crate::studio::runtime) domain:
         std::sync::Arc<pl_studio_session::session_service::SessionReadLease<SessionRuntime>>,
