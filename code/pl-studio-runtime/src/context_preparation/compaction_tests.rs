@@ -29,6 +29,10 @@ fn turn(id: &str, text: &str) -> TurnInput {
 }
 
 async fn install_native_controls(thread: &AgentHost) -> Result<()> {
+    install_controls(thread, false).await
+}
+
+async fn install_controls(thread: &AgentHost, add_mcp: bool) -> Result<()> {
     use any_agent::{
         context::OpaquePayload,
         tool::{
@@ -60,16 +64,26 @@ async fn install_native_controls(thread: &AgentHost) -> Result<()> {
     let resident = Registration::prepare("resident_fixture".into(), definition.clone(), false)?
         .attach(ToolHandle::new(Resident(definition)))
         .with_documentation(ToolDocumentation::Resident);
-    thread
-        .register_tools(vec![
-            resident,
-            pl_tool::lua::LuaTool::new().registration()?,
-            crate::agent_host::tools::discovery()?,
-            pl_tool::task_control::register()?,
-            pl_tool::return_control_now::register()?,
-            pl_tool::wait::register()?,
-        ])
-        .await?;
+    let mut tools = vec![
+        resident,
+        pl_tool::lua::LuaTool::new().registration()?,
+        crate::agent_host::tools::discovery()?,
+        pl_tool::task_control::register()?,
+        pl_tool::return_control_now::register()?,
+        pl_tool::wait::register()?,
+    ];
+    if add_mcp {
+        let definition = ToolDefinition::json(
+            "mcp__fixture__lookup",
+            "Read a fixture value.",
+            json!({"type": "object"}),
+        )?;
+        tools.push(
+            Registration::prepare("mcp__fixture__lookup".into(), definition.clone(), false)?
+                .attach(ToolHandle::new(Resident(definition))),
+        );
+    }
+    thread.register_tools(tools).await?;
     Ok(())
 }
 
@@ -305,6 +319,10 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                     payload: skill("updated Skill")?,
                 }])
                 .await?;
+        }
+        if !change_skill {
+            // An unrelated OnDemand publication occurs while the paid compaction reply is held.
+            install_controls(&thread, true).await?;
         }
         release_compaction.notify_one();
         timeout(Duration::from_secs(5), run)
@@ -724,6 +742,204 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
                     .iter()
                     .any(|tool| tool.to_string().contains("resident_fixture"))
             );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() -> Result<()> {
+    use crate::{
+        resource_store::FileResourceStore,
+        thread_assembler::tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
+    };
+    use pl_provider_fixture::{RealtimeToolCall, responses_tool_calls};
+    use pl_tool::{
+        command::{CommandProcessManager, WorkspaceExecutionBinding},
+        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
+        workspace::{AgentWorkspace, ToolCapabilityConfig, ToolWorkspace, WorkspaceMutability},
+    };
+
+    for protocol in [Protocol::Chat, Protocol::ResponsesHttp] {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("item-0"), "seed-0\n")?;
+        let mut steps = Vec::new();
+        for index in 0..=20 {
+            let call_id = format!("call-{index}");
+            let reply = if index == 20 {
+                if protocol == Protocol::Chat {
+                    Reply::Sse(vec![json!({
+                        "id": "end", "model": "program-fixture",
+                        "choices": [{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]
+                    })])
+                } else {
+                    Reply::Sse(responses_text("done", "end", "program-fixture"))
+                }
+            } else {
+                let item = index / 2;
+                let code = if index % 2 == 0 {
+                    format!(
+                        "local p = proc.wait(tools.exec{{command='cat item-{item}'}}); assert(p.code == 0); return p.stdout"
+                    )
+                } else {
+                    let next = item + 1;
+                    format!(
+                        "tools.apply_patch([=[*** Begin Patch\n*** Add File: item-{next}\n+seed-{next}\n*** End Patch]=]); return 'wrote-{next}'"
+                    )
+                };
+                let arguments = json!({"input": format!("--! wake_ms=-1\n{code}")}).to_string();
+                if protocol == Protocol::Chat {
+                    Reply::Sse(vec![json!({
+                        "id":call_id,"model":"program-fixture",
+                        "choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{
+                            "index":0,"id":call_id,"type":"function",
+                            "function":{"name":"run_code","arguments":arguments}
+                        }]},"finish_reason":"tool_calls"}]
+                    })])
+                } else {
+                    Reply::Sse(responses_tool_calls(
+                        &call_id,
+                        "program-fixture",
+                        &[RealtimeToolCall {
+                            item_id: &call_id,
+                            call_id: &call_id,
+                            name: "run_code",
+                            arguments,
+                        }],
+                    ))
+                }
+            };
+            if index == 0 {
+                steps.push(Step::prompt(protocol, "execute fixture chain", 0, reply));
+            } else {
+                let marker = if index % 2 == 0 {
+                    format!("wrote-{}", index / 2)
+                } else {
+                    format!("seed-{}", index / 2)
+                };
+                steps.push(Step::tool_output(
+                    protocol,
+                    format!("call-{}", index - 1),
+                    marker,
+                    index,
+                    reply,
+                ));
+            }
+        }
+        let fixture = FixtureServer::start(steps).await?;
+        let mut config = crate::StudioConfig::default_config()?;
+        let account = AccountId::new("program-fixture")?;
+        let mut definition = ModelDefinition::compatible("program-fixture");
+        definition
+            .extra
+            .binding
+            .set_transport(if protocol == Protocol::Chat {
+                ModelTransportProfile::chat_completions_http()
+            } else {
+                ModelTransportProfile::responses_http()
+            });
+        config.models.accounts.insert(
+            account.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model_openai::endpoint::endpoint(Some(fixture.base_url())),
+                vec![definition],
+            ),
+        );
+        let route = config.models.resolve_route(
+            crate::config::root_agent_route_id(),
+            &ModelRouteConfig {
+                account_id: account,
+                model_id: "program-fixture".into(),
+                effort: None,
+            },
+        )?;
+        let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
+        let thread = AgentHost::start(
+            "sdk-program-fixture".into(),
+            ModelFactory::new(model.clone()).open_session().await?,
+        )?;
+        let manager = Arc::new(CommandProcessManager::unbound());
+        let exercise = async {
+            let execution = WorkspaceExecutionBinding::new(
+                pl_remote_helper::Executor::local()?,
+                root.path().to_str().context("UTF-8 workspace")?,
+            )?;
+            let store = FileResourceStore::new(root.path().join("resources"));
+            let lease = ExecutionDomainLease::new(execution.clone(), "local", None)
+                .with_patch_capability(Some(WorkspaceMutability::ReadWrite))
+                .with_executor_commands(
+                    pl_tool::environment::ExecutionEnvironment::detect_local(),
+                    Default::default(),
+                    Arc::new(store.command_archive(
+                        Arc::new(execution.files()),
+                        root.path().join("captures"),
+                    )),
+                );
+            let domains = ThreadExecutionDomains::single(
+                ToolWorkspace::new(AgentWorkspace::local(root.path())),
+                lease,
+                "fixture",
+                Some("local".into()),
+            );
+            let tools = StudioThreadTools::with_command_processes(
+                StudioWorkspaceTools {
+                    binding: StudioCommandBinding {
+                        execution,
+                        domains: Arc::new(domains),
+                    },
+                    store,
+                    capabilities: ToolCapabilityConfig {
+                        exec: true,
+                        workspace_files: true,
+                        ..Default::default()
+                    },
+                },
+                manager.clone(),
+            )
+            .await?;
+            thread.register_tools(tools.into_registrations()).await?;
+            thread
+                .set_context_preparation(Some(preparer(
+                    &route,
+                    model,
+                    OpenAiCompactionMode::Local,
+                    None,
+                    &config.models,
+                    Arc::new(load_builtin_catalog()),
+                    None,
+                )))
+                .await?;
+            let mut input = turn("sdk-chain", "execute fixture chain");
+            input.max_model_steps = ModelStepLimit::Limited(22.try_into()?);
+            thread.run_turn(input).await?;
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("item-10"))?,
+                "seed-10\n"
+            );
+            anyhow::Ok(())
+        }
+        .await;
+        let closed = thread.close().await;
+        manager.close().await;
+        exercise?;
+        closed?;
+        let requests = fixture.finish().await?;
+        assert_eq!(requests.len(), 21);
+        for request in requests {
+            let wire = request.body.to_string();
+            assert_eq!(
+                wire.matches("Current resident Lua interfaces (compact)")
+                    .count(),
+                1
+            );
+            assert!(wire.contains("id: exec") && wire.contains("id: apply_patch"));
+            assert!(wire.contains("args: {command: string"));
+            assert!(wire.contains("timeoutMs?: integer"));
+            let tools = request.body["tools"]
+                .as_array()
+                .context("top-level tools")?;
+            assert_eq!(tools.len(), 5);
         }
     }
     Ok(())

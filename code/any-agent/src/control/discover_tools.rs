@@ -133,7 +133,7 @@ impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     const NAME: &'static str = NAME;
     const DESCRIPTION: &'static str = r#"Find available tools and their Lua signatures.
 
-Use only when a needed tool or its interface is unknown or has changed. Reuse known signatures directly in run_code. Search with {"op":"list","query":"skill"}, or get exact declarations by ID with {"op":"details","ids":["git_status"]}."#;
+Use only when you need a missing tool signature or parameter, or when a specific interface changes. Reuse known signatures directly in run_code. Search with {"op":"list","query":"skill"}, or get exact declarations by ID with {"op":"details","ids":["git_status"]}."#;
     type Args = DiscoveryInput;
     type Context = CallContext;
     type Output = ToolOutput;

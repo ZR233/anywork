@@ -237,7 +237,6 @@ impl ContextPreparer {
 pub(super) type PreparationWork = futures::future::BoxFuture<'static, PreparationCompletion>;
 pub(super) struct PreparationCompletion {
     expected_context_revision: u64,
-    expected_runtime_revision: u64,
     hook: ContextPreparer,
     previous_phase: Option<ModelExecutionPhase>,
     result: Result<ContextPreparation, ThreadError>,
@@ -275,7 +274,6 @@ impl Owner {
         let previous_phase = self.state.model_execution;
         let preview = self.freeze_request_context(frozen_input)?;
         let expected_context_revision = self.state.context.revision;
-        let expected_runtime_revision = self.state.runtime_bundle.revision;
         let expected_extension_sequence = self.state.extension_sequence;
         let (compacting_sender, receiver) = tokio::sync::mpsc::channel(1);
         // The preview may borrow an old turn id for protocol replay during idle compaction.
@@ -387,7 +385,6 @@ impl Owner {
             .and_then(|result| result);
             PreparationCompletion {
                 expected_context_revision,
-                expected_runtime_revision,
                 hook,
                 previous_phase,
                 result,
@@ -406,7 +403,6 @@ impl Owner {
         let has_compaction_candidate = completion.has_compaction_candidate();
         let PreparationCompletion {
             expected_context_revision,
-            expected_runtime_revision,
             hook,
             previous_phase,
             result,
@@ -532,11 +528,6 @@ impl Owner {
                     final_plan.exclude_tools(&excluded_tool_ids);
                     let mut candidate = self.state.clone();
                     let staged = (|| {
-                        if self.state.runtime_bundle.revision != expected_runtime_revision
-                            || !final_plan.program_catalog_is_current(&self.tools)
-                        {
-                            return Err(ThreadError::StaleRuntimeBundle);
-                        }
                         if compacted && compaction_applied {
                             return Err(ThreadError::InvalidContext);
                         }

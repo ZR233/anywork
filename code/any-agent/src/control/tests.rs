@@ -158,9 +158,9 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
 }
 
 #[test]
-fn resident_sdk_preserves_the_same_lua_declarations_as_discovery() {
+fn compact_reference_keeps_complex_arguments_in_full_discovery() {
     use crate::tool::{
-        documentation::{on_demand_documentation_digest, render_resident},
+        documentation::render_resident_reference,
         opaque::{ProgramCatalogEntry, ToolDocumentation},
     };
     use discover_tools::{DiscoveryInput, discover};
@@ -238,38 +238,16 @@ fn resident_sdk_preserves_the_same_lua_declarations_as_discovery() {
         .iter()
         .map(|entry| entry.document.clone())
         .collect::<Vec<_>>();
-    let sdk = render_resident(&catalog).unwrap().unwrap();
-    let digest = on_demand_documentation_digest(&catalog).unwrap().unwrap();
-    let typed_input = sdk
-        .lines()
-        .find_map(|line| line.strip_prefix("input (json schema): "))
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(typed_input).unwrap(),
-        schema
-    );
-    assert!(typed_input.starts_with(r#"{"$defs":"#));
-    assert!(sdk.contains(r#"output (json schema): {"type":"string"}"#));
-    assert!(sdk.contains("execution: spawned; parallel: true"));
-    assert!(sdk.contains("input: raw text"));
-    assert!(sdk.contains("input (grammar lark):\nstart: \"patch\""));
-    assert!(!sdk.contains("mcp__remote"));
+    let reference = render_resident_reference(&catalog).unwrap();
+    assert!(reference.contains("Complex input; use discover_tools details"));
+    assert!(reference.contains("returns: string"));
+    assert!(reference.contains("execution: spawned; parallel: true"));
+    assert!(reference.contains("input: raw text"));
+    assert!(reference.contains("input: raw lark grammar\nstart: \"patch\""));
+    assert!(!reference.contains("$defs"));
+    assert!(!reference.contains("mcp__remote"));
     catalog.reverse();
-    assert_eq!(
-        render_resident(&catalog).unwrap().as_deref(),
-        Some(sdk.as_str())
-    );
-    assert_eq!(
-        on_demand_documentation_digest(&catalog).unwrap().as_deref(),
-        Some(digest.as_str())
-    );
+    assert_eq!(render_resident_reference(&catalog), Some(reference.clone()));
     catalog[0].execution = ExecutionMode::Spawned;
-    assert_ne!(
-        on_demand_documentation_digest(&catalog).unwrap().as_deref(),
-        Some(digest.as_str())
-    );
-    assert_eq!(
-        render_resident(&catalog).unwrap().as_deref(),
-        Some(sdk.as_str())
-    );
+    assert_eq!(render_resident_reference(&catalog), Some(reference));
 }

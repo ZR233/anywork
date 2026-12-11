@@ -229,7 +229,7 @@ pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> S
         "Run one Lua program that can call authorized tools.",
     );
     let discovery = if discover_tool == "discover_tools" {
-        "Use current Lua declarations directly. Call discover_tools outside the program only if a needed interface is unknown or has changed.".to_owned()
+        "Use known Lua calls directly. Call discover_tools outside the program for missing parameters or an unknown or changed interface.".to_owned()
     } else {
         format!(
             "Call {discover_tool} directly, outside the program. Copy the Lua call and argument shape it returns."

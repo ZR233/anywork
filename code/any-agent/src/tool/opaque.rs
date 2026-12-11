@@ -1221,23 +1221,6 @@ impl ToolPlan {
             .collect()
     }
 
-    pub(crate) fn program_catalog_is_current(&self, manager: &ToolManager) -> bool {
-        let visible = manager.tools.iter().filter(|(id, tool)| {
-            tool.authorization_active()
-                && (!can_exclude(tool.exposure, tool.review_report.is_some())
-                    || !self.excluded_tool_ids.contains(*id))
-        });
-        let can_run_program = visible
-            .clone()
-            .any(|(_, tool)| tool.exposure.top_level() && tool.may_call_nested());
-        let current = visible
-            .filter(|(_, tool)| can_run_program && tool.nested_parallel().is_some())
-            .map(|(_, tool)| tool.program_document());
-        self.documented_tools()
-            .map(FrozenTool::program_document)
-            .eq(current)
-    }
-
     pub(crate) fn model_tool_ids(&self) -> Vec<String> {
         let can_run_program = self.top_level().any(FrozenTool::may_call_nested);
         self.tools

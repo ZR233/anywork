@@ -128,7 +128,7 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
 #[tokio::test]
 async fn frozen_program_docs_track_eligible_declarations_not_instances() {
     use crate::tool::{
-        documentation::{on_demand_documentation_digest, render_resident},
+        documentation::render_resident_reference,
         opaque::{ToolDocumentation, ToolManager},
     };
 
@@ -177,38 +177,22 @@ async fn frozen_program_docs_track_eligible_declarations_not_instances() {
     registry.replace(tools(false)).unwrap();
     let plan = registry.freeze();
     let original = plan.program_catalog();
-    let sdk = render_resident(&original).unwrap();
-    let revision = on_demand_documentation_digest(&original).unwrap();
+    let sdk = render_resident_reference(&original);
     assert!(sdk.as_ref().unwrap().contains("id: read"));
-    assert!(revision.is_some());
 
     registry.replace(tools(true)).unwrap();
     for _ in 0..100 {
-        let next = registry.freeze().program_catalog();
-        assert_eq!(render_resident(&next).unwrap(), sdk);
-        assert_eq!(on_demand_documentation_digest(&next).unwrap(), revision);
+        assert_eq!(
+            render_resident_reference(&registry.freeze().program_catalog()),
+            sdk
+        );
     }
-    assert!(plan.program_catalog_is_current(&registry));
     let mut excluded = registry.freeze();
     excluded.exclude_tools(&["run_code".into(), "query".into()]);
-    assert!(
-        render_resident(&excluded.program_catalog())
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        on_demand_documentation_digest(&excluded.program_catalog())
-            .unwrap()
-            .is_none()
-    );
-
+    assert_eq!(render_resident_reference(&excluded.program_catalog()), sdk);
     authority.revoke();
-    assert!(!plan.program_catalog_is_current(&registry));
-    assert!(
-        render_resident(&registry.freeze().program_catalog())
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(render_resident_reference(&plan.program_catalog()), sdk);
+    assert!(render_resident_reference(&registry.freeze().program_catalog()).is_none());
     registry
         .replace(vec![discover_tools::register().unwrap()])
         .unwrap();
@@ -216,4 +200,112 @@ async fn frozen_program_docs_track_eligible_declarations_not_instances() {
     drop(excluded);
     drop(plan);
     registry.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unpublished_catalog_changes_do_not_discard_a_prepared_model_request() {
+    use crate::thread::context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+
+    #[derive(Debug)]
+    struct Observe(mpsc::UnboundedSender<bool>);
+    impl ContextPreparationHook for Observe {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            self.0
+                .send(request.has_tool("mcp__fixture_lookup"))
+                .unwrap();
+            ContextPreparation::Unchanged
+        }
+    }
+
+    struct HeldModel {
+        scripted: ScriptedModel,
+        barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    }
+    impl ModelSession for HeldModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let prepared = self.scripted.prepare(request).await?;
+            if let Some((entered, release)) = self.barrier.take() {
+                entered.send(()).unwrap();
+                release.await.unwrap();
+            }
+            Ok(prepared)
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    let (prepared, entered) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    let (steps, mut requests) = mpsc::unbounded_channel();
+    let (catalogs, mut observed) = mpsc::unbounded_channel();
+    let thread = AgentHost::start(
+        "catalog-before-admission".into(),
+        DynModelSession::new(HeldModel {
+            scripted: ScriptedModel(steps),
+            barrier: Some((prepared, released)),
+        }),
+    )
+    .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(Observe(catalogs))))
+        .await
+        .unwrap();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    entered.await.unwrap();
+    assert_eq!(observed.recv().await, Some(false));
+    let author = ProbeProcess {
+        started: CancellationToken::new(),
+        finish: CancellationToken::new(),
+    };
+    let registration = Registration::prepare(
+        "mcp__fixture_lookup".into(),
+        author.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(author));
+    install(
+        &thread,
+        |_, _| async { panic!("test only requests documentation") },
+        vec![registration],
+    )
+    .await;
+    release.send(()).unwrap();
+    let first = next_step(&mut requests).await;
+    assert!(
+        observed.try_recv().is_err(),
+        "the prepared request was discarded"
+    );
+
+    let details = |call_id| {
+        call(
+            call_id,
+            "discover_tools",
+            json!({"op":"details","ids":["mcp__fixture_lookup"]}),
+        )
+    };
+    first.respond.send(vec![details("before-refresh")]).unwrap();
+    let next = next_step(&mut requests).await;
+    assert_eq!(observed.recv().await, Some(true));
+    assert_eq!(
+        catalog_result(&next, "before-refresh")["unavailableIds"],
+        json!(["mcp__fixture_lookup"])
+    );
+    next.respond.send(vec![details("after-refresh")]).unwrap();
+    let final_step = next_step(&mut requests).await;
+    assert_eq!(
+        catalog_result(&final_step, "after-refresh")["tools"][0]["id"],
+        "mcp__fixture_lookup"
+    );
+    final_step.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    thread.close().await.unwrap();
 }

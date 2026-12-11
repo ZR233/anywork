@@ -21,7 +21,7 @@ use pl_model::{
 
 use crate::instruction::{InstructionCatalog, StandalonePurpose};
 
-use super::facts::{current_facts, is_tool_sdk_source, tool_sdk_facts};
+use super::facts::{RESIDENT_SOURCE, current_facts, is_tool_sdk_source, resident_fact};
 use super::instructions::{InstructionBinding, instruction_binding, restore_current_instructions};
 use super::mode_workflow::{ModePreparation, freeze_mode_for_turn, prepare_workflow};
 
@@ -117,14 +117,14 @@ impl ContextPreparationHook for StudioCompaction {
     ) -> Result<(), any_agent::thread::ThreadError> {
         use any_agent::thread::ThreadError;
         let expected = if self.supports_function_calling {
-            tool_sdk_facts(catalog).map_err(|_| ThreadError::InvalidContext)?
+            resident_fact(catalog)
         } else {
-            Vec::new()
+            None
         };
-        let sdk_facts = facts
+        if !facts
             .iter()
-            .filter(|fact| is_tool_sdk_source(&fact.source_id));
-        if sdk_facts.count() != expected.len() || expected.iter().any(|fact| !facts.contains(fact))
+            .filter(|fact| fact.source_id == RESIDENT_SOURCE)
+            .eq(expected.iter())
         {
             return Err(ThreadError::InvalidContext);
         }

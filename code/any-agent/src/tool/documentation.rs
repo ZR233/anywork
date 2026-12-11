@@ -4,7 +4,6 @@ use std::fmt::Write;
 use pl_agent_tool::{BindingKind, InputFormat, ToolDefinition};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use super::opaque::{ExecutionMode, ProgramCatalogEntry, ToolDocumentation, ToolExposure};
 
@@ -107,80 +106,333 @@ pub fn call_form(definition: &ToolDefinition) -> String {
     }
 }
 
-/// Full interface reference for Program tools marked resident.
-pub fn render_resident(
-    catalog: &[ProgramCatalogEntry],
-) -> Result<Option<String>, serde_json::Error> {
-    let mut reference = String::new();
-    for document in documents(catalog, ToolDocumentation::Resident) {
-        let execution = match document.execution {
-            ProgramExecution::Awaited => "awaited",
-            ProgramExecution::Spawned => "spawned",
-        };
-        write!(
-            reference,
-            "id: {}\ncall: {}\nexecution: {execution}; parallel: {}\ndescription: {}\n",
-            document.id, document.call, document.parallel, document.description,
-        )
-        .expect("writing to String");
-        match document.input {
-            LuaInput::Json { schema } => {
-                writeln!(
-                    reference,
-                    "input (json schema): {}",
-                    canonical_json(schema)?
-                )
-                .expect("writing to String");
-            }
-            LuaInput::Text => reference.push_str("input: raw text\n"),
-            LuaInput::Grammar { syntax, definition } => {
-                writeln!(reference, "input (grammar {syntax}):\n{definition}")
-                    .expect("writing to String");
-            }
-        }
-        if let Some(schema) = document.output_schema {
-            writeln!(
-                reference,
-                "output (json schema): {}",
-                canonical_json(schema)?
-            )
-            .expect("writing to String");
-        }
-        reference.push('\n');
-    }
-    Ok((!reference.is_empty()).then_some(reference))
-}
+const BLOCK_BYTES: usize = 768;
+const REFERENCE_BYTES: usize = 4096;
+const HEADING: &str = "Current resident Lua interfaces (compact). Use known calls directly. Query details by ID for missing parameters or constraints.\n";
 
-/// Stable revision of the on-demand interfaces. Instance and authorization identities are absent.
-pub fn on_demand_documentation_digest(
-    catalog: &[ProgramCatalogEntry],
-) -> Result<Option<String>, serde_json::Error> {
-    let documents = documents(catalog, ToolDocumentation::OnDemand);
-    if documents.is_empty() {
-        return Ok(None);
-    }
-    let mut value = serde_json::to_value(documents)?;
-    value.sort_all_objects();
-    Ok(Some(hex::encode(Sha256::digest(serde_json::to_vec(
-        &value,
-    )?))))
-}
-
-fn documents(
-    catalog: &[ProgramCatalogEntry],
-    documentation: ToolDocumentation,
-) -> Vec<SelectedTool<'_>> {
-    let mut documents = catalog
+/// Renders bounded hints from the frozen resident declarations. Discovery keeps the full schemas.
+pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<String> {
+    let mut entries = catalog
         .iter()
-        .filter(|entry| entry.documentation == documentation)
-        .map(SelectedTool::from)
+        .filter(|entry| entry.documentation == ToolDocumentation::Resident)
         .collect::<Vec<_>>();
-    documents.sort_unstable_by_key(|document| document.id);
-    documents
+    entries.sort_unstable_by_key(|entry| entry.declaration.tool_id.as_str());
+    if entries.is_empty() {
+        return None;
+    }
+    let blocks = entries
+        .into_iter()
+        .map(|entry| {
+            let doc = SelectedTool::from(entry);
+            let execution = match doc.execution {
+                ProgramExecution::Awaited => "awaited",
+                ProgramExecution::Spawned => "spawned",
+            };
+            let header = format!(
+                "\nid: {}\ncall: {}\nsummary: {}\nexecution: {execution}; parallel: {}\n",
+                doc.id, doc.call, entry.declaration.definition.summary(), doc.parallel
+            );
+            let (hint, expanded) = match doc.input {
+                LuaInput::Json { schema } => (
+                    "Complex input; use discover_tools details for this ID before using unfamiliar arguments.\n".into(),
+                    object_signature(schema).map(|signature| format!("args: {signature}\n")),
+                ),
+                LuaInput::Text => ("input: raw text\n".into(), None),
+                LuaInput::Grammar { syntax, definition } => (
+                    format!("input: raw {syntax} grammar; use details for unfamiliar syntax.\n"),
+                    Some(format!("input: raw {syntax} grammar\n{definition}\n")),
+                ),
+            };
+            let mut detailed = format!("{header}{}", expanded.as_ref().unwrap_or(&hint));
+            if let Some(schema) = doc.output_schema {
+                let output = value_signature(schema)
+                    .or_else(|| object_signature(schema))
+                    .unwrap_or_else(|| "See details for the full result schema.".into());
+                writeln!(detailed, "returns: {output}").expect("writing to String");
+            }
+            let minimal = header + &hint;
+            (minimal, detailed)
+        })
+        .collect::<Vec<_>>();
+
+    let base_bytes = HEADING.len()
+        + blocks
+            .iter()
+            .map(|(minimal, _)| minimal.len())
+            .sum::<usize>();
+    // The fixed Studio set fits even with all complex signatures represented by hints.
+    let mut available = REFERENCE_BYTES.checked_sub(base_bytes)?;
+    let mut text = String::from(HEADING);
+    for (minimal, detailed) in blocks {
+        let additional = detailed.len().saturating_sub(minimal.len());
+        if detailed.len() <= BLOCK_BYTES && additional <= available {
+            available -= additional;
+            text.push_str(&detailed);
+        } else if minimal.len() <= BLOCK_BYTES {
+            text.push_str(&minimal);
+        } else {
+            return None;
+        }
+    }
+    Some(text)
 }
 
-fn canonical_json(schema: &Map<String, Value>) -> Result<String, serde_json::Error> {
-    let mut value = Value::Object(schema.clone());
-    value.sort_all_objects();
-    serde_json::to_string(&value)
+fn object_signature(schema: &Map<String, Value>) -> Option<String> {
+    if schema.get("type")?.as_str()? != "object"
+        || !schema.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "type"
+                    | "title"
+                    | "description"
+                    | "$schema"
+                    | "properties"
+                    | "required"
+                    | "additionalProperties"
+            )
+        })
+    {
+        return None;
+    }
+    let properties = schema.get("properties")?.as_object()?;
+    let required = match schema.get("required") {
+        Some(value) => value.as_array()?.as_slice(),
+        None => &[],
+    };
+    if required
+        .iter()
+        .any(|key| !key.as_str().is_some_and(|key| properties.contains_key(key)))
+    {
+        return None;
+    }
+    let shape = match schema.get("additionalProperties") {
+        Some(Value::Bool(false)) => "closed",
+        Some(Value::Bool(true)) | None => "open",
+        _ => return None,
+    };
+    let mut sorted = properties.iter().collect::<Vec<_>>();
+    sorted.sort_unstable_by_key(|(key, _)| key.as_str());
+    let fields = sorted
+        .into_iter()
+        .map(|(name, value)| {
+            let field = value.as_object()?;
+            let signature = value_signature(field)?;
+            let optional = if required.iter().any(|item| item.as_str() == Some(name)) {
+                ""
+            } else {
+                "?"
+            };
+            let name = if name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                name.clone()
+            } else {
+                Value::String(name.clone()).to_string()
+            };
+            let description = field
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+            let annotation = if description.is_empty() {
+                String::new()
+            } else {
+                format!(" ({description})")
+            };
+            Some(format!("{name}{optional}: {signature}{annotation}"))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!("{{{}}} ({shape})", fields.join(", ")))
+}
+
+fn value_signature(schema: &Map<String, Value>) -> Option<String> {
+    if !schema.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "type"
+                | "title"
+                | "description"
+                | "$schema"
+                | "items"
+                | "enum"
+                | "const"
+                | "anyOf"
+                | "oneOf"
+                | "default"
+                | "minimum"
+                | "maximum"
+                | "minLength"
+                | "maxLength"
+                | "format"
+        )
+    }) {
+        return None;
+    }
+    let mut result = match (schema.get("type"), schema.get("anyOf"), schema.get("oneOf")) {
+        (Some(Value::String(kind)), None, None) if kind == "array" => {
+            let item = schema.get("items")?.as_object()?;
+            if item.contains_key("items") {
+                return None;
+            }
+            format!("array<{}>", value_signature(item)?)
+        }
+        (Some(Value::String(kind)), None, None) if primitive(kind) => kind.to_owned(),
+        (Some(Value::Array(types)), None, None) => {
+            let [left, right] = types.as_slice() else {
+                return None;
+            };
+            let kind = match (left.as_str()?, right.as_str()?) {
+                ("null", kind) | (kind, "null") if kind != "null" => kind,
+                _ => return None,
+            };
+            if !primitive(kind) {
+                return None;
+            }
+            format!("{kind} | null")
+        }
+        (None, Some(branches), None) | (None, None, Some(branches)) => {
+            let [left, right] = branches.as_array()?.as_slice() else {
+                return None;
+            };
+            let (base, null) = if left.get("type")?.as_str()? == "null" {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            let base = base.as_object()?;
+            if !primitive(base.get("type")?.as_str()?)
+                || base["type"] == "null"
+                || null.as_object()?.len() != 1
+                || null["type"] != "null"
+            {
+                return None;
+            }
+            format!("{} | null", value_signature(base)?)
+        }
+        (None, None, None) if schema.contains_key("enum") || schema.contains_key("const") => {
+            String::new()
+        }
+        _ => return None,
+    };
+    if schema.contains_key("items") && schema.get("type")?.as_str() != Some("array") {
+        return None;
+    }
+    for key in [
+        "enum",
+        "const",
+        "default",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "format",
+    ] {
+        if let Some(value) = schema.get(key) {
+            let scalar = |value: &Value| !(value.is_array() || value.is_object());
+            if key == "enum" {
+                if !value.as_array()?.iter().all(scalar) {
+                    return None;
+                }
+            } else if !scalar(value) {
+                return None;
+            }
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            write!(result, "{key}={value}").expect("writing to String");
+        }
+    }
+    Some(result)
+}
+
+fn primitive(kind: &str) -> bool {
+    matches!(kind, "string" | "boolean" | "integer" | "number" | "null")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ModelToolDeclaration;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn entry(id: &str, schema: Value) -> ProgramCatalogEntry {
+        ProgramCatalogEntry {
+            declaration: Arc::new(ModelToolDeclaration {
+                tool_id: id.into(),
+                definition: ToolDefinition::json(id, "Read a value.", schema).unwrap(),
+                allow_programmatic: false,
+                presentation_contract: None,
+            }),
+            execution: ExecutionMode::Awaited,
+            exposure: ToolExposure::Program { parallel: true },
+            documentation: ToolDocumentation::Resident,
+            required_review_report: false,
+        }
+    }
+
+    #[test]
+    fn closed_object_preserves_constraints_and_distinguishes_nullable_from_optional() {
+        let tool = entry(
+            "probe",
+            json!({
+                "type": "object",
+                "properties": {
+                    "items": {"type": "array", "items": {"type": "integer"}},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+                    "mode": {"type": "string", "enum": ["one", "two"], "minLength": 3},
+                    "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "enabled": {"const": true},
+                },
+                "required": ["mode", "note"],
+                "additionalProperties": false
+            }),
+        );
+        let rendered = render_resident_reference(&[tool]).unwrap();
+        assert!(rendered.contains(
+            r#"args: {enabled?: const=true, items?: array<integer>, limit?: integer default=4 minimum=1 maximum=8, mode: string enum=["one","two"] minLength=3, note: string | null} (closed)"#
+        ));
+    }
+
+    #[test]
+    fn budget_retains_every_hint_in_order_without_splitting_utf8_or_constraints() {
+        let mut entries = (0..8)
+            .rev()
+            .map(|index| {
+                entry(
+                    &format!("item_{index}"),
+                    json!({
+                        "type": "object",
+                        "properties": {"text": {"type": "string", "const": "界".repeat(175)}},
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        entries.push(entry(
+            "unsupported",
+            json!({
+                "type": "object", "properties": {"text": {"type": "string", "pattern": "^x$"}},
+            }),
+        ));
+        entries.push(entry("oversized", json!({
+            "type": "object", "properties": {"text": {"type": "string", "const": "界".repeat(300)}},
+        })));
+        let text = render_resident_reference(&entries).unwrap();
+        assert!(text.len() <= REFERENCE_BYTES);
+        let blocks = text.split("\nid: ").skip(1).collect::<Vec<_>>();
+        assert_eq!(blocks.len(), 10);
+        assert!(blocks.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            blocks
+                .iter()
+                .all(|block| block.len() + "\nid: ".len() <= BLOCK_BYTES)
+        );
+        assert!(blocks.iter().any(|block| block.contains(&"界".repeat(175))));
+        for block in blocks.iter().filter(|block| !block.contains("args: ")) {
+            assert!(block.contains("use discover_tools details"));
+            assert!(!block.contains('界'));
+        }
+        assert!(!text.contains("^x$"));
+    }
 }

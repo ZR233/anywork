@@ -4,39 +4,21 @@ use any_agent::thread::context_preparation::ContextPreparationRequest;
 use super::compaction::receipt_error;
 
 pub(super) const RESIDENT_SOURCE: &str = "studio.native.tool_sdk.resident";
-pub(super) const ON_DEMAND_SOURCE: &str = "studio.native.tool_sdk.on_demand_revision";
-
-pub(super) fn tool_sdk_facts(
+pub(super) fn resident_fact(
     catalog: &[any_agent::tool::opaque::ProgramCatalogEntry],
-) -> Result<Vec<any_agent::thread::RuntimeFact>, serde_json::Error> {
+) -> Option<any_agent::thread::RuntimeFact> {
     use any_agent::{
-        context::ContextContent,
-        thread::RuntimeFact,
-        tool::documentation::{on_demand_documentation_digest, render_resident},
+        context::ContextContent, thread::RuntimeFact,
+        tool::documentation::render_resident_reference,
     };
-
-    let mut facts = Vec::new();
-    if let Some(reference) = render_resident(catalog)? {
-        facts.push(RuntimeFact {
-            source_id: RESIDENT_SOURCE.into(),
-            content: vec![ContextContent::Text {
-                text: format!("Current resident Lua interfaces. This reference supersedes earlier versions. Use these directly in run_code.\n\n{reference}").into(),
-            }],
-        });
-    }
-    if let Some(revision) = on_demand_documentation_digest(catalog)? {
-        facts.push(RuntimeFact {
-            source_id: ON_DEMAND_SOURCE.into(),
-            content: vec![ContextContent::Text {
-                text: format!("On-demand Lua interface revision: {revision}. If the revision changes, recheck a previously discovered on-demand interface only when you need it again. Resident interfaces have a separate reference.").into(),
-            }],
-        });
-    }
-    Ok(facts)
+    render_resident_reference(catalog).map(|text| RuntimeFact {
+        source_id: RESIDENT_SOURCE.into(),
+        content: vec![ContextContent::Text { text: text.into() }],
+    })
 }
 
 pub(super) fn is_tool_sdk_source(source: &str) -> bool {
-    matches!(source, RESIDENT_SOURCE | ON_DEMAND_SOURCE)
+    source.starts_with("studio.native.tool_sdk.")
 }
 
 /// Each projection consumes only this Thread's frozen extensions, never a parent's state.
@@ -59,10 +41,8 @@ pub(super) fn current_facts(
         .cloned()
         .map(|fact| (fact.source_id.clone(), fact))
         .collect::<std::collections::BTreeMap<_, _>>();
-    if supports_function_calling {
-        for fact in tool_sdk_facts(request.program_catalog()).map_err(receipt_error)? {
-            facts.insert(fact.source_id.clone(), fact);
-        }
+    if supports_function_calling && let Some(fact) = resident_fact(request.program_catalog()) {
+        facts.insert(fact.source_id.clone(), fact);
     }
     let mut put = |source_id: &str, content: String| {
         facts.insert(
