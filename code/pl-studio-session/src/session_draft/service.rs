@@ -61,6 +61,12 @@ impl SessionDraftService {
             composer_staging,
         }
     }
+    pub(crate) async fn close_publications(&self) {
+        self.composer_staging
+            .close_and_wait_for_publications()
+            .await
+    }
+
     /// The one scope gate used by draft edits, first-input preparation and delete
     /// retirement. First-input callers retain their existing lifecycle → scope order.
     pub fn scope_lock(&self) -> &Arc<tokio::sync::Mutex<()>> {

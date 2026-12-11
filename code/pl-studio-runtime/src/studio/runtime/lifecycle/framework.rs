@@ -45,15 +45,7 @@ impl StudioRuntime {
         let lifecycle = background_task::finish(&self.thread_lifecycle_task).await;
         self.thread_lifecycle_task.lock().await.take();
         lifecycle.context("failed to join Thread lifecycle operation")?;
-        // Close each session while in-flight publications settle their own writes.
-        // The writer/store cannot stop until both owners have joined.
-        let (thread_failures, ()) = tokio::join!(
-            self.session_service.table().join_closes(),
-            self.composer_staging.close_and_wait_for_publications(),
-        );
-        if !thread_failures.is_empty() {
-            return Err(ThreadCloseFailures(thread_failures).into());
-        }
+        self.sessions().shutdown().await?;
         self.thread_observations.finish().await?;
         Ok(())
     }
@@ -86,29 +78,5 @@ impl StudioRuntime {
         repository.map_or(0, |repository| repository.pending_commit_count())
             + usize::try_from(self.store.thread_persistence().progress().pending_commits)
                 .unwrap_or(usize::MAX)
-    }
-}
-
-#[derive(Debug)]
-struct ThreadCloseFailures(
-    Vec<(
-        String,
-        std::sync::Arc<crate::thread_assembler::ThreadAssemblyError>,
-    )>,
-);
-impl std::fmt::Display for ThreadCloseFailures {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Thread shutdown failures")?;
-        for (id, error) in &self.0 {
-            write!(formatter, "; {id}: {error}")?;
-        }
-        Ok(())
-    }
-}
-impl std::error::Error for ThreadCloseFailures {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0
-            .first()
-            .map(|(_, error)| error as &(dyn std::error::Error + 'static))
     }
 }

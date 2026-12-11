@@ -25,11 +25,7 @@ impl StudioRuntime {
         &self,
         roots: &[String],
     ) -> Result<SessionRuntime, ThreadAssemblyError> {
-        let session_id = pl_studio_session::session_reads::session_for_roots(
-            &self.agent_facility.directory_state,
-            roots,
-        )?;
-        self.session_service.table().materialize(&session_id)
+        self.session_service.session_for_roots(roots)
     }
 }
 

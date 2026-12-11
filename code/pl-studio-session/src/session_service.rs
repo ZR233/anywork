@@ -2,8 +2,9 @@
 use anyhow::{Context, Result};
 use pl_protocol::ThreadId;
 use pl_studio_protocol::{
-    DraftAttachment, SessionDraft, SessionDraftContent, StudioThreadDirectoryPage, Thread,
-    ThreadDirectoryQuery,
+    CommandEffectPoint, DraftAttachment, SessionDraft, SessionDraftContent, StopThreadRequest,
+    StopThreadResponse, StudioError, StudioErrorCode, StudioErrorReason, StudioThreadDirectoryPage,
+    Thread, ThreadDirectoryQuery,
 };
 use pl_studio_storage::{
     history::{HistoryReader, HistoryTurnHead},
@@ -16,10 +17,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     SessionGeneration, SessionTable, ThreadAssemblyError, WeakSessionTable,
+    command_receipts::{command_receipt, resource_stamp, validate_operation_id},
     composer_staging::Operation,
     conversation_store::{ConversationRegistry, ConversationStore},
     directory_state::StudioDirectoryState,
-    interaction_command::{UserThreadAction, ensure_user_root_target},
+    interaction_command::{UserThreadAction, ensure_thread_not_archived, ensure_user_root_target},
     records::ThreadRecord,
     residency::ThreadResidency,
     session_draft::{DraftStartRequest, DraftWorkspaceHost, SessionDraftService},
@@ -129,6 +131,7 @@ pub trait NativeSessionHost<G>: Send + Sync {
 /// The application's Session service. It alone owns its one table; adapters may lease it
 /// for their specific installation/lifecycle work. Reads never materialize a generation.
 pub struct SessionService<G: SessionGeneration> {
+    owner_epoch: String,
     reads: Arc<SessionReadLease<G>>,
     table: SessionTable<G>,
     conversations: ConversationRegistry,
@@ -139,20 +142,38 @@ pub struct SessionService<G: SessionGeneration> {
     native: Arc<dyn NativeSessionHost<G>>,
 }
 
+/// Application assembly supplies already-existing domain and physical resources.
+pub struct SessionServiceInputs<G: SessionGeneration> {
+    pub owner_epoch: String,
+    pub storage: StudioStorage,
+    pub directory: StudioDirectoryState,
+    pub recovery: Arc<dyn RecoveryReadFacts + Send>,
+    pub table: SessionTable<G>,
+    pub conversations: ConversationRegistry,
+    pub drafts: SessionDraftService,
+    pub draft_workspaces: Arc<dyn DraftWorkspaceHost>,
+    pub shutdown: ShutdownLatch,
+    pub native: Arc<dyn NativeSessionHost<G>>,
+    pub check_history_format: Option<ColdHistoryFormatCheck>,
+}
+
 impl<G: SessionGeneration> SessionService<G> {
-    pub fn new(
-        storage: StudioStorage,
-        directory: StudioDirectoryState,
-        recovery: Arc<dyn RecoveryReadFacts + Send>,
-        table: SessionTable<G>,
-        conversations: ConversationRegistry,
-        drafts: SessionDraftService,
-        draft_workspaces: Arc<dyn DraftWorkspaceHost>,
-        shutdown: ShutdownLatch,
-        native: Arc<dyn NativeSessionHost<G>>,
-        check_history_format: Option<ColdHistoryFormatCheck>,
-    ) -> Self {
+    pub fn new(inputs: SessionServiceInputs<G>) -> Self {
+        let SessionServiceInputs {
+            owner_epoch,
+            storage,
+            directory,
+            recovery,
+            table,
+            conversations,
+            drafts,
+            draft_workspaces,
+            shutdown,
+            native,
+            check_history_format,
+        } = inputs;
         Self {
+            owner_epoch,
             reads: Arc::new(SessionReadLease {
                 directory,
                 storage,
@@ -349,6 +370,98 @@ impl<G: SessionGeneration> SessionService<G> {
         Ok(())
     }
 
+    /// Stops exactly the observed execution of a Thread the user may access.
+    ///
+    /// The target may be the main session or one member of its agent list: both entries name the
+    /// execution they observed, so this does not stop whatever happens to run now. Accepting the
+    /// stop pauses the queue and forms the continuation point the interruption leaves behind; the
+    /// receipt only proves acceptance, so callers observe the execution leaving the canonical
+    /// snapshot before treating the stop as effective.
+    ///
+    /// # Errors
+    /// Rejects an archived target, a stale execution identity and a closed owner.
+    pub async fn stop_thread(
+        &self,
+        thread_id: String,
+        request: StopThreadRequest,
+    ) -> Result<StopThreadResponse> {
+        validate_operation_id(&request.operation_id)?;
+        let record = self
+            .reads
+            .canonical()
+            .require_directory_thread(&thread_id)?;
+        ensure_thread_not_archived(&record, UserThreadAction::Stop)?;
+        let Some(thread) = self
+            .reads
+            .resident_for_thread(&thread_id)
+            .and_then(|session| session.native_thread(&thread_id))
+        else {
+            // A cold Thread owns no execution, so the observed identity cannot be current.
+            return Err(stale_identity(
+                StudioErrorReason::StaleExecution,
+                "The observed execution is no longer current; reload before stopping",
+                serde_json::json!({
+                    "threadId": thread_id,
+                    "expectedExecutionId": request.expected_execution_id,
+                }),
+            ));
+        };
+        let stopped = thread
+            .interrupt_execution(request.expected_execution_id.clone())
+            .await
+            .map_err(|error| match error {
+                any_agent::thread::ThreadError::InvalidIdentity => stale_identity(
+                    StudioErrorReason::StaleExecution,
+                    "The observed execution is no longer current; reload before stopping",
+                    serde_json::json!({
+                        "threadId": thread_id,
+                        "expectedExecutionId": request.expected_execution_id,
+                    }),
+                ),
+                error => anyhow::Error::new(error),
+            })?;
+        let revision = thread.snapshot().commit_sequence;
+        let mut receipt = command_receipt(
+            request.operation_id,
+            stopped,
+            vec![resource_stamp(
+                &self.owner_epoch,
+                format!("thread-execution:{thread_id}"),
+                revision,
+            )],
+            CommandEffectPoint::Immediate,
+            false,
+        );
+        // The cancellation request was accepted; the target execution and its cleanup must still
+        // settle before the stop is effective.
+        receipt.effective = false;
+        receipt.requires_identity_observation = true;
+        Ok(StopThreadResponse {
+            thread_id,
+            execution_id: request.expected_execution_id,
+            stopped,
+            receipt,
+        })
+    }
+
+    /// Close actual retained generations and concurrently drain owned draft/input publications.
+    /// The application holds its lifecycle permit before invoking this operation.
+    pub async fn shutdown(&self) -> Result<()> {
+        let (failures, ()) =
+            tokio::join!(self.table.join_closes(), self.drafts.close_publications(),);
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(ThreadCloseFailures(failures).into())
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn session_for_roots(&self, roots: &[String]) -> Result<G, ThreadAssemblyError> {
+        let id = crate::session_reads::session_for_roots(&self.reads.directory, roots)?;
+        self.table.materialize(&id)
+    }
+
     /// A reader can outlive the runtime without prolonging a physical generation.
     #[doc(hidden)]
     pub fn read_lease(&self) -> &Arc<SessionReadLease<G>> {
@@ -524,5 +637,34 @@ impl<G: SessionGeneration> SessionService<G> {
         self.drafts
             .discard_session_draft(self.shutdown.committed(), id, expected_revision)
             .await
+    }
+}
+
+fn stale_identity(
+    reason: StudioErrorReason,
+    message: &'static str,
+    extra: serde_json::Value,
+) -> anyhow::Error {
+    anyhow::Error::new(
+        StudioError::new(StudioErrorCode::Conflict, message, false).with_reason(reason, extra),
+    )
+}
+
+#[derive(Debug)]
+struct ThreadCloseFailures(Vec<(String, std::sync::Arc<ThreadAssemblyError>)>);
+impl std::fmt::Display for ThreadCloseFailures {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Thread shutdown failures")?;
+        for (id, error) in &self.0 {
+            write!(formatter, "; {id}: {error}")?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for ThreadCloseFailures {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0
+            .first()
+            .map(|(_, error)| error as &(dyn std::error::Error + 'static))
     }
 }

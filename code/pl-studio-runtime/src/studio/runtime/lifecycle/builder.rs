@@ -196,23 +196,28 @@ impl StudioRuntime {
             composer_staging.clone(),
         );
         let session_service = std::sync::Arc::new(pl_studio_session::SessionService::new(
-            store.product().clone(),
-            (*directory_state).clone(),
-            std::sync::Arc::new(recovery.clone()),
-            sessions,
-            store.conversation_registry().clone(),
-            drafts,
-            std::sync::Arc::new(super::super::session_draft::DraftWorkspaceAdapter {
-                worktrees: worktrees.clone(),
-                recovery: workspace_recovery.clone(),
-            }),
-            shutdown_latch.clone(),
-            std::sync::Arc::new(super::thread_activation::NativeActivationAdapter {
-                factory: thread_factory.clone(),
-                recovery: workspace_recovery.clone(),
-                observations: thread_observations.clone(),
-            }),
-            crate::studio::store::cold_history_format_check(),
+            pl_studio_session::session_service::SessionServiceInputs {
+                owner_epoch: owner_epoch.clone(),
+                storage: store.product().clone(),
+                directory: (*directory_state).clone(),
+                recovery: std::sync::Arc::new(recovery.clone()),
+                table: sessions,
+                conversations: store.conversation_registry().clone(),
+                drafts,
+                draft_workspaces: std::sync::Arc::new(
+                    super::super::session_draft::DraftWorkspaceAdapter {
+                        worktrees: worktrees.clone(),
+                        recovery: workspace_recovery.clone(),
+                    },
+                ),
+                shutdown: shutdown_latch.clone(),
+                native: std::sync::Arc::new(super::thread_activation::NativeActivationAdapter {
+                    factory: thread_factory.clone(),
+                    recovery: workspace_recovery.clone(),
+                    observations: thread_observations.clone(),
+                }),
+                check_history_format: crate::studio::store::cold_history_format_check(),
+            },
         ));
         let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
             domain: session_service.read_lease().clone(),

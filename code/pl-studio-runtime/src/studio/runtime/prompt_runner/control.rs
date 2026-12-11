@@ -49,70 +49,12 @@ impl StudioRuntime {
         Ok(())
     }
 
-    /// Stops exactly the observed execution of a Thread the user may access.
-    ///
-    /// The target may be the main session or one member of its agent list: both entries name the
-    /// execution they observed, so this does not stop whatever happens to run now. Accepting the
-    /// stop pauses the queue and forms the continuation point the interruption leaves behind; the
-    /// receipt only proves acceptance, so callers observe the execution leaving the canonical
-    /// snapshot before treating the stop as effective.
-    ///
-    /// # Errors
-    /// Rejects an archived target, a stale execution identity and a closed owner.
     pub async fn stop_thread(
         &self,
         thread_id: String,
         request: StopThreadRequest,
     ) -> Result<StopThreadResponse> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let record = self.read_owned_thread(&thread_id).await?;
-        ensure_thread_not_archived(&record, UserThreadAction::Stop)?;
-        let Some(thread) = self
-            .session_of(&thread_id)
-            .and_then(|session| session.thread(&thread_id))
-        else {
-            // A cold Thread owns no execution, so the observed identity cannot be current.
-            return Err(stale_identity(
-                StudioErrorReason::StaleExecution,
-                "The observed execution is no longer current; reload before stopping",
-                serde_json::json!({
-                    "threadId": thread_id,
-                    "expectedExecutionId": request.expected_execution_id,
-                }),
-            ));
-        };
-        let stopped = thread
-            .interrupt_execution(request.expected_execution_id.clone())
-            .await
-            .map_err(|error| match error {
-                any_agent::thread::ThreadError::InvalidIdentity => stale_identity(
-                    StudioErrorReason::StaleExecution,
-                    "The observed execution is no longer current; reload before stopping",
-                    serde_json::json!({
-                        "threadId": thread_id,
-                        "expectedExecutionId": request.expected_execution_id,
-                    }),
-                ),
-                error => anyhow::Error::new(error),
-            })?;
-        let revision = thread.snapshot().commit_sequence;
-        let mut receipt = self.command_receipt(
-            request.operation_id,
-            stopped,
-            vec![self.resource_stamp(format!("thread-execution:{thread_id}"), revision)],
-            CommandEffectPoint::Immediate,
-            false,
-        );
-        // The cancellation request was accepted; the target execution and its cleanup must still
-        // settle before the stop is effective.
-        receipt.effective = false;
-        receipt.requires_identity_observation = true;
-        Ok(StopThreadResponse {
-            thread_id,
-            execution_id: request.expected_execution_id,
-            stopped,
-            receipt,
-        })
+        self.sessions().stop_thread(thread_id, request).await
     }
 
     /// Resume is accepted in RAM; repeated requests read the original bounded owner receipt.
