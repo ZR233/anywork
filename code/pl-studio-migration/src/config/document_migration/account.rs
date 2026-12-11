@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::wire::ConnectionMode;
+use pl_model::config::AccountConfig;
 
 /// Frozen authentication wire introduced by main schema 28.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,4 +239,33 @@ pub(super) struct Account<M> {
     pub chatgpt_account: Option<ChatGptAccountInfo30>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_enabled_overrides: BTreeMap<String, bool>,
+}
+
+/// Frozen schema 36 account wire.
+///
+/// Schema 36 already used the current account shape; only the account level remote
+/// compaction policy did not exist yet. This wire therefore decodes the current account
+/// and rejects the policy field, so a historical document that carries it is not a
+/// schema 36 document.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Account36(pub AccountConfig);
+
+impl<'de> Deserialize<'de> for Account36 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value
+            .as_object()
+            .is_some_and(|fields| fields.contains_key("remote_compaction_policy"))
+        {
+            return Err(serde::de::Error::custom(
+                "schema 36 accounts cannot carry remote_compaction_policy",
+            ));
+        }
+        AccountConfig::deserialize(value)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
 }

@@ -13,11 +13,8 @@ use pl_protocol::Result;
 
 use crate::current_document::main::MainDocument;
 use crate::document_wire::{
-    CurrentMainWire, CurrentRuntimeConfig, MainWire, Models, OpenAiCompactionMode,
+    CurrentMainWire, CurrentRuntimeConfig, LegacyOpenAiCompactionMode, MainWire, Models,
 };
-
-/// schema <= 36 的全局 OpenAI 压缩选择。
-pub type LegacyOpenAiCompactionMode = OpenAiCompactionMode;
 
 /// 旧全局选择迁移后的账号级策略。
 ///

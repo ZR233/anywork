@@ -165,7 +165,7 @@ pub struct LegacyRuntimeConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "is_default")]
-    pub openai_compaction_mode: OpenAiCompactionMode,
+    pub openai_compaction_mode: LegacyOpenAiCompactionMode,
 }
 
 /// Current runtime wire.
@@ -225,7 +225,7 @@ pub enum PermissionMode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OpenAiCompactionMode {
+pub enum LegacyOpenAiCompactionMode {
     #[default]
     RemoteV2,
     Local,
