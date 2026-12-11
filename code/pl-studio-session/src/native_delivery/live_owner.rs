@@ -612,7 +612,6 @@ impl LiveOwner {
         services: &NativeDelivery,
         snapshot: &ThreadSnapshot,
         sequence: u64,
-        committed_at: i64,
     ) -> Result<()> {
         // Only this worker's original AgentHost supplies the live cut, including on retry.
         // Same-generation observation revisions are monotonic with its commit sequence, so a newer
@@ -623,11 +622,7 @@ impl LiveOwner {
             sequence,
             snapshot.commit_sequence,
         );
-        if services
-            .products
-            .accept_terminal_cut(status(snapshot), committed_at, snapshot)?
-            == TerminalCut::Revoked
-        {
+        if services.products.qualify_terminal_cut(snapshot)? == TerminalCut::Revoked {
             // A revoked token or resource is not an accepted cut.
             self.display_readiness = DisplayReadiness::Revoked;
             self.slot.retire_bus(&self.bus);
@@ -644,13 +639,11 @@ impl LiveOwner {
             return Ok(());
         };
         if prepared_terminal_turn(&pending.prepared).is_some() {
-            // Behind also publishes a retained terminal, including a restart commit not saved yet.
-            // Qualify the current live cut before any handoff, never the historical transfer's state.
-            // This preserves newer Turns, version/token guards and explicit close; Behind still
-            // produces no realtime frames. A failed patch leaves the original batch pending.
+            // Behind also hands off a retained terminal, including an unsaved restart commit.
+            // Qualify the current live cut, never the historical transfer's state, and keep
+            // terminal directory publication out of writer admission.
             let sequence = pending.write.effect.sequence;
-            let committed_at = pending.write.effect.committed_at;
-            self.prepare_terminal_runtime(services, snapshot, sequence, committed_at)?;
+            self.prepare_terminal_runtime(services, snapshot, sequence)?;
         }
         Ok(())
     }

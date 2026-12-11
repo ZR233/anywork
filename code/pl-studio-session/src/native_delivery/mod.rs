@@ -14,7 +14,7 @@ use any_agent::thread::{AgentHost, ThreadSnapshot};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use pl_studio_config::ConfigRuntime;
-use pl_studio_protocol::{StudioRecoveryIssue, Thread, ThreadStatus, run_capture::RunCapture};
+use pl_studio_protocol::{StudioRecoveryIssue, Thread, run_capture::RunCapture};
 use pl_studio_statistics::service::StatisticsService;
 use pl_studio_storage::{history::HistoryStore, studio_store::StudioStorage};
 use std::sync::Arc;
@@ -59,12 +59,8 @@ pub enum TerminalCut {
 /// LiveOwner never fabricates a token or uses the original historical effect as a newer cut.
 pub trait NativeProductPublication: Send + Sync {
     fn association<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, Result<Thread>>;
-    fn accept_terminal_cut(
-        &self,
-        status: ThreadStatus,
-        committed_at: i64,
-        snapshot: &ThreadSnapshot,
-    ) -> Result<TerminalCut>;
+    /// Qualifies the cut without publishing completion or enqueueing product writes.
+    fn qualify_terminal_cut(&self, snapshot: &ThreadSnapshot) -> Result<TerminalCut>;
     fn publish_directory(
         &self,
         thread: Thread,

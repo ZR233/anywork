@@ -520,6 +520,11 @@ async fn newer_runtime_cut_and_observer_generation_reject_stale_facts() -> Resul
     let old = snapshot.clone();
     snapshot.observation_revision += 1;
     snapshot.execution = None;
+    let before = events.writer.admitted_ticket();
+    assert!(events.qualifies_native_terminal_cut(&observation, &snapshot)?);
+    assert_eq!(events.writer.admitted_ticket(), before);
+    assert_eq!(events.read_agent_directory().await, renamed);
+    assert!(changes.changed().now_or_never().is_none());
     events.patch_thread_runtime(
         Some(&observation),
         ThreadStatus::Idle,
@@ -545,11 +550,11 @@ async fn newer_runtime_cut_and_observer_generation_reject_stale_facts() -> Resul
             .is_none()
     );
     assert_eq!(events.read_agent_directory().await, retired);
-    assert!(events.native_observation_covers(Some(&observation), &old));
+    assert!(events.qualifies_native_terminal_cut(&observation, &old)?);
     let current = events.begin_native_observation(&root.thread_id).unwrap();
     let new_generation = events.read_agent_directory().await;
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
-    assert!(!events.native_observation_covers(Some(&observation), &old));
+    assert!(!events.qualifies_native_terminal_cut(&observation, &old)?);
     assert!(
         events
             .patch_thread_runtime(Some(&observation), ThreadStatus::Running, 99, &old, None)?
@@ -593,7 +598,7 @@ async fn backend_replacement_and_deletion_revoke_native_coverage() -> Result<()>
             .is_none()
     );
     assert_eq!(events.read_agent_directory().await, external);
-    assert!(!events.native_observation_covers(Some(&current), &old));
+    assert!(!events.qualifies_native_terminal_cut(&current, &old)?);
     events
         .apply_thread_delta(vec![root.clone()], vec![])
         .await?;
@@ -610,7 +615,7 @@ async fn backend_replacement_and_deletion_revoke_native_coverage() -> Result<()>
         .await?;
     let deleted = events.read_agent_directory().await;
     assert!(entries(&deleted).is_empty());
-    assert!(!events.native_observation_covers(Some(&current), &old));
+    assert!(!events.qualifies_native_terminal_cut(&current, &old)?);
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     assert!(
         events

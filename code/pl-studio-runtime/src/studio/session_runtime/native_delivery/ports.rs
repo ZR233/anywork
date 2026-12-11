@@ -8,7 +8,7 @@ use crate::studio::{
 use any_agent::thread::{AgentHost, ThreadSnapshot};
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
-use pl_studio_protocol::{StudioRecoveryIssue, Thread, ThreadStatus};
+use pl_studio_protocol::{StudioRecoveryIssue, Thread};
 use pl_studio_session::native_delivery::{
     NativeDelivery, NativeExecutionDelivery, NativeProductPublication, ProjectionStorage,
     TerminalCut, TerminalDelivery,
@@ -126,23 +126,21 @@ impl NativeProductPublication for ProductPublication {
         })
     }
 
-    fn accept_terminal_cut(
-        &self,
-        status: ThreadStatus,
-        committed_at: i64,
-        snapshot: &ThreadSnapshot,
-    ) -> Result<TerminalCut> {
-        let observation = self.observation.as_ref();
-        let directory = &self.lookup.directory;
-        let accepted =
-            directory.patch_thread_runtime(observation, status, committed_at, snapshot, None)?;
-        Ok(if observation.is_none() {
-            TerminalCut::Untracked
-        } else if accepted.is_some() || directory.native_observation_covers(observation, snapshot) {
-            TerminalCut::Covered
-        } else {
-            TerminalCut::Revoked
-        })
+    fn qualify_terminal_cut(&self, snapshot: &ThreadSnapshot) -> Result<TerminalCut> {
+        let Some(observation) = &self.observation else {
+            return Ok(TerminalCut::Untracked);
+        };
+        Ok(
+            if self
+                .lookup
+                .directory
+                .qualifies_native_terminal_cut(observation, snapshot)?
+            {
+                TerminalCut::Covered
+            } else {
+                TerminalCut::Revoked
+            },
+        )
     }
 
     fn publish_directory(

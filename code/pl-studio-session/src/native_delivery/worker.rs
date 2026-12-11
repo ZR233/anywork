@@ -657,11 +657,18 @@ impl ProjectionWorker {
                 break;
             }
             let sequence = write.effect.sequence;
+            // A recovered terminal used to publish its timestamp at qualification. Preserve
+            // that timestamp in the normal product projection, after the reliable handoff.
+            let terminal = write
+                .effect
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.state != any_agent::thread::TurnState::Running);
             if let Some(mode) = retained_mode {
                 // Same batch, same mode: no re-seed, no re-fold, no re-projection and no
                 // re-decided delivery — only the report preparation and the handoff are retried.
                 live.finish_pending(services, snapshot, display).await?;
-                if mode == HandoffMode::Live {
+                if mode == HandoffMode::Live || terminal {
                     newest_commit_at = newest_commit_at.max(write.effect.committed_at);
                 }
                 continue;
@@ -671,6 +678,9 @@ impl ProjectionWorker {
                 // the snapshot the projection was seeded from, so it is folded for durability only.
                 live.advance(services, &write, snapshot, HandoffMode::Behind, display)
                     .await?;
+                if terminal {
+                    newest_commit_at = newest_commit_at.max(write.effect.committed_at);
+                }
                 continue;
             }
             live.advance(services, &write, snapshot, HandoffMode::Live, display)

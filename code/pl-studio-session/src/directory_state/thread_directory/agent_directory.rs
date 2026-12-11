@@ -233,28 +233,22 @@ impl StudioDirectoryState {
         Ok(())
     }
 
-    /// Distinguishes an older cut already covered by this same valid observation from revocation.
-    /// The membership/identity check is shared with the patch; revisions from other generations,
-    /// removed or archived resources and non-Native backends never establish terminal coverage.
-    pub fn native_observation_covers(
+    /// Qualifies a live terminal cut without publishing runtime status or queueing a directory write.
+    /// The current token must still own this Native member. A newer published revision on the same
+    /// token already covers an older cut; a stale token or a different backend never does.
+    pub fn qualifies_native_terminal_cut(
         &self,
-        observation: Option<&NativeAgentObservation>,
+        observation: &NativeAgentObservation,
         snapshot: &any_agent::thread::ThreadSnapshot,
-    ) -> bool {
-        let Some(observation) = observation else {
-            return false;
-        };
+    ) -> Result<bool> {
+        // Keep the existing validation of lifecycle and execution facts before writer admission.
+        // The resulting activity belongs to product publication, not terminal preparation.
+        crate::thread_projection::native_activity(snapshot)?;
         let index = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        index
-            .native_observation_facts(observation)
-            .is_some_and(|(_, _, projection)| {
-                projection
-                    .revision
-                    .is_some_and(|revision| revision >= snapshot.observation_revision)
-            })
+        Ok(index.native_observation_facts(observation).is_some())
     }
 
     /// Applies only runtime-owned fields to the current directory summary.
