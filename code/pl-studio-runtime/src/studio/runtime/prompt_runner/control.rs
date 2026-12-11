@@ -8,7 +8,7 @@ use crate::{ContinueThreadRequest, StopThreadRequest, StudioError};
 use super::super::StudioRuntime;
 
 pub(in crate::studio::runtime) use pl_studio_session::interaction_command::{
-    UserThreadAction, ensure_thread_not_archived, ensure_user_root_target,
+    UserThreadAction, ensure_thread_not_archived,
 };
 
 impl StudioRuntime {

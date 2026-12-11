@@ -213,6 +213,12 @@ impl StudioRuntime {
                 shutdown: shutdown_latch.clone(),
                 config: config_runtime.clone(),
                 current_store: crate::studio::storage::state::state_store,
+                prompt_host: std::sync::Arc::new(
+                    super::super::prompt_runner::NativePromptAdapter {
+                        store: store.clone(),
+                        factory: thread_factory.clone(),
+                    },
+                ),
                 native: std::sync::Arc::new(super::thread_activation::NativeActivationAdapter {
                     runtime_state: runtime_state.clone(),
                     factory: thread_factory.clone(),
@@ -237,10 +243,8 @@ impl StudioRuntime {
             store: store.clone(),
             thread_factory: thread_factory.clone(),
             acp_business,
-            runtime_state: runtime_state.clone(),
             shutdown_latch: shutdown_latch.clone(),
             composer_staging: composer_staging.clone(),
-            draft_start: draft_start.clone(),
             lifecycle_lock: lifecycle_lock.clone(),
         });
         #[cfg(feature = "bot")]

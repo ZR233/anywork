@@ -791,20 +791,21 @@ impl SessionCommandOwner {
             .await?;
             return output(&receipt(duplicate));
         }
-        self.submit_owned_prompt(
-            super::super::StudioSubmitPromptRequest {
-                thread_id: args.session_id.clone(),
-                input: crate::StudioPromptInput {
-                    input_id: input_id.clone(),
-                    text,
-                    attachments,
+        self.domain
+            .submit_owned_prompt(
+                super::super::StudioSubmitPromptRequest {
+                    thread_id: args.session_id.clone(),
+                    input: crate::StudioPromptInput {
+                        input_id: input_id.clone(),
+                        text,
+                        attachments,
+                    },
+                    options: Default::default(),
                 },
-                options: Default::default(),
-            },
-            Some(&context.cancellation),
-            None,
-        )
-        .await?;
+                Some(&context.cancellation),
+                None,
+            )
+            .await?;
         output(&receipt(false))
     }
 }

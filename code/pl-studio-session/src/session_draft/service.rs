@@ -42,8 +42,8 @@ pub struct SessionDraftService {
     store: StudioStorage,
     directory: StudioDirectoryState,
     draft_lock: Arc<tokio::sync::Mutex<()>>,
-    draft_start: RunningStarts,
-    composer_staging: AttachmentStaging,
+    pub(crate) draft_start: RunningStarts,
+    pub(crate) composer_staging: AttachmentStaging,
 }
 
 impl SessionDraftService {

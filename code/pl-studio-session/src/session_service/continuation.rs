@@ -83,10 +83,7 @@ impl<G: SessionGeneration> SessionService<G> {
             )?;
             Some(saved.saved_runtime_epoch)
         };
-        anyhow::ensure!(
-            self.native.runtime_is_ready(),
-            "Studio runtime is not ready"
-        );
+        self.require_prompt_runtime_ready()?;
         let (record, thread, session, agent_operation) = self
             .prepare_prompt_admission(
                 &thread_id,
@@ -110,7 +107,7 @@ impl<G: SessionGeneration> SessionService<G> {
         tokio::select! {
             biased;
             () = self.shutdown.committed() => anyhow::bail!("Studio is shutting down"),
-            prepared = self.native.prepare_input_model(&session, &thread_id, &thread) => prepared?,
+            prepared = self.native.prepare_input_model(&session, &thread_id, &thread) => { prepared?; }
         }
         self.validate_prompt_owner(&thread_id, &session, &thread)?;
         check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;

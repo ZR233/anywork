@@ -34,13 +34,8 @@ impl pl_studio_session::session_service::NativeSessionHost<crate::session::Sessi
         generation: &'a crate::session::SessionRuntime,
         id: &'a str,
         thread: &'a any_agent::thread::AgentHost,
-    ) -> futures::future::BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            generation
-                .prepare_native_input(id, thread)
-                .await
-                .map(|_| ())
-        })
+    ) -> futures::future::BoxFuture<'a, Result<pl_model::config::ResolvedModelRoute>> {
+        Box::pin(generation.prepare_native_input(id, thread))
     }
 
     fn activate(

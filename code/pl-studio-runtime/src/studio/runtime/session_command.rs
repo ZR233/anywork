@@ -27,10 +27,8 @@ pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) thread_factory:
         crate::studio::thread_factory::StudioThreadFactory,
     pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,
-    pub(in crate::studio::runtime) runtime_state: crate::studio::StudioRuntimeState,
     pub(in crate::studio::runtime) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
     pub(in crate::studio::runtime) composer_staging: super::composer::AttachmentStaging,
-    pub(in crate::studio::runtime) draft_start: super::session_draft::RunningStarts,
     pub(in crate::studio::runtime) lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
 }
 

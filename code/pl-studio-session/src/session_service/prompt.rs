@@ -25,6 +25,17 @@ impl<G: SessionGeneration> SessionReadLease<G> {
         };
         start.consume_retry_input(expected_operation)
     }
+    pub(super) async fn finish_session_retry_input(self: &Arc<Self>, thread_id: &str) {
+        let reads = Arc::clone(self);
+        let thread_id = thread_id.to_owned();
+        let result = tokio::task::spawn_blocking(move || -> Result<()> {
+            reads.consume_session_retry_input(&ThreadId::new(thread_id)?, None)
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::warn!("unable to record consumption of a rejected first input");
+        }
+    }
 }
 impl<G: SessionGeneration> SessionService<G> {
     pub fn consume_session_retry_input(
@@ -37,15 +48,7 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     pub async fn finish_session_retry_input(&self, thread_id: &str) {
-        let reads = Arc::clone(&self.reads);
-        let thread_id = thread_id.to_owned();
-        let result = tokio::task::spawn_blocking(move || -> Result<()> {
-            reads.consume_session_retry_input(&ThreadId::new(thread_id)?, None)
-        })
-        .await;
-        if !matches!(result, Ok(Ok(()))) {
-            tracing::warn!("unable to record consumption of a rejected first input");
-        }
+        self.reads.finish_session_retry_input(thread_id).await;
     }
 
     /// Read the frozen first input only while a published root still needs user input.
@@ -75,16 +78,5 @@ impl<G: SessionGeneration> SessionService<G> {
             Ok(Some(draft))
         })
         .await?
-    }
-
-    /// Record an accepted Native input after the Core receipt and any attachment finalization.
-    pub async fn record_native_prompt_accepted(&self, thread_id: &str, first: bool) {
-        if first {
-            self.finish_session_retry_input(thread_id).await;
-        }
-        self.reads
-            .directory
-            .record_user_message(thread_id, crate::unix_seconds());
-        self.residency.touch(thread_id);
     }
 }
