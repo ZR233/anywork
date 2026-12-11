@@ -218,7 +218,7 @@ mod tests {
                                     pl_tool::lua::LuaTool::new().registration()?,
                                     crate::agent_host::tools::discovery()?,
                                     pl_tool::task_control::register()?,
-                                    pl_tool::end_turn::register()?,
+                                    pl_tool::return_control_now::register()?,
                                     pl_tool::wait::register()?,
                                 ],
                             ),
@@ -250,7 +250,13 @@ mod tests {
             tools.sort_unstable();
             assert_eq!(
                 tools,
-                ["discover_tools", "end_turn", "run_code", "task", "wait"]
+                [
+                    "discover_tools",
+                    "return_control_now",
+                    "run_code",
+                    "task",
+                    "wait"
+                ]
             );
         }
         assert!(session_dir.join("current.json").is_file());

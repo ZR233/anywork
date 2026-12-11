@@ -497,7 +497,13 @@ fn assert_native_model_tools(requests: &[RecordedRequest]) {
         names.sort_unstable();
         assert_eq!(
             names,
-            ["discover_tools", "end_turn", "run_code", "task", "wait"]
+            [
+                "discover_tools",
+                "return_control_now",
+                "run_code",
+                "task",
+                "wait"
+            ]
         );
     }
 }
@@ -582,6 +588,108 @@ async fn help_version_and_usage_do_not_create_a_runtime() -> Result<()> {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
     command.args(["exec", "--max-model-steps", "0"]);
     assert_eq!(output(&mut command).await?.status.code(), Some(2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_cli_waits_for_startup_catalog_before_first_request() -> Result<()> {
+    use pl_provider_fixture::{FixtureOptions, MODEL_CATALOG_CONTROL_PATH, ModelCatalogControl};
+
+    let mut catalog = ModelCatalogControl::inventory_a();
+    catalog.openai.models.push(MODEL.into());
+    let server = FixtureServer::start_with_options(
+        vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            0,
+            Reply::Sse(pl_provider_fixture::responses_text(
+                "catalog ready",
+                "catalog-ready",
+                MODEL,
+            )),
+        )],
+        FixtureOptions {
+            model_catalog: Some(catalog),
+            ..FixtureOptions::default()
+        },
+    )
+    .await?;
+    let environment =
+        Environment::new_with_config(&format!("{}/openai", server.base_url()), |config| {
+            let account = config
+                .models
+                .accounts
+                .values_mut()
+                .next()
+                .context("fixture account")?;
+            account.http_headers = Some(std::collections::HashMap::from([(
+                "Authorization".into(),
+                "Bearer fixture-catalog".into(),
+            )]));
+            Ok(())
+        })?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()?;
+    let endpoint = format!("http://{}{MODEL_CATALOG_CONTROL_PATH}", server.address());
+    let (client, endpoint) = (&client, endpoint.as_str());
+    let command = |payload: Value| async move {
+        client
+            .post(endpoint)
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    command(json!({"action": "gate", "provider": "openai", "enabled": true})).await?;
+    let mut child = environment.command().spawn()?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let state = command(json!({"action": "state"})).await?;
+            if state["providers"]["openai"]["waiting"]
+                .as_array()
+                .is_some_and(|waiting| !waiting.is_empty())
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            ensure!(
+                child.try_wait()?.is_none(),
+                "CLI exited before catalog probe"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("catalog probe did not reach the gate")??;
+
+    // A held reply is the synchronization point. Observe that CLI cannot exit
+    // or send an inference while the provider has not yet released it.
+    ensure!(
+        tokio::time::timeout(Duration::from_secs(1), child.wait())
+            .await
+            .is_err(),
+        "CLI exited while discovery was gated"
+    );
+    ensure!(
+        server.recorded().is_empty(),
+        "first model request overtook startup discovery"
+    );
+    command(json!({"action": "release", "provider": "openai"})).await?;
+    let result = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await??;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(String::from_utf8(result.stdout)?.trim(), "catalog ready");
+    let recorded = server.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].accepted);
+    assert_eq!(recorded[0].body["model"], MODEL);
+    server.finish().await?;
     Ok(())
 }
 

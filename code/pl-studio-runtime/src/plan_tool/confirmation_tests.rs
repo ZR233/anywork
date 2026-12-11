@@ -97,7 +97,7 @@ async fn planning_progress_continues_to_real_plan_confirmation() -> anyhow::Resu
         pl_tool::lua::LuaTool::new().registration()?,
         crate::agent_host::tools::discovery()?,
         pl_tool::task_control::register()?,
-        pl_tool::end_turn::register()?,
+        pl_tool::return_control_now::register()?,
         pl_tool::wait::register()?,
     ]);
     thread.register_tools(tools).await?;
@@ -321,7 +321,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
         pl_tool::lua::LuaTool::new().registration()?,
         crate::agent_host::tools::discovery()?,
         pl_tool::task_control::register()?,
-        pl_tool::end_turn::register()?,
+        pl_tool::return_control_now::register()?,
         pl_tool::wait::register()?,
         barrier_registration,
     ]);

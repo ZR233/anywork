@@ -242,7 +242,8 @@ mod tests {
         }
         assert!(user_only.contains("能够直接执行和核验的简单任务优先亲自完成"));
         assert!(user_only.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
-        assert!(user_only.contains("给子智能体目标、已定契约、范围、停止条件"));
+        assert!(user_only.contains("交代目标、实际基线、已定方案及关键理由、范围与非目标"));
+        assert!(user_only.contains("自主决策边界、停止条件和可验证的完成标准"));
     }
 
     #[test]
@@ -284,6 +285,8 @@ mod tests {
         assert!(text.contains("能够直接执行和核验的简单任务优先亲自完成"));
         assert!(text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
+        assert!(text.contains("there is no next user Turn"));
+        assert!(text.contains("Calling `return_control_now` while work remains"));
         assert!(
             !snapshot
                 .developer
@@ -379,9 +382,13 @@ mod tests {
             assert_eq!(base.matches("## Turn 控制").count(), 1);
             assert!(base.contains("进度文本不会触发下一 Step"));
             assert!(base.contains("在当前 Step 发起实际需要的工具调用"));
+            assert!(base.contains("直接结束本次模型响应，不发出任何工具调用"));
+            assert!(base.contains("`return_control_now` 不是等待"));
+            assert!(!base.contains("`end_turn`"));
         }
         let acp = instructions.render_base(BackendKind::Acp, None, None, false);
         assert!(!acp.contains("## Turn 控制"));
+        assert!(!acp.contains("`return_control_now`"));
     }
 
     #[test]

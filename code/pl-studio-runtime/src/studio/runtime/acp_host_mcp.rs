@@ -2418,7 +2418,13 @@ mod tests {
                 tools.sort_unstable();
                 assert_eq!(
                     tools,
-                    ["discover_tools", "end_turn", "run_code", "task", "wait"]
+                    [
+                        "discover_tools",
+                        "return_control_now",
+                        "run_code",
+                        "task",
+                        "wait"
+                    ]
                 );
                 let (tool_calls, content) = match self.0.take() {
                     Some(args) => (
@@ -2473,7 +2479,7 @@ mod tests {
             registrations.push(pl_tool::lua::LuaTool::new().registration()?);
             registrations.push(any_agent::control::discover_tools::register()?);
             registrations.push(any_agent::control::task_control::register()?);
-            registrations.push(any_agent::control::end_turn::register()?);
+            registrations.push(any_agent::control::return_control_now::register()?);
             registrations.push(any_agent::control::wait::register()?);
             let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(Some(json!({
                 "action": "start", "source": {"kind":"attached_source", "authorization_id":id},

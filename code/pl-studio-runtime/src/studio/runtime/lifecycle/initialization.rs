@@ -464,6 +464,17 @@ impl StudioRuntime {
             self.start_model_catalog_probes()
                 .await
                 .map_err(|error| internal("start_model_catalogs", error))?;
+            if host == crate::StudioHostKind::Cli {
+                // A one-shot Native CLI resolves its route immediately after startup.
+                // Finish startup publications before its first input captures a configuration cut.
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => return check_cancelled(cancellation),
+                    result = self.await_startup_model_catalog_probes() => {
+                        result.map_err(|error| internal("await_startup_model_catalogs", error))?;
+                    }
+                }
+            }
         }
         self.start_tool_refresh().await;
         if host != crate::StudioHostKind::Cli {

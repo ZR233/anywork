@@ -1,7 +1,7 @@
 //! Native controls and Program-only interaction/report helpers.
 pub mod discover_tools;
-pub mod end_turn;
 pub mod request_user_input;
+pub mod return_control_now;
 pub mod submit_report;
 pub mod task_control;
 pub mod wait;

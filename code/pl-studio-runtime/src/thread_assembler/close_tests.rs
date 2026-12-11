@@ -414,7 +414,7 @@ async fn start_turn(
             pl_tool::lua::LuaTool::new().registration().unwrap(),
             crate::agent_host::tools::discovery().unwrap(),
             pl_tool::task_control::register().unwrap(),
-            pl_tool::end_turn::register().unwrap(),
+            pl_tool::return_control_now::register().unwrap(),
             pl_tool::wait::register().unwrap(),
         ])
         .await

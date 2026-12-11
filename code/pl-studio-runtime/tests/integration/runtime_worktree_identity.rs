@@ -12,25 +12,25 @@ use pl_studio_runtime::{
 use std::{path::Path, time::Duration};
 use support::{Environment, completed_prompt, git, held_reply, prompt_step, reached};
 
-fn end_turn_events(call_id: &str) -> Vec<serde_json::Value> {
+fn return_control_now_events(call_id: &str) -> Vec<serde_json::Value> {
     let calls = [RealtimeToolCall {
         item_id: call_id,
         call_id,
-        name: "end_turn",
+        name: "return_control_now",
         arguments: "{}".into(),
     }];
     pl_provider_fixture::responses_tool_calls(call_id, support::MODEL, &calls)
 }
 
 /// Keep a child wake source active while the parent explicitly ends its Turn.
-fn gated_end_turn_reply(stage: &ReplyStage, call_id: &str) -> Reply {
-    let mut events = end_turn_events(call_id);
+fn gated_return_control_now_reply(stage: &ReplyStage, call_id: &str) -> Reply {
+    let mut events = return_control_now_events(call_id);
     let prefix = events.remove(0);
     stage.gated(vec![prefix], events)
 }
 
-fn end_turn_reply(call_id: &str) -> Reply {
-    Reply::Sse(end_turn_events(call_id))
+fn return_control_now_reply(call_id: &str) -> Reply {
+    Reply::Sse(return_control_now_events(call_id))
 }
 
 fn gated_text_reply(stage: &ReplyStage, text: &str, id: &str) -> Reply {
@@ -398,7 +398,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
                     "cold-spawn",
                     "agentId",
                     1,
-                    gated_end_turn_reply(&spawned, "cold-end-turn"),
+                    gated_return_control_now_reply(&spawned, "cold-end-turn"),
                 ),
             ],
             vec![
@@ -739,7 +739,7 @@ async fn existing_hot_spawn_and_cold_child_binding_do_not_depend_on_creation_bra
                 "identity-spawn",
                 "agentId",
                 1,
-                gated_end_turn_reply(&spawned, "identity-end-turn"),
+                gated_return_control_now_reply(&spawned, "identity-end-turn"),
             ),
         ],
         vec![prompt_step(
@@ -1323,7 +1323,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 "eval-spawn",
                 "agentId",
                 1,
-                gated_end_turn_reply(&spawned, "eval-parent-end-turn"),
+                gated_return_control_now_reply(&spawned, "eval-parent-end-turn"),
             ),
         ],
         vec![
@@ -1387,7 +1387,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 let step = env.root_provider.live_status().expected_steps;
                 let prompt = format!("eval-discover-controls-{step}");
                 let call = format!("eval-discovery-{step}");
-                let end_turn = format!("eval-discovery-end-turn-{step}");
+                let return_control_now = format!("eval-discovery-end-turn-{step}");
                 env.root_provider.extend_script(vec![
                     prompt_step(
                         &prompt,
@@ -1406,7 +1406,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                         &call,
                         "\"unavailableIds\"",
                         step + 1,
-                        end_turn_reply(&end_turn),
+                        return_control_now_reply(&return_control_now),
                     ),
                 ]);
                 support::submit(&env, &root.thread.id, &prompt).await?;
@@ -1661,7 +1661,7 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
                 "dirty-spawn",
                 "agentId",
                 1,
-                gated_end_turn_reply(&spawned, "dirty-root-end-turn"),
+                gated_return_control_now_reply(&spawned, "dirty-root-end-turn"),
             ),
             prompt_step(
                 "dirty-child-report-followup",
@@ -1900,7 +1900,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
                 "cold-close-spawn",
                 "agentId",
                 1,
-                gated_end_turn_reply(&spawned, "cold-close-end-turn"),
+                gated_return_control_now_reply(&spawned, "cold-close-end-turn"),
             ),
             prompt_step(
                 "cold-close-child-report-followup",
@@ -2064,7 +2064,7 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
                 "idle-spawn",
                 "agentId",
                 1,
-                gated_end_turn_reply(&spawned, "idle-end-turn"),
+                gated_return_control_now_reply(&spawned, "idle-end-turn"),
             ),
             prompt_step(
                 "idle-child-report-followup",

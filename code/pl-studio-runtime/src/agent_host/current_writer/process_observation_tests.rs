@@ -432,7 +432,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 process,
                 any_agent::control::discover_tools::register()?,
                 any_agent::control::task_control::register()?,
-                any_agent::control::end_turn::register()?,
+                any_agent::control::return_control_now::register()?,
                 any_agent::control::wait::register()?,
             ])
             .await?;

@@ -98,7 +98,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "integrating",
         title: "集成验证",
-        instructions: "主智能体核对工作树交付的实际版本与差异并审查，问题打回原执行者；通过后在已有授权内亲自串行 Merge 精确提交，完成必要生成与接口适配，核对整合版本及证据，准备整体验收。实现缺陷退回 working，文档偏差退回 editing_documents，涉及设计调整则暂停相关工作并退回 planning。",
+        instructions: "主智能体核对工作树交付的实际版本与差异并审查，可收敛的缺陷打回原执行者，能力不匹配按协作合同调整分工或接管；通过后在已有授权内亲自串行 Merge 精确提交，完成必要生成与接口适配，核对整合版本及证据，准备整体验收。实现缺陷退回 working，文档偏差退回 editing_documents，涉及设计调整则暂停相关工作并退回 planning。",
         completion_criteria: &[
             "整合和适用联调证据有效，具备整体验收条件；或已明确返工目标并保留证据。",
         ],
@@ -107,7 +107,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "reviewing",
         title: "复核验收",
-        instructions: "对照目标、约束和适用方案核查整体稳定交付、运行相关测试，并在条件允许时实际操作取证；按风险和所需能力决定是否委派独立验收者；存在适用 Plan 时一并核对。主智能体据证据做最终判断，子任务缺陷打回原执行者返修并仅复验受影响部分；发现未经批准的设计变化时暂停相关实施并退回 planning。",
+        instructions: "对照目标、约束和适用方案核查整体稳定交付、运行相关测试，并在条件允许时实际操作取证；按风险和所需能力决定是否委派独立验收者；存在适用 Plan 时一并核对。主智能体据证据做最终判断，按协作合同安排子任务返修或接管并仅复验受影响部分；发现未经批准的设计变化时暂停相关实施并退回 planning。",
         completion_criteria: &[
             "已根据当前用户目标与适用方案完成或指导逐项审查。",
             "关键验证结果、实际完成情况与资源回收真实明确。",
