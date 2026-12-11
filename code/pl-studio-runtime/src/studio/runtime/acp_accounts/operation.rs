@@ -106,6 +106,7 @@ pub(super) async fn run(
     let strategy = AcpAgentStrategy::for_definition(&plan.definition);
     let (progress, mut receiver) = watch::channel(pl_acp::auth::AuthProgress::Initializing);
     let installation_id = prepared.installation_id;
+    let usage_command = prepared.usage_command;
     let request = pl_acp::auth::AuthRequest {
         probe_cwd: dunce::simplified(&prepared.probe_dir)
             .to_string_lossy()
@@ -181,6 +182,35 @@ pub(super) async fn run(
     };
     let (mut state, mut usage, mut configuration) =
         terminal_result(protocol, &operation, &plan.action, strategy, capabilities);
+    if matches!(plan.action, AcpAuthAction::QueryUsage)
+        && matches!(strategy, AcpAgentStrategy::AgyCli)
+        && connection
+            .as_ref()
+            .is_ok_and(|connection| !connection.is_closing())
+        && let AcpAuthState::Verified { server, .. } = &state
+    {
+        let quota_state = if let Some(command) = usage_command {
+            let version = server
+                .as_ref()
+                .and_then(|server| semver::Version::parse(&server.version).ok());
+            if version.is_some_and(|version| version < semver::Version::new(1, 5, 22)) {
+                crate::AcpUsageState::Unavailable
+            } else {
+                super::strategy::agy_cli::query(
+                    (*command).clone(),
+                    &inner.workers,
+                    &operation.cancel,
+                )
+                .await
+            }
+        } else {
+            crate::AcpUsageState::Unavailable
+        };
+        usage = Some(crate::AcpUsageObservation {
+            checked_at: crate::studio::unix_seconds(),
+            state: quota_state,
+        });
+    }
     if connection
         .as_ref()
         .is_ok_and(|connection| connection.is_closing())
@@ -272,15 +302,16 @@ fn terminal_result(
                 checked_at,
                 server: map_auth_server(server),
             };
-            let usage_update =
-                matches!(action, AcpAuthAction::QueryUsage).then(|| crate::AcpUsageObservation {
-                    checked_at,
-                    state: report.and_then(|report| strategy.report(report)).unwrap_or(
-                        crate::AcpUsageState::Failed {
-                            code: crate::AcpUsageFailureCode::InvalidResponse,
-                        },
-                    ),
-                });
+            let usage_update = (matches!(action, AcpAuthAction::QueryUsage)
+                && matches!(strategy, AcpAgentStrategy::Antigravity))
+            .then(|| crate::AcpUsageObservation {
+                checked_at,
+                state: report.and_then(|report| strategy.report(report)).unwrap_or(
+                    crate::AcpUsageState::Failed {
+                        code: crate::AcpUsageFailureCode::InvalidResponse,
+                    },
+                ),
+            });
             (state, usage_update, configuration)
         }
         Err(error) => {

@@ -29,6 +29,7 @@ pub(crate) struct PreparedConnection {
     pub(crate) probe_dir: PathBuf,
     pub(crate) expected_version: Option<String>,
     pub(super) installation_id: Option<String>,
+    pub(super) usage_command: Option<Arc<AcpSpawnRequest>>,
     pub(in crate::studio::runtime) throughput_source: Option<AcpThroughputSource>,
 }
 
@@ -508,32 +509,30 @@ async fn supervise(
     }
     inner.connection_state(&account, AcpConnectionState::Starting);
     let launched = spawn_process(&inner, &account.account_id, &definition, &account.cancel).await;
-    let (mut worker, probe_dir, expected_version, installation_id, throughput_source) =
-        match launched {
-            Ok((worker, probe_dir, expected_version, installation_id, throughput_source)) => {
-                *account
-                    .installed_version
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
-                (
-                    worker,
-                    probe_dir,
-                    expected_version,
-                    installation_id,
-                    throughput_source,
-                )
-            }
-            Err(error) => {
-                *account
-                    .failure
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
-                publish.send_replace(Some(Err(error)));
-                account.cancel.cancel();
-                account.settled.store(true, Ordering::Release);
-                return;
-            }
-        };
+    let SpawnedConnection {
+        mut worker,
+        probe_dir,
+        expected_version,
+        installation_id,
+        throughput_source,
+        usage_command,
+    } = match launched {
+        Ok(launch) => launch,
+        Err(error) => {
+            *account
+                .failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+            publish.send_replace(Some(Err(error)));
+            account.cancel.cancel();
+            account.settled.store(true, Ordering::Release);
+            return;
+        }
+    };
+    *account
+        .installed_version
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
     let streams = worker.take_streams();
     if let Some((writer, reader)) = streams {
         let (protocol, driver) =
@@ -554,6 +553,7 @@ async fn supervise(
             expected_version,
             installation_id,
             throughput_source,
+            usage_command,
         })));
         let mut initialized = false;
         let sdk_result = loop {
@@ -710,22 +710,22 @@ async fn supervise(
     account.settled.store(true, Ordering::Release);
 }
 
+struct SpawnedConnection {
+    worker: AcpWorker,
+    probe_dir: PathBuf,
+    expected_version: Option<String>,
+    installation_id: Option<String>,
+    throughput_source: Option<AcpThroughputSource>,
+    usage_command: Option<Arc<AcpSpawnRequest>>,
+}
+
 /// 准备探测目录并启动已验证的官方程序；失败时映射为类型化阶段错误。
-pub(super) async fn spawn_process(
+async fn spawn_process(
     inner: &Arc<AcpAccountInner>,
     account_id: &str,
-    definition: &crate::config::AcpServiceDefinition,
-    cancellation: &tokio_util::sync::CancellationToken,
-) -> Result<
-    (
-        AcpWorker,
-        PathBuf,
-        Option<String>,
-        Option<String>,
-        Option<AcpThroughputSource>,
-    ),
-    AcpFailure,
-> {
+    definition: &AcpServiceDefinition,
+    cancellation: &CancellationToken,
+) -> Result<SpawnedConnection, AcpFailure> {
     let probe_dir = prepare_probe_dir(inner, account_id)
         .await
         .map_err(|_error| AcpFailure {
@@ -768,6 +768,15 @@ pub(super) async fn spawn_process(
         "ACP launch prepared"
     );
     let throughput_source = resolved.throughput_source();
+    let usage_command = super::strategy::agy_cli::is_launch(&resolved.program, &resolved.args)
+        .then(|| {
+            Arc::new(AcpSpawnRequest {
+                program: resolved.program.clone(),
+                args: vec!["usage".into(), "--json".into()],
+                env: resolved.env.clone(),
+                cwd: probe_dir.clone(),
+            })
+        });
     let request = AcpSpawnRequest {
         program: resolved.program,
         args: resolved.args,
@@ -775,13 +784,14 @@ pub(super) async fn spawn_process(
         cwd: probe_dir.clone(),
     };
     match AcpWorker::spawn(request, &inner.workers, cancellation).await {
-        Ok(worker) => Ok((
+        Ok(worker) => Ok(SpawnedConnection {
             worker,
             probe_dir,
-            resolved.expected_server_version,
-            resolved.installation_id,
+            expected_version: resolved.expected_server_version,
+            installation_id: resolved.installation_id,
             throughput_source,
-        )),
+            usage_command,
+        }),
         Err(error) => Err(spawn_failure(error)),
     }
 }
