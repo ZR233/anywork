@@ -373,7 +373,7 @@ impl crate::thread_assembler::SessionAssignment {
                 acp_business: Some(acp_business),
             })),
             child_factory,
-            product: Some(product),
+            product: Some(Box::new(product)),
         })
     }
 }

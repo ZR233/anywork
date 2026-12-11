@@ -24,14 +24,15 @@ type PhysicalRelease = dyn for<'a> Fn(
     + Send
     + Sync;
 
+type DisposalTask = tokio::task::JoinHandle<Result<(), ThreadAssemblyError>>;
+
 #[derive(Clone)]
 pub struct UnpublishedChild {
     pub workspace: WorkspacePreparationOwner,
     pub parent: String,
     release: Arc<PhysicalRelease>,
     cleanup: Arc<CleanupGate>,
-    disposal:
-        Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<(), ThreadAssemblyError>>>>>,
+    disposal: Arc<tokio::sync::Mutex<Option<DisposalTask>>>,
     retirement: Arc<Mutex<Option<WorkspaceRelease>>>,
 }
 

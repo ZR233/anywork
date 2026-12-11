@@ -173,7 +173,7 @@ impl<H> GenerationRegistry<H> {
     /// original report with this registry; a completed failure permits another attempt.
     pub async fn close_session(
         self: &Arc<Self>,
-        resources: impl ShutdownResources<Error = ThreadAssemblyError> + Send + Sync + 'static,
+        resources: impl ShutdownResources<Error = ThreadAssemblyError> + Send + 'static,
     ) -> SessionCloseReport
     where
         H: Send + 'static,

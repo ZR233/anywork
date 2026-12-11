@@ -86,7 +86,7 @@ impl NativeExecutionDelivery for ExecutionDelivery {
             let history = self.store.history(id).await?;
             Ok(ProjectionStorage {
                 conversation,
-                binding: binding,
+                binding,
                 history,
             })
         })

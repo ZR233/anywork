@@ -27,7 +27,7 @@ pub use preparations::{
     Preparations, PreparedResources, PreparingChild,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SessionState {
     pub members: EntryRegistry,
     pub activation: Preparations,
@@ -36,20 +36,6 @@ pub struct SessionState {
     pub child_wake_leases: ChildWakeLeases,
     pub parent_wake_gates: BTreeMap<String, ParentWakeGate>,
     unpublished_children: BTreeMap<String, UnpublishedChild>,
-}
-
-impl Default for SessionState {
-    fn default() -> Self {
-        Self {
-            members: Default::default(),
-            activation: Default::default(),
-            close: Default::default(),
-            dispatch: Default::default(),
-            child_wake_leases: Default::default(),
-            parent_wake_gates: Default::default(),
-            unpublished_children: Default::default(),
-        }
-    }
 }
 
 type ReleaseReservation = Box<dyn FnOnce(&str) + Send + Sync>;
