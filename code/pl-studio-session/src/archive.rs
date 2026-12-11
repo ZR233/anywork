@@ -1,5 +1,7 @@
 //! Archive and removal binding decisions over the original journals.
 mod freeze;
+mod settle;
+pub use settle::{ArchiveCleanupHost, ArchiveTempTarget, HostTempBinding};
 pub mod journal;
 use anyhow::{Result, ensure};
 pub use freeze::merge_host_execution;

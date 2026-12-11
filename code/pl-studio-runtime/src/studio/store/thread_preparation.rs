@@ -102,17 +102,7 @@ impl StudioStore {
             .map_err(adapt_preparation_error)
     }
 
-    pub(crate) async fn confirm_preparation_temp_cleanup(
-        &self,
-        identity: &PreparationIdentity,
-        binding: &PreparationBinding,
-    ) -> Result<()> {
-        self.product
-            .confirm_preparation_temp_cleanup(identity, binding)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
+    #[cfg(test)]
     pub(crate) async fn confirm_preparation_stop(&self, id: &str) -> Result<()> {
         self.product
             .confirm_preparation_stop(id)

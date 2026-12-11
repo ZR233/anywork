@@ -146,26 +146,12 @@ pub use pl_studio_session::session_draft::{
     StudioStartNewThreadResponse, StudioSubmitPromptResponse,
 };
 
-/// Result of archiving a root Thread tree.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioArchiveThreadResult {
-    pub archived_root_id: String,
-    pub removed_thread_ids: Vec<String>,
-    pub next_root: Option<crate::SessionDirectoryRow>,
-}
+pub use pl_studio_session::session_service::ArchiveThreadCommandReply;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameThreadCommandReply {
     pub thread: crate::SessionDirectoryRow,
-    pub receipt: crate::StudioCommandReceipt,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArchiveThreadCommandReply {
-    pub result: StudioArchiveThreadResult,
     pub receipt: crate::StudioCommandReceipt,
 }
 
@@ -738,45 +724,6 @@ impl StudioRuntime {
                     .collect::<Vec<_>>()
             })
             .collect())
-    }
-
-    async fn close_project_agent_trees(&self, thread_ids: &[String]) -> Result<()> {
-        let mut roots = std::collections::BTreeSet::new();
-        for id in thread_ids {
-            let member = self
-                .agent_facility
-                .directory_state
-                .directory_member(id)?
-                .or(self.store.directory_member(id)?)
-                .ok_or_else(|| anyhow::anyhow!("close directory member is missing"))?;
-            roots.insert(member.root_thread_id);
-        }
-        for root in roots {
-            let mut members = self.store.read_directory_tree(&root).await?;
-            for hot in self
-                .agent_facility
-                .directory_state
-                .members_for_root(&root)?
-            {
-                members.retain(|member| member.agent.thread_id != hot.agent.thread_id);
-                members.push(hot);
-            }
-            let identities = members
-                .into_iter()
-                .map(
-                    |member| crate::studio::store::thread_preparation::PreparationIdentity {
-                        thread_id: member.agent.thread_id,
-                        workspace_id: member.session.workspace_id,
-                        parent_id: member.parent_thread_id,
-                        root_id: member.root_thread_id,
-                    },
-                )
-                .collect::<Vec<_>>();
-            self.require_session(&root)?
-                .close_tree(&root, &identities)
-                .await?;
-        }
-        Ok(())
     }
 }
 

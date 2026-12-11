@@ -4,34 +4,24 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use pl_tool::workspace::{SessionFiles, SessionTempBackend, path_safety};
 
-use super::super::StudioRuntime;
+use super::{super::StudioRuntime, archive_host::ArchivePhysical};
 use crate::studio::store::host_execution::{
     directory_exists, removal_may_have_started, remove_directory,
 };
 use crate::studio::{
     records::DirectoryMember,
     store::thread_archive::{
-        ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, ThreadArchiveOperation,
+        ArchiveMember, ArchiveScope, HostExecutionCleanup, ThreadArchiveOperation,
     },
-    store::thread_preparation::{PreparationBinding, PreparationIdentity, PreparationSave},
-    worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
+    store::thread_preparation::{PreparationIdentity, PreparationSave},
+    worktree::worktree_lease::WorkspaceEndpoint,
 };
+use pl_studio_session::archive::{ArchiveTempTarget, HostTempBinding};
+
+#[cfg(test)]
+use crate::studio::worktree::worktree_lease::WorkspaceIdentity;
 
 pub(super) use pl_studio_session::archive::ArchivePurpose;
-
-#[derive(Clone, Copy)]
-enum ArchiveTempTarget {
-    Public(usize),
-    Private(usize),
-}
-
-struct HostTempBinding<'a> {
-    workspace_id: &'a str,
-    thread_id: &'a str,
-    host_session: &'a Path,
-    host_temp: &'a Path,
-    mismatch: &'static str,
-}
 
 impl StudioRuntime {
     pub(super) async fn freeze_thread_archive(
@@ -57,112 +47,41 @@ impl StudioRuntime {
             .await
     }
 
+    // Project archive uses the same durable phases; its application workflow is separate.
     pub(super) async fn archive_save_confirmed(
         &self,
         operation: &mut ThreadArchiveOperation,
     ) -> Result<()> {
-        ensure!(
-            operation.private_members.iter().all(|member| member.stopped
-                && member.retired
-                && member.save != PreparationSave::Required),
-            "private archive members still have pending stop/save/resource responsibility"
-        );
-        if operation.phase == ArchivePhase::Sealed {
-            operation.phase = ArchivePhase::Saved;
-            operation.changed()?;
-            self.store.save_thread_archive(operation).await?;
-        }
-        Ok(())
+        let host = self.archive_host();
+        host.domain().archive_save_confirmed(operation).await
     }
-
     pub(super) async fn retire_private_archive_members(
         &self,
         operation: &mut ThreadArchiveOperation,
     ) -> Result<()> {
-        for index in 0..operation.private_members.len() {
-            let member = operation.private_members[index].clone();
-            let mut record = self
-                .store
-                .thread_preparation(&member.identity.thread_id)
-                .await?
-                .context("private archive responsibility is missing")?;
-            // Only the original incarnation can have persisted this closed/joined receipt.
-            // It also proves producer stop if a crash separated receipt persistence from stop.
-            if !record.stopped
-                && record.save == PreparationSave::Confirmed
-                && record.storage.as_ref().is_some_and(|storage| {
-                    storage
-                        .closed_receipt
-                        .is_some_and(|through| through >= storage.required_through)
-                })
-            {
-                self.store
-                    .confirm_preparation_stop(&member.identity.thread_id)
-                    .await?;
-                record = self
-                    .store
-                    .thread_preparation(&member.identity.thread_id)
-                    .await?
-                    .context("original receipt owner disappeared")?;
-            }
-            ensure!(
-                record.identity == member.identity && record.binding == member.binding,
-                "private archive original binding changed"
-            );
-            ensure!(
-                record.stopped && record.save != PreparationSave::Required,
-                "private preparation has not acknowledged its original producers/checkpoint; responsibility retained"
-            );
-            if !record.retired {
-                self.thread_factory
-                    .retire_archive_preparation(&record)
-                    .await?;
-            }
-            let confirmed = self
-                .store
-                .thread_preparation(&member.identity.thread_id)
-                .await?
-                .context("private retirement ACK disappeared")?;
-            ensure!(
-                confirmed.retired && confirmed.stopped,
-                "private resource retirement remains pending"
-            );
-            operation.private_members[index].stopped = confirmed.stopped;
-            operation.private_members[index].save = confirmed.save;
-            operation.private_members[index].retired = confirmed.retired;
-            operation.changed()?;
-            self.store.save_thread_archive(operation).await?;
-        }
-        Ok(())
+        let host = self.archive_host();
+        host.domain()
+            .retire_private_archive_members(operation, &host)
+            .await
     }
-
-    /// Invoked only after close_tree returned its stop/join/writer ACK and resource-release ACK.
     pub(super) async fn clean_archive_temps(
         &self,
         operation: &mut ThreadArchiveOperation,
     ) -> Result<()> {
-        ensure!(
-            operation.phase != ArchivePhase::Sealed,
-            "archive has no durable save confirmation"
-        );
-        // Public and private duties stay distinct, but each flag is still persisted alone.
-        let targets = (0..operation.members.len())
-            .map(ArchiveTempTarget::Public)
-            .chain((0..operation.private_members.len()).map(ArchiveTempTarget::Private))
-            .collect::<Vec<_>>();
-        for &target in &targets {
-            self.clean_archive_host_execution(operation, target).await?;
-        }
-        self.clean_archive_worktrees(operation).await?;
-        for target in targets {
-            self.clean_archive_temp_target(operation, target).await?;
-        }
-        operation.phase = ArchivePhase::Cleaned;
-        operation.changed()?;
-        self.store.save_thread_archive(operation).await
+        let host = self.archive_host();
+        host.domain().clean_archive_temps(operation, &host).await
     }
+    pub(super) async fn archive_published(
+        &self,
+        operation: &mut ThreadArchiveOperation,
+    ) -> Result<()> {
+        let host = self.archive_host();
+        host.domain().archive_published(operation).await
+    }
+}
 
-    async fn clean_archive_host_execution(
+impl ArchivePhysical {
+    pub(super) async fn clean_archive_host_execution(
         &self,
         operation: &mut ThreadArchiveOperation,
         target: ArchiveTempTarget,
@@ -321,111 +240,12 @@ impl StudioRuntime {
         Ok(())
     }
 
-    async fn clean_archive_temp_target(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-        target: ArchiveTempTarget,
-    ) -> Result<()> {
-        match target {
-            ArchiveTempTarget::Public(index) => {
-                let member = operation.members[index].clone();
-                if member.association_only {
-                    // ACP has only a product association, never Native SessionFiles or history.
-                    return Ok(());
-                }
-                if !member.execution_cleaned {
-                    if !execution_removed_with_worktree(operation, &member.execution) {
-                        clean_execution_temp(&self.ssh_manager, &member).await?;
-                    }
-                    self.acknowledge_temp_flag(operation, |operation| {
-                        operation.members[index].execution_cleaned = true;
-                    })
-                    .await?;
-                }
-                self.clean_recorded_host_temp(HostTempBinding {
-                    workspace_id: &member.workspace_id,
-                    thread_id: &member.thread_id,
-                    host_session: &member.host_session,
-                    host_temp: &member.host_temp,
-                    mismatch: "archive host session binding changed",
-                })
-                .await?;
-                if !member.host_cleaned {
-                    self.acknowledge_temp_flag(operation, |operation| {
-                        operation.members[index].host_cleaned = true;
-                    })
-                    .await?;
-                }
-                Ok(())
-            }
-            ArchiveTempTarget::Private(index) => {
-                let member = operation.private_members[index].clone();
-                ensure!(
-                    member.stopped && member.retired && member.save != PreparationSave::Required,
-                    "private producer/save ACK is pending"
-                );
-                if !member.execution_cleaned {
-                    if let PreparationBinding::Bound { identity } = &member.binding
-                        && !execution_removed_with_worktree(operation, identity)
-                    {
-                        clean_execution_temp(
-                            &self.ssh_manager,
-                            &ArchiveMember {
-                                association_only: false,
-                                thread_id: member.identity.thread_id.clone(),
-                                workspace_id: member.identity.workspace_id.clone(),
-                                parent_id: member.identity.parent_id.clone(),
-                                root_id: member.identity.root_id.clone(),
-                                host_session: member.host_session.clone(),
-                                host_temp: member.host_temp.clone(),
-                                execution: identity.clone(),
-                                host_cleaned: member.host_cleaned,
-                                execution_cleaned: false,
-                                host_execution: None,
-                            },
-                        )
-                        .await?;
-                    }
-                    self.acknowledge_temp_flag(operation, |operation| {
-                        operation.private_members[index].execution_cleaned = true;
-                    })
-                    .await?;
-                }
-                self.clean_recorded_host_temp(HostTempBinding {
-                    workspace_id: &member.identity.workspace_id,
-                    thread_id: &member.identity.thread_id,
-                    host_session: &member.host_session,
-                    host_temp: &member.host_temp,
-                    mismatch: "private host binding changed",
-                })
-                .await?;
-                if !member.host_cleaned {
-                    self.acknowledge_temp_flag(operation, |operation| {
-                        operation.private_members[index].host_cleaned = true;
-                    })
-                    .await?;
-                }
-                self.store
-                    .confirm_preparation_temp_cleanup(&member.identity, &member.binding)
-                    .await?;
-                Ok(())
-            }
-        }
-    }
-
-    async fn acknowledge_temp_flag(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-        mark: impl FnOnce(&mut ThreadArchiveOperation),
-    ) -> Result<()> {
-        mark(operation);
-        operation.changed()?;
-        self.store.save_thread_archive(operation).await
-    }
-
     /// Host temp is removed on every retry. Resuming the archive reopens the session layout,
     /// which may recreate a directory this member already acknowledged as cleaned.
-    async fn clean_recorded_host_temp(&self, binding: HostTempBinding<'_>) -> Result<()> {
+    pub(super) async fn clean_recorded_host_temp(
+        &self,
+        binding: HostTempBinding<'_>,
+    ) -> Result<()> {
         let current = self
             .store
             .product()
@@ -441,29 +261,6 @@ impl StudioRuntime {
             .forget_resources_at(&current.resources_dir());
         Ok(())
     }
-
-    pub(super) async fn archive_published(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        operation.phase = ArchivePhase::Published;
-        operation.changed()?;
-        self.store.save_thread_archive(operation).await
-    }
-}
-
-fn execution_removed_with_worktree(
-    operation: &ThreadArchiveOperation,
-    identity: &WorkspaceIdentity,
-) -> bool {
-    // A new archive/delete can revisit a previously archived SSH worktree. Opening that removed
-    // directory would fail before reaching the existing Git absence verification below.
-    operation.worktrees.iter().any(|worktree| {
-        (worktree.cleaned
-            || worktree.lease.state
-                == crate::studio::worktree::worktree_lease::WorktreeLeaseState::Cleaned)
-            && identity.within(&worktree.identity)
-    })
 }
 
 async fn clean_host_temp(session: &Path, temp: &Path) -> Result<()> {
@@ -483,7 +280,7 @@ async fn clean_host_temp(session: &Path, temp: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn clean_execution_temp(
+pub(super) async fn clean_execution_temp(
     ssh: &pl_tool::remote::SshManager,
     member: &ArchiveMember,
 ) -> Result<()> {
