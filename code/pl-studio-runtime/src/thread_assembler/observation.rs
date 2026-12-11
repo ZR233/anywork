@@ -1,6 +1,10 @@
 //! Product observation registration; callbacks execute outside the registry lock.
 use super::*;
 use crate::studio::session_runtime::native_delivery::WeakNativeDelivery;
+use futures::future::BoxFuture;
+use pl_studio_session::{
+    generation_observation::NativeAssemblyObserver, session_state::NativePreparationHost,
+};
 
 #[cfg(test)]
 type Observe = dyn Fn(String, AgentHost, Arc<crate::session::NativeResources>) + Send + Sync;
@@ -54,13 +58,6 @@ pub(crate) enum DeliveryDisposition {
     /// The Thread never accepted this identity: a normal admission may proceed.
     New,
 }
-#[derive(Clone)]
-pub(crate) enum AssemblyObservation {
-    Native(WeakNativeDelivery),
-    #[cfg(test)]
-    Fixture(ObservationCallbacks),
-}
-
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct ObservationCallbacks {
@@ -70,13 +67,14 @@ pub(crate) struct ObservationCallbacks {
     before_close: Arc<BeforeClose>,
     synchronize: Arc<Synchronize>,
 }
-impl std::fmt::Debug for AssemblyObservation {
+#[cfg(test)]
+impl std::fmt::Debug for ObservationCallbacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AssemblyObservation")
+        f.write_str("ObservationCallbacks")
     }
 }
 #[cfg(test)]
-impl AssemblyObservation {
+impl ObservationCallbacks {
     pub(crate) fn from_callbacks(
         observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
         + Send
@@ -107,20 +105,18 @@ impl AssemblyObservation {
         + Sync
         + 'static,
     ) -> Self {
-        Self::Fixture(ObservationCallbacks {
+        Self {
             observe: Arc::new(observe),
             drain: Arc::new(drain),
             current_turn,
             before_close: Arc::new(before_close),
             synchronize: Arc::new(synchronize),
-        })
+        }
     }
 }
 impl super::SessionAssignment {
     pub(crate) fn native_delivery(delivery: WeakNativeDelivery) -> Self {
-        Self(super::AssignmentKind::Observation(
-            AssemblyObservation::Native(delivery),
-        ))
+        Self(super::AssignmentKind::Observation(Arc::new(delivery)))
     }
 
     #[cfg(test)]
@@ -154,15 +150,15 @@ impl super::SessionAssignment {
         + Sync
         + 'static,
     ) -> Self {
-        Self(super::AssignmentKind::Observation(
-            AssemblyObservation::from_callbacks(
+        Self(super::AssignmentKind::Observation(Arc::new(
+            ObservationCallbacks::from_callbacks(
                 observe,
                 drain,
                 current_turn,
                 before_close,
                 synchronize,
             ),
-        ))
+        )))
     }
 }
 impl SessionRuntime {
@@ -198,53 +194,20 @@ impl SessionRuntime {
         + Sync
         + 'static,
     ) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.0.state();
-        if state.session.close.closing
-            || !state.session.members.entries.is_empty()
-            || state.session.activation.has_root_preparations()
-            || state.host.observation.is_some()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        state.host.observation = Some(AssemblyObservation::from_callbacks(
-            observe,
-            drain,
-            current_turn,
-            before_close,
-            synchronize,
-        ));
-        Ok(())
+        self.0
+            .install_observer_for_test(Arc::new(ObservationCallbacks::from_callbacks(
+                observe,
+                drain,
+                current_turn,
+                before_close,
+                synchronize,
+            )))
     }
+
     pub(crate) fn publish_observation(&self, id: &str, thread: &AgentHost) {
-        let observer =
-            {
-                let mut state = self.0.state();
-                if let Some(super::CloseStorage::Execution {
-                    observation_installed,
-                    ..
-                }) =
-                    state.session.members.entries.get_mut(id).and_then(|entry| {
-                        entry.native_mut().ok()?.attachment.close_storage.as_mut()
-                    })
-                {
-                    *observation_installed = true;
-                }
-                state.host.observation.clone()
-            };
-        if let Some(observer) = observer
-            && let Ok(resources) = self.native_resources(thread)
-        {
-            match observer {
-                AssemblyObservation::Native(delivery) => {
-                    delivery.attach(id.to_owned(), thread.clone(), resources)
-                }
-                #[cfg(test)]
-                AssemblyObservation::Fixture(callbacks) => {
-                    (callbacks.observe)(id.to_owned(), thread.clone(), resources)
-                }
-            }
-        }
+        self.0.publish_observation(id, thread);
     }
+
     pub(crate) async fn drain_observation(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         self.drain_observation_for_purpose(id, ClosePurpose::Preserve)
             .await
@@ -255,20 +218,7 @@ impl SessionRuntime {
         id: &str,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.execution_observation_was_not_installed(id) {
-            return Ok(());
-        }
-        let observer = self.0.state().host.observation.clone();
-        if let Some(observer) = observer {
-            match observer {
-                AssemblyObservation::Native(delivery) => delivery.drain(id, purpose).await?,
-                #[cfg(test)]
-                AssemblyObservation::Fixture(callbacks) => {
-                    (callbacks.drain)(id.to_owned(), purpose).await?
-                }
-            }
-        }
-        Ok(())
+        self.0.drain_observation(id, purpose).await
     }
 
     /// Fixed product/history handoff ACK without stopping an active parent's observation or
@@ -277,37 +227,7 @@ impl SessionRuntime {
         &self,
         id: &str,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.execution_observation_was_not_installed(id) {
-            return Ok(());
-        }
-        let observer = self
-            .0
-            .state()
-            .host
-            .observation
-            .clone()
-            .ok_or(ThreadAssemblyError::Closed)?;
-        match observer {
-            AssemblyObservation::Native(delivery) => delivery.synchronize(id).await,
-            #[cfg(test)]
-            AssemblyObservation::Fixture(callbacks) => (callbacks.synchronize)(id.to_owned()).await,
-        }
-    }
-
-    fn execution_observation_was_not_installed(&self, id: &str) -> bool {
-        let state = self.0.state();
-        matches!(
-            state.session.members.entries.get(id).and_then(|entry| entry
-                .native()
-                .ok()?
-                .attachment
-                .close_storage
-                .as_ref()),
-            Some(super::CloseStorage::Execution {
-                observation_installed: false,
-                ..
-            })
-        )
+        self.0.synchronize_observation(id).await
     }
 
     /// Settle explicit recipient markers and source terminal obligations for this child and wait
@@ -350,21 +270,7 @@ impl SessionRuntime {
             // physical admission immediately, but let Core join it during its own close.
             thread.begin_owned_resource_shutdown();
         }
-        let observer = self.0.state().host.observation.clone();
-        let observed: Option<futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>> =
-            match observer {
-                Some(AssemblyObservation::Native(delivery)) => {
-                    delivery.seal(id, purpose);
-                    None
-                }
-                #[cfg(test)]
-                Some(AssemblyObservation::Fixture(callbacks)) => Some((callbacks.before_close)(
-                    id.to_owned(),
-                    thread.clone(),
-                    purpose,
-                )),
-                None => None,
-            };
+        let observed = self.0.seal_observation(id, thread, purpose);
         let thread = thread.clone();
         Box::pin(async move {
             let scope = resources?;
@@ -419,11 +325,70 @@ impl SessionRuntime {
     }
 
     pub(crate) fn current_terminal_turn(&self, id: &str) -> Option<Arc<crate::Turn>> {
-        let observer = self.0.state().host.observation.clone()?;
-        match observer {
-            AssemblyObservation::Native(delivery) => delivery.current_turn(id),
-            #[cfg(test)]
-            AssemblyObservation::Fixture(callbacks) => callbacks.current_turn?(id),
-        }
+        self.0.current_terminal_turn(id)
+    }
+}
+
+impl NativeAssemblyObserver for WeakNativeDelivery {
+    fn attach(&self, id: String, thread: AgentHost, scope: Arc<dyn NativePreparationHost>) {
+        self.attach(id, thread, crate::session::native_preparation_scope(&scope));
+    }
+
+    fn drain<'a>(
+        &'a self,
+        id: &'a str,
+        purpose: ClosePurpose,
+    ) -> BoxFuture<'a, Result<(), ThreadAssemblyError>> {
+        Box::pin(self.drain(id, purpose))
+    }
+
+    fn synchronize<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), ThreadAssemblyError>> {
+        Box::pin(self.synchronize(id))
+    }
+
+    fn begin_close(
+        &self,
+        id: &str,
+        _thread: &AgentHost,
+        purpose: ClosePurpose,
+    ) -> Option<BoxFuture<'static, Result<(), ThreadAssemblyError>>> {
+        self.seal(id, purpose);
+        None
+    }
+
+    fn current_turn(&self, id: &str) -> Option<Arc<crate::Turn>> {
+        self.current_turn(id)
+    }
+}
+
+#[cfg(test)]
+impl NativeAssemblyObserver for ObservationCallbacks {
+    fn attach(&self, id: String, thread: AgentHost, scope: Arc<dyn NativePreparationHost>) {
+        (self.observe)(id, thread, crate::session::native_preparation_scope(&scope));
+    }
+
+    fn drain<'a>(
+        &'a self,
+        id: &'a str,
+        purpose: ClosePurpose,
+    ) -> BoxFuture<'a, Result<(), ThreadAssemblyError>> {
+        (self.drain)(id.to_owned(), purpose)
+    }
+
+    fn synchronize<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), ThreadAssemblyError>> {
+        (self.synchronize)(id.to_owned())
+    }
+
+    fn begin_close(
+        &self,
+        id: &str,
+        thread: &AgentHost,
+        purpose: ClosePurpose,
+    ) -> Option<BoxFuture<'static, Result<(), ThreadAssemblyError>>> {
+        Some((self.before_close)(id.to_owned(), thread.clone(), purpose))
+    }
+
+    fn current_turn(&self, id: &str) -> Option<Arc<crate::Turn>> {
+        self.current_turn.as_ref()?(id)
     }
 }

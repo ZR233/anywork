@@ -29,6 +29,7 @@ pub type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 #[derive(Debug)]
 pub struct GenerationState<H> {
     child_factory: Option<crate::child_factory::ChildFactory>,
+    pub(crate) observer: Option<Arc<dyn crate::generation_observation::NativeAssemblyObserver>>,
     pub session: SessionState,
     pub storage_attachment: Arc<dyn StorageAttachment>,
     pub host: H,
@@ -49,6 +50,9 @@ impl<H> GenerationState<H> {
 /// guard checks lifecycle and membership before permitting any installation.
 pub trait HostAssignment<A> {
     fn child_factory(assignment: &A) -> Option<&crate::child_factory::ChildFactory>;
+    fn observer(
+        assignment: &A,
+    ) -> Option<&Arc<dyn crate::generation_observation::NativeAssemblyObserver>>;
     fn fits(&self, assignment: &A) -> bool;
     fn install(&mut self, assignment: &A);
 }
@@ -66,6 +70,7 @@ impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
     fn admission(&mut self, assignment: &A) -> AssignmentAdmission {
         self.0.session.assignment_admission(
             (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+                && (H::observer(assignment).is_none() || self.0.observer.is_none())
                 && self.0.host.fits(assignment),
         )
     }
@@ -73,12 +78,16 @@ impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
     fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError> {
         self.0.session.require_assignment(
             (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+                && (H::observer(assignment).is_none() || self.0.observer.is_none())
                 && self.0.host.fits(assignment),
         )
     }
 
     fn commit(&mut self, assignment: &A) {
         self.0.host.install(assignment);
+        if let Some(observer) = H::observer(assignment) {
+            self.0.observer = Some(observer.clone());
+        }
         if let Some(factory) = H::child_factory(assignment) {
             self.0.child_factory = Some(factory.clone());
         }
@@ -104,6 +113,7 @@ impl<H> GenerationRegistry<H> {
             id,
             state: Mutex::new(GenerationState {
                 child_factory: None,
+                observer: None,
                 session: SessionState::default(),
                 storage_attachment: Arc::new(NativeStorageAttachment),
                 host: H::default(),
@@ -123,6 +133,17 @@ impl<H> GenerationRegistry<H> {
 
     pub fn lock_assignment(&self) -> AssignmentGuard<'_, H> {
         AssignmentGuard(self.state())
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn install_observer_for_test(
+        &self,
+        observer: Arc<dyn crate::generation_observation::NativeAssemblyObserver>,
+    ) -> Result<(), ThreadAssemblyError> {
+        let mut state = self.state();
+        state.session.require_assignment(state.observer.is_none())?;
+        state.observer = Some(observer);
+        Ok(())
     }
 
     fn life(&self) -> MutexGuard<'_, CloseLife<SessionCloseReport>> {
@@ -672,5 +693,73 @@ impl<H: Send + 'static> GenerationRegistry<H> {
                     registry.changed.notify_waiters();
                 });
         Ok((factory, reservation))
+    }
+}
+
+impl<H> GenerationRegistry<H> {
+    pub async fn close_published_resources(
+        &self,
+        id: &str,
+        incarnation: &Arc<()>,
+    ) -> Result<(), ThreadAssemblyError> {
+        let cleanup = {
+            let state = self.state();
+            if state.session.is_unpublished_child(id) {
+                return Ok(());
+            }
+            state
+                .session
+                .members
+                .entries
+                .get(id)
+                .filter(|entry| {
+                    entry.native().is_ok_and(|native| {
+                        entry.identity.parent_agent_id.is_some()
+                            && Arc::ptr_eq(&native.incarnation, incarnation)
+                    })
+                })
+                .and_then(|entry| {
+                    let native = entry.native().ok()?;
+                    Some(native.cleanup.clone())
+                })
+        };
+        let Some(cleanup) = cleanup else {
+            return Ok(());
+        };
+        let _permit = cleanup.acquire().await;
+        let resource = {
+            let state = self.state();
+            state
+                .session
+                .members
+                .entries
+                .get(id)
+                .filter(|entry| {
+                    entry.native().is_ok_and(|native| {
+                        !native.published_resources_closed
+                            && Arc::ptr_eq(&native.incarnation, incarnation)
+                    })
+                })
+                .and_then(|entry| {
+                    let disposition = entry
+                        .native()
+                        .ok()?
+                        .workspace_disposition
+                        .unwrap_or_default();
+                    state
+                        .published_workspace_factory()
+                        .cloned()
+                        .map(|factory| (factory, disposition))
+                })
+        };
+        if let Some((factory, disposition)) = resource {
+            factory.close_published(id, disposition).await?;
+            if let Some(entry) = self.state().session.members.entries.get_mut(id)
+                && Arc::ptr_eq(&entry.native()?.incarnation, incarnation)
+            {
+                entry.native_mut()?.published_resources_closed = true;
+            }
+        }
+        Ok(())
     }
 }

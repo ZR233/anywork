@@ -495,7 +495,7 @@ impl SessionRuntime {
                 Err(error) => return Err(error.into()),
             }
         }
-        if purpose == ClosePurpose::Preserve && self.0.state().host.observation.is_some() {
+        if purpose == ClosePurpose::Preserve && self.0.has_observation() {
             self.synchronize_observation(id).await?;
         }
         let (operation, replaced) = self
@@ -510,7 +510,7 @@ impl SessionRuntime {
             return Box::pin(self.close_thread_for_purpose(id, operation, purpose, wait)).await;
         }
         self.close_native_core(id, &thread, purpose).await?;
-        if purpose == ClosePurpose::Preserve && self.0.state().host.observation.is_some() {
+        if purpose == ClosePurpose::Preserve && self.0.has_observation() {
             self.synchronize_observation(id).await?;
         }
         // Core shutdown can itself publish a terminal. Its producer is registered before the

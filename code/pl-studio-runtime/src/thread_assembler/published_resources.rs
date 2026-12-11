@@ -375,65 +375,7 @@ impl SessionRuntime {
         id: &str,
         incarnation: &Arc<()>,
     ) -> Result<(), ThreadAssemblyError> {
-        let cleanup = {
-            let state = self.0.state();
-            if state.session.is_unpublished_child(id) {
-                return Ok(());
-            }
-            state
-                .session
-                .members
-                .entries
-                .get(id)
-                .filter(|entry| {
-                    entry.native().is_ok_and(|native| {
-                        entry.identity.parent_agent_id.is_some()
-                            && Arc::ptr_eq(&native.incarnation, incarnation)
-                    })
-                })
-                .and_then(|entry| {
-                    let native = entry.native().ok()?;
-                    Some(native.cleanup.clone())
-                })
-        };
-        let Some(cleanup) = cleanup else {
-            return Ok(());
-        };
-        let _permit = cleanup.acquire().await;
-        let resource = {
-            let state = self.0.state();
-            state
-                .session
-                .members
-                .entries
-                .get(id)
-                .filter(|entry| {
-                    entry.native().is_ok_and(|native| {
-                        !native.published_resources_closed
-                            && Arc::ptr_eq(&native.incarnation, incarnation)
-                    })
-                })
-                .and_then(|entry| {
-                    let disposition = entry
-                        .native()
-                        .ok()?
-                        .workspace_disposition
-                        .unwrap_or_default();
-                    state
-                        .published_workspace_factory()
-                        .cloned()
-                        .map(|factory| (factory, disposition))
-                })
-        };
-        if let Some((factory, disposition)) = resource {
-            factory.close_published(id, disposition).await?;
-            if let Some(entry) = self.0.state().session.members.entries.get_mut(id)
-                && Arc::ptr_eq(&entry.native()?.incarnation, incarnation)
-            {
-                entry.native_mut()?.published_resources_closed = true;
-            }
-        }
-        Ok(())
+        self.0.close_published_resources(id, incarnation).await
     }
 }
 

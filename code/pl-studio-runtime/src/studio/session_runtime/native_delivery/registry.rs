@@ -67,6 +67,12 @@ pub(in crate::studio) struct ThreadObservations(Arc<Shared>);
 #[derive(Clone)]
 pub(crate) struct WeakNativeDelivery(std::sync::Weak<Shared>);
 
+impl std::fmt::Debug for WeakNativeDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WeakNativeDelivery")
+    }
+}
+
 impl WeakNativeDelivery {
     fn require(&self) -> Result<ThreadObservations, crate::thread_assembler::ThreadAssemblyError> {
         self.0

@@ -71,22 +71,8 @@ impl SessionRuntime {
         thread: &AgentHost,
     ) -> Result<Arc<crate::session::NativeResources>, ThreadAssemblyError> {
         self.0
-            .state()
-            .session
-            .members
-            .entries
-            .values()
-            .find(|entry| {
-                entry
-                    .native()
-                    .is_ok_and(|native| native.thread.same_instance(thread))
-            })
-            .and_then(|entry| {
-                let native = entry.native().ok()?;
-                Some(crate::session::native_preparation_scope(
-                    &native.attachment.resources,
-                ))
-            })
+            .native_scope(thread)
+            .map(|scope| crate::session::native_preparation_scope(&scope))
             .ok_or(ThreadAssemblyError::Closed)
     }
 
@@ -254,7 +240,7 @@ impl SessionRuntime {
 
     #[cfg(test)]
     pub(crate) fn test_has_observation(&self) -> bool {
-        self.0.state().host.observation.is_some()
+        self.0.has_observation()
     }
 
     #[cfg(test)]

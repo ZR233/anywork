@@ -31,6 +31,7 @@ pub use child_resources::WorkspacePreparationOwner;
 pub(crate) mod children;
 pub(crate) use crate::studio::session_runtime::close_storage;
 pub(crate) use agent_services::WorkspaceRecoveryPublisher;
+#[cfg(test)]
 pub(crate) use close_storage::CloseStorage;
 
 pub(crate) use pl_studio_storage::ClosePurpose;
@@ -62,7 +63,6 @@ pub(crate) use pl_studio_session::session_state::Preparation;
 #[derive(Debug, Default)]
 pub(crate) struct RuntimeAssembly {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
-    pub(crate) observation: Option<observation::AssemblyObservation>,
 }
 
 pub(crate) type State = pl_studio_session::generation::GenerationState<RuntimeAssembly>;
@@ -81,7 +81,7 @@ pub(crate) enum AssignmentKind {
         services: Option<Arc<agent_services::StudioSessionOwner>>,
         child_factory: children::ChildFactory,
     },
-    Observation(observation::AssemblyObservation),
+    Observation(Arc<dyn pl_studio_session::generation_observation::NativeAssemblyObserver>),
     WorkspaceRecovery(WorkspaceRecoveryPublisher),
 }
 
@@ -106,6 +106,15 @@ impl pl_studio_session::generation::HostAssignment<SessionAssignment> for Runtim
         }
     }
 
+    fn observer(
+        assignment: &SessionAssignment,
+    ) -> Option<&Arc<dyn pl_studio_session::generation_observation::NativeAssemblyObserver>> {
+        match assignment.kind() {
+            AssignmentKind::Observation(observer) => Some(observer),
+            _ => None,
+        }
+    }
+
     fn install(&mut self, assignment: &SessionAssignment) {
         match assignment.kind() {
             AssignmentKind::Installation { services, .. } => {
@@ -113,9 +122,7 @@ impl pl_studio_session::generation::HostAssignment<SessionAssignment> for Runtim
                     self.agent_services = Some(Arc::clone(services));
                 }
             }
-            AssignmentKind::Observation(observation) => {
-                self.observation = Some(observation.clone());
-            }
+            AssignmentKind::Observation(_) => {}
             AssignmentKind::WorkspaceRecovery(publisher) => {
                 let services = self
                     .agent_services
@@ -132,7 +139,7 @@ impl pl_studio_session::generation::HostAssignment<SessionAssignment> for Runtim
             AssignmentKind::Installation { services, .. } => {
                 services.is_none() || self.agent_services.is_none()
             }
-            AssignmentKind::Observation(_) => self.observation.is_none(),
+            AssignmentKind::Observation(_) => true,
             AssignmentKind::WorkspaceRecovery(_) => self
                 .agent_services
                 .as_ref()
