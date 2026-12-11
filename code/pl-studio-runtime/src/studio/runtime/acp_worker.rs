@@ -297,9 +297,9 @@ impl AcpWorker {
     }
 
     async fn reclaim_process(&mut self) -> Reclaim {
-        self.stdin.take();
-        self.stdout.take();
-        self.stderr_stop.cancel();
+        // Request termination while the root still owns its pipes. Closing them first can end
+        // the root with SIGPIPE, and a root that already exited leaves its process group without
+        // the termination signal, so its descendants keep running.
         if self.settled.is_none()
             && !self.cancel_requested
             && let Some(child) = self.child.as_mut()
@@ -311,6 +311,9 @@ impl AcpWorker {
                 }
             }
         }
+        self.stdin.take();
+        self.stdout.take();
+        self.stderr_stop.cancel();
         let result = self.observe_exit().await;
         match result {
             Ok(()) => Reclaim::Stopped,

@@ -972,6 +972,17 @@ impl AgentHost {
             // Subscribe before the check: a fact published between the check and the wait still
             // moves the version, so the observation never loses a wakeup.
             let _ = updates.borrow_and_update();
+            // An observation whose deadline already passed holds no confirmed watermark of its
+            // own, so it never reaches the owner's mailbox: it reports the timeout instead of
+            // inventing one. A cancelled observer still ends the observation as cancelled.
+            if confirmed.is_none()
+                && !observer.is_cancelled()
+                && request
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                return Err(ThreadError::EventObservationTimeout);
+            }
             let observation = self
                 .observe_once(
                     request.clone(),
