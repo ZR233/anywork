@@ -1536,11 +1536,8 @@ fn attach_workflow_and_plan_tools(
     is_root: bool,
     allow_interaction: bool,
 ) -> Result<()> {
-    use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
-    use pl_tool_plan::{
-        PlanCurrentTool, PlanEmptyArgs, PlanHistoryArgs, PlanHistoryTool, PlanNextTool,
-        PlanTransitionTool,
-    };
+    use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for, prepare_json};
+    use pl_tool_plan::{PlanCurrentTool, PlanHistoryTool, PlanNextTool, PlanTransitionTool};
 
     type Owner = super::acp_business::AcpWorkflowPlanOwner;
     let mut interactions = Vec::new();
@@ -1582,30 +1579,24 @@ fn attach_workflow_and_plan_tools(
     let plan_defs = [
         (
             AcpPlanToolKind::Current,
-            ToolDefinition::json(
-                PlanCurrentTool::<Owner>::NAME,
-                PlanCurrentTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanEmptyArgs>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanSnapshot>())?,
+            prepare_json::<PlanCurrentTool<Owner>>()?
+                .with_output_schema()?
+                .definition()
+                .clone(),
         ),
         (
             AcpPlanToolKind::Next,
-            ToolDefinition::json(
-                PlanNextTool::<Owner>::NAME,
-                PlanNextTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanEmptyArgs>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanNextResponse>())?,
+            prepare_json::<PlanNextTool<Owner>>()?
+                .with_output_schema()?
+                .definition()
+                .clone(),
         ),
         (
             AcpPlanToolKind::History,
-            ToolDefinition::json(
-                PlanHistoryTool::<Owner>::NAME,
-                PlanHistoryTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanHistoryArgs>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanHistoryResponse>())?,
+            prepare_json::<PlanHistoryTool<Owner>>()?
+                .with_output_schema()?
+                .definition()
+                .clone(),
         ),
         (
             AcpPlanToolKind::Transition {
