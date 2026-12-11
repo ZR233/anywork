@@ -9110,4 +9110,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String liveStatusRetryLimitHint(int max) {
     return '自动重连中（上限 $max 次）';
   }
+
+  @override
+  String get remoteCompactionPolicy => '原生远程压缩';
+
+  @override
+  String get remoteCompactionAuto => '自动（默认）';
+
+  @override
+  String get remoteCompactionEnabled => '启用';
+
+  @override
+  String get remoteCompactionDisabled => '禁用';
+
+  @override
+  String get remoteCompactionResponsesOnly => '仅影响 Responses 模型。';
 }

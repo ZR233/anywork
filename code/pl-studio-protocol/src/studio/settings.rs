@@ -4,7 +4,7 @@ use super::AcpAccountSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::BillingPolicy;
-pub use pl_model::RemoteCompactionPolicy;
+pub use pl_model::config::RemoteCompactionPolicy;
 
 /// Secret-free canonical configuration snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

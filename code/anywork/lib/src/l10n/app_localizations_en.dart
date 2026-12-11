@@ -9628,4 +9628,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String liveStatusRetryLimitHint(int max) {
     return 'Auto-reconnecting (max $max attempts)';
   }
+
+  @override
+  String get remoteCompactionPolicy => 'Native remote compaction';
+
+  @override
+  String get remoteCompactionAuto => 'Automatic (default)';
+
+  @override
+  String get remoteCompactionEnabled => 'Enabled';
+
+  @override
+  String get remoteCompactionDisabled => 'Disabled';
+
+  @override
+  String get remoteCompactionResponsesOnly =>
+      'Applies only to Responses models.';
 }

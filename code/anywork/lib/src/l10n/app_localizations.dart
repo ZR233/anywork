@@ -17096,6 +17096,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auto-reconnecting (max {max} attempts)'**
   String liveStatusRetryLimitHint(int max);
+
+  /// No description provided for @remoteCompactionPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Native remote compaction'**
+  String get remoteCompactionPolicy;
+
+  /// No description provided for @remoteCompactionAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic (default)'**
+  String get remoteCompactionAuto;
+
+  /// No description provided for @remoteCompactionEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Enabled'**
+  String get remoteCompactionEnabled;
+
+  /// No description provided for @remoteCompactionDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled'**
+  String get remoteCompactionDisabled;
+
+  /// No description provided for @remoteCompactionResponsesOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Applies only to Responses models.'**
+  String get remoteCompactionResponsesOnly;
 }
 
 class _AppLocalizationsDelegate

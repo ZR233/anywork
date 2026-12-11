@@ -14,11 +14,12 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'settings.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `bridge_input_source`, `bridge_modality`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 class AccountInput {
   final String accountId;
   final BridgeAccountAuthenticationIntent authentication;
+  final BridgeRemoteCompactionPolicy? remoteCompactionPolicy;
   final String? templateId;
   final String protocol;
   final String name;
@@ -34,6 +35,7 @@ class AccountInput {
   const AccountInput({
     required this.accountId,
     required this.authentication,
+    this.remoteCompactionPolicy,
     this.templateId,
     required this.protocol,
     required this.name,
@@ -49,6 +51,7 @@ class AccountInput {
   int get hashCode =>
       accountId.hashCode ^
       authentication.hashCode ^
+      remoteCompactionPolicy.hashCode ^
       templateId.hashCode ^
       protocol.hashCode ^
       name.hashCode ^
@@ -66,6 +69,7 @@ class AccountInput {
           runtimeType == other.runtimeType &&
           accountId == other.accountId &&
           authentication == other.authentication &&
+          remoteCompactionPolicy == other.remoteCompactionPolicy &&
           templateId == other.templateId &&
           protocol == other.protocol &&
           name == other.name &&
@@ -218,6 +222,8 @@ class BridgeAccountCatalogSnapshot {
 class BridgeAccountSettingsDto {
   final bool enabled;
   final BridgeAccountAuthenticationMethod authentication;
+  final BridgeRemoteCompactionPolicy remoteCompactionPolicy;
+  final bool hasResponsesModels;
   final BridgeChatGptAccountInfo? chatgptAccount;
   final BridgeBillingKind billingKind;
   final BridgeBillingPolicy billingPolicy;
@@ -253,6 +259,8 @@ class BridgeAccountSettingsDto {
   const BridgeAccountSettingsDto({
     required this.enabled,
     required this.authentication,
+    required this.remoteCompactionPolicy,
+    required this.hasResponsesModels,
     this.chatgptAccount,
     required this.billingKind,
     required this.billingPolicy,
@@ -284,6 +292,8 @@ class BridgeAccountSettingsDto {
   int get hashCode =>
       enabled.hashCode ^
       authentication.hashCode ^
+      remoteCompactionPolicy.hashCode ^
+      hasResponsesModels.hashCode ^
       chatgptAccount.hashCode ^
       billingKind.hashCode ^
       billingPolicy.hashCode ^
@@ -317,6 +327,8 @@ class BridgeAccountSettingsDto {
           runtimeType == other.runtimeType &&
           enabled == other.enabled &&
           authentication == other.authentication &&
+          remoteCompactionPolicy == other.remoteCompactionPolicy &&
+          hasResponsesModels == other.hasResponsesModels &&
           chatgptAccount == other.chatgptAccount &&
           billingKind == other.billingKind &&
           billingPolicy == other.billingPolicy &&
@@ -1263,6 +1275,8 @@ class BridgeModelTypeSupport {
           modelType == other.modelType &&
           exclusions == other.exclusions;
 }
+
+enum BridgeRemoteCompactionPolicy { auto, enabled, disabled }
 
 /// 角色到 account/model/effort 的 canonical 路由。
 class BridgeRoleSettingsDto {

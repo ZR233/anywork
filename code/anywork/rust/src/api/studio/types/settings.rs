@@ -54,17 +54,17 @@ pub enum BridgeRemoteCompactionPolicy {
     Disabled,
 }
 
-impl From<pl_model::RemoteCompactionPolicy> for BridgeRemoteCompactionPolicy {
-    fn from(value: pl_model::RemoteCompactionPolicy) -> Self {
+impl From<pl_model::config::RemoteCompactionPolicy> for BridgeRemoteCompactionPolicy {
+    fn from(value: pl_model::config::RemoteCompactionPolicy) -> Self {
         match value {
-            pl_model::RemoteCompactionPolicy::Auto => Self::Auto,
-            pl_model::RemoteCompactionPolicy::Enabled => Self::Enabled,
-            pl_model::RemoteCompactionPolicy::Disabled => Self::Disabled,
+            pl_model::config::RemoteCompactionPolicy::Auto => Self::Auto,
+            pl_model::config::RemoteCompactionPolicy::Enabled => Self::Enabled,
+            pl_model::config::RemoteCompactionPolicy::Disabled => Self::Disabled,
         }
     }
 }
 
-impl From<BridgeRemoteCompactionPolicy> for pl_model::RemoteCompactionPolicy {
+impl From<BridgeRemoteCompactionPolicy> for pl_model::config::RemoteCompactionPolicy {
     fn from(value: BridgeRemoteCompactionPolicy) -> Self {
         match value {
             BridgeRemoteCompactionPolicy::Auto => Self::Auto,
