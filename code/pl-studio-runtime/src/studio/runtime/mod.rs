@@ -279,7 +279,6 @@ pub struct StudioRuntime {
     title_tasks: ThreadTitleTasks,
     // The manager holds a weak lease to the resources for its isolated native turn.
     #[cfg(feature = "bot")]
-    #[cfg(feature = "bot")]
     connector_turn_backend:
         std::sync::Arc<crate::connectors::turn_backend::StudioConnectorTurnBackend>,
     // Cross-session reads take these owner leases; the manager holds them weakly with the host.
