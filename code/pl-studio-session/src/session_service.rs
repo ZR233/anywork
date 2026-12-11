@@ -1,5 +1,5 @@
 //! Application owner for cold reads, drafts, residency and the single generation table.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use pl_protocol::ThreadId;
 use pl_studio_protocol::{
     DraftAttachment, SessionDraft, SessionDraftContent, StudioThreadDirectoryPage, Thread,
@@ -13,13 +13,13 @@ use std::{future::Future, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    SessionGeneration, SessionTable, WeakSessionTable,
+    SessionGeneration, SessionTable, ThreadAssemblyError, WeakSessionTable,
     composer_staging::Operation,
     conversation_store::{ConversationRegistry, ConversationStore},
     directory_state::StudioDirectoryState,
     residency::ThreadResidency,
     session_draft::{DraftStartRequest, DraftWorkspaceHost, SessionDraftService},
-    session_reads::{RecoveryReadFacts, SessionReads},
+    session_reads::{NativeActivationRoute, RecoveryReadFacts, SessionReads},
 };
 
 /// The same admission latch is used by draft commands and the application's exit orchestration.
@@ -75,6 +75,25 @@ impl<G: SessionGeneration> SessionReadLease<G> {
     }
 }
 
+/// Physical Native assembly and its existing recovery/observation publication. Session
+/// chooses the identity, ancestry, admission order and whether a member may be retired.
+pub trait NativeSessionHost<G>: Send + Sync {
+    fn activate<'a>(
+        &'a self,
+        generation: G,
+        identity: crate::members::ThreadActivation,
+    ) -> futures::future::BoxFuture<'a, Result<any_agent::thread::AgentHost, ThreadAssemblyError>>;
+    fn report_workspace_failure<'a>(
+        &'a self,
+        record: Thread,
+        failure: &'a anyhow::Error,
+    ) -> futures::future::BoxFuture<'a, ()>;
+    fn reconcile_saved_children<'a>(
+        &'a self,
+        root: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<()>>;
+}
+
 /// The application's Session service. It alone owns its one table; adapters may lease it
 /// for their specific installation/lifecycle work. Reads never materialize a generation.
 pub struct SessionService<G: SessionGeneration> {
@@ -85,6 +104,7 @@ pub struct SessionService<G: SessionGeneration> {
     drafts: SessionDraftService,
     draft_workspaces: Arc<dyn DraftWorkspaceHost>,
     shutdown: ShutdownLatch,
+    native: Arc<dyn NativeSessionHost<G>>,
 }
 
 impl<G: SessionGeneration> SessionService<G> {
@@ -97,6 +117,7 @@ impl<G: SessionGeneration> SessionService<G> {
         drafts: SessionDraftService,
         draft_workspaces: Arc<dyn DraftWorkspaceHost>,
         shutdown: ShutdownLatch,
+        native: Arc<dyn NativeSessionHost<G>>,
     ) -> Self {
         Self {
             reads: Arc::new(SessionReadLease {
@@ -111,7 +132,123 @@ impl<G: SessionGeneration> SessionService<G> {
             drafts,
             draft_workspaces,
             shutdown,
+            native,
         }
+    }
+
+    /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。
+    pub async fn enforce_residency_limit(&self) {
+        let candidates = self.residency.over_capacity();
+        if candidates.is_empty() {
+            return;
+        }
+        for thread_id in candidates {
+            if self.residency.is_pinned(&thread_id)
+                || self
+                    .draft_workspaces
+                    .worktree(&thread_id)
+                    .is_some_and(|lease| {
+                        lease.state
+                            != pl_studio_storage::worktree_lease::WorktreeLeaseState::Cleaned
+                    })
+            {
+                continue;
+            }
+            // Eviction retains the full resource/storage close state. Keep that state out of
+            // activation's ancestry future without detaching this caller's cancellation or join.
+            let Some(session) = self.reads.resident_for_thread(&thread_id) else {
+                continue;
+            };
+            match session.evict_idle_native(&thread_id).await {
+                Ok(true) => {
+                    self.residency.remove(&thread_id);
+                }
+                Ok(false) => self.residency.touch(&thread_id),
+                Err(error) => {
+                    tracing::warn!(%thread_id, %error, "idle Thread eviction failed; owner retained")
+                }
+            }
+        }
+    }
+
+    /// Product activation follows saved ancestry and shares the single Thread assembler.
+    #[tracing::instrument(target = "thread_preparation", level = "debug", skip_all, fields(thread_id = id))]
+    pub async fn ensure_thread_owner(&self, id: &str) -> Result<any_agent::thread::AgentHost> {
+        tracing::debug!(
+            target: "conversation_work",
+            thread_id = id,
+            execution_activation = 1,
+            "execution owner requested"
+        );
+        if let Some(session) = self.reads.resident_for_thread(id)
+            && let Some(thread) = session.native_thread(id)
+        {
+            let thread_record = self.reads.canonical().require_directory_thread(id)?;
+            self.reads
+                .canonical()
+                .require_member_execution(&thread_record.id, &thread_record.workspace_id)?;
+            session.require_member_execution_open(id)?;
+            self.residency.touch(id);
+            return Ok(thread);
+        }
+        let requested_activation = self.reads.canonical().native_activation_identity(id)?;
+        // This operation already borrows the owner. Retain only the residency owner, not
+        // another full owner clone, across activation/recovery awaits.
+        let _activation_pin = self.residency.pin_many([id.to_owned()]);
+        let ancestry = self.reads.canonical().native_activation_route(
+            requested_activation,
+            |id| {
+                self.reads
+                    .resident_for_thread(id)
+                    .and_then(|session| session.native_thread(id))
+                    .is_some()
+            },
+            |identity| {
+                self.table
+                    .materialize(&identity.session_id)?
+                    .retain_directory_identity(identity)
+            },
+        )?;
+        for NativeActivationRoute { identity, record } in ancestry {
+            let activated_id = identity.id().to_owned();
+            let session = self.table.materialize(&identity.agent.session_id)?;
+            // The assembler owns/coalesces preparation. Its waiter need not inline that
+            // state alongside the ancestry records and residency protection.
+            let assembler_started = std::time::Instant::now();
+            tracing::debug!(target: "thread_preparation", thread_id = %activated_id, stage = "assembler", "starting");
+            if let Err(error) = self.native.activate(session, identity).await {
+                let failure = anyhow::Error::from(error);
+                if record.workspace_mode == pl_studio_protocol::ThreadWorkspaceMode::Worktree {
+                    self.native
+                        .report_workspace_failure(record.into(), &failure)
+                        .await;
+                }
+                return Err(failure);
+            }
+            tracing::debug!(target: "thread_preparation", thread_id = %activated_id, stage = "assembler", elapsed_ms = assembler_started.elapsed().as_millis() as u64, "completed");
+            self.residency.touch(&activated_id);
+        }
+        // 主会话载入/恢复时就地核对它自己的子成员：中断事实与待决摘要只在各自保存的检查点里
+        // 读取并投影到目录，不激活成员、不重建工作区、不发模型请求（design/17）。
+        let restored_root = self.reads.canonical().require_directory_thread(id)?;
+        if restored_root.parent_thread_id.is_none() {
+            self.native.reconcile_saved_children(id).await?;
+        }
+        self.residency.touch(id);
+        self.enforce_residency_limit().await;
+        let session = self
+            .reads
+            .resident_for_thread(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
+        let thread = session
+            .native_thread(id)
+            .context("Thread activation did not publish its owner")?;
+        let thread_record = self.reads.canonical().require_directory_thread(id)?;
+        self.reads
+            .canonical()
+            .require_member_execution(&thread_record.id, &thread_record.workspace_id)?;
+        session.require_member_execution_open(id)?;
+        Ok(thread)
     }
 
     /// A reader can outlive the runtime without prolonging a physical generation.

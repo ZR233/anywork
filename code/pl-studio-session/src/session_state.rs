@@ -504,10 +504,7 @@ impl SessionState {
 impl SessionState {
     /// The existing table uses this while holding the generation slot through
     /// preflight and commit. Adapter collisions come from the actual host slots.
-    pub fn assignment_admission(
-        &self,
-        host_slots_fit: bool,
-    ) -> crate::AssignmentAdmission<ThreadAssemblyError> {
+    pub fn assignment_admission(&self, host_slots_fit: bool) -> crate::AssignmentAdmission {
         if self.close.closing {
             return crate::AssignmentAdmission::Skipping;
         }

@@ -500,7 +500,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 let cancellation = operation.cancellation();
                 let session_id = crate::SessionId::new(target.session_id.clone())?;
                 let owner = studio
-                    .sessions
+                    .domain.table()
                     .get(&session_id)
                     .context("ACP session closed")?;
                 let resources = studio.business_resources(&target)?;

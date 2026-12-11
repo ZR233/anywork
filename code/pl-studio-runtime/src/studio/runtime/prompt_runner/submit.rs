@@ -104,7 +104,7 @@ impl SessionCommandOwner {
             let initial = self.read_owned_thread(&thread_id).await?;
             ensure_user_root_target(&initial, UserThreadAction::Submit)?;
             ensure_thread_not_archived(&initial, UserThreadAction::Submit)?;
-            let _pin = self.residency.pin_many([thread_id.clone()]);
+            let _pin = self.domain.residency().pin_many([thread_id.clone()]);
             let operation = self
                 .composer_staging
                 .begin(&input.input_id, &input.attachments);
@@ -363,7 +363,7 @@ impl SessionCommandOwner {
         }
         self.directory
             .record_user_message(thread_id, crate::studio::unix_seconds());
-        self.residency.touch(thread_id);
+        self.domain.residency().touch(thread_id);
         Ok(StudioSubmitPromptResponse {
             thread_id: thread_id.clone(),
             input_id: accepted.input.id,

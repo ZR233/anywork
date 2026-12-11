@@ -76,6 +76,54 @@ impl<'a> SessionReads<'a> {
         Ok(thread)
     }
 
+    pub fn require_project_thread_admission(&self, workspace_id: &str) -> Result<()> {
+        self.require_project_execution_access(workspace_id)?;
+        anyhow::ensure!(
+            self.storage
+                .workspaces()
+                .get(workspace_id)
+                .is_some_and(|entry| !entry.closed),
+            "selected Project is closed or its archive needs to be retried"
+        );
+        Ok(())
+    }
+
+    fn require_project_execution_access(&self, workspace_id: &str) -> anyhow::Result<()> {
+        use pl_studio_protocol::{
+            StudioRecoveryImpact as Impact, StudioRecoveryIssueScope as Scope,
+        };
+        let issues = self
+            .recovery
+            .recovery_issues()
+            .into_iter()
+            .filter(|issue| {
+                (issue.scope == Scope::Application
+                    || (issue.scope == Scope::Project
+                        && issue.workspace_id.as_deref() == Some(workspace_id)))
+                    && issue.impact != Impact::Advisory
+            })
+            .collect::<Vec<_>>();
+        if issues.is_empty() {
+            return Ok(());
+        }
+        Err(pl_studio_protocol::StudioError::new(
+            pl_studio_protocol::StudioErrorCode::Unavailable,
+            "Project execution preparation is blocked by recovery",
+            true,
+        )
+        .with_details(serde_json::json!({"workspaceId": workspace_id, "issues": issues}))
+        .into())
+    }
+
+    pub fn require_member_execution(&self, id: &str, workspace: &str) -> Result<()> {
+        require_thread_access(
+            self.recovery.recovery_issues(),
+            id,
+            workspace,
+            ThreadAccess::Execute,
+        )
+    }
+
     pub fn require_member_read(&self, id: &str, workspace: &str) -> Result<()> {
         require_thread_access(
             self.recovery.recovery_issues(),

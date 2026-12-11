@@ -178,30 +178,6 @@ impl StudioRecoveryRegistry {
         )
     }
 
-    pub(crate) fn ensure_project_execution_access(&self, workspace_id: &str) -> anyhow::Result<()> {
-        use crate::{StudioRecoveryImpact as Impact, StudioRecoveryIssueScope as Scope};
-        let issues = self
-            .snapshot()
-            .into_iter()
-            .filter(|issue| {
-                (issue.scope == Scope::Application
-                    || (issue.scope == Scope::Project
-                        && issue.workspace_id.as_deref() == Some(workspace_id)))
-                    && issue.impact != Impact::Advisory
-            })
-            .collect::<Vec<_>>();
-        if issues.is_empty() {
-            return Ok(());
-        }
-        Err(crate::StudioError::new(
-            crate::StudioErrorCode::Unavailable,
-            "Project execution preparation is blocked by recovery",
-            true,
-        )
-        .with_details(serde_json::json!({"workspaceId": workspace_id, "issues": issues}))
-        .into())
-    }
-
     pub(crate) fn apply_execution_workspace_check(
         &self,
         thread: &crate::Thread,

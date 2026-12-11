@@ -207,6 +207,11 @@ impl StudioRuntime {
                 recovery: workspace_recovery.clone(),
             }),
             shutdown_latch.clone(),
+            std::sync::Arc::new(super::thread_activation::NativeActivationAdapter {
+                factory: thread_factory.clone(),
+                recovery: workspace_recovery.clone(),
+                observations: thread_observations.clone(),
+            }),
         ));
         let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
             domain: session_service.read_lease().clone(),
@@ -218,16 +223,11 @@ impl StudioRuntime {
         });
         let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
             owner_epoch: owner_epoch.clone(),
-            sessions: session_service.table().clone(),
+            domain: session_service.clone(),
             reads: session_reads.clone(),
             directory: directory_state.clone(),
             store: store.clone(),
-            recovery: recovery.clone(),
             thread_factory: thread_factory.clone(),
-            residency: session_service.residency().clone(),
-            workspace_recovery: workspace_recovery.clone(),
-            thread_observations: thread_observations.clone(),
-            worktrees: worktrees.clone(),
             acp_business,
             runtime_state: runtime_state.clone(),
             shutdown_latch: shutdown_latch.clone(),

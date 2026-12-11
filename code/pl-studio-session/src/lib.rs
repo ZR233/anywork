@@ -197,17 +197,17 @@ impl<R: Clone> CloseLife<R> {
 }
 
 /// 一次安装计划落到某个代次上的准入结果。
-pub enum AssignmentAdmission<E> {
+pub enum AssignmentAdmission {
     Ready,
     /// 该代次已在离开，不是安装目标。
     Skipping,
-    Rejected(E),
+    Rejected(ThreadAssemblyError),
 }
 
 /// 一个代次上的安装槽位。表在同一次持锁内先检查全部目标，再统一提交。
-pub trait AssignmentSlot<A, E> {
-    fn admission(&mut self, assignment: &A) -> AssignmentAdmission<E>;
-    fn accepts(&mut self, assignment: &A) -> Result<(), E>;
+pub trait AssignmentSlot<A> {
+    fn admission(&mut self, assignment: &A) -> AssignmentAdmission;
+    fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError>;
     fn commit(&mut self, assignment: &A);
 }
 
@@ -215,9 +215,8 @@ pub trait AssignmentSlot<A, E> {
 pub trait SessionGeneration: Clone + Send + Sync + 'static {
     /// 登记到表上的安装计划；表只保存并按顺序应用，不解释其内容。
     type Assignment: Clone + Send;
-    type Error;
     /// 一次持锁的安装槽位；表在同一次持锁内完成检查与提交，不额外分配。
-    type Slot<'a>: AssignmentSlot<Self::Assignment, Self::Error>
+    type Slot<'a>: AssignmentSlot<Self::Assignment>
     where
         Self: 'a;
 
@@ -229,9 +228,17 @@ pub trait SessionGeneration: Clone + Send + Sync + 'static {
     fn hosts(&self, thread_id: &str) -> bool;
     fn observed_threads(&self) -> Vec<(String, AgentHost)>;
     /// 汇合该代次自己的关闭任务；表不代它取消或收束。
-    fn close(&self) -> futures::future::BoxFuture<'_, Vec<(String, Arc<Self::Error>)>>;
-    /// 表自身拒绝（表正在关闭，或目标代次正在离开）时使用的错误。
-    fn closed() -> Self::Error;
+    fn close(&self) -> futures::future::BoxFuture<'_, Vec<(String, Arc<ThreadAssemblyError>)>>;
+    fn native_thread(&self, id: &str) -> Option<AgentHost>;
+    fn retain_directory_identity(
+        &self,
+        identity: &pl_studio_protocol::AgentThreadIdentity,
+    ) -> Result<(), ThreadAssemblyError>;
+    fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError>;
+    fn evict_idle_native<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, ThreadAssemblyError>>;
 }
 
 struct TableState<G: SessionGeneration> {
@@ -302,15 +309,15 @@ impl<G: SessionGeneration> SessionTable<G> {
     /// 代次安装与应用关闭共用这把锁。已登记计划在插入前应用到新代次，发布后才可见。
     ///
     /// `Closing` 拒绝复用；只有 `Closed` 能被新代次替换。替换看的是代次身份，不是 SessionId。
-    pub fn materialize(&self, id: &SessionId) -> Result<G, G::Error> {
+    pub fn materialize(&self, id: &SessionId) -> Result<G, ThreadAssemblyError> {
         let mut state = self.state();
         if state.closing {
-            return Err(G::closed());
+            return Err(ThreadAssemblyError::Closed);
         }
         if let Some(existing) = state.sessions.get(id) {
             match existing.phase() {
                 SessionPhase::Open => return Ok(existing.clone()),
-                SessionPhase::Closing => return Err(G::closed()),
+                SessionPhase::Closing => return Err(ThreadAssemblyError::Closed),
                 SessionPhase::Closed => {}
             }
         }
@@ -327,10 +334,10 @@ impl<G: SessionGeneration> SessionTable<G> {
     }
 
     /// 先检查全部当前代次，再一次提交槽位，最后才登记计划。任何检查失败都不写会话。
-    pub fn push_assignment(&self, assignment: G::Assignment) -> Result<(), G::Error> {
+    pub fn push_assignment(&self, assignment: G::Assignment) -> Result<(), ThreadAssemblyError> {
         let mut state = self.state();
         if state.closing {
-            return Err(G::closed());
+            return Err(ThreadAssemblyError::Closed);
         }
         assignment_fits::<G>(&state.plans, &assignment)?;
         let mut targets = state
@@ -373,7 +380,7 @@ impl<G: SessionGeneration> SessionTable<G> {
     }
 
     /// 短持锁标记关闭并收集已发布代次，然后等待各代次自己的关闭任务。
-    pub async fn join_closes(&self) -> Vec<(String, Arc<G::Error>)> {
+    pub async fn join_closes(&self) -> Vec<(String, Arc<ThreadAssemblyError>)> {
         let sessions = self.begin_close();
         futures::future::join_all(
             sessions
@@ -405,7 +412,7 @@ impl<G: SessionGeneration> SessionTable<G> {
 fn assignment_fits<G: SessionGeneration>(
     plans: &[G::Assignment],
     next: &G::Assignment,
-) -> Result<(), G::Error> {
+) -> Result<(), ThreadAssemblyError> {
     let scratch = G::open(SessionId::new("plan-fit").expect("static session id"));
     let mut slot = scratch.slot();
     for plan in plans {

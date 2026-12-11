@@ -522,16 +522,10 @@ impl super::super::SessionCommandOwner {
         &self,
         workspace_id: &str,
     ) -> Result<()> {
-        self.recovery
-            .ensure_project_execution_access(workspace_id)?;
-        anyhow::ensure!(
-            self.store
-                .workspaces()
-                .get(workspace_id)
-                .is_some_and(|entry| !entry.closed),
-            "selected Project is closed or its archive needs to be retried"
-        );
-        Ok(())
+        self.domain
+            .read_lease()
+            .canonical()
+            .require_project_thread_admission(workspace_id)
     }
 }
 

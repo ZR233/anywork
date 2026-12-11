@@ -515,24 +515,7 @@ impl SessionRuntime {
         &self,
         id: &str,
     ) -> Option<Arc<ProjectionBinding>> {
-        let state = self.0.state();
-        match state
-            .session
-            .members
-            .entries
-            .get(id)?
-            .native()
-            .ok()?
-            .attachment
-            .close_storage
-            .as_ref()?
-        {
-            CloseStorage::Execution { binding, .. } => binding.clone(),
-            CloseStorage::Initialized(binding)
-            | CloseStorage::Attached(binding)
-            | CloseStorage::Attaching { binding, .. } => Some(binding.clone()),
-            CloseStorage::Pending { .. } => None,
-        }
+        self.0.retained_close_storage_binding(id)
     }
 
     pub(crate) async fn close_storage_core(

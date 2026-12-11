@@ -17,7 +17,6 @@ pub(crate) type WeakSessionTable = pl_studio_session::WeakSessionTable<SessionRu
 
 impl SessionGeneration for SessionRuntime {
     type Assignment = SessionAssignment;
-    type Error = ThreadAssemblyError;
     type Slot<'a> = AssignmentGuard<'a>;
 
     fn open(id: SessionId) -> Self {
@@ -52,8 +51,26 @@ impl SessionGeneration for SessionRuntime {
         Box::pin(async move { self.close_session().await.iter().cloned().collect() })
     }
 
-    fn closed() -> Self::Error {
-        ThreadAssemblyError::Closed
+    fn native_thread(&self, id: &str) -> Option<AgentHost> {
+        self.0.native_thread(id)
+    }
+
+    fn retain_directory_identity(
+        &self,
+        identity: &pl_studio_protocol::AgentThreadIdentity,
+    ) -> Result<(), ThreadAssemblyError> {
+        self.0.retain_directory_identity(identity)
+    }
+
+    fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        self.0.require_member_execution_open(id)
+    }
+
+    fn evict_idle_native<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, ThreadAssemblyError>> {
+        Box::pin(self.evict_idle(id))
     }
 }
 

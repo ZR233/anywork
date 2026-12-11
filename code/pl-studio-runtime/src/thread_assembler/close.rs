@@ -3,85 +3,8 @@
 use super::*;
 
 impl SessionRuntime {
-    /// Evicts a leaf only after core atomically seals idle admission and saves its final facts.
-    ///
-    /// # Errors
-    /// Retains an unpublished closing owner when resource release or persistence fails.
     pub async fn evict_idle(&self, id: &str) -> Result<bool, ThreadAssemblyError> {
-        if self.phase() != crate::session::SessionPhase::Open {
-            return Ok(false);
-        }
-        let candidate =
-            {
-                let mut state = self.0.state();
-                if state.session.members.entries.get(id).is_some_and(|entry| {
-                    matches!(entry.runtime, crate::session::AgentRuntime::Acp(_))
-                }) {
-                    return Ok(false);
-                }
-                if state.session.activation.is_creating(id)
-                    || state.session.members.entries.get(id).is_some_and(|entry| {
-                        entry.native().is_ok_and(|native| {
-                            entry.identity.parent_agent_id.is_some()
-                                && native.thread.snapshot().lifecycle != ThreadLifecycle::Closed
-                        })
-                    })
-                    || state
-                        .session
-                        .members
-                        .entries
-                        .values()
-                        .any(|entry| state.session.members.membership_parent(entry) == Some(id))
-                    || state
-                        .session
-                        .activation
-                        .preparations()
-                        .any(|(_, entry)| entry.parent_id.as_deref() == Some(id))
-                    || state
-                        .session
-                        .activation
-                        .preparing_children()
-                        .any(|(_, entry)| entry.parent == id)
-                    || state
-                        .session
-                        .unpublished_children()
-                        .any(|(_, entry)| entry.parent == id)
-                {
-                    return Ok(false);
-                }
-                state.session.members.entries.get_mut(id).and_then(|entry| {
-                    let native = entry.native_mut().ok()?;
-                    Some({
-                        native.ready = false;
-                        (native.incarnation.clone(), native.thread.clone())
-                    })
-                })
-            };
-        let Some((incarnation, thread)) = candidate else {
-            return Ok(true);
-        };
-        let binding = self.retained_close_storage_binding(id);
-        let closing = thread.snapshot().lifecycle != ThreadLifecycle::Open;
-        if !closing
-            && !close_storage::wait_with_confirmed_current(
-                binding.as_deref(),
-                &thread,
-                thread.close_if_idle(),
-            )
-            .await??
-            && thread.snapshot().lifecycle == ThreadLifecycle::Open
-        {
-            let mut state = self.0.state();
-            if !state.session.close.closing
-                && let Some(entry) = state.session.members.entries.get_mut(id)
-                && Arc::ptr_eq(&entry.native()?.incarnation, &incarnation)
-            {
-                entry.native_mut()?.ready = true;
-            }
-            return Ok(false);
-        }
-        self.close(id).await?;
-        Ok(true)
+        self.0.evict_idle_native(id, || self.close(id)).await
     }
 
     /// Closes one tree from leaves to root, retaining failures for a later retry.

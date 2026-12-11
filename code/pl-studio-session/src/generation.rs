@@ -2,8 +2,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use any_agent::thread::AgentHost;
+use crate::{close_storage::CloseStorage, conversation_store::ProjectionBinding};
+use any_agent::thread::{AgentHost, ThreadLifecycle};
 use futures::{FutureExt, future::BoxFuture};
+use std::future::Future;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -47,8 +49,8 @@ impl<H> AssignmentGuard<'_, H> {
     }
 }
 
-impl<A, H: HostAssignment<A>> AssignmentSlot<A, ThreadAssemblyError> for AssignmentGuard<'_, H> {
-    fn admission(&mut self, assignment: &A) -> AssignmentAdmission<ThreadAssemblyError> {
+impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
+    fn admission(&mut self, assignment: &A) -> AssignmentAdmission {
         self.0
             .session
             .assignment_admission(self.0.host.fits(assignment))
@@ -469,5 +471,138 @@ impl<H: Send + 'static> GenerationRegistry<H> {
 
     pub fn end_native_publication(&self, id: &str) {
         self.state().session.activation.end_publication(id);
+    }
+}
+
+impl<H> GenerationRegistry<H> {
+    pub fn retain_directory_identity(
+        &self,
+        identity: &pl_studio_protocol::AgentThreadIdentity,
+    ) -> Result<(), ThreadAssemblyError> {
+        self.state()
+            .session
+            .retain_directory_identity(self.id(), identity)
+    }
+
+    pub fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let state = self.state();
+        state
+            .session
+            .close
+            .ensure_execution_open(&state.session.members, id)
+    }
+
+    pub fn native_thread(&self, id: &str) -> Option<AgentHost> {
+        let state = self.state();
+        state
+            .session
+            .close
+            .native_for_execution(&state.session.members, id)
+    }
+
+    pub fn retained_close_storage_binding(&self, id: &str) -> Option<Arc<ProjectionBinding>> {
+        let state = self.state();
+        match state
+            .session
+            .members
+            .entries
+            .get(id)?
+            .native()
+            .ok()?
+            .attachment
+            .close_storage
+            .as_ref()?
+        {
+            CloseStorage::Execution { binding, .. } => binding.clone(),
+            CloseStorage::Initialized(binding)
+            | CloseStorage::Attached(binding)
+            | CloseStorage::Attaching { binding, .. } => Some(binding.clone()),
+            CloseStorage::Pending { .. } => None,
+        }
+    }
+
+    /// Evicts a leaf only after core atomically seals idle admission and saves its final facts.
+    ///
+    /// # Errors
+    /// Retains an unpublished closing owner when resource release or persistence fails.
+    pub async fn evict_idle_native<F: Future<Output = Result<(), ThreadAssemblyError>>>(
+        &self,
+        id: &str,
+        finish_close: impl FnOnce() -> F,
+    ) -> Result<bool, ThreadAssemblyError> {
+        if self.phase() != SessionPhase::Open {
+            return Ok(false);
+        }
+        let candidate =
+            {
+                let mut state = self.state();
+                if state.session.members.entries.get(id).is_some_and(|entry| {
+                    matches!(entry.runtime, crate::members::AgentRuntime::Acp(_))
+                }) {
+                    return Ok(false);
+                }
+                if state.session.activation.is_creating(id)
+                    || state.session.members.entries.get(id).is_some_and(|entry| {
+                        entry.native().is_ok_and(|native| {
+                            entry.identity.parent_agent_id.is_some()
+                                && native.thread.snapshot().lifecycle != ThreadLifecycle::Closed
+                        })
+                    })
+                    || state
+                        .session
+                        .members
+                        .entries
+                        .values()
+                        .any(|entry| state.session.members.membership_parent(entry) == Some(id))
+                    || state
+                        .session
+                        .activation
+                        .preparations()
+                        .any(|(_, entry)| entry.parent_id.as_deref() == Some(id))
+                    || state
+                        .session
+                        .activation
+                        .preparing_children()
+                        .any(|(_, entry)| entry.parent == id)
+                    || state
+                        .session
+                        .unpublished_children()
+                        .any(|(_, entry)| entry.parent == id)
+                {
+                    return Ok(false);
+                }
+                state.session.members.entries.get_mut(id).and_then(|entry| {
+                    let native = entry.native_mut().ok()?;
+                    Some({
+                        native.ready = false;
+                        (native.incarnation.clone(), native.thread.clone())
+                    })
+                })
+            };
+        let Some((incarnation, thread)) = candidate else {
+            return Ok(true);
+        };
+        let binding = self.retained_close_storage_binding(id);
+        let closing = thread.snapshot().lifecycle != ThreadLifecycle::Open;
+        if !closing
+            && !crate::close_storage::wait_with_confirmed_current(
+                binding.as_deref(),
+                &thread,
+                thread.close_if_idle(),
+            )
+            .await??
+            && thread.snapshot().lifecycle == ThreadLifecycle::Open
+        {
+            let mut state = self.state();
+            if !state.session.close.closing
+                && let Some(entry) = state.session.members.entries.get_mut(id)
+                && Arc::ptr_eq(&entry.native()?.incarnation, &incarnation)
+            {
+                entry.native_mut()?.ready = true;
+            }
+            return Ok(false);
+        }
+        finish_close().await?;
+        Ok(true)
     }
 }

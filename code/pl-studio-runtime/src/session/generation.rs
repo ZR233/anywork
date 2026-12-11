@@ -20,10 +20,7 @@ impl SessionRuntime {
         &self,
         identity: &crate::AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError> {
-        self.0
-            .state()
-            .session
-            .retain_directory_identity(self.id(), identity)
+        self.0.retain_directory_identity(identity)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -228,11 +225,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn ensure_agent_admission_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let state = self.0.state();
-        state
-            .session
-            .close
-            .ensure_execution_open(&state.session.members, id)
+        self.0.require_member_execution_open(id)
     }
     /// Installs the product factory before publishing any Thread that can create descendants.
     ///
@@ -271,11 +264,7 @@ impl SessionRuntime {
 
     /// Returns only fully assembled owners, never partially initialized resources.
     pub fn thread(&self, id: &str) -> Option<AgentHost> {
-        let state = self.0.state();
-        state
-            .session
-            .close
-            .native_for_execution(&state.session.members, id)
+        self.0.native_thread(id)
     }
 
     /// A resident owner's real state, including an unpublished or retryable closing owner.

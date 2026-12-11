@@ -7,12 +7,10 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use pl_studio_session::session_reads::NativeActivationRoute;
+use anyhow::Result;
 
 use super::SessionReadOwner;
 use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
-use crate::studio::thread_factory::is_workspace_preparation_failure;
 use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord};
 use crate::thread_assembler::ThreadAssemblyError;
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
@@ -21,19 +19,13 @@ use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 #[derive(Clone)]
 pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) owner_epoch: String,
-    pub(in crate::studio::runtime) sessions: crate::session::SessionTable,
+    pub(in crate::studio::runtime) domain:
+        Arc<pl_studio_session::SessionService<crate::session::SessionRuntime>>,
     pub(in crate::studio::runtime) reads: Arc<SessionReadOwner>,
     pub(in crate::studio::runtime) directory: StudioDirectoryState,
     pub(in crate::studio::runtime) store: StudioStore,
-    pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
     pub(in crate::studio::runtime) thread_factory:
         crate::studio::thread_factory::StudioThreadFactory,
-    pub(in crate::studio::runtime) residency: pl_studio_session::residency::ThreadResidency,
-    pub(in crate::studio::runtime) workspace_recovery: Arc<super::lifecycle::WorkspaceRecovery>,
-    pub(in crate::studio::runtime) thread_observations:
-        crate::studio::session_runtime::native_delivery::ThreadObservations,
-    pub(in crate::studio::runtime) worktrees:
-        crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
     pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,
     pub(in crate::studio::runtime) runtime_state: crate::studio::StudioRuntimeState,
     pub(in crate::studio::runtime) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
@@ -71,7 +63,10 @@ impl SessionCommandOwner {
         &self,
         thread: &crate::Thread,
     ) -> Result<()> {
-        self.recovery.ensure_thread_execution_access(thread)
+        self.domain
+            .read_lease()
+            .canonical()
+            .require_member_execution(&thread.id, &thread.workspace_id)
     }
 
     pub(in crate::studio::runtime) async fn read_owned_thread(
@@ -88,113 +83,11 @@ impl SessionCommandOwner {
         self.reads.canonical().find_directory_thread(thread_id)
     }
 
-    /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。
-    pub(in crate::studio::runtime) async fn enforce_residency_limit(&self) {
-        let candidates = self.residency.over_capacity();
-        if candidates.is_empty() {
-            return;
-        }
-        for thread_id in candidates {
-            if self.residency.is_pinned(&thread_id)
-                || self.worktrees.get(&thread_id).is_some_and(|lease| {
-                    lease.state
-                        != crate::studio::worktree::worktree_lease::WorktreeLeaseState::Cleaned
-                })
-            {
-                continue;
-            }
-            // Eviction retains the full resource/storage close state. Keep that state out of
-            // activation's ancestry future without detaching this caller's cancellation or join.
-            let Some(session) = self.session_of(&thread_id) else {
-                continue;
-            };
-            match Box::pin(session.evict_idle(&thread_id)).await {
-                Ok(true) => {
-                    self.residency.remove(&thread_id);
-                }
-                Ok(false) => self.residency.touch(&thread_id),
-                Err(error) => {
-                    tracing::warn!(%thread_id, %error, "idle Thread eviction failed; owner retained")
-                }
-            }
-        }
-    }
-
-    /// Product activation follows saved ancestry and shares the single Thread assembler.
-    #[tracing::instrument(target = "thread_preparation", level = "debug", skip_all, fields(thread_id = id))]
     pub(in crate::studio::runtime) async fn ensure_thread_owner(
         &self,
         id: &str,
     ) -> Result<any_agent::thread::AgentHost> {
-        tracing::debug!(
-            target: "conversation_work",
-            thread_id = id,
-            execution_activation = 1,
-            "execution owner requested"
-        );
-        if let Some(session) = self.session_of(id)
-            && let Some(thread) = session.thread(id)
-        {
-            self.check_thread_execution_access(&self.read_owned_thread(id).await?.into())?;
-            session.ensure_agent_admission_open(id)?;
-            self.residency.touch(id);
-            return Ok(thread);
-        }
-        let requested_activation = self.reads.canonical().native_activation_identity(id)?;
-        // This operation already borrows the owner. Retain only the residency owner, not
-        // another full owner clone, across activation/recovery awaits.
-        let _activation_pin = self.residency.pin_many([id.to_owned()]);
-        let ancestry = self.reads.canonical().native_activation_route(
-            requested_activation,
-            |id| {
-                self.session_of(id)
-                    .and_then(|session| session.thread(id))
-                    .is_some()
-            },
-            |identity| {
-                self.sessions
-                    .materialize(&identity.session_id)?
-                    .retain_directory_identity(identity)
-            },
-        )?;
-        for NativeActivationRoute { identity, record } in ancestry {
-            let activated_id = identity.id().to_owned();
-            let session = self.sessions.materialize(&identity.agent.session_id)?;
-            // The assembler owns/coalesces preparation. Its waiter need not inline that
-            // state alongside the ancestry records and residency protection.
-            let assembler_started = std::time::Instant::now();
-            tracing::debug!(target: "thread_preparation", thread_id = %activated_id, stage = "assembler", "starting");
-            if let Err(error) =
-                Box::pin(session.activate(identity, self.thread_factory.clone())).await
-            {
-                let failure = anyhow::Error::from(error);
-                if record.workspace_mode == crate::ThreadWorkspaceMode::Worktree
-                    && is_workspace_preparation_failure(&failure)
-                {
-                    self.workspace_recovery
-                        .publish_session_workspace_issue(&crate::Thread::from(record), &failure)
-                        .await;
-                }
-                return Err(failure);
-            }
-            tracing::debug!(target: "thread_preparation", thread_id = %activated_id, stage = "assembler", elapsed_ms = assembler_started.elapsed().as_millis() as u64, "completed");
-            self.residency.touch(&activated_id);
-        }
-        // 主会话载入/恢复时就地核对它自己的子成员：中断事实与待决摘要只在各自保存的检查点里
-        // 读取并投影到目录，不激活成员、不重建工作区、不发模型请求（design/17）。
-        let restored_root = self.read_owned_thread(id).await?;
-        if restored_root.parent_thread_id.is_none() {
-            self.thread_observations.reconcile_children(id).await?;
-        }
-        self.residency.touch(id);
-        self.enforce_residency_limit().await;
-        let session = self.require_session(id)?;
-        let thread = session
-            .thread(id)
-            .context("Thread activation did not publish its owner")?;
-        self.check_thread_execution_access(&self.read_owned_thread(id).await?.into())?;
-        session.ensure_agent_admission_open(id)?;
-        Ok(thread)
+        self.domain.ensure_thread_owner(id).await
     }
 
     /// Decide the interaction currently held by its owner. A consumed decision is no longer

@@ -12,6 +12,51 @@ impl StudioRuntime {
     }
 }
 
+/// The host adapter contains physical Native construction only and connects existing
+/// observation/recovery publishers to Session's activation decisions.
+pub(in crate::studio::runtime) struct NativeActivationAdapter {
+    pub(in crate::studio::runtime) factory: crate::studio::thread_factory::StudioThreadFactory,
+    pub(in crate::studio::runtime) recovery: std::sync::Arc<super::WorkspaceRecovery>,
+    pub(in crate::studio::runtime) observations:
+        crate::studio::session_runtime::native_delivery::ThreadObservations,
+}
+
+impl pl_studio_session::session_service::NativeSessionHost<crate::session::SessionRuntime>
+    for NativeActivationAdapter
+{
+    fn activate(
+        &self,
+        generation: crate::session::SessionRuntime,
+        identity: crate::thread_assembler::ThreadActivation,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<any_agent::thread::AgentHost, crate::thread_assembler::ThreadAssemblyError>,
+    > {
+        Box::pin(async move { generation.activate(identity, self.factory.clone()).await })
+    }
+
+    fn report_workspace_failure<'a>(
+        &'a self,
+        record: crate::Thread,
+        failure: &'a anyhow::Error,
+    ) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if crate::studio::thread_factory::is_workspace_preparation_failure(failure) {
+                self.recovery
+                    .publish_session_workspace_issue(&record, failure)
+                    .await;
+            }
+        })
+    }
+
+    fn reconcile_saved_children<'a>(
+        &'a self,
+        root: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<()>> {
+        Box::pin(self.observations.reconcile_children(root))
+    }
+}
+
 #[cfg(test)]
 mod future_sizes {
     use super::*;
@@ -82,7 +127,7 @@ mod future_sizes {
         });
         check(
             "residency enforcement",
-            |runtime: &'static StudioRuntime| runtime.session_commands.enforce_residency_limit(),
+            |runtime: &'static StudioRuntime| runtime.sessions().enforce_residency_limit(),
         );
         // This continuation also contributes to the real default-stack session-tool flow's
         // inline layout. Bound its admission state, not just the activation waiter above.

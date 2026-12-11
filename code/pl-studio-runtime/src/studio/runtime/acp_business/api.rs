@@ -817,7 +817,8 @@ impl SessionCommandOwner {
         {
             validate_existing_member(request, &session, &agent)?;
             let owner = self
-                .sessions
+                .domain
+                .table()
                 .materialize(&crate::SessionId::new(session.session_id.clone())?)
                 .map_err(|error| match error {
                     // SessionTable rejects a Closing generation before acquiring
@@ -972,7 +973,7 @@ impl SessionCommandOwner {
                 .transpose()?,
             thread_id: crate::ThreadId::new(thread_id.clone())?,
         };
-        let owner = self.sessions.materialize(&identity.session_id)?;
+        let owner = self.domain.table().materialize(&identity.session_id)?;
         let cwd = match &previous {
             Some(agent) => match &agent.backend {
                 AgentBackend::Acp { reference } => Some(reference.cwd.clone()),
@@ -1094,7 +1095,7 @@ impl SessionCommandOwner {
         &self,
         target: &AcpSessionTarget,
     ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
-        resolve_business_resources(&self.sessions, target)
+        resolve_business_resources(self.domain.table(), target)
     }
 
     pub(in crate::studio::runtime) async fn answer_acp_permission(
