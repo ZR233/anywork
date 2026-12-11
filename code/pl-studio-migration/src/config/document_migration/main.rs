@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -148,7 +149,17 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
         Some(SCHEMA_36) => {
             let document: MainV36 =
                 toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
-            (current_accounts(document.0), SCHEMA_36)
+            let legacy = current_accounts(document.0).map_err(|error| {
+                toml_schema::migration_error(
+                    path,
+                    ENTITY,
+                    source,
+                    target,
+                    "migrate account shape",
+                    error,
+                )
+            })?;
+            (legacy, SCHEMA_36)
         }
         _ => {
             let exact_content = billing::exact_price_tokens(content).map_err(|error| {
@@ -200,16 +211,23 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
     })
 }
 
-/// The schema 36 account wire decoded into the current account shape.
-fn current_accounts(document: MainWire<Account36>) -> MainWire<AccountConfig> {
-    MainWire {
+/// The frozen schema 36 account wire converted into the current account shape.
+///
+/// The conversion is the migration boundary: the frozen wire states the historical
+/// fields, and only here do they become the current account type.
+fn current_accounts(document: MainWire<Account36>) -> Result<MainWire<AccountConfig>> {
+    let accounts = document
+        .models
+        .accounts
+        .into_iter()
+        .map(|(id, account)| {
+            let current: AccountConfig = serde_json::from_value(serde_json::to_value(&account)?)?;
+            Ok((id, current))
+        })
+        .collect::<Result<BTreeMap<String, AccountConfig>>>()?;
+    Ok(MainWire {
         models: Models {
-            accounts: document
-                .models
-                .accounts
-                .into_iter()
-                .map(|(id, account)| (id, account.0))
-                .collect(),
+            accounts,
             routes: document.models.routes,
         },
         delegation: document.delegation,
@@ -221,7 +239,7 @@ fn current_accounts(document: MainWire<Account36>) -> MainWire<AccountConfig> {
         instructions: document.instructions,
         skills: document.skills,
         ui: document.ui,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -377,6 +395,83 @@ mod tests {
         }
         let encoded = loaded.document.encode()?;
         assert!(!encoded.contains("remote_compaction_policy"), "{encoded}");
+        Ok(())
+    }
+
+    /// A schema 36 document that uses every persisted account field of that schema.
+    fn schema_36_full_account_document() -> String {
+        format!(
+            "schema_version = 36\n\
+             \n\
+             [models.accounts.{RESPONSES_ACCOUNT}]\n\
+             name = \"OpenAI\"\n\
+             base_url = \"https://api.openai.com/v1\"\n\
+             protocol = \"open_ai\"\n\
+             authentication = \"apiKey\"\n\
+             enabled = false\n\
+             bearer_token_env = \"OPENAI_API_KEY\"\n\
+             tool_wire_policy = \"native_custom_tools\"\n\
+             apply_patch_tool_type = \"freeform\"\n\
+             model_enabled_overrides = {{ gpt-5 = false }}\n\
+             \n\
+             [models.accounts.{RESPONSES_ACCOUNT}.http_headers]\n\
+             X-Team = \"core\"\n\
+             \n\
+             [models.accounts.{RESPONSES_ACCOUNT}.capabilities]\n\
+             source = \"template_defaults\"\n\
+             \n\
+             [models.accounts.{RESPONSES_ACCOUNT}.catalog]\n\
+             source = \"bundled\"\n\
+             catalog = \"openai\"\n\
+             \n\
+             [models.accounts.codex-account]\n\
+             name = \"Codex\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+             protocol = \"open_ai\"\n\
+             authentication = \"chatGpt\"\n\
+             \n\
+             [models.accounts.codex-account.chatgpt_account]\n\
+             issuer = \"https://auth.openai.com\"\n\
+             subject = \"subject-1\"\n\
+             clientId = \"client-1\"\n\
+             email = \"user@example.test\"\n\
+             planUsageEnabled = true\n\
+             \n\
+             [models.accounts.codex-account.catalog]\n\
+             source = \"bundled\"\n\
+             catalog = \"openai\"\n"
+        )
+    }
+
+    #[test]
+    fn schema_36_keeps_every_persisted_account_field() -> Result<()> {
+        let loaded = load_main(Path::new("saved.toml"), &schema_36_full_account_document())?;
+        let accounts = &loaded.document.0.models.accounts;
+        let api = serde_json::to_value(&accounts[RESPONSES_ACCOUNT])?;
+        assert_eq!(api["name"], "OpenAI");
+        assert_eq!(api["base_url"], "https://api.openai.com/v1");
+        assert_eq!(api["protocol"], "open_ai");
+        assert_eq!(api["authentication"], "apiKey");
+        assert_eq!(api["enabled"], false);
+        assert_eq!(api["bearer_token_env"], "OPENAI_API_KEY");
+        assert_eq!(api["http_headers"]["X-Team"], "core");
+        assert_eq!(api["tool_wire_policy"], "native_custom_tools");
+        assert_eq!(api["apply_patch_tool_type"], "freeform");
+        assert_eq!(api["model_enabled_overrides"]["gpt-5"], false);
+        assert_eq!(api["capabilities"]["source"], "template_defaults");
+        assert_eq!(api["catalog"]["source"], "bundled");
+        assert_eq!(api["catalog"]["catalog"], "openai");
+        assert!(api.get("remote_compaction_policy").is_none());
+
+        let codex = serde_json::to_value(&accounts["codex-account"])?;
+        assert_eq!(codex["authentication"], "chatGpt");
+        assert_eq!(
+            codex["chatgpt_account"]["issuer"],
+            "https://auth.openai.com"
+        );
+        assert_eq!(codex["chatgpt_account"]["clientId"], "client-1");
+        assert_eq!(codex["chatgpt_account"]["planUsageEnabled"], true);
+        assert!(codex.get("remote_compaction_policy").is_none());
         Ok(())
     }
 
