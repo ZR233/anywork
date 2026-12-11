@@ -167,8 +167,7 @@ impl StudioRuntime {
         issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
         for record in self.store.agent_closes().await? {
-            if let Some(issue) =
-                crate::studio::store::agent_close::agent_close_recovery_issue(&record)
+            if let Some(issue) = pl_studio_session::agent_close::agent_close_recovery_issue(&record)
             {
                 issues.push(issue);
             }

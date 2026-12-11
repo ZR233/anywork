@@ -1,6 +1,8 @@
-//! Codec for the durable explicit child close marker.
+//! Durable explicit child close: Core marker and product intent transaction.
+mod intent;
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Result, ensure};
+pub use intent::{ChildCloseIdentity, CloseIntents, agent_close_recovery_issue};
 
 pub const EXTENSION: &str = "studio.agent-close";
 const FORMAT: &str = "pl.studio.agent-close";
