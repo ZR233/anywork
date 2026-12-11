@@ -420,9 +420,8 @@ impl SessionRuntime {
                         .workspace_disposition
                         .unwrap_or_default();
                     state
-                        .host
-                        .child_factory
-                        .clone()
+                        .published_workspace_factory()
+                        .cloned()
                         .map(|factory| (factory, disposition))
                 })
         };

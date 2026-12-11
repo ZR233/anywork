@@ -259,7 +259,7 @@ impl SessionRuntime {
 
     #[cfg(test)]
     pub(crate) fn test_has_child_factory(&self) -> bool {
-        self.0.state().host.child_factory.is_some()
+        self.0.state().published_workspace_factory().is_some()
     }
 
     /// Returns only fully assembled owners, never partially initialized resources.

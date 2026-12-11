@@ -56,7 +56,12 @@ impl StudioAgentHost {
 
     pub(crate) fn spawn_enabled(&self) -> Result<bool, ControlError> {
         Ok(self.identity.parent_agent_id.is_none()
-            && self.owner()?.0.state().host.child_factory.is_some())
+            && self
+                .owner()?
+                .0
+                .state()
+                .published_workspace_factory()
+                .is_some())
     }
 
     pub(crate) fn validate_instance(&self) -> Result<(), ControlError> {
@@ -1816,7 +1821,7 @@ pub(crate) mod archive_tests {
         root: String,
         factory: impl StudioChildFactory,
     ) -> Result<AgentSpawnResult, ControlError> {
-        owner.0.state().host.child_factory = Some(
+        owner.0.state().replace_child_factory_for_test(
             crate::thread_assembler::children::ChildFactory::new(factory),
         );
         let context = AgentCallContext {

@@ -1,5 +1,7 @@
 //! Retained unpublished product resources and serialized cleanup outside registry locks.
-use super::{ThreadAssemblyError, children::ChildFactory};
+use super::ThreadAssemblyError;
+#[cfg(test)]
+use super::children::ChildFactory;
 use std::sync::Arc;
 
 pub use pl_studio_session::workspace_preparation::WorkspacePreparationOwner;
@@ -28,15 +30,13 @@ impl WorkspaceBindingAdmission for WorkspacePreparationOwner {
 }
 use pl_studio_session::unpublished_child::UnpublishedChild;
 
+#[cfg(test)]
 pub(crate) fn unpublished_child(
     parent: String,
     workspace: WorkspacePreparationOwner,
     factory: ChildFactory,
 ) -> UnpublishedChild {
-    UnpublishedChild::new(parent, workspace, move |id, usage, disposition| {
-        let factory = factory.clone();
-        Box::pin(async move { factory.discard_unpublished(id, usage, disposition).await })
-    })
+    factory.unpublished(parent, workspace)
 }
 
 impl super::SessionRuntime {

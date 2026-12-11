@@ -14,6 +14,7 @@ pub mod agent_close;
 mod assembly_contract;
 pub mod chat;
 pub mod chat_item;
+pub mod child_factory;
 pub mod conversation_store;
 pub mod directory_state;
 pub mod error;

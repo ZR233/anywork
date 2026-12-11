@@ -45,11 +45,11 @@ pub(crate) mod tools;
 use std::{collections::BTreeSet, sync::Arc};
 pub use tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
 
+#[cfg(test)]
 pub use crate::studio::WorkspaceUsageLease;
-use any_agent::{
-    thread::{AgentHost, ThreadError, ThreadLifecycle, current::ThreadCurrent},
-    tool::opaque::Registration,
-};
+#[cfg(test)]
+use any_agent::thread::current::ThreadCurrent;
+use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle};
 pub use pl_studio_session::{ThreadAssemblyError, ThreadPreparationGuard};
 
 pub use pl_studio_session::native_assembly::StudioThreadSpec;
@@ -63,7 +63,6 @@ pub(crate) use pl_studio_session::session_state::Preparation;
 pub(crate) struct RuntimeAssembly {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
-    pub(crate) child_factory: Option<children::ChildFactory>,
 }
 
 pub(crate) type State = pl_studio_session::generation::GenerationState<RuntimeAssembly>;
@@ -100,16 +99,19 @@ pub(crate) type AssignmentGuard<'a> =
     pl_studio_session::generation::AssignmentGuard<'a, RuntimeAssembly>;
 
 impl pl_studio_session::generation::HostAssignment<SessionAssignment> for RuntimeAssembly {
+    fn child_factory(assignment: &SessionAssignment) -> Option<&children::ChildFactory> {
+        match assignment.kind() {
+            AssignmentKind::Installation { child_factory, .. } => Some(child_factory),
+            _ => None,
+        }
+    }
+
     fn install(&mut self, assignment: &SessionAssignment) {
         match assignment.kind() {
-            AssignmentKind::Installation {
-                services,
-                child_factory,
-            } => {
+            AssignmentKind::Installation { services, .. } => {
                 if let Some(services) = services {
                     self.agent_services = Some(Arc::clone(services));
                 }
-                self.child_factory = Some(child_factory.clone());
             }
             AssignmentKind::Observation(observation) => {
                 self.observation = Some(observation.clone());
@@ -128,8 +130,7 @@ impl pl_studio_session::generation::HostAssignment<SessionAssignment> for Runtim
     fn fits(&self, assignment: &SessionAssignment) -> bool {
         match assignment.kind() {
             AssignmentKind::Installation { services, .. } => {
-                (services.is_none() || self.agent_services.is_none())
-                    && self.child_factory.is_none()
+                services.is_none() || self.agent_services.is_none()
             }
             AssignmentKind::Observation(_) => self.observation.is_none(),
             AssignmentKind::WorkspaceRecovery(_) => self

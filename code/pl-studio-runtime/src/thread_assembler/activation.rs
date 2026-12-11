@@ -3,45 +3,10 @@ use super::*;
 
 use crate::session::native_preparation_scope;
 use pl_studio_session::{generation::NativeActivation, session_state::PreparationSettlement};
-use std::future::Future;
 
 pub use pl_studio_session::members::ThreadActivation;
 
-/// Preparation cancellation belongs to the assembler, independently of individual waiting clients.
-#[derive(Debug)]
-pub struct ThreadPreparation {
-    pub workspace_owner: super::WorkspacePreparationOwner,
-    pub identity: ThreadActivation,
-    pub cancellation: tokio_util::sync::CancellationToken,
-    /// Preflighted collaboration registrations; no physical tool allocation has started yet.
-    pub agent_controls: Vec<Registration>,
-    /// Root-only strategy read from canonical saved/newly admitted facts before tool preflight.
-    pub delegation: Option<crate::DelegationSettings>,
-    /// The complete checkpoint read for this preparation, when present.
-    pub current: Option<ThreadCurrent>,
-}
-
-/// Resolves an existing product task into fresh model/tool resources and saved facts.
-pub trait StudioActivationFactory: std::fmt::Debug + Send + Sync + 'static {
-    /// Reads this generation's complete Current and, for a root, selects its frozen strategy.
-    /// Runs only for the activation owner, before allocating physical resources.
-    fn prepare_execution(
-        &self,
-        identity: &ThreadActivation,
-    ) -> impl Future<
-        Output = Result<
-            (Option<crate::DelegationSettings>, Option<ThreadCurrent>),
-            ThreadAssemblyError,
-        >,
-    > + Send;
-
-    /// Owns cleanup of allocations when preparation fails before returning a spec.
-    /// Must honor cancellation and must not execute restored model calls or tool effects.
-    fn prepare(
-        &self,
-        request: ThreadPreparation,
-    ) -> impl Future<Output = Result<StudioThreadSpec, ThreadAssemblyError>> + Send;
-}
+pub use pl_studio_session::native_assembly::{StudioActivationFactory, ThreadPreparation};
 
 impl SessionRuntime {
     /// Coalesces concurrent activation and owns preparation even if a waiting client disconnects.

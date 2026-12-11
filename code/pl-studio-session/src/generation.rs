@@ -28,14 +28,27 @@ pub type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
 /// installation slots alongside it. Installing them never calls an I/O or lifecycle hook.
 #[derive(Debug)]
 pub struct GenerationState<H> {
+    child_factory: Option<crate::child_factory::ChildFactory>,
     pub session: SessionState,
     pub storage_attachment: Arc<dyn StorageAttachment>,
     pub host: H,
 }
 
+impl<H> GenerationState<H> {
+    pub fn published_workspace_factory(&self) -> Option<&crate::child_factory::ChildFactory> {
+        self.child_factory.as_ref()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn replace_child_factory_for_test(&mut self, factory: crate::child_factory::ChildFactory) {
+        self.child_factory = Some(factory);
+    }
+}
+
 /// Physical bindings and observation wiring prepared by the host. The Session
 /// guard checks lifecycle and membership before permitting any installation.
 pub trait HostAssignment<A> {
+    fn child_factory(assignment: &A) -> Option<&crate::child_factory::ChildFactory>;
     fn fits(&self, assignment: &A) -> bool;
     fn install(&mut self, assignment: &A);
 }
@@ -51,19 +64,24 @@ impl<H> AssignmentGuard<'_, H> {
 
 impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
     fn admission(&mut self, assignment: &A) -> AssignmentAdmission {
-        self.0
-            .session
-            .assignment_admission(self.0.host.fits(assignment))
+        self.0.session.assignment_admission(
+            (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+                && self.0.host.fits(assignment),
+        )
     }
 
     fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError> {
-        self.0
-            .session
-            .require_assignment(self.0.host.fits(assignment))
+        self.0.session.require_assignment(
+            (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+                && self.0.host.fits(assignment),
+        )
     }
 
     fn commit(&mut self, assignment: &A) {
         self.0.host.install(assignment);
+        if let Some(factory) = H::child_factory(assignment) {
+            self.0.child_factory = Some(factory.clone());
+        }
     }
 }
 
@@ -85,6 +103,7 @@ impl<H> GenerationRegistry<H> {
         Self {
             id,
             state: Mutex::new(GenerationState {
+                child_factory: None,
                 session: SessionState::default(),
                 storage_attachment: Arc::new(NativeStorageAttachment),
                 host: H::default(),
@@ -604,5 +623,54 @@ impl<H> GenerationRegistry<H> {
         }
         finish_close().await?;
         Ok(true)
+    }
+}
+
+impl<H: Send + 'static> GenerationRegistry<H> {
+    pub fn child_factory(
+        &self,
+        context: &pl_tool::collaboration::control::AgentCallContext,
+    ) -> Result<crate::child_factory::ChildFactory, ThreadAssemblyError> {
+        let state = self.state();
+        state.session.require_child_caller(context)?;
+        state
+            .child_factory
+            .clone()
+            .ok_or(ThreadAssemblyError::Closed)
+    }
+
+    pub fn reserve_child(
+        self: &Arc<Self>,
+        context: &pl_tool::collaboration::control::AgentCallContext,
+        allocate: impl FnOnce() -> Arc<dyn NativePreparationHost>,
+    ) -> Result<
+        (
+            crate::child_factory::ChildFactory,
+            crate::session_state::ChildReservation,
+        ),
+        ThreadAssemblyError,
+    > {
+        let mut state = self.state();
+        let parent = state.session.require_child_caller(context)?;
+        let factory = state
+            .child_factory
+            .clone()
+            .ok_or(ThreadAssemblyError::Closed)?;
+        state.session.require_child_capacity(&parent)?;
+        let id = pl_studio_protocol::new_id("thread");
+        // The child must not inherit cancellation of this individual model tool call.
+        let cancellation = CancellationToken::new();
+        let workspace = crate::workspace_preparation::WorkspacePreparationOwner::new(allocate());
+        self.bind_workspace_preparation(&workspace, &id, &cancellation)?;
+        let child = factory.unpublished(parent.clone(), workspace);
+        let registry = self.clone();
+        let reservation =
+            state
+                .session
+                .reserve_child(&id, parent, cancellation, child, move |id| {
+                    registry.state().session.release_child_reservation(id);
+                    registry.changed.notify_waiters();
+                });
+        Ok((factory, reservation))
     }
 }
