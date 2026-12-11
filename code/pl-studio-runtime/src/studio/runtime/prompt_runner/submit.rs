@@ -1,5 +1,5 @@
 //! Native Composer's physical source, upload and catalog adapter.
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use any_agent::{context::ContextContent, thread::ThreadSnapshot};
 use anyhow::{Context, Result};
