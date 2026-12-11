@@ -390,6 +390,12 @@ impl AgentModelConfig {
         {
             endpoint.service_capabilities.web_search.hosted_responses = true;
         }
+        let remote_compaction_policy = account.remote_compaction_policy;
+        let compaction_mode = super::resolve_compaction_mode(
+            remote_compaction_policy,
+            model.extra.binding.transport.protocol,
+            endpoint.service_capabilities.remote_compaction,
+        );
         Ok(ResolvedModelRoute {
             billing_context: crate::model::BillingContext {
                 account_id: route.account_id.clone(),
@@ -415,6 +421,8 @@ impl AgentModelConfig {
             model,
             effort,
             service_tier: None,
+            remote_compaction_policy,
+            compaction_mode,
         })
     }
 }

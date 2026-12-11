@@ -198,6 +198,12 @@ pub fn unavailable_placeholder(
         ),
     };
     let effort = model.default_effort().map(ReasoningEffort::new);
+    let remote_compaction_policy = pl_model::config::RemoteCompactionPolicy::Auto;
+    let compaction_mode = pl_model::config::resolve_compaction_mode(
+        remote_compaction_policy,
+        model.extra.binding.transport.protocol,
+        endpoint.service_capabilities.remote_compaction,
+    );
     Ok(pl_model::config::ResolvedModelRoute {
         billing_context: pl_model::model::BillingContext {
             account_id: selector.account_id.clone(),
@@ -218,6 +224,8 @@ pub fn unavailable_placeholder(
         context,
         effort,
         service_tier: None,
+        remote_compaction_policy,
+        compaction_mode,
     })
 }
 
