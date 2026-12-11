@@ -4,6 +4,11 @@
 //! strictness, defaults and field names for every historical schema that uses them;
 //! introduce a distinct wire when a future format changes instead of mutating this one.
 //! Historical-only values and all old-to-current conversions stay in `document_migration`.
+//!
+//! [`MainWire`] and [`LegacyRuntimeConfig`] are the frozen schema <= 36 wire: they still
+//! carry the historical global OpenAI compaction selection so old documents keep decoding.
+//! The current schema uses [`CurrentMainWire`] and [`CurrentRuntimeConfig`], which no longer
+//! accept that global field.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,9 +151,13 @@ impl Default for DeepSeekWebSearchConfig {
     }
 }
 
+/// Frozen schema <= 36 runtime wire.
+///
+/// It still carries the historical global OpenAI compaction selection. Only frozen
+/// migrations decode it; the current schema never reads or writes that field.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct RuntimeConfigCurrent {
+pub struct LegacyRuntimeConfig {
     #[serde(default, skip_serializing_if = "is_default")]
     pub permission_mode: PermissionMode,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -157,6 +166,21 @@ pub struct RuntimeConfigCurrent {
     pub active_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub openai_compaction_mode: OpenAiCompactionMode,
+}
+
+/// Current runtime wire.
+///
+/// The global OpenAI compaction selection moved to the account level, so this wire no
+/// longer has the field and rejects documents that still carry it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentRuntimeConfig {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub permission_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tool_capabilities: ToolCapabilityConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -316,6 +340,11 @@ pub struct Models<A> {
     pub routes: BTreeMap<String, Route>,
 }
 
+/// Frozen schema <= 36 main document wire.
+///
+/// Historical migrations decode old documents with it. The current schema uses
+/// [`CurrentMainWire`]; the two are separate contracts because the runtime section
+/// changed shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MainWire<A> {
@@ -331,7 +360,35 @@ pub struct MainWire<A> {
     #[serde(default)]
     pub deepseek_web_search: DeepSeekWebSearchConfig,
     #[serde(default, skip_serializing_if = "is_default")]
-    pub runtime: RuntimeConfigCurrent,
+    pub runtime: LegacyRuntimeConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub instructions: InstructionsConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub skills: SkillsConfigCurrent,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ui: StudioUiConfig,
+}
+
+/// Current main document wire.
+///
+/// Identical to the frozen [`MainWire`] except for the runtime section: the global OpenAI
+/// compaction selection is gone and the account level policy replaces it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentMainWire<A> {
+    pub models: Models<A>,
+    #[serde(default)]
+    pub delegation: DelegationSettings,
+    #[serde(default)]
+    pub mode_model_routes: BTreeMap<String, Route>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_system_agents: BTreeSet<String>,
+    #[serde(default)]
+    pub web_search: WebSearchConfig,
+    #[serde(default)]
+    pub deepseek_web_search: DeepSeekWebSearchConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub runtime: CurrentRuntimeConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub instructions: InstructionsConfig,
     #[serde(default, skip_serializing_if = "is_default")]
