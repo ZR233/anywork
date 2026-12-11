@@ -1205,6 +1205,16 @@ Future<void> _verifyUsage(
   final context = tester.element(find.byKey(StudioDriverKeys.shell));
   const SettingsRoute().go(context);
 
+  final acpCategory = find.byKey(
+    ValueKey<String>(
+      AccountViewKeyValues.categoryChip(AccountListCategory.acp.name),
+    ),
+  );
+  await scene.until(
+    () => acpCategory.evaluate().length == 1,
+    'account categories',
+  );
+  await tester.tap(acpCategory);
   final card = find.widgetWithText(AccountListItem, accountName);
   AcpUsageObservationView? usage() => harness
       .graph
@@ -1241,7 +1251,13 @@ Future<void> _verifyUsage(
     await scene.capture('agy-account-list');
   }
 
-  await tester.tap(find.descendant(of: card, matching: find.text(accountName)));
+  await tester.tap(
+    find.byKey(
+      ValueKey<String>(
+        AccountViewKeyValues.row(AccountKind.acp.name, accountId),
+      ),
+    ),
+  );
   final refresh = find.byKey(
     ValueKey<String>(
       AccountViewKeyValues.acpAction(AcpAccountAction.queryUsage.name),

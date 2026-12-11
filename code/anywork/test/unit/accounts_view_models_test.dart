@@ -939,6 +939,7 @@ void publishVmAcp(
   AcpAuthStateView auth, {
   AcpAccountSettingsView? account,
   AcpUsageObservationView? usage,
+  bool? queryUsage,
   AcpConnectionStateView connection = const AcpConnectionReadyState(),
   AcpAuthActiveOperationView? activeOperation,
 }) {
@@ -952,7 +953,8 @@ void publishVmAcp(
           AcpAccountIdentity(account.accountId),
           acpRevision: account.connectionRevision,
           acpEnabled: account.enabled,
-          queryUsage: account.enabled && account.template != null,
+          queryUsage:
+              queryUsage ?? (account.enabled && account.template != null),
         ),
       ],
       templates: h.accounts.state.value.templates,
@@ -4153,7 +4155,7 @@ void main() {
     h.acp.authCancels.single.complete(const AcpAuthSnapshotView.empty());
     await cancelling;
 
-    // Generic (no templateId) and disabled ACP accounts hide usage and auth actions.
+    // Generic and disabled ACP accounts without the capability hide usage.
     const genericKey = AccountAcpKey(
       target: AccountDisplayKey(kind: AccountKind.acp, id: 'generic'),
       templateId: null,
@@ -4161,10 +4163,9 @@ void main() {
     );
     final genericAccount = AcpAccountSettingsView(
       accountId: 'generic',
-      name: 'agy',
+      name: 'Generic ACP',
       documentRevision: BigInt.one,
-      command: 'agy',
-      args: ['acp'],
+      command: 'other-acp',
       enabled: true,
       connectionRevision: 1,
     );
@@ -4222,6 +4223,37 @@ void main() {
     await disabledOwner.queryUsage();
     expect(h.acp.authStarts, isEmpty);
     expect(h.acp.usageQueries, isEmpty);
+
+    const cliKey = AccountAcpKey(
+      target: AccountDisplayKey(kind: AccountKind.acp, id: 'agy-cli'),
+      templateId: null,
+      connectionRevision: 1,
+    );
+    final cliAccount = AcpAccountSettingsView(
+      accountId: 'agy-cli',
+      name: 'Antigravity CLI',
+      documentRevision: BigInt.one,
+      command: 'agy',
+      args: ['acp'],
+      connectionRevision: 1,
+    );
+    publishVmAcp(
+      h,
+      const AcpVerifiedState(checkedAt: 3, server: null),
+      account: cliAccount,
+      queryUsage: true,
+    );
+    final cliOwner = await listenVmAcp(h, cliKey);
+    final cliPanel = h.container
+        .read(acpAccountViewModelProvider(cliKey))
+        .requireValue
+        .panel;
+    expect(cliPanel.supportsUsage, isTrue);
+    expect(cliPanel.availableActions, contains(AcpAccountAction.queryUsage));
+    final refreshing = cliOwner.queryUsage();
+    expect(h.acp.usageQueries, hasLength(1));
+    h.acp.usageQueries.single.complete(const AcpAuthSnapshotView.empty());
+    await refreshing;
   });
 
   test('AccountCardViewModel projects managed upgrade phases, triggers upgrade commands, and re-queries usage on server version change', () async {
