@@ -1,7 +1,9 @@
 //! A permanent deletion owns its frozen scope until the canonical directory commit.
 use anyhow::{Context, Result, ensure};
 
+use super::thread_archive::{RuntimeArchiveJournalEntry, RuntimeArchiveValidator};
 use super::{StudioStore, object::PersistedStudioObject};
+use pl_studio_session::archive::journal::ArchiveLeaseValidator;
 
 pub(in crate::studio) use pl_studio_storage::thread_delete::{
     DeleteMember, DeletePhase, ThreadDeleteOperation,
@@ -15,8 +17,11 @@ impl StudioStore {
         archive: &super::thread_archive::ThreadArchiveOperation,
         deletion: &ThreadDeleteOperation,
     ) -> Result<()> {
-        use super::thread_archive::{ArchiveScope, ThreadArchiveOperation};
-        archive.validate_owner(&archive.scope.key())?;
+        use super::thread_archive::ArchiveScope;
+        archive.validate(
+            &archive.scope.key(),
+            RuntimeArchiveValidator::validate_lease,
+        )?;
         deletion.validate_owner(&deletion.root_id)?;
         ensure!(
             archive.scope == ArchiveScope::Thread(deletion.root_id.clone()),
@@ -45,10 +50,11 @@ impl StudioStore {
         );
         let scope = ArchiveScope::Workspace(workspace.clone());
         let tx = self.product().begin_thread_removal().await?;
-        if let Some(mut source) = tx
-            .load_deletion_archive::<ThreadArchiveOperation>(&scope.key())
+        if let Some(entry) = tx
+            .load_deletion_archive::<RuntimeArchiveJournalEntry>(&scope.key())
             .await?
         {
+            let mut source = entry.operation;
             let before = source.thread_ids();
             source
                 .members
@@ -72,20 +78,25 @@ impl StudioStore {
                     .worktrees
                     .retain(|entry| !transferred.contains(&&entry.lease.owner_thread_id));
                 source.changed()?;
-                source.validate_owner(&scope.key())?;
-                tx.save_archive(&scope.key(), &source).await?;
+                source.validate(&scope.key(), RuntimeArchiveValidator::validate_lease)?;
+                tx.save_archive(&scope.key(), &RuntimeArchiveJournalEntry::new(source))
+                    .await?;
             }
         }
         let original = tx
-            .has_archive::<ThreadArchiveOperation>(&archive.scope.key())
+            .has_archive::<RuntimeArchiveJournalEntry>(&archive.scope.key())
             .await?;
         let writable = !original
             || tx
-                .load_deletion_archive::<ThreadArchiveOperation>(&archive.scope.key())
+                .load_deletion_archive::<RuntimeArchiveJournalEntry>(&archive.scope.key())
                 .await?
                 .is_some();
         if writable {
-            tx.save_archive(&archive.scope.key(), archive).await?;
+            tx.save_archive(
+                &archive.scope.key(),
+                &RuntimeArchiveJournalEntry::new(archive.clone()),
+            )
+            .await?;
         } else {
             // Unknown auxiliary bytes remain untouched. A known worktree requires its own
             // durable removal fence, which cannot be written over an undecodable owner.
@@ -119,12 +130,13 @@ impl StudioStore {
         // A deletion already in Removing when this build starts may predate the
         // transfer transaction. Its published project projection still needs retirement.
         if let Some(member) = operation.members.first() {
-            use super::thread_archive::{ArchivePhase, ArchiveScope, ThreadArchiveOperation};
+            use super::thread_archive::{ArchivePhase, ArchiveScope};
             let scope = ArchiveScope::Workspace(member.identity.workspace_id.clone());
-            if let Some(mut source) = tx
-                .load_deletion_archive::<ThreadArchiveOperation>(&scope.key())
+            if let Some(entry) = tx
+                .load_deletion_archive::<RuntimeArchiveJournalEntry>(&scope.key())
                 .await?
             {
+                let mut source = entry.operation;
                 let before = source.thread_ids().len();
                 source
                     .members
@@ -141,8 +153,9 @@ impl StudioStore {
                         !operation.thread_ids.contains(&entry.lease.owner_thread_id)
                     });
                     source.changed()?;
-                    source.validate_owner(&scope.key())?;
-                    tx.save_archive(&scope.key(), &source).await?;
+                    source.validate(&scope.key(), RuntimeArchiveValidator::validate_lease)?;
+                    tx.save_archive(&scope.key(), &RuntimeArchiveJournalEntry::new(source))
+                        .await?;
                 }
             }
         }

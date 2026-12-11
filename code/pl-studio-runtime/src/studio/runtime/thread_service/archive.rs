@@ -11,20 +11,13 @@ use crate::studio::store::host_execution::{
 use crate::studio::{
     records::DirectoryMember,
     store::thread_archive::{
-        ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, PrivateArchiveMember,
-        ThreadArchiveOperation,
+        ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, ThreadArchiveOperation,
     },
-    store::thread_preparation::{
-        PreparationBinding, PreparationIdentity, PreparationRemovalProgress, PreparationSave,
-    },
+    store::thread_preparation::{PreparationBinding, PreparationIdentity, PreparationSave},
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ArchivePurpose {
-    Preserve,
-    Delete,
-}
+pub(super) use pl_studio_session::archive::ArchivePurpose;
 
 #[derive(Clone, Copy)]
 enum ArchiveTempTarget {
@@ -62,131 +55,6 @@ impl StudioRuntime {
     ) -> Result<ThreadArchiveOperation> {
         self.freeze_archive_scope(scope, threads, admitted, ArchivePurpose::Delete)
             .await
-    }
-
-    pub(super) async fn restore_deleted_members(
-        &self,
-        archive: &mut ThreadArchiveOperation,
-        deletion: &crate::studio::store::thread_delete::ThreadDeleteOperation,
-    ) -> Result<()> {
-        // The durable deletion is the complete identity/binding authority. Auxiliary archive
-        // rows may retain progress, but losing them cannot shrink this frozen responsibility.
-        for frozen in &deletion.members {
-            let record = self
-                .store
-                .thread_preparation_for_deletion(&frozen.identity.thread_id)
-                .await?;
-            if let Some(record) = &record {
-                ensure!(
-                    record.identity == frozen.identity,
-                    "delete preparation original identity changed"
-                );
-                if let (
-                    PreparationBinding::Bound { identity: original },
-                    PreparationBinding::Bound { identity: current },
-                ) = (&frozen.execution, &record.binding)
-                {
-                    ensure!(
-                        original == current,
-                        "delete preparation original binding changed"
-                    );
-                }
-            }
-            if let Some(member) = archive
-                .members
-                .iter()
-                .find(|member| member.thread_id == frozen.identity.thread_id)
-            {
-                ensure!(
-                    member.workspace_id == frozen.identity.workspace_id
-                        && member.root_id == frozen.identity.root_id
-                        && member.parent_id == frozen.identity.parent_id
-                        && member.host_session == frozen.host_session,
-                    "delete archive member changed its original identity"
-                );
-                if let PreparationBinding::Bound { identity } = &frozen.execution {
-                    ensure!(
-                        *identity == member.execution,
-                        "delete archive original binding changed"
-                    );
-                }
-                continue;
-            }
-            if let Some(member) = archive
-                .private_members
-                .iter_mut()
-                .find(|member| member.identity.thread_id == frozen.identity.thread_id)
-            {
-                ensure!(
-                    member.identity == frozen.identity
-                        && member.host_session == frozen.host_session,
-                    "delete archive member changed its original identity"
-                );
-                if let PreparationBinding::Bound { .. } = &frozen.execution {
-                    ensure!(
-                        member.binding == PreparationBinding::Unbound
-                            || member.binding == frozen.execution,
-                        "delete archive original binding changed"
-                    );
-                    member.binding = frozen.execution.clone();
-                }
-                let progress = member
-                    .workspace_cleanup
-                    .get_or_insert(PreparationRemovalProgress {
-                        removal_started: false,
-                        cleaned: false,
-                    });
-                progress.removal_started |= frozen.execution_removal_started;
-                progress.cleaned |= frozen.execution_deleted;
-                continue;
-            }
-            let binding = if frozen.execution == PreparationBinding::Unbound {
-                record
-                    .as_ref()
-                    .map(|record| record.binding.clone())
-                    .unwrap_or(PreparationBinding::Unbound)
-            } else {
-                frozen.execution.clone()
-            };
-            let host_temp = frozen.host_session.join("temp");
-            if let PreparationBinding::Bound { identity } = &binding
-                && record.as_ref().is_none_or(|record| record.published)
-            {
-                archive.members.push(ArchiveMember {
-                    association_only: frozen.association_only,
-                    thread_id: frozen.identity.thread_id.clone(),
-                    workspace_id: frozen.identity.workspace_id.clone(),
-                    root_id: frozen.identity.root_id.clone(),
-                    parent_id: frozen.identity.parent_id.clone(),
-                    host_session: frozen.host_session.clone(),
-                    host_temp,
-                    execution: identity.clone(),
-                    host_cleaned: false,
-                    execution_cleaned: false,
-                    host_execution: frozen.host_execution.as_ref().cloned(),
-                });
-            } else {
-                archive.private_members.push(PrivateArchiveMember {
-                    identity: frozen.identity.clone(),
-                    host_session: frozen.host_session.clone(),
-                    host_temp,
-                    binding,
-                    workspace_cleanup: Some(PreparationRemovalProgress {
-                        removal_started: frozen.execution_removal_started,
-                        cleaned: frozen.execution_deleted,
-                    }),
-                    stopped: record.as_ref().is_some_and(|record| record.stopped),
-                    save: record
-                        .as_ref()
-                        .map_or(PreparationSave::Unattached, |record| record.save),
-                    retired: record.as_ref().is_some_and(|record| record.retired),
-                    host_cleaned: false,
-                    execution_cleaned: false,
-                    host_execution: frozen.host_execution.as_ref().cloned(),
-                });
-            }
-        }
-        Ok(())
     }
 
     pub(super) async fn archive_save_confirmed(

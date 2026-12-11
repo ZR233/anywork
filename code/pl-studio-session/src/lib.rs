@@ -11,6 +11,7 @@
 extern crate self as pl_studio_session;
 
 pub mod agent_close;
+pub mod archive;
 mod assembly_contract;
 pub mod chat;
 pub mod chat_item;
