@@ -6,10 +6,8 @@ use pl_tool::workspace::{SessionFiles, SessionTempBackend, path_safety};
 use tracing::Instrument;
 
 use super::super::{DeleteThreadCommandReply, StudioDeleteThreadResult, StudioRuntime};
-use super::threads::{next_project_root, sort_project_roots};
 use crate::studio::{
     store::{
-        directory::DirectoryDelta,
         thread_archive::{ArchiveScope, ThreadArchiveOperation},
         thread_delete::{DeleteMember, DeletePhase, ThreadDeleteOperation},
         thread_preparation::{PreparationBinding, PreparationIdentity},
@@ -231,10 +229,9 @@ impl StudioRuntime {
             self.retire_deleted_session_scope(&operation)
                 .await
                 .context(DeleteStage("解除首发草稿"))?;
-            let _admission = self.store.deletion_storage_admission().await;
-            operation.phase = DeletePhase::Removing;
-            operation.changed()?;
-            self.store.save_thread_delete(&operation).await?;
+            self.sessions()
+                .seal_thread_delete_storage(&mut operation)
+                .await?;
         }
         if operation.phase == DeletePhase::Removing {
             // Older Removing journals may predate the handoff.
@@ -387,45 +384,20 @@ impl StudioRuntime {
             operation.changed()?;
             self.store.save_thread_delete(&operation).await?;
         }
-        let mut roots = self.active_project_roots(&workspace_id).await?;
-        roots.retain(|row| row.thread_id == root_id || !ids.contains(&row.thread_id));
-        if !roots.iter().any(|row| row.thread_id == root_id)
-            && let Some(root) = root.as_ref().filter(|root| !root.session.archived)
-        {
-            // The durable deletion can remove the anchor before directory publication.
-            roots.push(crate::studio::records::row_projection(
-                &root.session,
-                &root.agent,
-            ));
-        }
-        sort_project_roots(&mut roots);
-        let next_root = next_project_root(&roots, &root_id);
-        let committed = self
-            .agent_facility
-            .directory_state
-            .commit_directory(DirectoryDelta::delete_threads(ids.clone()))
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!("deletion did not publish its thread directory result")
-            })?;
-        self.agent_facility
-            .directory_state
-            .drain_directory_writes()
+        let published = self
+            .sessions()
+            .publish_thread_delete_directory(&workspace_id, root.as_ref(), &mut operation)
             .await?;
-        operation.phase = DeletePhase::Published;
-        operation.members.clear();
-        operation.changed()?;
-        self.store.save_thread_delete(&operation).await?;
         Ok(Some(DeleteThreadCommandReply {
             result: StudioDeleteThreadResult {
                 deleted_root_id: root_id,
                 deleted_thread_ids: ids,
-                next_root,
+                next_root: published.next_root,
             },
             receipt: self.command_receipt(
                 operation_id,
                 true,
-                vec![self.thread_directory_stamp(committed.revision)],
+                vec![self.thread_directory_stamp(published.revision)],
                 crate::CommandEffectPoint::Immediate,
                 false,
             ),

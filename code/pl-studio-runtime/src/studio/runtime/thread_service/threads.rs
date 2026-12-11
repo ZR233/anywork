@@ -2,7 +2,6 @@
 
 use anyhow::{Context, Result, bail};
 
-use crate::studio::records::DirectoryMember;
 use crate::studio::records::ThreadRecord;
 use crate::studio::store::directory::DirectoryDelta;
 use crate::studio::store::thread_archive::ArchiveScope;
@@ -17,31 +16,6 @@ use super::super::{
 
 /// 归档收束轮询间隔：既避免忙等，又让正常收束延迟保持在可忽略范围。
 const ARCHIVE_TREE_SETTLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
-
-pub(super) fn sort_project_roots(roots: &mut [crate::SessionDirectoryRow]) {
-    roots.sort_by(|left, right| {
-        right
-            .last_user_message_at
-            .unwrap_or(right.created_at)
-            .cmp(&left.last_user_message_at.unwrap_or(left.created_at))
-            .then_with(|| right.session_id.cmp(&left.session_id))
-    });
-}
-
-pub(super) fn next_project_root(
-    roots: &[crate::SessionDirectoryRow],
-    root_id: &str,
-) -> Option<crate::SessionDirectoryRow> {
-    match roots.iter().position(|row| row.thread_id == root_id) {
-        Some(index) => roots.get(index + 1).or_else(|| {
-            index
-                .checked_sub(1)
-                .and_then(|previous| roots.get(previous))
-        }),
-        None => roots.first(),
-    }
-    .cloned()
-}
 
 impl StudioRuntime {
     pub async fn create_thread(&self, workspace_id: &str, title: &str) -> Result<ThreadRecord> {
@@ -586,7 +560,14 @@ impl StudioRuntime {
         operation_id: String,
         thread_id: String,
     ) -> Result<Option<ArchiveThreadCommandReply>> {
-        let Some((thread, roots, thread_tree)) = self.load_thread_archive_scope(&thread_id).await?
+        let Some(pl_studio_session::session_service::ThreadArchiveSelection {
+            root: thread,
+            members: thread_tree,
+            next_root,
+        }) = self
+            .sessions()
+            .select_thread_archive_scope(&thread_id)
+            .await?
         else {
             return Ok(None);
         };
@@ -601,7 +582,6 @@ impl StudioRuntime {
                     .map(|thread| thread.agent.thread_id.clone()),
             ),
         );
-        let next_root = next_project_root(&roots, &thread_id);
         let frozen = self
             .freeze_thread_archive(
                 ArchiveScope::Thread(thread_id.clone()),
@@ -620,10 +600,12 @@ impl StudioRuntime {
         pipeline
             .join_scope(&session, &scope, "archive preparations did not join")
             .await?;
-        let (_, _, settled_tree) = self
-            .load_thread_archive_scope(&thread_id)
+        let settled_tree = self
+            .sessions()
+            .select_thread_archive_scope(&thread_id)
             .await?
-            .context("sealed archive root disappeared")?;
+            .context("sealed archive root disappeared")?
+            .members;
         pipeline.ensure_frozen(
             settled_tree
                 .iter()
@@ -648,16 +630,10 @@ impl StudioRuntime {
         // writer on retry would recreate temp through directory projection after its cleanup ACK.
         self.finish_sealed_archive(&mut archive, &removed_thread_ids)
             .await?;
-        let committed = self
-            .agent_facility
-            .directory_state
-            .commit_directory(DirectoryDelta::archive_sessions(vec![
-                thread.session.session_id.clone(),
-            ]))
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!("archive did not publish its thread directory result")
-            })?;
+        let revision = self
+            .sessions()
+            .publish_thread_archive_directory(&thread.session.session_id)
+            .await?;
         self.archive_published(&mut archive).await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {
@@ -668,7 +644,7 @@ impl StudioRuntime {
             receipt: self.command_receipt(
                 operation_id,
                 true,
-                vec![self.thread_directory_stamp(committed.revision)],
+                vec![self.thread_directory_stamp(revision)],
                 crate::CommandEffectPoint::Immediate,
                 false,
             ),
@@ -805,70 +781,6 @@ impl StudioRuntime {
             self.recovery.retire_thread(thread_id);
         }
         Ok(())
-    }
-
-    pub(super) async fn load_thread_archive_scope(
-        &self,
-        root_thread_id: &str,
-    ) -> Result<
-        Option<(
-            DirectoryMember,
-            Vec<crate::SessionDirectoryRow>,
-            Vec<DirectoryMember>,
-        )>,
-    > {
-        let mut tree = self.store.read_directory_tree(root_thread_id).await?;
-        for hot in self
-            .agent_facility
-            .directory_state
-            .members_for_root(root_thread_id)?
-        {
-            tree.retain(|candidate| candidate.agent.thread_id != hot.agent.thread_id);
-            tree.push(hot);
-        }
-        let Some(root) = tree
-            .iter()
-            .find(|thread| thread.agent.thread_id == root_thread_id && thread.agent.is_root_agent())
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let mut roots = self
-            .active_project_roots(&root.session.workspace_id)
-            .await?;
-        sort_project_roots(&mut roots);
-        Ok(Some((root, roots, tree)))
-    }
-
-    pub(super) async fn active_project_roots(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Vec<crate::SessionDirectoryRow>> {
-        let mut roots = self
-            .store
-            .directory_members_for_project(workspace_id)?
-            .into_iter()
-            .filter(|member| member.agent.is_root_agent() && !member.session.archived)
-            .map(|member| crate::studio::records::row_projection(&member.session, &member.agent))
-            .collect::<Vec<_>>();
-        // A newly created root may not yet be in SQLite. Archive selection must
-        // use the same canonical hot facts as the tree itself.
-        let hot = self
-            .agent_facility
-            .directory_state
-            .read_thread_directory()
-            .await?;
-        if let Some(directory) = hot.state.value() {
-            for row in &directory.rows {
-                if row.workspace_id == workspace_id && row.is_root_row() {
-                    roots.retain(|entry| entry.thread_id != row.thread_id);
-                    if !row.archived {
-                        roots.push(row.clone());
-                    }
-                }
-            }
-        }
-        Ok(roots)
     }
 
     /// 未驻留即不 busy：钉住集合恢复保证有 pending 工作的 Thread 会被恢复，

@@ -27,23 +27,10 @@ impl StudioStore {
         &self,
         workspace_id: &str,
     ) -> Result<Vec<crate::studio::records::DirectoryMember>> {
-        let catalog = self.catalog();
-        catalog
-            .sessions()
-            .into_iter()
-            .filter(|session| session.workspace_id == workspace_id)
-            .flat_map(|session| {
-                catalog
-                    .agents_for_session(&session.session_id)
-                    .into_iter()
-                    .map(move |agent| (session.clone(), agent))
-            })
-            .map(|(session, agent)| {
-                crate::studio::records::DirectoryMember::resolve(session, agent, |id| {
-                    catalog.get_agent(id)
-                })
-            })
-            .collect()
+        pl_studio_session::session_reads::read_catalog_members_for_project(
+            self.product(),
+            workspace_id,
+        )
     }
 
     /// Cleanup reads the whole root tree including archived descendants, without replaying

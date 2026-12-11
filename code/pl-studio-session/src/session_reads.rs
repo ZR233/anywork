@@ -153,6 +153,28 @@ pub fn read_catalog_thread(storage: &StudioStorage, id: &str) -> Result<Option<T
         .transpose()
 }
 
+/// Saved directory facts for one project; callers decide how to combine live rows.
+pub fn read_catalog_members_for_project(
+    storage: &StudioStorage,
+    workspace_id: &str,
+) -> Result<Vec<crate::records::DirectoryMember>> {
+    let catalog = storage.catalog();
+    catalog
+        .sessions()
+        .into_iter()
+        .filter(|session| session.workspace_id == workspace_id)
+        .flat_map(|session| {
+            catalog
+                .agents_for_session(&session.session_id)
+                .into_iter()
+                .map(move |agent| (session.clone(), agent))
+        })
+        .map(|(session, agent)| {
+            crate::records::DirectoryMember::resolve(session, agent, |id| catalog.get_agent(id))
+        })
+        .collect()
+}
+
 /// Saved members of the exact root, including archived descendants.
 pub fn read_directory_tree(
     storage: &StudioStorage,
