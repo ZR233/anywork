@@ -158,6 +158,7 @@ pub(super) async fn submit_turn(
         .context("frozen model route")?
         .revision;
     env.runtime
+        .sessions()
         .submit_prompt_command(
             id.to_owned(),
             pl_studio_runtime::SubmitPromptRequest {

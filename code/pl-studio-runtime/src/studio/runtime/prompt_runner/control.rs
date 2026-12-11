@@ -157,6 +157,7 @@ mod tests {
                 .model_route
                 .context("model route")?;
             env.runtime
+                .sessions()
                 .submit_prompt_command(
                     id.clone(),
                     crate::SubmitPromptRequest {

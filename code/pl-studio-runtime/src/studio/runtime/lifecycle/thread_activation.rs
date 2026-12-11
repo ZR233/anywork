@@ -93,7 +93,7 @@ mod future_sizes {
         check(
             "first input admission",
             |(runtime, request): (&'static StudioRuntime, crate::StudioSubmitPromptRequest)| {
-                runtime.submit_prompt(request)
+                runtime.sessions().submit_prompt(request)
             },
         );
         check(

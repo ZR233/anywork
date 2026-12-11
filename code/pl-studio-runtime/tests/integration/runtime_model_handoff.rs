@@ -209,6 +209,7 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
 
         let accepted = env
             .runtime
+            .sessions()
             .submit_prompt_command(
                 id.clone(),
                 SubmitPromptRequest {

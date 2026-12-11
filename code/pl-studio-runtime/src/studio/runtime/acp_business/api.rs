@@ -89,7 +89,7 @@ impl StudioRuntime {
             .workspace_id
             .context("draft has no selected project")?;
         let admission = self.thread_lifecycle_admission().await?;
-        self.ensure_prompt_runtime_ready()?;
+        self.sessions().require_prompt_runtime_ready()?;
         self.ensure_project_thread_admission_open(&workspace_id)?;
         let project = self
             .agent_facility

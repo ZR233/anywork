@@ -375,6 +375,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             .context("saved model route")?
             .revision;
         env.runtime
+            .sessions()
             .submit_prompt_command(
                 thread.clone(),
                 pl_studio_runtime::SubmitPromptRequest {

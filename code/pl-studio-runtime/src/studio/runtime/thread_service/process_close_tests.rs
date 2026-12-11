@@ -108,6 +108,7 @@ async fn submit_read_program(
     let mut programs = Vec::new();
     let mut program_deliveries = Vec::new();
     runtime
+        .sessions()
         .submit_prompt(StudioSubmitPromptRequest {
             thread_id: thread_id.into(),
             input: crate::StudioPromptInput {

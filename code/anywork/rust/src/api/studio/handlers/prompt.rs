@@ -22,6 +22,7 @@ pub async fn submit_prompt(
     let bridge = active_bridge().await?;
     let response = bridge
         .studio
+        .sessions()
         .submit_prompt_command(
             thread_id,
             pl_studio_runtime::SubmitPromptRequest {

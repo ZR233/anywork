@@ -204,6 +204,7 @@ async fn seed_thread(runtime: &StudioRuntime, workspace_id: &str, index: usize) 
         for turn in 1..TURN_COUNT {
             let input_id = format!("read-input-{index}-{turn:02}");
             runtime
+                .sessions()
                 .submit_prompt_command(
                     created.clone(),
                     SubmitPromptRequest {

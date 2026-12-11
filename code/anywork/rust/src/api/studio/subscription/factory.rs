@@ -263,7 +263,7 @@ pub(crate) mod tests {
 
             let snapshot = self.runtime.thread_snapshot(&self.thread_id).await?;
             Box::pin(
-                self.runtime.submit_prompt_command(
+                self.runtime.sessions().submit_prompt_command(
                     self.thread_id.clone(),
                     SubmitPromptRequest {
                         input: StudioPromptInput {

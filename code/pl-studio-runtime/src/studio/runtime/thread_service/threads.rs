@@ -152,7 +152,7 @@ impl StudioRuntime {
         report(ThreadPreparationStage::CheckingProject, None, None);
         let ready_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", stage = "runtime_ready", "starting");
-        self.ensure_prompt_runtime_ready()?;
+        self.sessions().require_prompt_runtime_ready()?;
         tracing::debug!(target: "thread_preparation", stage = "runtime_ready", elapsed_ms = ready_started.elapsed().as_millis() as u64, "completed");
         let config = self.config_runtime.read()?;
         let model = super::super::settings_api::validated_route(
@@ -304,7 +304,10 @@ impl StudioRuntime {
             input: request.input,
             options: request.options,
         };
-        let submission = self.submit_native_draft_input(prompt, &draft_start).await;
+        let submission = self
+            .sessions()
+            .submit_native_draft_input(prompt, &draft_start)
+            .await;
         self.thread_factory.clear_initial_route(&thread.id);
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", elapsed_ms = submission_started.elapsed().as_millis() as u64, success = submission.is_ok(), total_elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         let submission = match submission {
@@ -456,7 +459,7 @@ impl StudioRuntime {
         Self::validate_operation_id(&operation_id)?;
         let title = manual_title(&title)?;
         let _lifecycle_guard = self.lifecycle_lock.lock().await;
-        self.ensure_prompt_runtime_ready()?;
+        self.sessions().require_prompt_runtime_ready()?;
         let (mut session, agent) = self
             .agent_facility
             .directory_state

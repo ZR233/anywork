@@ -501,6 +501,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
             }
             let parent = env.runtime.thread_snapshot(&root.thread.id).await?;
             env.runtime
+                .sessions()
                 .submit_prompt_command(
                     root.thread.id.clone(),
                     SubmitPromptRequest {
@@ -923,6 +924,7 @@ async fn factory_missing_error_stays_typed_and_recovery_never_calls_missing_deta
 
         let failure = env
             .runtime
+            .sessions()
             .submit_prompt_command(
                 root.thread.id.clone(),
                 SubmitPromptRequest {
@@ -1287,6 +1289,7 @@ async fn submit_prompt_without_wait(
         .context("frozen model route")?
         .revision;
     runtime
+        .sessions()
         .submit_prompt_command(
             id.to_owned(),
             SubmitPromptRequest {
@@ -1480,6 +1483,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         );
         let parent = env.runtime.thread_snapshot(&root.thread.id).await?;
         env.runtime
+            .sessions()
             .submit_prompt_command(
                 root.thread.id.clone(),
                 SubmitPromptRequest {

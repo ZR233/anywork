@@ -20,11 +20,7 @@ use pl_studio_storage::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::super::{
-    StudioRuntime, StudioSubmitPromptRequest, StudioSubmitPromptResponse,
-    composer::source::{PreparedSource, sources},
-    session_draft::DraftStart,
-};
+use super::super::composer::source::{PreparedSource, sources};
 use crate::studio::{
     StudioStore, StudioThreadFactory,
     store::attachment::authority::{ComposerDestination, FileVersion},
@@ -33,40 +29,6 @@ use crate::{
     AttachmentRecord, AttachmentStorage, ComposerAttachmentSource, DraftAttachment,
     HostAttachmentAuthorization,
 };
-
-impl StudioRuntime {
-    /// Atomically submits an immediate prompt to the canonical Thread.
-    pub async fn submit_prompt_command(
-        &self,
-        thread_id: String,
-        request: crate::SubmitPromptRequest,
-    ) -> Result<StudioSubmitPromptResponse> {
-        self.sessions()
-            .submit_prompt_command(thread_id, request)
-            .await
-    }
-
-    pub async fn submit_prompt(
-        &self,
-        request: StudioSubmitPromptRequest,
-    ) -> Result<StudioSubmitPromptResponse> {
-        self.sessions().submit_prompt(request).await
-    }
-
-    pub(in crate::studio::runtime) async fn submit_native_draft_input(
-        &self,
-        request: StudioSubmitPromptRequest,
-        start: &Arc<DraftStart>,
-    ) -> Result<StudioSubmitPromptResponse> {
-        self.sessions()
-            .submit_native_draft_input(request, start)
-            .await
-    }
-
-    pub(in crate::studio::runtime) fn ensure_prompt_runtime_ready(&self) -> Result<()> {
-        self.sessions().require_prompt_runtime_ready()
-    }
-}
 
 pub(in crate::studio::runtime) struct NativePromptAdapter {
     pub(in crate::studio::runtime) store: StudioStore,

@@ -392,6 +392,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
 
     // Send turn 2 after restart and verify the active `planning` run was preserved (NOT reset to `triage`).
     restarted
+        .sessions()
         .submit_prompt(StudioSubmitPromptRequest {
             thread_id: thread_id.clone(),
             input: StudioPromptInput {

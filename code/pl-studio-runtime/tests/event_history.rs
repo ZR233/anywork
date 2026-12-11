@@ -897,6 +897,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
             .await?;
         let route = paused.model_route.context("saved route")?.revision;
         env.runtime
+            .sessions()
             .submit_prompt_command(
                 id.clone(),
                 SubmitPromptRequest {
@@ -968,6 +969,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
         std::fs::create_dir(&path)?;
         let submitted = env
             .runtime
+            .sessions()
             .submit_prompt_command(
                 id.clone(),
                 SubmitPromptRequest {
