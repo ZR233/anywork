@@ -2,22 +2,6 @@
 
 use crate::completion::ModelContextItem;
 use crate::model::InferenceAccounting;
-use serde::{Deserialize, Serialize};
-
-/// OpenAI provider 的上下文压缩协议选择。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenAiCompactionMode {
-    #[default]
-    RemoteV2,
-    Local,
-}
-
-impl OpenAiCompactionMode {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
 
 /// 统一的 provider 压缩请求。
 #[derive(Debug, Clone)]

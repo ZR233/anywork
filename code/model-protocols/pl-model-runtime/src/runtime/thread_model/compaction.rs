@@ -208,7 +208,7 @@ impl ThreadModel {
     ) -> Result<ThreadCompaction, ModelError> {
         let portable = options.strategy == ThreadCompactionStrategy::PortableTextSummary;
         let mut encoded = self.encode_request(&request)?.completion;
-        let has_attachments = !encoded.attachments.is_empty() || !encoded.wire_parts.is_empty();
+        let has_attachments = !encoded.attachments.is_empty();
         if !portable
             && self.runtime.remote_compaction_policy
                 == crate::config::RemoteCompactionPolicy::Enabled
