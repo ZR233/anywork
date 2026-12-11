@@ -201,6 +201,7 @@ impl PrivateStorageJoin {
         let record = storage
             .thread_preparation(id)
             .await
+            .map_err(crate::session_data_error::adapt_preparation_error)
             .map_err(preparation_storage_error)?;
         Ok(record
             .filter(|record| !record.published)
@@ -280,6 +281,7 @@ pub async fn join_preserved_storage(
             storage
                 .target_preparation_save(id, token, through)
                 .await
+                .map_err(crate::session_data_error::adapt_preparation_error)
                 .map_err(preparation_storage_error)?;
         }
         checkpoint = Some(PrivateCheckpoint {
@@ -351,6 +353,7 @@ pub async fn join_preserved_storage(
                     storage
                         .revoke_preparation_save(id, token)
                         .await
+                        .map_err(crate::session_data_error::adapt_preparation_error)
                         .map_err(preparation_storage_error)?;
                 } else if checkpoint
                     .writer
@@ -360,6 +363,7 @@ pub async fn join_preserved_storage(
                     storage
                         .confirm_preparation_save(id, token, checkpoint.through)
                         .await
+                        .map_err(crate::session_data_error::adapt_preparation_error)
                         .map_err(preparation_storage_error)?;
                 } else {
                     // A stopped writer is not a save ACK. Only its own final receipt for

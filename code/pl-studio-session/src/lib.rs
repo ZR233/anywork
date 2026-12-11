@@ -61,6 +61,7 @@ pub mod native_report;
 pub mod native_resources;
 pub mod prompt_input;
 pub mod records;
+pub mod recovery;
 pub mod residency;
 pub mod session_data_error;
 pub mod session_reads;

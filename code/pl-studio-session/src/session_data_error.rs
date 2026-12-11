@@ -58,3 +58,11 @@ impl SessionDataError {
         }
     }
 }
+
+/// Preserve the product error identity when reading or settling private preparation storage.
+pub fn adapt_preparation_error(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<pl_studio_storage::thread_preparation::PreparationStorageError>() {
+        Ok(error) => SessionDataError::PreparationStorage(error.0).into(),
+        Err(error) => error,
+    }
+}

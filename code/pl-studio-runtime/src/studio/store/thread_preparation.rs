@@ -1,23 +1,14 @@
 //! Host orchestration for the Storage-owned preparation records.
 use anyhow::{Result, ensure};
-use pl_studio_storage::thread_preparation::PreparationStorageError;
+pub(super) use pl_studio_session::session_data_error::adapt_preparation_error;
 
 use super::StudioStore;
-use crate::studio::{
-    session_data_error::SessionDataError, worktree::worktree_lease::WorkspaceIdentity,
-};
+use crate::studio::worktree::worktree_lease::WorkspaceIdentity;
 
 pub(crate) use pl_studio_storage::thread_preparation::{
     PreparationBinding, PreparationDisposition, PreparationIdentity, PreparationRemovalProgress,
     PreparationSave, ThreadPreparationRecord,
 };
-
-pub(super) fn adapt_preparation_error(error: anyhow::Error) -> anyhow::Error {
-    match error.downcast::<PreparationStorageError>() {
-        Ok(error) => SessionDataError::PreparationStorage(error.0).into(),
-        Err(error) => error,
-    }
-}
 
 impl StudioStore {
     pub(crate) async fn thread_preparation(
