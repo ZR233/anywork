@@ -101,7 +101,10 @@ struct Group {
 #[derive(Deserialize)]
 struct Bucket {
     name: String,
+    #[serde(default)]
+    disabled: bool,
     remaining_fraction: Option<f64>,
+    remaining_amount: Option<u64>,
     reset_time: Option<String>,
 }
 
@@ -131,14 +134,20 @@ fn parse(bytes: &[u8]) -> Result<AcpUsageState, AcpUsageFailureCode> {
                     if bucket.name.trim().is_empty() {
                         return Err(InvalidResponse);
                     }
-                    let remaining = match bucket.remaining_fraction {
-                        Some(fraction) if (0.0..=1.0).contains(&fraction) => {
+                    let remaining = match (
+                        bucket.disabled,
+                        bucket.remaining_fraction,
+                        bucket.remaining_amount,
+                    ) {
+                        (true, _, _) => AcpQuotaRemaining::Disabled,
+                        (false, Some(fraction), _) if (0.0..=1.0).contains(&fraction) => {
                             AcpQuotaRemaining::Percentage {
                                 value: (fraction * 100.0).round() as u8,
                             }
                         }
-                        Some(_) => return Err(InvalidResponse),
-                        None => AcpQuotaRemaining::Unknown,
+                        (false, None, Some(value)) => AcpQuotaRemaining::Units { value },
+                        (false, None, None) => AcpQuotaRemaining::Unknown,
+                        _ => return Err(InvalidResponse),
                     };
                     Ok(AcpQuotaLimit {
                         label: bucket.name,
@@ -178,7 +187,9 @@ mod tests {
             ]},
             {"name":"Claude and GPT models","buckets":[
               {"name":"Weekly Limit Remaining","remaining_fraction":1},
-              {"name":"Five Hour Limit Remaining"}
+              {"name":"Five Hour Limit Remaining"},
+              {"name":"Included requests","remaining_amount":12},
+              {"name":"Additional requests","disabled":true}
             ]}
           ]}}}
         "#;
@@ -210,6 +221,11 @@ mod tests {
         );
         assert_eq!(groups[1].limits[0].next_reset_at, None);
         assert_eq!(groups[1].limits[1].remaining, AcpQuotaRemaining::Unknown);
+        assert_eq!(
+            groups[1].limits[2].remaining,
+            AcpQuotaRemaining::Units { value: 12 }
+        );
+        assert_eq!(groups[1].limits[3].remaining, AcpQuotaRemaining::Disabled);
     }
 
     #[test]
