@@ -42,122 +42,35 @@ pub use children::{ChildThreadRequest, StudioChildFactory};
 pub(crate) use published_resources::ArchiveScopeSeal;
 pub(crate) mod mcp;
 pub(crate) mod tools;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 pub use tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
 
 pub use crate::studio::WorkspaceUsageLease;
 use any_agent::{
-    context::ResourceAccess,
-    thread::{AgentHost, ContextCapacity, ThreadError, ThreadLifecycle, current::ThreadCurrent},
+    thread::{AgentHost, ThreadError, ThreadLifecycle, current::ThreadCurrent},
     tool::opaque::Registration,
 };
-use pl_model::config::ResolvedModelRoute;
 pub use pl_studio_session::{ThreadAssemblyError, ThreadPreparationGuard};
 
-/// Already resolved product inputs. Tool instances are transferred once, never cloned.
-pub struct StudioThreadSpec {
-    /// Product factories supply the canonical workspace use. Standalone, non-Studio assemblers
-    /// without a product workspace may leave this absent.
-    pub workspace_usage: Option<WorkspaceUsageLease>,
-    /// Owns unpublished preparation until the assembler registers its cleanup owner.
-    pub preparation_guard: Option<ThreadPreparationGuard>,
-    /// Root-only controls prepared from one Profile generation before allocating physical tools.
-    pub agent_controls: Vec<Registration>,
-    pub execution: any_agent::thread::input::InputDriverOptions,
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub route: ResolvedModelRoute,
-    /// The preflighted configuration; Core opens and installs it with the tools and host facts.
-    pub model: Option<any_agent::thread::RuntimeModel>,
-    /// Complete current facts restored from `current.json`. New Threads start with no value.
-    ///
-    /// The assembler hands this exact object to Core, preserving saved model-call, tool-preview and
-    /// context facts; it never converts through a legacy checkpoint.
-    pub current: Option<ThreadCurrent>,
-    /// Initial instructions and records for a new Thread only; never used to re-render recovery.
-    pub initial_context: Vec<any_agent::context::ContextRecord>,
-    /// Latest host facts queued after assembly. Recovery may supply them; they never re-render
-    /// frozen instructions or replace restored history.
-    pub initial_runtime_facts: Vec<any_agent::thread::RuntimeFact>,
-    pub initial_extensions: BTreeMap<String, any_agent::context::OpaquePayload>,
-    pub tools: Vec<Registration>,
-    pub resources: ResourceAccess,
-    pub capacity: ContextCapacity,
-    pub(crate) history_sink: Option<crate::studio::storage::thread_writer::ThreadStorageSink>,
-}
-
-impl StudioThreadSpec {
-    fn frozen_delegation(&self) -> Result<crate::DelegationSettings, ThreadAssemblyError> {
-        let selection = match &self.current {
-            Some(current) => crate::studio::delegation::saved(&current.state.to_paused_snapshot()),
-            None => self
-                .initial_extensions
-                .get(crate::studio::delegation::EXTENSION)
-                .map(crate::studio::delegation::decode)
-                .transpose(),
-        }
-        .map_err(|source| ThreadAssemblyError::Resource {
-            operation: "decode frozen root delegation selection",
-            source: source.into(),
-        })?;
-        selection.ok_or_else(|| {
-            ThreadAssemblyError::Identity("root has no frozen delegation selection".into())
-        })
-    }
-}
-
-impl std::fmt::Debug for StudioThreadSpec {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("StudioThreadSpec")
-            .field("id", &self.id)
-            .field("parent_id", &self.parent_id)
-            .field(
-                "current_revision",
-                &self
-                    .current
-                    .as_ref()
-                    .map(|current| current.snapshot_revision),
-            )
-            .field("tools", &self.tools.len())
-            .finish_non_exhaustive()
-    }
-}
+pub use pl_studio_session::native_assembly::StudioThreadSpec;
 
 pub(crate) use pl_studio_session::session_state::FailedPreparation;
 #[cfg(test)]
 pub(crate) use pl_studio_session::session_state::Preparation;
 
-/// One transaction boundary for registration, activation publication and close admission.
-/// Sub-owners never acquire independent locks: a commit spanning them remains atomic.
-#[derive(Debug)]
-pub(crate) struct State {
-    pub(crate) session:
-        pl_studio_session::session_state::SessionState<child_resources::UnpublishedChild>,
-    pub(crate) storage_attachment: Arc<dyn close_storage::StorageAttachment>,
+/// Installation data that still depends on the Runtime's physical composition.
+#[derive(Debug, Default)]
+pub(crate) struct RuntimeAssembly {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            session: Default::default(),
-            storage_attachment: Arc::new(close_storage::NativeStorageAttachment),
-            agent_services: None,
-            observation: None,
-            child_factory: None,
-        }
-    }
-}
+pub(crate) type State = pl_studio_session::generation::GenerationState<RuntimeAssembly>;
 
 pub(crate) use pl_studio_session::members::EntryPurpose;
 
-pub(crate) type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
+pub(crate) use pl_studio_session::generation::SessionCloseReport;
 
 /// Prepared session installation data. The table checks and commits these slots; it does not run callbacks.
 #[derive(Clone)]
@@ -183,63 +96,26 @@ impl SessionAssignment {
     }
 }
 
-pub(crate) struct AssignmentGuard<'a> {
-    state: std::sync::MutexGuard<'a, State>,
-}
+pub(crate) type AssignmentGuard<'a> =
+    pl_studio_session::generation::AssignmentGuard<'a, RuntimeAssembly>;
 
-impl<'a> AssignmentGuard<'a> {
-    pub(crate) fn new(state: std::sync::MutexGuard<'a, State>) -> Self {
-        Self { state }
-    }
-}
-
-impl AssignmentGuard<'_> {
-    #[cfg(test)]
-    pub(crate) fn ensure_pre_assembly(&self) -> Result<(), ThreadAssemblyError> {
-        if self.state.session.close.closing
-            || !self.state.session.members.entries.is_empty()
-            || self.state.session.activation.has_root_preparations()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn admission(
-        &self,
-        assignment: &SessionAssignment,
-    ) -> pl_studio_session::AssignmentAdmission<ThreadAssemblyError> {
-        self.state
-            .session
-            .assignment_admission(self.slots_fit(assignment))
-    }
-
-    pub(crate) fn accepts(
-        &self,
-        assignment: &SessionAssignment,
-    ) -> Result<(), ThreadAssemblyError> {
-        self.state
-            .session
-            .require_assignment(self.slots_fit(assignment))
-    }
-
-    pub(crate) fn commit(&mut self, assignment: &SessionAssignment) {
+impl pl_studio_session::generation::HostAssignment<SessionAssignment> for RuntimeAssembly {
+    fn install(&mut self, assignment: &SessionAssignment) {
         match assignment.kind() {
             AssignmentKind::Installation {
                 services,
                 child_factory,
             } => {
                 if let Some(services) = services {
-                    self.state.agent_services = Some(Arc::clone(services));
+                    self.agent_services = Some(Arc::clone(services));
                 }
-                self.state.child_factory = Some(child_factory.clone());
+                self.child_factory = Some(child_factory.clone());
             }
             AssignmentKind::Observation(observation) => {
-                self.state.observation = Some(observation.clone());
+                self.observation = Some(observation.clone());
             }
             AssignmentKind::WorkspaceRecovery(publisher) => {
                 let services = self
-                    .state
                     .agent_services
                     .as_mut()
                     .expect("recovery admission requires agent services");
@@ -249,17 +125,14 @@ impl AssignmentGuard<'_> {
         }
     }
 
-    // The host binds its actual factory/observation/recovery slots under the table's
-    // existing assignment guard. Session evaluates domain availability for every slot.
-    fn slots_fit(&self, assignment: &SessionAssignment) -> bool {
+    fn fits(&self, assignment: &SessionAssignment) -> bool {
         match assignment.kind() {
             AssignmentKind::Installation { services, .. } => {
-                (services.is_none() || self.state.agent_services.is_none())
-                    && self.state.child_factory.is_none()
+                (services.is_none() || self.agent_services.is_none())
+                    && self.child_factory.is_none()
             }
-            AssignmentKind::Observation(_) => self.state.observation.is_none(),
+            AssignmentKind::Observation(_) => self.observation.is_none(),
             AssignmentKind::WorkspaceRecovery(_) => self
-                .state
                 .agent_services
                 .as_ref()
                 .is_some_and(|services| services.workspace_recovery.is_none()),
@@ -267,18 +140,7 @@ impl AssignmentGuard<'_> {
     }
 }
 
-pub(crate) type Registry =
-    pl_studio_session::generation::GenerationRegistry<State, SessionCloseReport>;
-
-impl pl_studio_session::generation::GenerationResources for State {
-    fn seal(&mut self) {
-        self.session.seal_execution();
-    }
-
-    fn cancel_on_drop(&mut self) {
-        self.session.cancel_preparations_and_members();
-    }
-}
+pub(crate) type Registry = pl_studio_session::generation::GenerationRegistry<RuntimeAssembly>;
 
 pub(crate) use crate::session::SessionRuntime;
 

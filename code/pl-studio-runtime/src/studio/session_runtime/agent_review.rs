@@ -396,7 +396,7 @@ impl SessionRuntime {
         {
             return unknown(ReviewForwardReason::RecoveryRequiresScheduling);
         }
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return reject(ReviewForwardReason::TargetUnavailable);
         };
         let relationship = self
@@ -572,6 +572,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
@@ -656,6 +657,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;

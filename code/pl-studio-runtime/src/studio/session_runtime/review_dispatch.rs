@@ -301,6 +301,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("terminal services unavailable")?;
@@ -522,6 +523,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
@@ -674,6 +676,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
@@ -702,6 +705,7 @@ impl SessionRuntime {
             let services = self
                 .0
                 .state()
+                .host
                 .agent_services
                 .clone()
                 .context("review services unavailable")?;
@@ -825,6 +829,7 @@ impl SessionRuntime {
             let services = self
                 .0
                 .state()
+                .host
                 .agent_services
                 .clone()
                 .context("review services unavailable")?;
@@ -1051,7 +1056,7 @@ impl SessionRuntime {
     /// An explicit close retry may repair a failed producer, but never consumes its failure just
     /// to let shutdown pass. Recovery remains receipt-first/storage-only and uses the same key.
     pub(crate) async fn retry_failed_review_deliveries(&self, id: &str) -> Result<()> {
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return Ok(());
         };
         if self.review_dispatcher().has_failed_producer(id) {
@@ -1064,7 +1069,7 @@ impl SessionRuntime {
     /// The existing public observation fence settles child producers before Current-backed pending
     /// markers are reconciled and the retained delivery operation is joined.
     pub(crate) async fn settle_review_deliveries(&self, id: &str) -> Result<()> {
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return Ok(());
         };
         let record = services.record(id).await?;

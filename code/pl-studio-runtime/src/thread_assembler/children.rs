@@ -1,5 +1,5 @@
 //! Product-selected child configuration and resource preparation.
-use super::child_resources::{CleanupGate, UnpublishedChild};
+use super::child_resources::unpublished_child;
 use super::{StudioThreadSpec, ThreadAssemblyError};
 use futures::future::BoxFuture;
 use pl_tool::collaboration::thread::WorkspaceRelease;
@@ -175,18 +175,17 @@ pub(crate) use pl_studio_session::session_state::ChildReservation;
 #[cfg(test)]
 pub(crate) use pl_studio_session::session_state::PreparingChild;
 
-impl super::State {
-    fn child_admission(
-        &self,
-        context: &pl_tool::collaboration::control::AgentCallContext,
-    ) -> Result<(String, ChildFactory), ThreadAssemblyError> {
-        let caller = self.session.require_child_caller(context)?;
-        let factory = self
-            .child_factory
-            .clone()
-            .ok_or(ThreadAssemblyError::Closed)?;
-        Ok((caller, factory))
-    }
+fn child_admission(
+    state: &super::State,
+    context: &pl_tool::collaboration::control::AgentCallContext,
+) -> Result<(String, ChildFactory), ThreadAssemblyError> {
+    let caller = state.session.require_child_caller(context)?;
+    let factory = state
+        .host
+        .child_factory
+        .clone()
+        .ok_or(ThreadAssemblyError::Closed)?;
+    Ok((caller, factory))
 }
 
 impl super::SessionRuntime {
@@ -195,7 +194,7 @@ impl super::SessionRuntime {
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<ChildFactory, ThreadAssemblyError> {
         let state = self.0.state();
-        state.child_admission(context).map(|(_, factory)| factory)
+        child_admission(&state, context).map(|(_, factory)| factory)
     }
 
     pub(crate) fn reserve_child(
@@ -203,23 +202,15 @@ impl super::SessionRuntime {
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<(ChildFactory, ChildReservation), ThreadAssemblyError> {
         let mut state = self.0.state();
-        let (caller, factory) = state.child_admission(context)?;
-        state
-            .session
-            .require_child_capacity(&caller, |child| &child.parent)?;
+        let (caller, factory) = child_admission(&state, context)?;
+        state.session.require_child_capacity(&caller)?;
         let id = crate::studio::new_id("thread");
         // Preparation belongs to the session; a published child must not inherit call cancellation.
         let cancellation = tokio_util::sync::CancellationToken::new();
-        let workspace = super::WorkspacePreparationOwner::default();
-        workspace.bind_admission(self, &id, &cancellation)?;
-        let unpublished = UnpublishedChild {
-            retirement: Default::default(),
-            workspace,
-            disposal: Default::default(),
-            parent: caller.clone(),
-            factory: factory.clone(),
-            cleanup: Arc::new(CleanupGate::default()),
-        };
+        let workspace = super::child_resources::new_workspace_preparation();
+        self.0
+            .bind_workspace_preparation(&workspace, &id, &cancellation)?;
+        let unpublished = unpublished_child(caller.clone(), workspace, factory.clone());
         let registry = self.0.clone();
         let reservation =
             state

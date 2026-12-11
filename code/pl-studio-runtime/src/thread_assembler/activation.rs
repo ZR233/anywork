@@ -2,10 +2,7 @@
 use super::*;
 
 use crate::session::native_preparation_scope;
-use futures::FutureExt;
-use pl_studio_session::session_state::{
-    NativeActivationAdmission, PreparationSettlement, await_activation,
-};
+use pl_studio_session::{generation::NativeActivation, session_state::PreparationSettlement};
 use std::future::Future;
 
 pub use pl_studio_session::members::ThreadActivation;
@@ -64,163 +61,106 @@ impl SessionRuntime {
         // Isolate that retry before composing the new activation's admission state.
         Box::pin(self.close_failed_preparation(identity.id(), super::AcpCloseWait::Bounded))
             .await?;
-        loop {
-            let changed = self.0.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let admission = self.0.state().session.native_activation(&identity)?;
-            match admission {
-                NativeActivationAdmission::Existing(thread) => return Ok(thread),
-                NativeActivationAdmission::RetireReportReceiver => {
-                    // Keep the receiver's retained cleanup out of this activation waiter frame.
-                    Box::pin(self.finish_report_receiver(identity.id())).await?;
-                    continue;
-                }
-                NativeActivationAdmission::Join(result) => return await_activation(result).await,
-                NativeActivationAdmission::AwaitRegistration => {
-                    changed.await;
-                    continue;
-                }
-                NativeActivationAdmission::Reserve => {}
-            }
-            let reservation = match self.reserve(identity.id(), identity.parent_id()) {
-                Ok(reservation) => reservation,
-                Err(ThreadAssemblyError::Identity(_))
-                    if {
-                        let state = self.0.state();
-                        state.session.activation.is_creating(identity.id())
-                            || state.session.members.entries.contains_key(identity.id())
-                    } =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let (publication, result, cancellation) =
-                self.0.state().session.start_activation(identity.id())?;
-            self.0.changed.notify_waiters();
-            let owner = self.clone();
-            tokio::spawn(async move {
-                let workspace_owner = super::WorkspacePreparationOwner::default();
-                let operation = std::panic::AssertUnwindSafe(async {
-                    let _operation = owner.agent_operation(identity.id()).await;
-                    if cancellation.is_cancelled()
-                        || owner
-                            .0
-                            .state()
-                            .session
-                            .close
-                            .sealed_agents
-                            .contains_key(identity.id())
-                    {
-                        return Err(ThreadAssemblyError::Closed);
-                    }
-                    // The reservation prevents another product Core for this identity. Do not
-                    // read an earlier checkpoint while its prior writer still owns final save.
-                    owner.require_activation_checkpoint_ready(identity.id())?;
-                    let (delegation, current) = factory.prepare_execution(&identity).await?;
-                    if cancellation.is_cancelled() {
-                        return Err(ThreadAssemblyError::Closed);
-                    }
-                    let resources = native_preparation_scope(
-                        owner.0.state().session.native_preparation(identity.id())?,
-                    );
-                    let agent_controls = match delegation {
-                        Some(selection) => {
-                            let profiles = owner.agent_profiles_snapshot()?;
-                            owner.agent_control_tools(
-                                &identity.agent,
-                                &resources,
-                                &profiles,
-                                selection,
-                            )?
-                        }
-                        None => Vec::new(),
-                    };
-                    workspace_owner.bind_native_resources(resources);
-                    workspace_owner.bind_admission(&owner, identity.id(), &cancellation)?;
-                    let spec = factory
-                        .prepare(ThreadPreparation {
-                            workspace_owner: workspace_owner.clone(),
-                            identity: identity.clone(),
-                            cancellation: cancellation.clone(),
-                            agent_controls,
-                            delegation,
-                            current,
-                        })
-                        .await?;
-                    if spec.id.as_str() != identity.id()
-                        || spec.parent_id.as_deref() != identity.parent_id()
-                    {
-                        return Err(ThreadAssemblyError::Identity(spec.id));
-                    }
-                    if let Some(selection) = delegation
-                        && spec.frozen_delegation()? != selection
-                    {
-                        return Err(ThreadAssemblyError::Identity(
-                            "prepared root delegation differs from its preflight".into(),
-                        ));
-                    }
-                    if cancellation.is_cancelled() {
-                        return Err(ThreadAssemblyError::Closed);
-                    }
-                    owner
-                        .0
-                        .state()
-                        .session
-                        .activation
-                        .begin_publication(identity.id(), identity.clone());
-                    let assembled = owner.assemble_reserved(spec, &reservation).await;
-                    owner
-                        .0
-                        .state()
-                        .session
-                        .activation
-                        .end_publication(identity.id());
-                    assembled
+        let reservation = loop {
+            match self
+                .0
+                .admit_native_activation(&identity, || {
+                    Arc::new(crate::session::NativeResources::default())
                 })
-                .catch_unwind()
-                .await;
-                let outcome = operation.unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
-                let outcome = if let Err(setup) = outcome {
-                    // Capture only this workspace's physical rollback. Use a weak
-                    // generation reference because failure may retain the action for retry.
-                    let registry = Arc::downgrade(&owner.0);
-                    let id = identity.id().to_owned();
-                    let rollback_workspace = workspace_owner.clone();
-                    let settlement = PreparationSettlement::new(move || {
-                        let registry = registry.clone();
-                        let id = id.clone();
-                        let workspace = rollback_workspace.clone();
-                        Box::pin(async move {
-                            let owner = SessionRuntime(
-                                registry.upgrade().ok_or(ThreadAssemblyError::Closed)?,
-                            );
-                            owner.settle_failed_activation(&id, &workspace).await
-                        })
-                    });
-                    let cancellation = owner
-                        .0
-                        .state()
-                        .session
-                        .retain_activation_rollback(identity.id(), settlement.clone());
-                    cancellation.cancel();
-                    let settlement = std::panic::AssertUnwindSafe(settlement.settle())
-                        .catch_unwind()
-                        .await
-                        .unwrap_or(Err(ThreadAssemblyError::ActivationPanicked));
-                    Err(owner.0.state().session.finish_activation_rollback(
-                        identity.id(),
-                        setup,
-                        settlement,
-                    ))
-                } else {
-                    outcome
-                };
-                publication.finish(reservation, outcome);
-            });
-            return await_activation(result).await;
-        }
+                .await?
+            {
+                NativeActivation::Ready(thread) => return Ok(thread),
+                NativeActivation::RetireReportReceiver => {
+                    Box::pin(self.finish_report_receiver(identity.id())).await?;
+                }
+                NativeActivation::Prepare(reservation) => break reservation,
+            }
+        };
+        let owner = self.clone();
+        let workspace_owner = super::child_resources::new_workspace_preparation();
+        // Only the original workspace rollback is retained; a failed reservation must not
+        // keep the whole generation alive.
+        let registry = Arc::downgrade(&self.0);
+        let id = identity.id().to_owned();
+        let rollback_workspace = workspace_owner.clone();
+        let rollback = PreparationSettlement::new(move || {
+            let registry = registry.clone();
+            let id = id.clone();
+            let workspace = rollback_workspace.clone();
+            Box::pin(async move {
+                let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
+                owner.settle_failed_activation(&id, &workspace).await
+            })
+        });
+        self.0
+            .run_native_activation(
+                reservation,
+                move |reservation, cancellation| {
+                    Box::pin(async move {
+                        let _operation = owner.agent_operation(identity.id()).await;
+                        if cancellation.is_cancelled()
+                            || owner
+                                .0
+                                .state()
+                                .session
+                                .close
+                                .sealed_agents
+                                .contains_key(identity.id())
+                        {
+                            return Err(ThreadAssemblyError::Closed);
+                        }
+                        // The reservation prevents another product Core for this identity. Do not
+                        // read an earlier checkpoint while its prior writer still owns final save.
+                        owner.require_activation_checkpoint_ready(identity.id())?;
+                        let (delegation, current) = factory.prepare_execution(&identity).await?;
+                        if cancellation.is_cancelled() {
+                            return Err(ThreadAssemblyError::Closed);
+                        }
+                        let resources = native_preparation_scope(
+                            owner.0.state().session.native_preparation(identity.id())?,
+                        );
+                        let agent_controls = match delegation {
+                            Some(selection) => {
+                                let profiles = owner.agent_profiles_snapshot()?;
+                                owner.agent_control_tools(
+                                    &identity.agent,
+                                    &resources,
+                                    &profiles,
+                                    selection,
+                                )?
+                            }
+                            None => Vec::new(),
+                        };
+                        workspace_owner.bind_native_resources(resources);
+                        owner.0.bind_workspace_preparation(
+                            &workspace_owner,
+                            identity.id(),
+                            &cancellation,
+                        )?;
+                        let spec = factory
+                            .prepare(ThreadPreparation {
+                                workspace_owner: workspace_owner.clone(),
+                                identity: identity.clone(),
+                                cancellation: cancellation.clone(),
+                                agent_controls,
+                                delegation,
+                                current,
+                            })
+                            .await?;
+                        owner.0.begin_native_publication(
+                            &identity,
+                            &spec,
+                            delegation,
+                            &cancellation,
+                        )?;
+                        let assembled = owner.assemble_reserved(spec, reservation).await;
+                        owner.0.end_native_publication(identity.id());
+                        assembled
+                    })
+                },
+                rollback,
+            )
+            .await
     }
 }
 

@@ -33,6 +33,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
@@ -193,7 +194,7 @@ impl SessionRuntime {
             .entries
             .get(parent)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)))
-            || state.agent_services.as_ref().is_some_and(|services| {
+            || state.host.agent_services.as_ref().is_some_and(|services| {
                 services
                     .events
                     .agent_execution_identity(parent)

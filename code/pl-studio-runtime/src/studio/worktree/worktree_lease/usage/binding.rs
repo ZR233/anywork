@@ -8,7 +8,6 @@ use crate::studio::session_data_error::SessionDataError;
 use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::{Context, Result, ensure};
-use std::sync::{Arc, Weak};
 
 impl WorktreeLeaseOwner {
     /// Confirms exactly the binding physically verified by the factory, while its real
@@ -20,7 +19,7 @@ impl WorktreeLeaseOwner {
     ) -> Result<VerifiedBindingWrite> {
         expected.validate_identity()?;
         ensure!(
-            Weak::ptr_eq(&usage.0.state, &Arc::downgrade(&self.state)),
+            usage.issued_by(&self.state),
             "workspace use belongs to another runtime owner"
         );
         let (confirmed, ticket, identity) = {
@@ -28,7 +27,7 @@ impl WorktreeLeaseOwner {
             let entry = state
                 .workspace
                 .active
-                .get(&usage.0.serial)
+                .get(&usage.serial())
                 .context("workspace preparer is no longer registered")?;
             ensure!(
                 entry.owner == expected.owner_thread_id && entry.purpose == UsagePurpose::Execution,

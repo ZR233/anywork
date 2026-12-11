@@ -18,6 +18,7 @@ use crate::{
     collaboration::ReviewDispatcher,
     directory_state::StudioDirectoryState,
     members::{AcpMemberHost, EntryPurpose, EntryRegistry, MemberAdmission, ThreadActivation},
+    unpublished_child::UnpublishedChild,
     wake_gate::ParentWakeGate,
     wake_leases::ChildWakeLeases,
 };
@@ -27,17 +28,17 @@ pub use preparations::{
 };
 
 #[derive(Debug)]
-pub struct SessionState<C> {
+pub struct SessionState {
     pub members: EntryRegistry,
     pub activation: Preparations,
     pub close: MemberAdmission,
     pub dispatch: ReviewDispatcher,
     pub child_wake_leases: ChildWakeLeases,
     pub parent_wake_gates: BTreeMap<String, ParentWakeGate>,
-    unpublished_children: BTreeMap<String, C>,
+    unpublished_children: BTreeMap<String, UnpublishedChild>,
 }
 
-impl<C> Default for SessionState<C> {
+impl Default for SessionState {
     fn default() -> Self {
         Self {
             members: Default::default(),
@@ -123,12 +124,12 @@ pub async fn await_activation(
     }
 }
 
-impl<C> SessionState<C> {
+impl SessionState {
     pub fn reserve(
         &mut self,
         id: &str,
         parent: Option<&str>,
-        resources: impl FnOnce(Option<&C>) -> (PreparedResources, CancellationToken),
+        resources: impl FnOnce(Option<&UnpublishedChild>) -> (PreparedResources, CancellationToken),
         release: impl FnOnce(&str) + Send + Sync + 'static,
     ) -> Result<Reservation, ThreadAssemblyError> {
         if id.is_empty() || parent.is_some_and(|parent| parent.is_empty() || parent == id) {
@@ -167,11 +168,11 @@ impl<C> SessionState<C> {
     }
 
     /// The physical child owner is retained from admission through publication or cleanup.
-    pub fn unpublished_child(&self, id: &str) -> Option<&C> {
+    pub fn unpublished_child(&self, id: &str) -> Option<&UnpublishedChild> {
         self.unpublished_children.get(id)
     }
 
-    pub fn unpublished_children(&self) -> impl Iterator<Item = (&String, &C)> {
+    pub fn unpublished_children(&self) -> impl Iterator<Item = (&String, &UnpublishedChild)> {
         self.unpublished_children.iter()
     }
 
@@ -181,12 +182,12 @@ impl<C> SessionState<C> {
 
     /// Called only after the original unpublished cleanup completes successfully.
     /// Return the resource owner to let the caller drop it outside the registry lock.
-    pub fn retire_unpublished_child(&mut self, id: &str) -> Option<C> {
+    pub fn retire_unpublished_child(&mut self, id: &str) -> Option<UnpublishedChild> {
         self.unpublished_children.remove(id)
     }
 
     #[cfg(feature = "test-support")]
-    pub fn insert_unpublished_child_for_test(&mut self, id: String, owner: C) {
+    pub fn insert_unpublished_child_for_test(&mut self, id: String, owner: UnpublishedChild) {
         self.unpublished_children.insert(id, owner);
     }
 
@@ -221,11 +222,7 @@ impl<C> SessionState<C> {
         Ok(caller.to_owned())
     }
 
-    pub fn require_child_capacity(
-        &self,
-        caller: &str,
-        unpublished_parent: impl Fn(&C) -> &str,
-    ) -> Result<(), ThreadAssemblyError> {
+    pub fn require_child_capacity(&self, caller: &str) -> Result<(), ThreadAssemblyError> {
         const MAX_TREE_THREADS: usize = 16;
         let mut occupied = std::collections::BTreeSet::from([caller]);
         occupied.extend(
@@ -249,7 +246,7 @@ impl<C> SessionState<C> {
         );
         occupied.extend(
             self.unpublished_children()
-                .filter(|(_, child)| unpublished_parent(child) == caller)
+                .filter(|(_, child)| child.parent == caller)
                 .map(|(id, _)| id.as_str()),
         );
         if occupied.len() >= MAX_TREE_THREADS {
@@ -263,7 +260,7 @@ impl<C> SessionState<C> {
         id: &str,
         parent: String,
         cancellation: CancellationToken,
-        owner: C,
+        owner: UnpublishedChild,
         release: impl FnOnce(&str) + Send + Sync + 'static,
     ) -> ChildReservation {
         self.unpublished_children.insert(id.to_owned(), owner);
@@ -389,7 +386,10 @@ impl<C> SessionState<C> {
         Ok(())
     }
 
-    pub fn publish_native_child(&mut self, id: &str) -> Result<Option<C>, ThreadAssemblyError> {
+    pub fn publish_native_child(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<UnpublishedChild>, ThreadAssemblyError> {
         let cancelled = self
             .activation
             .preparing_child(id)
@@ -400,7 +400,10 @@ impl<C> SessionState<C> {
         Ok(self.unpublished_children.remove(id))
     }
 
-    pub fn publish_acp_child(&mut self, id: &str) -> Result<Option<C>, ThreadAssemblyError> {
+    pub fn publish_acp_child(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<UnpublishedChild>, ThreadAssemblyError> {
         let cancelled = self
             .activation
             .preparing_child(id)
@@ -498,7 +501,7 @@ impl<C> SessionState<C> {
     }
 }
 
-impl<C> SessionState<C> {
+impl SessionState {
     /// The existing table uses this while holding the generation slot through
     /// preflight and commit. Adapter collisions come from the actual host slots.
     pub fn assignment_admission(
@@ -555,6 +558,93 @@ impl<C> SessionState<C> {
     pub fn acknowledge_failed_preparation(&mut self, id: &str, failed: &Arc<FailedPreparation>) {
         if self.failed_preparation_is_current(id, failed) {
             self.activation.take_failed(id);
+        }
+    }
+}
+
+/// Synchronous cancellation signals captured by the closing cut, delivered after the lock releases.
+pub struct ShutdownSignals {
+    preparing: Vec<CancellationToken>,
+    executing: Vec<AgentHost>,
+    resources: Vec<Arc<dyn NativePreparationHost>>,
+}
+impl ShutdownSignals {
+    pub fn cancel(self) {
+        for cancellation in self.preparing {
+            cancellation.cancel();
+        }
+        for thread in self.executing {
+            thread.request_shutdown();
+        }
+        for resources in self.resources {
+            resources.cancel_tool_producers();
+        }
+    }
+}
+
+impl SessionState {
+    pub fn prepare_shutdown(&mut self) -> ShutdownSignals {
+        self.close.closing = true;
+        for (_, preparation) in self.activation.preparations() {
+            preparation.resources.cancel();
+        }
+        for (_, failed) in self.activation.failures() {
+            failed.resources.cancel();
+        }
+        let preparing = self
+            .activation
+            .preparing_children()
+            .map(|(_, child)| child.cancellation.clone())
+            .chain(
+                self.activation
+                    .preparations()
+                    .map(|(_, preparation)| preparation.cancellation.clone()),
+            )
+            .collect::<Vec<_>>();
+        for entry in self.members.entries.values() {
+            if let crate::members::AgentRuntime::Acp(acp) = &entry.runtime {
+                acp.cancel();
+            }
+        }
+        let executing = self
+            .members
+            .entries
+            .values_mut()
+            .filter_map(|entry| {
+                let native = entry.native_mut().ok()?;
+                Some({
+                    native.ready = false;
+                    native.thread.clone()
+                })
+            })
+            .collect::<Vec<_>>();
+        let resources = self
+            .members
+            .entries
+            .values()
+            .filter_map(|entry| {
+                let native = entry.native().ok()?;
+                Some(native.attachment.resources.clone())
+            })
+            .chain(
+                self.activation
+                    .preparations()
+                    .filter_map(|(_, preparation)| preparation.resources.native().cloned()),
+            )
+            .chain(
+                self.unpublished_children()
+                    .map(|(_, child)| child.workspace.native_resources()),
+            )
+            .chain(
+                self.activation
+                    .failures()
+                    .filter_map(|(_, failed)| failed.resources.native().cloned()),
+            )
+            .collect::<Vec<_>>();
+        ShutdownSignals {
+            preparing,
+            executing,
+            resources,
         }
     }
 }

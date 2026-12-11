@@ -15,7 +15,7 @@ pub(crate) mod benchmark;
 
 pub(crate) use pl_studio_session::native_delivery::FileDisplayFact;
 mod sink;
-pub(crate) use sink::{ThreadStorageBinding, ThreadStorageSink};
+pub(crate) use sink::ThreadStorageSink;
 
 #[cfg(test)]
 #[path = "tests/support.rs"]

@@ -1,23 +1,14 @@
 //! Host orchestration for the Storage-owned preparation records.
 use anyhow::{Result, ensure};
-use pl_studio_storage::thread_preparation::PreparationStorageError;
+pub(super) use pl_studio_session::session_data_error::adapt_preparation_error;
 
 use super::StudioStore;
-use crate::studio::{
-    session_data_error::SessionDataError, worktree::worktree_lease::WorkspaceIdentity,
-};
+use crate::studio::worktree::worktree_lease::WorkspaceIdentity;
 
 pub(crate) use pl_studio_storage::thread_preparation::{
     PreparationBinding, PreparationDisposition, PreparationIdentity, PreparationRemovalProgress,
     PreparationSave, ThreadPreparationRecord,
 };
-
-pub(super) fn adapt_preparation_error(error: anyhow::Error) -> anyhow::Error {
-    match error.downcast::<PreparationStorageError>() {
-        Ok(error) => SessionDataError::PreparationStorage(error.0).into(),
-        Err(error) => error,
-    }
-}
 
 impl StudioStore {
     pub(crate) async fn thread_preparation(
@@ -103,6 +94,7 @@ impl StudioStore {
             .map_err(adapt_preparation_error)
     }
 
+    #[cfg(test)]
     pub(crate) async fn require_preparation_save(
         &self,
         id: &str,
@@ -111,37 +103,6 @@ impl StudioStore {
     ) -> Result<()> {
         self.product
             .require_preparation_save(id, incarnation, through)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
-    pub(crate) async fn target_preparation_save(
-        &self,
-        id: &str,
-        incarnation: &str,
-        through: u64,
-    ) -> Result<()> {
-        self.product
-            .target_preparation_save(id, incarnation, through)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
-    pub(crate) async fn confirm_preparation_save(
-        &self,
-        id: &str,
-        incarnation: &str,
-        through: u64,
-    ) -> Result<()> {
-        self.product
-            .confirm_preparation_save(id, incarnation, through)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
-    pub(crate) async fn revoke_preparation_save(&self, id: &str, incarnation: &str) -> Result<()> {
-        self.product
-            .revoke_preparation_save(id, incarnation)
             .await
             .map_err(adapt_preparation_error)
     }

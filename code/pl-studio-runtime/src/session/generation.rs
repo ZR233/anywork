@@ -1,6 +1,6 @@
 //! Runtime adapters for the Session generation: physical retirement and service installation.
 
-use crate::session::{NativeHostExt, PreparedResourcesExt};
+use crate::session::PreparedResourcesExt;
 use std::sync::Arc;
 
 use any_agent::thread::AgentHost;
@@ -10,6 +10,8 @@ use super::SessionRuntime;
 use crate::thread_assembler::{AcpCloseWait, AssignmentGuard, FailedPreparation, ThreadActivation};
 #[cfg(test)]
 use crate::thread_assembler::{SessionAssignment, StudioChildFactory};
+#[cfg(test)]
+use pl_studio_session::AssignmentSlot;
 
 impl SessionRuntime {
     /// Retains the canonical default Thread address of a cold directory member,
@@ -84,7 +86,9 @@ impl SessionRuntime {
             })
             .and_then(|entry| {
                 let native = entry.native().ok()?;
-                Some(native.host().resources.clone())
+                Some(crate::session::native_preparation_scope(
+                    &native.attachment.resources,
+                ))
             })
             .ok_or(ThreadAssemblyError::Closed)
     }
@@ -141,7 +145,9 @@ impl SessionRuntime {
             .values()
             .filter_map(|entry| {
                 let native = entry.native().ok()?;
-                Some(native.host().resources.clone())
+                Some(crate::session::native_preparation_scope(
+                    &native.attachment.resources,
+                ))
             })
             .chain(
                 state
@@ -150,12 +156,9 @@ impl SessionRuntime {
                     .preparations()
                     .filter_map(|(_, preparing)| preparing.resources.native_scope()),
             )
-            .chain(
-                state
-                    .session
-                    .unpublished_children()
-                    .map(|(_, child)| child.workspace.native_resources()),
-            )
+            .chain(state.session.unpublished_children().map(|(_, child)| {
+                crate::session::native_preparation_scope(&child.workspace.native_resources())
+            }))
             .chain(
                 state
                     .session
@@ -198,13 +201,11 @@ impl SessionRuntime {
         thread_id: &str,
     ) -> Result<ThreadActivation, ThreadAssemblyError> {
         let mut state = self.0.state();
-        let crate::thread_assembler::State {
-            session,
-            agent_services,
-            ..
-        } = &mut *state;
+        let crate::thread_assembler::State { session, host, .. } = &mut *state;
         session.consume_native_activation(
-            agent_services.as_ref().map(|services| &*services.events),
+            host.agent_services
+                .as_ref()
+                .map(|services| &*services.events),
             self.id(),
             thread_id,
         )
@@ -223,14 +224,7 @@ impl SessionRuntime {
     /// Shared admission order for evaluation, cold activation, user/agent input and close.
     /// Never acquire a lifecycle lock while holding this permit. No model Turn is awaited here.
     pub(crate) async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = self
-            .0
-            .state()
-            .session
-            .close
-            .operation_gates
-            .operation_gate(id);
-        gate.lock_owned().await
+        self.0.agent_operation(id).await
     }
 
     pub(crate) fn ensure_agent_admission_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
@@ -262,17 +256,17 @@ impl SessionRuntime {
     }
 
     pub(crate) fn lock_assignment(&self) -> AssignmentGuard<'_> {
-        AssignmentGuard::new(self.0.state())
+        self.0.lock_assignment()
     }
 
     #[cfg(test)]
     pub(crate) fn test_has_observation(&self) -> bool {
-        self.0.state().observation.is_some()
+        self.0.state().host.observation.is_some()
     }
 
     #[cfg(test)]
     pub(crate) fn test_has_child_factory(&self) -> bool {
-        self.0.state().child_factory.is_some()
+        self.0.state().host.child_factory.is_some()
     }
 
     /// Returns only fully assembled owners, never partially initialized resources.

@@ -471,7 +471,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
         protocol.parent_thread_id.clone(),
         &workspace,
     );
-    spec.history_sink = Some(sink);
+    spec.history_sink = Some(sink.binding());
     spec.initial_extensions.insert(
         "fixture.private-initialization".into(),
         any_agent::context::OpaquePayload::text("valid initialization"),

@@ -229,7 +229,10 @@ impl StudioThreadFactory {
                 backend: crate::AgentBackendKind::Acp,
             });
         }
-        self.bind_resource_scope(&request.id, &request.workspace_owner.native_resources())?;
+        self.bind_resource_scope(
+            &request.id,
+            &crate::session::native_preparation_scope(&request.workspace_owner.native_resources()),
+        )?;
         let PreparedChildWorkspace {
             caller_identity,
             child_identity,

@@ -28,7 +28,10 @@ impl StudioThreadFactory {
         request: ThreadPreparation,
     ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
         let id = request.identity.id();
-        self.bind_resource_scope(id, &request.workspace_owner.native_resources())?;
+        self.bind_resource_scope(
+            id,
+            &crate::session::native_preparation_scope(&request.workspace_owner.native_resources()),
+        )?;
         self.ensure_member_execution_allowed(id)
             .await
             .map_err(|error| resource_error("restore child admission", error))?;

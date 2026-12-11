@@ -1,6 +1,6 @@
 //! Paused Native installation: validate, transfer resources, configure, publish or retain cleanup.
 use super::*;
-use crate::session::{AcpHostExt, Reservation, native_preparation_scope};
+use crate::session::{Reservation, native_preparation_scope};
 use pl_studio_session::native_resources::{NativeBundle, NativeInstallation};
 
 impl SessionRuntime {
@@ -34,38 +34,10 @@ impl SessionRuntime {
         spec: &mut StudioThreadSpec,
         activation: ThreadActivation,
     ) -> Result<(AgentHost, Arc<crate::session::NativeResources>), ThreadAssemblyError> {
-        // The paused owner receives the entire physical package before its admission or
-        // observation becomes visible. Its retirement path also owns failed candidates.
-        let thread =
-            pl_studio_session::native_resources::open_paused_native(&spec.id, spec.current.take())?;
-        let resources =
-            native_preparation_scope(self.0.state().session.native_preparation(&spec.id)?);
-        let mut state = self.0.state();
-        // The factory's History writer already exists, even if Core setup fails before attach.
-        // Retain the exact binding now, without polling its History/Current attachment.
-        let close_storage = spec.history_sink.as_ref().map(|storage| {
-            CloseStorage::execution(
-                state.storage_attachment.clone(),
-                thread.clone(),
-                storage.clone(),
-                state.agent_services.is_some(),
-            )
-        });
-        state.session.members.register_paused_native(
-            spec.id.clone(),
-            activation,
-            thread.clone(),
-            spec.execution,
-            spec.parent_id.clone(),
-            pl_studio_session::members::NativeMemberAttachment::new(
-                crate::session::NativeHostResources {
-                    resources: resources.clone(),
-                    workspace_usage: spec.workspace_usage.take(),
-                    close_storage,
-                },
-            ),
-        );
-        Ok((thread, resources))
+        let (thread, resources) = self
+            .0
+            .register_native_entry(spec, activation, |host| host.agent_services.is_some())?;
+        Ok((thread, native_preparation_scope(&resources)))
     }
 
     pub(crate) async fn install_initial_bundle(
@@ -135,7 +107,7 @@ impl SessionRuntime {
         }
         let mut state = self.0.state();
         let ready = state.session.complete_native_installation(&spec.id)?;
-        if ready && let Some(services) = &state.agent_services {
+        if ready && let Some(services) = &state.host.agent_services {
             services.factory.publish_native_tool_admission(&spec.id);
         }
         Ok::<_, ThreadAssemblyError>(())
@@ -250,34 +222,23 @@ impl SessionRuntime {
         &self,
         id: &str,
         parent: Option<&str>,
-        resources: Option<crate::session::PreparedResources>,
+        resources: Option<(
+            crate::session::PreparedResources,
+            tokio_util::sync::CancellationToken,
+        )>,
     ) -> Result<Reservation, ThreadAssemblyError> {
         use crate::session::PreparedResources;
-        let mut state = self.0.state();
-        let registry = self.0.clone();
-        state.session.reserve(
-            id,
-            parent,
-            |unpublished| {
-                let resources = resources.unwrap_or_else(|| {
-                    PreparedResources::Native(
-                        unpublished
-                            .map(|child| child.workspace.native_resources())
-                            .unwrap_or_default(),
-                    )
-                });
-                let cancellation = match &resources {
-                    PreparedResources::Native(_) => Default::default(),
-                    PreparedResources::Acp(acp) => acp.host().cancellation.clone(),
-                };
-                (resources, cancellation)
-            },
-            move |id| {
-                let mut state = registry.state();
-                state.session.release_reservation(id);
-                drop(state);
-                registry.changed.notify_waiters();
-            },
-        )
+        self.0.reserve_member(id, parent, |unpublished| {
+            resources.unwrap_or_else(|| {
+                let physical = unpublished.map_or_else(
+                    || Arc::new(crate::session::NativeResources::default()) as _,
+                    |child| child.workspace.native_resources(),
+                );
+                (
+                    PreparedResources::Native(physical),
+                    tokio_util::sync::CancellationToken::new(),
+                )
+            })
+        })
     }
 }

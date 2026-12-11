@@ -1,4 +1,5 @@
 //! ACP materialization uses the original membership reservation and close owner.
+use pl_studio_session::members::AcpMemberHost;
 use std::sync::Arc;
 
 use crate::session::{AcpHostExt, AgentRuntime, PreparedResources};
@@ -250,7 +251,8 @@ impl SessionRuntime {
         }
         let purpose =
             self.operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-        Self::close_acp_resources(acp, purpose, crate::thread_assembler::AcpCloseWait::Bounded)
+        acp.clone()
+            .close_member(purpose, crate::thread_assembler::AcpCloseWait::Bounded)
             .await?;
         #[cfg(all(test, target_os = "linux"))]
         acp.retirement_pause.reach(id).await;
@@ -307,6 +309,7 @@ impl SessionRuntime {
                     })
                     .or_else(|| {
                         state
+                            .host
                             .agent_services
                             .as_ref()?
                             .events
@@ -322,7 +325,10 @@ impl SessionRuntime {
         let reservation = self.reserve_resources(
             identity.thread_id.as_str(),
             parent.as_deref(),
-            Some(PreparedResources::Acp(resources.clone())),
+            Some((
+                PreparedResources::Acp(resources.clone()),
+                resources.cancellation.clone(),
+            )),
         )?;
         self.0
             .state()
@@ -359,6 +365,7 @@ impl SessionRuntime {
         let (parent, native) = {
             let state = self.0.state();
             let services = state
+                .host
                 .agent_services
                 .as_ref()
                 .ok_or(ThreadAssemblyError::Closed)?;
@@ -382,7 +389,7 @@ impl SessionRuntime {
             let generation = generation.clone();
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
-                let services = owner.0.state().agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
+                let services = owner.0.state().host.agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
                 let status_text = match &completed.result {
                     Ok(response) => serde_json::to_value(response.stop_reason)
                         .ok()

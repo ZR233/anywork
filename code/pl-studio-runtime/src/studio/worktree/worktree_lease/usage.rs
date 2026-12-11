@@ -7,7 +7,7 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::Mutex,
 };
 
 #[derive(Debug, Clone)]
@@ -133,51 +133,20 @@ impl WorkspaceAdmission {
     }
 }
 
-struct UsageToken {
-    state: Weak<Mutex<LeaseOwnerState>>,
-    serial: u64,
-}
-impl Drop for UsageToken {
-    fn drop(&mut self) {
-        if let Some(state) = self.state.upgrade() {
-            let removed = lock_state(&state).workspace.active.remove(&self.serial);
-            drop(removed);
-        }
-    }
-}
-/// Opaque Studio workspace use; only the canonical product owner can issue or assign it.
-#[derive(Clone)]
-pub struct WorkspaceUsageLease(Arc<UsageToken>);
+pub(crate) use pl_studio_session::workspace_preparation::WeakWorkspaceUsageLease;
+pub use pl_studio_session::workspace_preparation::WorkspaceUsageLease;
 
-#[derive(Clone)]
-pub(crate) struct WeakWorkspaceUsageLease(Weak<UsageToken>);
-
-impl WorkspaceUsageLease {
-    pub(crate) fn downgrade(&self) -> WeakWorkspaceUsageLease {
-        WeakWorkspaceUsageLease(Arc::downgrade(&self.0))
-    }
+fn release_workspace_use(state: &Mutex<LeaseOwnerState>, serial: u64) {
+    let removed = lock_state(state).workspace.active.remove(&serial);
+    drop(removed);
 }
 
-impl WeakWorkspaceUsageLease {
-    pub(crate) fn upgrade(&self) -> Option<WorkspaceUsageLease> {
-        self.0.upgrade().map(WorkspaceUsageLease)
-    }
-}
 /// An already-admitted write, not a durable binding proof.
 pub(in crate::studio) struct VerifiedBindingWrite {
     confirmed: super::WorktreeLease,
     ticket: u64,
     identity: WorkspaceIdentity,
 }
-impl std::fmt::Debug for WorkspaceUsageLease {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_tuple("WorkspaceUsageLease")
-            .field(&self.0.serial)
-            .finish()
-    }
-}
-
 /// A provisional seal releases on Drop. The intent owner promotes it once the save\n/// commits or is uncertain, when releasing it is no longer safe.
 pub(in crate::studio) struct WorkspaceCloseSeal {
     owner: WorktreeLeaseOwner,
@@ -207,7 +176,7 @@ impl Drop for WorkspaceRemovalPermit {
             }
             if let Some((token, entry)) = usage.as_ref() {
                 state.workspace.active.insert(
-                    token.0.serial,
+                    token.serial(),
                     Usage {
                         owner: entry.owner.clone(),
                         target: entry.target.clone(),
@@ -300,10 +269,11 @@ impl WorktreeLeaseOwner {
                 purpose: UsagePurpose::Execution,
             },
         );
-        Ok(WorkspaceUsageLease(Arc::new(UsageToken {
-            state: Arc::downgrade(&self.state),
+        Ok(WorkspaceUsageLease::issued(
+            &self.state,
             serial,
-        })))
+            release_workspace_use,
+        ))
     }
     pub(in crate::studio) fn assign_workspace(
         &self,
@@ -311,14 +281,14 @@ impl WorktreeLeaseOwner {
         identity: WorkspaceIdentity,
     ) -> Result<()> {
         ensure!(
-            Weak::ptr_eq(&usage.0.state, &Arc::downgrade(&self.state)),
+            usage.issued_by(&self.state),
             "workspace use belongs to another runtime owner"
         );
         let mut state = lock_state(&self.state);
         let entry = state
             .workspace
             .active
-            .get(&usage.0.serial)
+            .get(&usage.serial())
             .context("workspace preparer is no longer registered")?;
         ensure!(
             entry.purpose == UsagePurpose::Execution,
@@ -353,7 +323,7 @@ impl WorktreeLeaseOwner {
         state
             .workspace
             .active
-            .get_mut(&usage.0.serial)
+            .get_mut(&usage.serial())
             .unwrap()
             .target = UsageTarget::Assigned(identity);
         Ok(())
@@ -373,20 +343,21 @@ impl WorktreeLeaseOwner {
                 purpose: UsagePurpose::CleanupResolution,
             },
         );
-        Ok(WorkspaceUsageLease(Arc::new(UsageToken {
-            state: Arc::downgrade(&self.state),
+        Ok(WorkspaceUsageLease::issued(
+            &self.state,
             serial,
-        })))
+            release_workspace_use,
+        ))
     }
     pub(in crate::studio) fn usage_owner(&self, usage: &WorkspaceUsageLease) -> Result<String> {
         ensure!(
-            Weak::ptr_eq(&usage.0.state, &Arc::downgrade(&self.state)),
+            usage.issued_by(&self.state),
             "workspace use belongs to another runtime owner"
         );
         Ok(lock_state(&self.state)
             .workspace
             .active
-            .get(&usage.0.serial)
+            .get(&usage.serial())
             .context("workspace use is no longer registered")?
             .owner
             .clone())

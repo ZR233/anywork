@@ -5,7 +5,6 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Weak};
 
 impl WorktreeLeaseOwner {
     pub(in crate::studio) fn try_seal_workspace(
@@ -124,8 +123,7 @@ impl WorktreeLeaseOwner {
     ) -> Result<WorkspaceRemovalPermit> {
         if let Some(usage) = usage {
             ensure!(
-                Weak::ptr_eq(&usage.0.state, &Arc::downgrade(&self.state))
-                    && Arc::strong_count(&usage.0) == 1,
+                usage.issued_by(&self.state) && usage.is_exclusively_held(),
                 "workspace preparation still has another live owner: {owner}"
             );
         }
@@ -155,7 +153,7 @@ impl WorktreeLeaseOwner {
             let entry = state
                 .workspace
                 .active
-                .get(&usage.0.serial)
+                .get(&usage.serial())
                 .context("workspace preparer is no longer registered")?;
             ensure!(
                 entry.owner == owner
@@ -164,7 +162,7 @@ impl WorktreeLeaseOwner {
             );
         }
         let resources = state.workspace.resources.remove(owner);
-        let transferred = usage.and_then(|usage| state.workspace.active.remove(&usage.0.serial));
+        let transferred = usage.and_then(|usage| state.workspace.active.remove(&usage.serial()));
         let blockers = state.workspace.blockers(identity, &BTreeSet::new());
         if !blockers.is_empty() {
             if let Some(resources) = resources {
@@ -174,7 +172,7 @@ impl WorktreeLeaseOwner {
                 state
                     .workspace
                     .active
-                    .insert(usage.unwrap().0.serial, entry);
+                    .insert(usage.unwrap().serial(), entry);
             }
             anyhow::bail!(
                 "workspace cleanup is blocked by agents: {}",
@@ -204,8 +202,7 @@ impl WorktreeLeaseOwner {
     ) -> Result<()> {
         if let Some(usage) = usage {
             ensure!(
-                Weak::ptr_eq(&usage.0.state, &Arc::downgrade(&self.state))
-                    && Arc::strong_count(&usage.0) == 1,
+                usage.issued_by(&self.state) && usage.is_exclusively_held(),
                 "workspace preparation still has another live owner: {owner}"
             );
             ensure!(
@@ -223,7 +220,7 @@ impl WorktreeLeaseOwner {
                     && !usage.is_some_and(|usage| state
                         .workspace
                         .active
-                        .get(&usage.0.serial)
+                        .get(&usage.serial())
                         .is_some_and(|allowed| std::ptr::eq(allowed, entry)))),
             "workspace preparation or execution is still owned by {owner}"
         );

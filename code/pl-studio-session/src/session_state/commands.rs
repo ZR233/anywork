@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::SessionState;
 
-impl<C> SessionState<C> {
+impl SessionState {
     /// The host compares the original physical binding; Session checks the
     /// published identity and backend-specific eligibility under the same lock.
     pub fn require_control_caller(

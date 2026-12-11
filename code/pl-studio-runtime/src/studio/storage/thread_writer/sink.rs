@@ -117,13 +117,14 @@ impl ThreadStorageSink {
         self
     }
 
-    pub(in crate::studio) fn into_storage(self) -> StorageSink {
+    #[cfg(test)]
+    pub(crate) fn into_storage(self) -> StorageSink {
         self.writer
     }
 
-    pub(crate) fn binding(&self) -> ThreadStorageBinding {
-        ThreadStorageBinding::new(
-            self.clone(),
+    pub(crate) fn binding(&self) -> Arc<ProjectionBinding> {
+        ProjectionBinding::new(
+            self.writer.clone(),
             self.channel().clone(),
             self.conversation.clone(),
         )
@@ -165,32 +166,5 @@ impl ThreadStorageSink {
             Some(Arc::new(move |write| completion.admitted(write))),
         )
         .await
-    }
-}
-
-/// The Runtime attachment carries its Native sink policy and the Session's original binding.
-#[derive(Debug)]
-pub(crate) struct ThreadStorageBinding {
-    pub(crate) projection: Arc<ProjectionBinding>,
-    pub(crate) storage: ThreadStorageSink,
-}
-
-impl ThreadStorageBinding {
-    pub(crate) fn new(
-        storage: ThreadStorageSink,
-        channel: Arc<HistoryChannel>,
-        conversation: Arc<ConversationStore>,
-    ) -> Self {
-        Self {
-            projection: ProjectionBinding::new(storage.writer.clone(), channel, conversation),
-            storage,
-        }
-    }
-}
-
-impl std::ops::Deref for ThreadStorageBinding {
-    type Target = ProjectionBinding;
-    fn deref(&self) -> &ProjectionBinding {
-        &self.projection
     }
 }

@@ -53,6 +53,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
@@ -141,7 +142,7 @@ impl SessionRuntime {
         thread: &AgentHost,
     ) -> Result<(), ThreadAssemblyError> {
         self.ensure_agent_admission_open(id)?;
-        let services = self.0.state().agent_services.clone();
+        let services = self.0.state().host.agent_services.clone();
         // Standalone assemblers have no product configuration owner. Studio always installs one
         // before assembly, so every production path resolves its frozen selector against it.
         if let Some(services) = services {
@@ -173,6 +174,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;

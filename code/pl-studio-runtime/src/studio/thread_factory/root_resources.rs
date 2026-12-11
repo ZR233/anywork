@@ -31,7 +31,10 @@ impl StudioThreadFactory {
             mut current,
         } = request;
         let id = identity.id();
-        self.bind_resource_scope(id, &workspace_owner.native_resources())?;
+        self.bind_resource_scope(
+            id,
+            &crate::session::native_preparation_scope(&workspace_owner.native_resources()),
+        )?;
         let thread = self.thread_record(id).await?;
         if identity.parent_thread_id.is_some() || thread.parent_thread_id.is_some() {
             return Err(ThreadAssemblyError::Identity(id.into()));

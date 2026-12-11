@@ -10,9 +10,7 @@ use any_agent::thread::AgentHost;
 
 use super::{SessionPhase, SessionRuntime};
 use crate::thread_assembler::{AssignmentGuard, SessionAssignment, ThreadAssemblyError};
-use pl_studio_session::{
-    AssignmentAdmission as GenerationAdmission, AssignmentSlot, SessionGeneration,
-};
+use pl_studio_session::SessionGeneration;
 
 pub(crate) type SessionTable = pl_studio_session::SessionTable<SessionRuntime>;
 pub(crate) type WeakSessionTable = pl_studio_session::WeakSessionTable<SessionRuntime>;
@@ -56,23 +54,6 @@ impl SessionGeneration for SessionRuntime {
 
     fn closed() -> Self::Error {
         ThreadAssemblyError::Closed
-    }
-}
-
-impl AssignmentSlot<SessionAssignment, ThreadAssemblyError> for AssignmentGuard<'_> {
-    fn admission(
-        &mut self,
-        assignment: &SessionAssignment,
-    ) -> GenerationAdmission<ThreadAssemblyError> {
-        AssignmentGuard::admission(&*self, assignment)
-    }
-
-    fn accepts(&mut self, assignment: &SessionAssignment) -> Result<(), ThreadAssemblyError> {
-        AssignmentGuard::accepts(&*self, assignment)
-    }
-
-    fn commit(&mut self, assignment: &SessionAssignment) {
-        AssignmentGuard::commit(self, assignment)
     }
 }
 
