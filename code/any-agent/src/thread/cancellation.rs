@@ -15,6 +15,7 @@ pub(super) struct InterruptHandle {
 struct InterruptState {
     active: Option<CancellationToken>,
     closing: Option<super::owner::ClosePurpose>,
+    execution_sealed: bool,
     resources_sealed: bool,
     resources: OwnedResources,
     /// Monotonic count of stop requests issued against this Thread.
@@ -26,22 +27,41 @@ struct InterruptState {
 
 impl InterruptHandle {
     /// Installs the one active token under the same lock used by direct Stop and shutdown.
-    pub(super) fn activate(&self, parent: &CancellationToken) -> ActiveExecution {
-        let token = parent.child_token();
+    pub(super) fn activate(
+        &self,
+        parent: &CancellationToken,
+    ) -> Result<ActiveExecution, ThreadError> {
+        let token;
         {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closing.is_some() || self.shutdown.is_cancelled() {
-                token.cancel();
+            if state.closing.is_some() || state.execution_sealed {
+                return Err(ThreadError::Closed);
             }
+            token = parent.child_token();
             state.active = Some(token.clone());
         }
-        ActiveExecution {
+        Ok(ActiveExecution {
             handle: self.clone(),
             token,
-        }
+        })
+    }
+
+    pub(super) fn seal_execution_admission(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .execution_sealed = true;
+    }
+
+    pub(super) fn execution_is_sealed(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.execution_sealed || state.closing.is_some()
     }
     pub(super) fn begin_close(&self) {
         self.begin_close_with_purpose(super::owner::ClosePurpose::Preserve);
@@ -133,6 +153,7 @@ impl InterruptHandle {
     }
 
     pub(super) fn request_shutdown(&self) {
+        self.seal_execution_admission();
         // No actor/storage wait and no mutex held while cancellation wakes executors.
         self.shutdown.cancel();
         let token = self.active_token();

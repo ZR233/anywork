@@ -1,7 +1,7 @@
 //! FRB DTO for the Studio shutdown report.
 //!
-//! Mirrors the runtime protocol shape (`StudioShutdownReport`); `code` is a stable diagnostic
-//! code string, not a typed error enum. Serialized camelCase with no raw JSON compatibility.
+//! Mirrors the runtime protocol shape (`StudioShutdownReport`), including each owner's typed
+//! close status, release evidence and issues.
 
 use serde::{Deserialize, Serialize};
 
@@ -60,12 +60,127 @@ pub struct BridgeShutdownIssue {
     pub correlation_id: String,
 }
 
+/// Stable identity of the original resource owner, optionally scoped to an incarnation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeShutdownResourceId {
+    pub domain: BridgeShutdownResourceDomain,
+    pub owner_id: String,
+    pub agent_id: Option<String>,
+    pub epoch: Option<String>,
+    pub resource_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeShutdownResourceDomain {
+    Runtime,
+    Lifecycle,
+    Session,
+    Thread,
+    Program,
+    Acp,
+    ReliableDelivery,
+    Observation,
+    Directory,
+    Current,
+    History,
+    Calls,
+    ProductDatabase,
+    CallsDatabase,
+    RunExport,
+    LocalExecutor,
+    RemoteExecutor,
+    Mcp,
+    Lsp,
+    Ssh,
+    Authentication,
+    Catalog,
+    Titles,
+    Recovery,
+    Bot,
+    Bridge,
+    Update,
+    InstanceLock,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeShutdownOperation {
+    SealAdmission,
+    RequestStop,
+    Settle,
+    FlushThrough,
+    Finalize,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeCloseStatus {
+    Closed,
+    Failed,
+    Blocked,
+    TimedOut,
+    NotStarted,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeReleaseState {
+    Released,
+    Retained,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeShutdownIssueCode {
+    Thread,
+    ThreadAssembly,
+    Program,
+    TaskPanicked,
+    TaskCancelled,
+    Observation,
+    Storage,
+    Database,
+    Io,
+    PersistenceGap,
+    DeadlineExceeded,
+    Unclassified,
+}
+
+/// The owning domain's issue, distinct from the aggregate stage diagnostic.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeResourceShutdownIssue {
+    pub code: BridgeShutdownIssueCode,
+    pub source_code: Option<String>,
+    pub correlation_id: Option<String>,
+    pub retryable: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeResourceCloseReport {
+    pub resource: BridgeShutdownResourceId,
+    pub operation: BridgeShutdownOperation,
+    pub status: BridgeCloseStatus,
+    pub release: BridgeReleaseState,
+    pub blocked_by: Vec<BridgeShutdownResourceId>,
+    pub issues: Vec<BridgeResourceShutdownIssue>,
+    pub elapsed_ms: u64,
+    pub remaining_ms: Option<u64>,
+}
+
 /// Result of `shutdown_runtime(remaining_ms)`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeShutdownReport {
     pub outcome: BridgeShutdownOutcome,
     pub issues: Vec<BridgeShutdownIssue>,
+    pub resources: Vec<BridgeResourceCloseReport>,
     pub persistence: BridgePendingPersistence,
 }
 
@@ -74,6 +189,7 @@ impl BridgeShutdownReport {
         Self {
             outcome: BridgeShutdownOutcome::NotStarted,
             issues: Vec::new(),
+            resources: Vec::new(),
             persistence: BridgePendingPersistence::Drained,
         }
     }
@@ -93,5 +209,6 @@ pub enum BridgeShutdownProgress {
     StoppingAgents,
     StoppingMcp,
     StoppingLsp,
+    ClosingStores,
     Stopped,
 }

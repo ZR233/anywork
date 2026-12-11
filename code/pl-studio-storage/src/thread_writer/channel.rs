@@ -91,6 +91,8 @@ pub(super) struct Progress {
     pub(super) in_flight: Option<batch::FrozenBatch>,
     /// Highest fixed barrier target; cancelling a waiter does not retract its request.
     pub(super) flush_target: u64,
+    /// Frozen effect boundaries awaiting the corresponding committed event position.
+    pub(super) write_cuts: BTreeMap<u64, Arc<std::sync::OnceLock<u64>>>,
     pub(super) effect_bytes: u64,
     /// Conservatively charged entries in `pending_saved_at`.
     pub(super) queue_metadata_bytes: u64,
@@ -241,6 +243,28 @@ pub struct HistoryStatus {
     pub queued_bytes: u64,
     isolated_projection_failed: bool,
 }
+
+/// The admitted effect prefix of one History channel, not an event sequence.
+#[derive(Debug, Clone)]
+pub struct HistoryWriteTarget {
+    owner: std::sync::Weak<HistoryChannel>,
+    effect_sequence: u64,
+    event_position: Arc<std::sync::OnceLock<u64>>,
+}
+
+impl HistoryWriteTarget {
+    pub fn effect_sequence(&self) -> u64 {
+        self.effect_sequence
+    }
+
+    pub(super) fn event_position(&self) -> Option<u64> {
+        self.event_position.get().copied()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("history target belongs to another channel")]
+pub struct HistoryTargetWrongOwner;
 
 /// What the writer loop has to do next.
 /// Reliable admission state owned by the session manager, not by a writer incarnation.
@@ -558,6 +582,60 @@ impl HistoryChannel {
             .set_capacity_notifier(channel.capacity_changed.clone());
         channel
     }
+    pub(super) fn freeze_write_target(
+        self: &Arc<Self>,
+        event_position: impl FnOnce() -> Option<u64>,
+    ) -> HistoryWriteTarget {
+        let mut progress = self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let effect_sequence = progress
+            .effects
+            .back()
+            .map_or(progress.durable, |tail| tail.sequence);
+        let event_position = if effect_sequence <= progress.durable {
+            let position = std::sync::OnceLock::new();
+            if let Some(event_position) = event_position() {
+                let _ = position.set(event_position);
+            }
+            Arc::new(position)
+        } else {
+            progress
+                .write_cuts
+                .entry(effect_sequence)
+                .or_default()
+                .clone()
+        };
+        drop(progress);
+        self.changed.notify_one();
+        HistoryWriteTarget {
+            owner: Arc::downgrade(self),
+            effect_sequence,
+            event_position,
+        }
+    }
+
+    pub(crate) fn freeze_admitted_prefix(self: &Arc<Self>) -> HistoryWriteTarget {
+        // The coordinator acknowledges effects. Only the sink with a HistoryStore can
+        // sign a reader's event boundary for an already-durable prefix.
+        self.freeze_write_target(|| None)
+    }
+
+    pub(crate) async fn flush_admitted_prefix(
+        &self,
+        id: &str,
+        target: &HistoryWriteTarget,
+    ) -> Result<u64> {
+        ensure!(
+            std::ptr::eq(self, target.owner.as_ptr()),
+            HistoryTargetWrongOwner
+        );
+        self.await_admitted_durable(id, target.effect_sequence)
+            .await?;
+        Ok(target.effect_sequence)
+    }
+
     /// Wait only for an already handed-over effect, never for a producer's future projection.
     pub async fn await_handoff_durable(&self, id: &str, sequence: u64) -> Result<()> {
         ensure!(

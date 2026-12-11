@@ -84,6 +84,29 @@ impl Drop for Inner {
     }
 }
 
+/// A committed effect prefix with its exact History event boundary. Convert it to a
+/// reader-bound HistoryCut through RunHistoryLease::issue_receipt_window.
+#[derive(Debug, Clone)]
+pub struct HistoryWriteReceipt {
+    pub(super) database_id: String,
+    pub(super) effect_sequence: u64,
+    pub(super) event_sequence: u64,
+}
+
+impl HistoryWriteReceipt {
+    pub fn effect_sequence(&self) -> u64 {
+        self.effect_sequence
+    }
+
+    pub fn event_sequence(&self) -> u64 {
+        self.event_sequence
+    }
+
+    pub(crate) fn database_id(&self) -> &str {
+        &self.database_id
+    }
+}
+
 /// Cloneable sink attached to one core owner incarnation.
 #[derive(Clone)]
 pub struct ThreadStorageSink(Arc<Inner>, Option<Arc<str>>);
@@ -456,6 +479,33 @@ impl ThreadStorageSink {
         self.1.clone()
     }
 
+    /// Freeze the actual queue tail under the original admission lock. The writer ends
+    /// a transaction at this boundary even if producers continue admitting a new suffix.
+    pub fn freeze_write_target(&self) -> HistoryWriteTarget {
+        self.0
+            .channel
+            .freeze_write_target(|| Some(self.0.history.durable_head()))
+    }
+
+    pub async fn flush_write_target(
+        &self,
+        target: &HistoryWriteTarget,
+    ) -> Result<HistoryWriteReceipt> {
+        let effect_sequence = self
+            .0
+            .channel
+            .flush_admitted_prefix(self.thread_id(), target)
+            .await?;
+        let event_sequence = target
+            .event_position()
+            .context("committed History target has no event boundary")?;
+        Ok(HistoryWriteReceipt {
+            database_id: self.0.history.database_id().to_owned(),
+            effect_sequence,
+            event_sequence,
+        })
+    }
+
     pub fn channel(&self) -> &Arc<HistoryChannel> {
         &self.0.channel
     }
@@ -530,6 +580,7 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
         "history queue prefix changed before acknowledgement"
     );
     let mut index = inner.channel.order_index.lock_state();
+    let event_sequence = inner.history.durable_head();
     let mut released_bytes = 0_u64;
     for _ in selected {
         let committed = progress.effects.pop_front().expect("checked queue prefix");
@@ -542,6 +593,14 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
             .saturating_add(bytes)
             .saturating_add(PENDING_AGE_METADATA_BYTES);
         progress.durable = committed.sequence;
+        if let Some(position) = progress.write_cuts.remove(&committed.sequence) {
+            // A freeze either sees this already-selected batch tail or bounds a later batch.
+            debug_assert_eq!(
+                selected.last().map(|effect| effect.sequence),
+                Some(committed.sequence)
+            );
+            let _ = position.set(event_sequence);
+        }
     }
     inner
         .channel
@@ -1239,4 +1298,120 @@ pub(super) fn boundary_ids(effect: &any_agent::thread::ThreadEffectBatch) -> Vec
     };
     ids.extend(fresh_background);
     ids
+}
+
+#[cfg(test)]
+mod write_target_tests {
+    use super::*;
+    use crate::{
+        coordinator::ThreadPersistenceCoordinator,
+        current_file::LegacyCurrentCodec,
+        history::{HistoryLimits, RunHistoryLease},
+    };
+    use any_agent::thread::{AgentHost, ThreadEffectBatch, current::RuntimeEpoch};
+
+    #[tokio::test]
+    async fn history_write_target_keeps_its_committed_event_cut_after_tail_commits() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let thread = "history-target";
+        let history = HistoryStore::open(
+            directory.path().join("history.sqlite"),
+            thread,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let resources = FileResourceStore::new(directory.path().join("resources"));
+        let lease = RunHistoryLease::new(&history, resources.clone());
+        let coordinator = ThreadPersistenceCoordinator::new(
+            |path| Ok(path.to_string_lossy().into_owned()),
+            LegacyCurrentCodec {
+                schema_version: |_| anyhow::bail!("unexpected legacy Current"),
+                recognizes: |_| false,
+                decode: |_, _, _| anyhow::bail!("unexpected legacy Current"),
+            },
+        );
+        let registration = coordinator.register_history_writer(thread)?;
+        let channel = registration.channel.clone();
+        let sink = ThreadStorageSink::start(
+            history.clone(),
+            channel.clone(),
+            resources,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await?;
+        let core = AgentHost::start_current(thread.into(), None)?;
+
+        let enqueue = |sequence| -> Result<_> {
+            let effect = Arc::new(ThreadEffectBatch {
+                thread_id: thread.into(),
+                sequence,
+                committed_at: 1_700_000_000,
+                ..Default::default()
+            });
+            let export = Arc::new(HistoryExport {
+                effect,
+                state: core.snapshot(),
+                output_claim: None,
+            });
+            sink.admit_export(thread, export.clone())?;
+            let prepared = Arc::new(PreparedHistoryFacts {
+                sequence,
+                committed_at: export.effect.committed_at,
+                run_id: RuntimeEpoch::new(), // distinct persisted run event in each effect
+                history_events: Arc::default(),
+                history_turns: Arc::default(),
+                history_turn_details: Arc::default(),
+                history_sources: Arc::default(),
+                retained_resources: Arc::default(),
+                terminal_turn_id: None,
+                parent_report: None,
+                parent_finish: None,
+                terminal_retention: None,
+                review_delivery: Arc::default(),
+            });
+            Ok((export, prepared))
+        };
+
+        // Freeze before either effect is prepared so the writer cannot race past the cut.
+        let (first, first_facts) = enqueue(1)?;
+        let prefix = sink.freeze_write_target();
+        let (second, second_facts) = enqueue(2)?;
+        let tail = sink.freeze_write_target();
+        channel.accept_prepared(&first, first_facts)?;
+        channel.accept_prepared(&second, second_facts)?;
+
+        let reported =
+            tokio::time::timeout(Duration::from_secs(5), coordinator.flush_admitted_history())
+                .await?;
+        assert_eq!(
+            *reported[thread]
+                .as_ref()
+                .expect("registered History prefix committed"),
+            2
+        );
+        let final_saved =
+            tokio::time::timeout(Duration::from_secs(5), sink.flush_write_target(&tail)).await??;
+        assert_eq!(final_saved.effect_sequence(), 2);
+        assert_eq!(final_saved.event_sequence(), 2);
+        let saved = sink.flush_write_target(&prefix).await?;
+        assert_eq!(saved.effect_sequence(), 1);
+        let window = lease.issue_receipt_window(&saved)?;
+        assert_eq!(
+            window.position().sequence,
+            1,
+            "a late receipt cannot expand to the later commit"
+        );
+        assert_eq!(window.head().await?, 2, "the tail really committed");
+        assert_eq!(sink.flush_write_target(&prefix).await?.event_sequence(), 1);
+        drop(window);
+        drop(lease);
+
+        channel.stop_and_join().await?;
+        core.close().await?;
+        history.close().await?;
+        Ok(())
+    }
 }

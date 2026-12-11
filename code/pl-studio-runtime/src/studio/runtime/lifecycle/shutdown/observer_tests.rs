@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use pl_lifecycle::CloseError;
 use tokio::sync::oneshot;
 
@@ -14,6 +14,7 @@ use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::observation_lifecycle::{
     ObservationCloseError, ObserverTask, RuntimeObservationOwner,
 };
+use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
 struct PausedProjection {
     _temp: tempfile::TempDir,
@@ -87,11 +88,25 @@ fn stage<'a>(report: &'a StageReport, name: &str) -> &'a StageOutcome {
         .expect("original stage ID")
 }
 
+async fn finish_empty_session(runtime: &StudioRuntime) -> Result<()> {
+    runtime.finish_thread_lifecycle().await?;
+    let settled = runtime.settle_session_execution().await;
+    ensure!(
+        settled.production_stopped
+            && settled.membership == pl_studio_session::shutdown::RegistrationBoundary::Frozen
+            && settled.members.is_empty()
+            && settled.resources.is_empty(),
+        "fixture Session must reach a frozen, empty settled report: {settled:?}"
+    );
+    runtime.finish_thread_delivery().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn paused_refresh_blocks_lsp_and_ssh_until_same_projection_ack() -> Result<()> {
     let mut fixture = PausedProjection::new().await?;
     fixture.runtime.broadcast_cancel().await;
-    fixture.runtime.shutdown_agent_framework().await?;
+    finish_empty_session(&fixture.runtime).await?;
     let mut shutdown = Box::pin(fixture.runtime.shutdown_runtime());
     tokio::select! {
         result = &mut shutdown => { let _ = result; anyhow::bail!("shutdown completed before projection ACK"); },
@@ -123,12 +138,21 @@ async fn paused_refresh_blocks_lsp_and_ssh_until_same_projection_ack() -> Result
 async fn projection_timeout_keeps_services_and_original_resource_for_strict_retry() -> Result<()> {
     let fixture = PausedProjection::new().await?;
     fixture.runtime.broadcast_cancel().await;
-    fixture.runtime.shutdown_agent_framework().await?;
+    finish_empty_session(&fixture.runtime).await?;
     let deadline = Instant::now() + Duration::from_millis(20);
     let budget = ShutdownBudget::at_deadline(deadline);
-    let report = fixture.runtime.run_shutdown_stages(budget, None).await;
+    let report = fixture
+        .runtime
+        .run_shutdown_stages(budget.clone(), None)
+        .await;
     assert_eq!(budget.deadline(), Some(deadline));
-    assert!(stage(&report, "agentFramework").is_done());
+    assert!(
+        !report
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.stage == "agentFramework"),
+        "empty, successfully settled Session has no fabricated stage report"
+    );
     assert!(matches!(
         stage(&report, "lspState").status,
         StageStatus::TimedOut
@@ -252,6 +276,121 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     Ok(())
 }
 
+#[tokio::test]
+async fn released_lifecycle_join_error_preserves_diagnostic_and_allows_independent_writes()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let runtime = runtime_with_fresh_observer(temp.path()).await?;
+    assert!(
+        runtime.agent_facility.persistence.lock().await.is_some(),
+        "fixture must own the real write-behind persistence writer"
+    );
+    let writer = runtime.agent_facility.directory_state.persistence_writer();
+    writer.flush().await?;
+    // Hold SQLite's real writer lock, so the 42 accepted, distinct directory
+    // mutations cannot become durable before the shutdown fixture observes them.
+    let database_path = runtime.store.product().paths().database();
+    let blocking_connection =
+        sea_orm::Database::connect(format!("sqlite://{}?mode=rw", database_path.display())).await?;
+    let transaction = blocking_connection
+        .get_sqlite_connection_pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await?;
+    let initial_ticket = writer.admitted_ticket();
+    for number in 0..42 {
+        let target = writer.record_directory_target(DirectoryDelta::upsert_project(
+            ProjectDirectoryRecord {
+                id: format!("shutdown-prefix-project-{number}"),
+                kind: crate::WorkspaceKind::Project,
+                name: format!("Shutdown Prefix {number}"),
+                path: temp
+                    .path()
+                    .join(format!("project-{number}"))
+                    .to_string_lossy()
+                    .into_owned(),
+                ssh_alias: None,
+                created_at: 1,
+                updated_at: 1,
+                last_opened_at: None,
+                closed: false,
+            },
+        ));
+        assert!(
+            target.is_some(),
+            "non-empty mutation has a real writer target"
+        );
+    }
+    let ticket = initial_ticket + 42;
+    assert_eq!(writer.admitted_ticket(), ticket);
+    // A fixed target after each mutation prevents coalescing across it.
+    assert_eq!(ticket - writer.saved_watermark(), 42);
+
+    // Inject a completed, failed lifecycle owner through the production framework stage.
+    let task = tokio::spawn(async { panic!("injected framework producer failure") });
+    *runtime.thread_lifecycle_task.lock().await =
+        Some(crate::studio::runtime::background_task::BackgroundTask::new(task));
+    assert!(
+        crate::studio::runtime::background_task::finish(&runtime.thread_lifecycle_task)
+            .await
+            .is_err(),
+        "the producer failure must be settled before shutdown starts"
+    );
+
+    runtime.broadcast_cancel().await;
+    let shutdown = runtime.run_shutdown_stages(ShutdownBudget::unbounded(), Some(42));
+    tokio::pin!(shutdown);
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    assert!(writer.saved_watermark() < ticket);
+    transaction.rollback().await?;
+    blocking_connection.close().await?;
+    let report = shutdown.await;
+
+    assert!(
+        matches!(
+            &stage(&report, "threadLifecycle").status,
+            StageStatus::ReleasedWithIssue(error)
+                if error
+                    .downcast_ref::<Arc<tokio::task::JoinError>>()
+                    .is_some_and(|join| join.is_panic())
+        ),
+        "a completed lifecycle panic must retain its JoinError diagnostic while confirming release"
+    );
+    assert!(
+        !report
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.stage == "agentFramework"),
+        "a successful empty Session is a domain fact, not a fabricated stage outcome"
+    );
+    assert!(
+        report
+            .domains
+            .iter()
+            .all(|resource| { resource.resource.domain != crate::ShutdownResourceDomain::Session })
+    );
+    assert!(
+        stage(&report, "directoryPrefix").is_done(),
+        "the independent accepted directory prefix must flush despite the lifecycle issue"
+    );
+    assert!(stage(&report, "threadDelivery").is_done());
+    assert!(stage(&report, "persistence").is_done());
+    assert!(
+        writer.saved_watermark() >= ticket,
+        "real writer must durably commit the submitted directory prefix"
+    );
+    assert!(
+        matches!(report.persistence, crate::StudioPendingPersistence::Drained),
+        "real persistence facts must report drained after both write stages complete"
+    );
+    assert!(runtime.agent_facility.persistence.lock().await.is_none());
+
+    // Keep the lifecycle diagnostic in its stage outcome while cleaning temporary fixture owners.
+    runtime.flush_persistence().await?;
+    runtime.statistics.calls().close().await?;
+    runtime.store.product().close().await?;
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_deadline() {
     let observations = Arc::new(RuntimeObservationOwner::new());
@@ -283,7 +422,7 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
     let bounded = ShutdownBudget::at_deadline(deadline.into_std());
     let mut first = Box::pin(run_observer_stage(
         observations.clone(),
-        bounded,
+        bounded.clone(),
         stage_order::LSP_STATE,
     ));
     assert!(futures::poll!(&mut first).is_pending());
@@ -419,6 +558,14 @@ async fn exit_retains_the_instance_lock_until_the_original_writer_confirms() -> 
     let report = runtime.shutdown_runtime_for_exit(100, Vec::new()).await;
     assert_eq!(report.outcome, StudioShutdownOutcome::Degraded);
     assert!(RuntimeLock::acquire(&lock_path, StudioHostKind::Test).is_err());
+    // Exit waiting can time out just before the owned attempt posts its
+    // report. A strict retry is admitted after that original attempt ends.
+    let attempt = runtime
+        .shutdown_run
+        .current_attempt()
+        .context("original shutdown attempt")?;
+    let completed = tokio::time::timeout(Duration::from_secs(15), attempt.join()).await??;
+    assert_eq!(completed.outcome, StudioShutdownOutcome::Degraded);
     release.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(15), runtime.shutdown_runtime()).await??;
     let _new_owner = RuntimeLock::acquire(&lock_path, StudioHostKind::Test)?;

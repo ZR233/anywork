@@ -35,7 +35,7 @@ from anywork_harbor.errors import AnywkArtifactError, AnywkSetupError, classify_
 )
 def test_typed_mapping_precedence(exit_code, category, kind, status, code, expected):
     result = {
-        "error": {
+        "executionError": {
             "turnFailure": {
                 "category": category,
                 "providerKind": kind,

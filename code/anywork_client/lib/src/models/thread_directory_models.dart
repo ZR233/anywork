@@ -487,6 +487,7 @@ enum StudioShutdownPhase {
   stoppingAgents,
   stoppingMcp,
   stoppingLsp,
+  closingStores,
   stopped;
 
   int get index1 => index + 1;
@@ -504,6 +505,7 @@ sealed class StudioShutdownProgress {
     StoppingAgentsProgress() => StudioShutdownPhase.stoppingAgents,
     StoppingMcpProgress() => StudioShutdownPhase.stoppingMcp,
     StoppingLspProgress() => StudioShutdownPhase.stoppingLsp,
+    ClosingStoresProgress() => StudioShutdownPhase.closingStores,
     StoppedProgress() => StudioShutdownPhase.stopped,
   };
 }
@@ -532,6 +534,10 @@ final class StoppingMcpProgress extends StudioShutdownProgress {
 
 final class StoppingLspProgress extends StudioShutdownProgress {
   const StoppingLspProgress();
+}
+
+final class ClosingStoresProgress extends StudioShutdownProgress {
+  const ClosingStoresProgress();
 }
 
 final class StoppedProgress extends StudioShutdownProgress {

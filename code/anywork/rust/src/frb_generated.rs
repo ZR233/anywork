@@ -16539,6 +16539,21 @@ impl SseDecode for crate::api::studio::types::runtime::BridgeCloseFailedAgent {
     }
 }
 
+impl SseDecode for crate::api::studio::types::shutdown::BridgeCloseStatus {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::shutdown::BridgeCloseStatus::Closed,
+            1 => crate::api::studio::types::shutdown::BridgeCloseStatus::Failed,
+            2 => crate::api::studio::types::shutdown::BridgeCloseStatus::Blocked,
+            3 => crate::api::studio::types::shutdown::BridgeCloseStatus::TimedOut,
+            4 => crate::api::studio::types::shutdown::BridgeCloseStatus::NotStarted,
+            _ => unreachable!("Invalid variant for BridgeCloseStatus: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::runtime::BridgeClosedAgent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -20931,6 +20946,19 @@ impl SseDecode for crate::api::studio::types::runtime::BridgeRefreshingResource 
     }
 }
 
+impl SseDecode for crate::api::studio::types::shutdown::BridgeReleaseState {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::shutdown::BridgeReleaseState::Released,
+            1 => crate::api::studio::types::shutdown::BridgeReleaseState::Retained,
+            2 => crate::api::studio::types::shutdown::BridgeReleaseState::Unknown,
+            _ => unreachable!("Invalid variant for BridgeReleaseState: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::command::BridgeRenameThreadCommandReply {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -20962,6 +20990,44 @@ impl SseDecode for crate::api::studio::types::cost::BridgeReportedCostKind {
     }
 }
 
+impl SseDecode for crate::api::studio::types::shutdown::BridgeResourceCloseReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_resource =
+            <crate::api::studio::types::shutdown::BridgeShutdownResourceId>::sse_decode(
+                deserializer,
+            );
+        let mut var_operation =
+            <crate::api::studio::types::shutdown::BridgeShutdownOperation>::sse_decode(
+                deserializer,
+            );
+        let mut var_status =
+            <crate::api::studio::types::shutdown::BridgeCloseStatus>::sse_decode(deserializer);
+        let mut var_release =
+            <crate::api::studio::types::shutdown::BridgeReleaseState>::sse_decode(deserializer);
+        let mut var_blockedBy =
+            <Vec<crate::api::studio::types::shutdown::BridgeShutdownResourceId>>::sse_decode(
+                deserializer,
+            );
+        let mut var_issues =
+            <Vec<crate::api::studio::types::shutdown::BridgeResourceShutdownIssue>>::sse_decode(
+                deserializer,
+            );
+        let mut var_elapsedMs = <u64>::sse_decode(deserializer);
+        let mut var_remainingMs = <Option<u64>>::sse_decode(deserializer);
+        return crate::api::studio::types::shutdown::BridgeResourceCloseReport {
+            resource: var_resource,
+            operation: var_operation,
+            status: var_status,
+            release: var_release,
+            blocked_by: var_blockedBy,
+            issues: var_issues,
+            elapsed_ms: var_elapsedMs,
+            remaining_ms: var_remainingMs,
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::presentation::BridgeResourceContentRef {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -20972,6 +21038,27 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeResourceConten
             resource_id: var_resourceId,
             bytes: var_bytes,
             media_type: var_mediaType,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::shutdown::BridgeResourceShutdownIssue {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_code =
+            <crate::api::studio::types::shutdown::BridgeShutdownIssueCode>::sse_decode(
+                deserializer,
+            );
+        let mut var_sourceCode = <Option<String>>::sse_decode(deserializer);
+        let mut var_correlationId = <Option<String>>::sse_decode(deserializer);
+        let mut var_retryable = <bool>::sse_decode(deserializer);
+        let mut var_message = <String>::sse_decode(deserializer);
+        return crate::api::studio::types::shutdown::BridgeResourceShutdownIssue {
+            code: var_code,
+            source_code: var_sourceCode,
+            correlation_id: var_correlationId,
+            retryable: var_retryable,
+            message: var_message,
         };
     }
 }
@@ -21695,6 +21782,44 @@ impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownIssue {
     }
 }
 
+impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownIssueCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Thread,
+            1 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::ThreadAssembly,
+            2 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Program,
+            3 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::TaskPanicked,
+            4 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::TaskCancelled,
+            5 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Observation,
+            6 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Storage,
+            7 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Database,
+            8 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Io,
+            9 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::PersistenceGap,
+            10 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::DeadlineExceeded,
+            11 => crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Unclassified,
+            _ => unreachable!("Invalid variant for BridgeShutdownIssueCode: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownOperation {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::shutdown::BridgeShutdownOperation::SealAdmission,
+            1 => crate::api::studio::types::shutdown::BridgeShutdownOperation::RequestStop,
+            2 => crate::api::studio::types::shutdown::BridgeShutdownOperation::Settle,
+            3 => crate::api::studio::types::shutdown::BridgeShutdownOperation::FlushThrough,
+            4 => crate::api::studio::types::shutdown::BridgeShutdownOperation::Finalize,
+            5 => crate::api::studio::types::shutdown::BridgeShutdownOperation::Close,
+            _ => unreachable!("Invalid variant for BridgeShutdownOperation: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownOutcome {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -21733,6 +21858,9 @@ impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownProgress {
                 return crate::api::studio::types::shutdown::BridgeShutdownProgress::StoppingLsp;
             }
             6 => {
+                return crate::api::studio::types::shutdown::BridgeShutdownProgress::ClosingStores;
+            }
+            7 => {
                 return crate::api::studio::types::shutdown::BridgeShutdownProgress::Stopped;
             }
             _ => {
@@ -21751,6 +21879,10 @@ impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownReport {
             <Vec<crate::api::studio::types::shutdown::BridgeShutdownIssue>>::sse_decode(
                 deserializer,
             );
+        let mut var_resources =
+            <Vec<crate::api::studio::types::shutdown::BridgeResourceCloseReport>>::sse_decode(
+                deserializer,
+            );
         let mut var_persistence =
             <crate::api::studio::types::shutdown::BridgePendingPersistence>::sse_decode(
                 deserializer,
@@ -21758,7 +21890,74 @@ impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownReport {
         return crate::api::studio::types::shutdown::BridgeShutdownReport {
             outcome: var_outcome,
             issues: var_issues,
+            resources: var_resources,
             persistence: var_persistence,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownResourceDomain {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Runtime,
+            1 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Lifecycle,
+            2 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Session,
+            3 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Thread,
+            4 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Program,
+            5 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Acp,
+            6 => {
+                crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::ReliableDelivery
+            }
+            7 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Observation,
+            8 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Directory,
+            9 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Current,
+            10 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::History,
+            11 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Calls,
+            12 => {
+                crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::ProductDatabase
+            }
+            13 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::CallsDatabase,
+            14 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::RunExport,
+            15 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::LocalExecutor,
+            16 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::RemoteExecutor,
+            17 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Mcp,
+            18 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Lsp,
+            19 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Ssh,
+            20 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Authentication,
+            21 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Catalog,
+            22 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Titles,
+            23 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Recovery,
+            24 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Bot,
+            25 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Bridge,
+            26 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Update,
+            27 => crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::InstanceLock,
+            _ => unreachable!(
+                "Invalid variant for BridgeShutdownResourceDomain: {}",
+                inner
+            ),
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::shutdown::BridgeShutdownResourceId {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_domain =
+            <crate::api::studio::types::shutdown::BridgeShutdownResourceDomain>::sse_decode(
+                deserializer,
+            );
+        let mut var_ownerId = <String>::sse_decode(deserializer);
+        let mut var_agentId = <Option<String>>::sse_decode(deserializer);
+        let mut var_epoch = <Option<String>>::sse_decode(deserializer);
+        let mut var_resourceId = <Option<String>>::sse_decode(deserializer);
+        return crate::api::studio::types::shutdown::BridgeShutdownResourceId {
+            domain: var_domain,
+            owner_id: var_ownerId,
+            agent_id: var_agentId,
+            epoch: var_epoch,
+            resource_id: var_resourceId,
         };
     }
 }
@@ -27752,6 +27951,38 @@ impl SseDecode for Vec<crate::api::studio::types::runtime::BridgeRecoveryIssueAc
     }
 }
 
+impl SseDecode for Vec<crate::api::studio::types::shutdown::BridgeResourceCloseReport> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::shutdown::BridgeResourceCloseReport>::sse_decode(
+                    deserializer,
+                ),
+            );
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::studio::types::shutdown::BridgeResourceShutdownIssue> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::shutdown::BridgeResourceShutdownIssue>::sse_decode(
+                    deserializer,
+                ),
+            );
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::studio::types::command::BridgeResourceStamp> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -27802,6 +28033,22 @@ impl SseDecode for Vec<crate::api::studio::types::shutdown::BridgeShutdownIssue>
         for idx_ in 0..len_ {
             ans_.push(
                 <crate::api::studio::types::shutdown::BridgeShutdownIssue>::sse_decode(
+                    deserializer,
+                ),
+            );
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::studio::types::shutdown::BridgeShutdownResourceId> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::shutdown::BridgeShutdownResourceId>::sse_decode(
                     deserializer,
                 ),
             );
@@ -40073,6 +40320,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::runtime::Bridg
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::studio::types::shutdown::BridgeCloseStatus {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Closed => 0.into_dart(),
+            Self::Failed => 1.into_dart(),
+            Self::Blocked => 2.into_dart(),
+            Self::TimedOut => 3.into_dart(),
+            Self::NotStarted => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeCloseStatus
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::BridgeCloseStatus>
+    for crate::api::studio::types::shutdown::BridgeCloseStatus
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeCloseStatus {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::studio::types::runtime::BridgeClosedAgent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         Vec::<u8>::new().into_dart()
@@ -45650,6 +45921,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::runtime::Bridg
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::studio::types::shutdown::BridgeReleaseState {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Released => 0.into_dart(),
+            Self::Retained => 1.into_dart(),
+            Self::Unknown => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeReleaseState
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::BridgeReleaseState>
+    for crate::api::studio::types::shutdown::BridgeReleaseState
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeReleaseState {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::command::BridgeRenameThreadCommandReply
 {
@@ -45698,6 +45991,37 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::cost::BridgeRe
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::shutdown::BridgeResourceCloseReport
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.resource.into_into_dart().into_dart(),
+            self.operation.into_into_dart().into_dart(),
+            self.status.into_into_dart().into_dart(),
+            self.release.into_into_dart().into_dart(),
+            self.blocked_by.into_into_dart().into_dart(),
+            self.issues.into_into_dart().into_dart(),
+            self.elapsed_ms.into_into_dart().into_dart(),
+            self.remaining_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeResourceCloseReport
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::shutdown::BridgeResourceCloseReport,
+    > for crate::api::studio::types::shutdown::BridgeResourceCloseReport
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeResourceCloseReport {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::presentation::BridgeResourceContentRef
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -45719,6 +46043,34 @@ impl
     > for crate::api::studio::types::presentation::BridgeResourceContentRef
 {
     fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeResourceContentRef {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::shutdown::BridgeResourceShutdownIssue
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.code.into_into_dart().into_dart(),
+            self.source_code.into_into_dart().into_dart(),
+            self.correlation_id.into_into_dart().into_dart(),
+            self.retryable.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeResourceShutdownIssue
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::shutdown::BridgeResourceShutdownIssue,
+    > for crate::api::studio::types::shutdown::BridgeResourceShutdownIssue
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeResourceShutdownIssue {
         self
     }
 }
@@ -46564,6 +46916,66 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::Brid
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::shutdown::BridgeShutdownIssueCode
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Thread => 0.into_dart(),
+            Self::ThreadAssembly => 1.into_dart(),
+            Self::Program => 2.into_dart(),
+            Self::TaskPanicked => 3.into_dart(),
+            Self::TaskCancelled => 4.into_dart(),
+            Self::Observation => 5.into_dart(),
+            Self::Storage => 6.into_dart(),
+            Self::Database => 7.into_dart(),
+            Self::Io => 8.into_dart(),
+            Self::PersistenceGap => 9.into_dart(),
+            Self::DeadlineExceeded => 10.into_dart(),
+            Self::Unclassified => 11.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeShutdownIssueCode
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::BridgeShutdownIssueCode>
+    for crate::api::studio::types::shutdown::BridgeShutdownIssueCode
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeShutdownIssueCode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::shutdown::BridgeShutdownOperation
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::SealAdmission => 0.into_dart(),
+            Self::RequestStop => 1.into_dart(),
+            Self::Settle => 2.into_dart(),
+            Self::FlushThrough => 3.into_dart(),
+            Self::Finalize => 4.into_dart(),
+            Self::Close => 5.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeShutdownOperation
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::BridgeShutdownOperation>
+    for crate::api::studio::types::shutdown::BridgeShutdownOperation
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeShutdownOperation {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::studio::types::shutdown::BridgeShutdownOutcome {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -46607,8 +47019,11 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::shutdown::Brid
             crate::api::studio::types::shutdown::BridgeShutdownProgress::StoppingLsp => {
                 [5.into_dart()].into_dart()
             }
-            crate::api::studio::types::shutdown::BridgeShutdownProgress::Stopped => {
+            crate::api::studio::types::shutdown::BridgeShutdownProgress::ClosingStores => {
                 [6.into_dart()].into_dart()
+            }
+            crate::api::studio::types::shutdown::BridgeShutdownProgress::Stopped => {
+                [7.into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -46633,6 +47048,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::shutdown::Brid
         [
             self.outcome.into_into_dart().into_dart(),
             self.issues.into_into_dart().into_dart(),
+            self.resources.into_into_dart().into_dart(),
             self.persistence.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -46646,6 +47062,84 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::Brid
     for crate::api::studio::types::shutdown::BridgeShutdownReport
 {
     fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeShutdownReport {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::shutdown::BridgeShutdownResourceDomain
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Runtime => 0.into_dart(),
+            Self::Lifecycle => 1.into_dart(),
+            Self::Session => 2.into_dart(),
+            Self::Thread => 3.into_dart(),
+            Self::Program => 4.into_dart(),
+            Self::Acp => 5.into_dart(),
+            Self::ReliableDelivery => 6.into_dart(),
+            Self::Observation => 7.into_dart(),
+            Self::Directory => 8.into_dart(),
+            Self::Current => 9.into_dart(),
+            Self::History => 10.into_dart(),
+            Self::Calls => 11.into_dart(),
+            Self::ProductDatabase => 12.into_dart(),
+            Self::CallsDatabase => 13.into_dart(),
+            Self::RunExport => 14.into_dart(),
+            Self::LocalExecutor => 15.into_dart(),
+            Self::RemoteExecutor => 16.into_dart(),
+            Self::Mcp => 17.into_dart(),
+            Self::Lsp => 18.into_dart(),
+            Self::Ssh => 19.into_dart(),
+            Self::Authentication => 20.into_dart(),
+            Self::Catalog => 21.into_dart(),
+            Self::Titles => 22.into_dart(),
+            Self::Recovery => 23.into_dart(),
+            Self::Bot => 24.into_dart(),
+            Self::Bridge => 25.into_dart(),
+            Self::Update => 26.into_dart(),
+            Self::InstanceLock => 27.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeShutdownResourceDomain
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::shutdown::BridgeShutdownResourceDomain,
+    > for crate::api::studio::types::shutdown::BridgeShutdownResourceDomain
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeShutdownResourceDomain {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::shutdown::BridgeShutdownResourceId
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.domain.into_into_dart().into_dart(),
+            self.owner_id.into_into_dart().into_dart(),
+            self.agent_id.into_into_dart().into_dart(),
+            self.epoch.into_into_dart().into_dart(),
+            self.resource_id.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::shutdown::BridgeShutdownResourceId
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::shutdown::BridgeShutdownResourceId>
+    for crate::api::studio::types::shutdown::BridgeShutdownResourceId
+{
+    fn into_into_dart(self) -> crate::api::studio::types::shutdown::BridgeShutdownResourceId {
         self
     }
 }
@@ -58746,6 +59240,25 @@ impl SseEncode for crate::api::studio::types::runtime::BridgeCloseFailedAgent {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
 }
 
+impl SseEncode for crate::api::studio::types::shutdown::BridgeCloseStatus {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::studio::types::shutdown::BridgeCloseStatus::Closed => 0,
+                crate::api::studio::types::shutdown::BridgeCloseStatus::Failed => 1,
+                crate::api::studio::types::shutdown::BridgeCloseStatus::Blocked => 2,
+                crate::api::studio::types::shutdown::BridgeCloseStatus::TimedOut => 3,
+                crate::api::studio::types::shutdown::BridgeCloseStatus::NotStarted => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::studio::types::runtime::BridgeClosedAgent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
@@ -62361,6 +62874,23 @@ impl SseEncode for crate::api::studio::types::runtime::BridgeRefreshingResource 
     }
 }
 
+impl SseEncode for crate::api::studio::types::shutdown::BridgeReleaseState {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::studio::types::shutdown::BridgeReleaseState::Released => 0,
+                crate::api::studio::types::shutdown::BridgeReleaseState::Retained => 1,
+                crate::api::studio::types::shutdown::BridgeReleaseState::Unknown => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::studio::types::command::BridgeRenameThreadCommandReply {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -62392,12 +62922,57 @@ impl SseEncode for crate::api::studio::types::cost::BridgeReportedCostKind {
     }
 }
 
+impl SseEncode for crate::api::studio::types::shutdown::BridgeResourceCloseReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::studio::types::shutdown::BridgeShutdownResourceId>::sse_encode(
+            self.resource,
+            serializer,
+        );
+        <crate::api::studio::types::shutdown::BridgeShutdownOperation>::sse_encode(
+            self.operation,
+            serializer,
+        );
+        <crate::api::studio::types::shutdown::BridgeCloseStatus>::sse_encode(
+            self.status,
+            serializer,
+        );
+        <crate::api::studio::types::shutdown::BridgeReleaseState>::sse_encode(
+            self.release,
+            serializer,
+        );
+        <Vec<crate::api::studio::types::shutdown::BridgeShutdownResourceId>>::sse_encode(
+            self.blocked_by,
+            serializer,
+        );
+        <Vec<crate::api::studio::types::shutdown::BridgeResourceShutdownIssue>>::sse_encode(
+            self.issues,
+            serializer,
+        );
+        <u64>::sse_encode(self.elapsed_ms, serializer);
+        <Option<u64>>::sse_encode(self.remaining_ms, serializer);
+    }
+}
+
 impl SseEncode for crate::api::studio::types::presentation::BridgeResourceContentRef {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.resource_id, serializer);
         <u64>::sse_encode(self.bytes, serializer);
         <String>::sse_encode(self.media_type, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::shutdown::BridgeResourceShutdownIssue {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::studio::types::shutdown::BridgeShutdownIssueCode>::sse_encode(
+            self.code, serializer,
+        );
+        <Option<String>>::sse_encode(self.source_code, serializer);
+        <Option<String>>::sse_encode(self.correlation_id, serializer);
+        <bool>::sse_encode(self.retryable, serializer);
+        <String>::sse_encode(self.message, serializer);
     }
 }
 
@@ -62879,6 +63454,54 @@ impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownIssue {
     }
 }
 
+impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownIssueCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Thread => 0,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::ThreadAssembly => 1,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Program => 2,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::TaskPanicked => 3,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::TaskCancelled => 4,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Observation => 5,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Storage => 6,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Database => 7,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Io => 8,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::PersistenceGap => 9,
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::DeadlineExceeded => {
+                    10
+                }
+                crate::api::studio::types::shutdown::BridgeShutdownIssueCode::Unclassified => 11,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownOperation {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::studio::types::shutdown::BridgeShutdownOperation::SealAdmission => 0,
+                crate::api::studio::types::shutdown::BridgeShutdownOperation::RequestStop => 1,
+                crate::api::studio::types::shutdown::BridgeShutdownOperation::Settle => 2,
+                crate::api::studio::types::shutdown::BridgeShutdownOperation::FlushThrough => 3,
+                crate::api::studio::types::shutdown::BridgeShutdownOperation::Finalize => 4,
+                crate::api::studio::types::shutdown::BridgeShutdownOperation::Close => 5,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownOutcome {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -62921,8 +63544,11 @@ impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownProgress {
             crate::api::studio::types::shutdown::BridgeShutdownProgress::StoppingLsp => {
                 <i32>::sse_encode(5, serializer);
             }
-            crate::api::studio::types::shutdown::BridgeShutdownProgress::Stopped => {
+            crate::api::studio::types::shutdown::BridgeShutdownProgress::ClosingStores => {
                 <i32>::sse_encode(6, serializer);
+            }
+            crate::api::studio::types::shutdown::BridgeShutdownProgress::Stopped => {
+                <i32>::sse_encode(7, serializer);
             }
             _ => {
                 unimplemented!("");
@@ -62942,10 +63568,63 @@ impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownReport {
             self.issues,
             serializer,
         );
+        <Vec<crate::api::studio::types::shutdown::BridgeResourceCloseReport>>::sse_encode(
+            self.resources,
+            serializer,
+        );
         <crate::api::studio::types::shutdown::BridgePendingPersistence>::sse_encode(
             self.persistence,
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownResourceDomain {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(match self {crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Runtime => { 0 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Lifecycle => { 1 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Session => { 2 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Thread => { 3 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Program => { 4 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Acp => { 5 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::ReliableDelivery => { 6 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Observation => { 7 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Directory => { 8 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Current => { 9 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::History => { 10 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Calls => { 11 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::ProductDatabase => { 12 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::CallsDatabase => { 13 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::RunExport => { 14 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::LocalExecutor => { 15 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::RemoteExecutor => { 16 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Mcp => { 17 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Lsp => { 18 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Ssh => { 19 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Authentication => { 20 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Catalog => { 21 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Titles => { 22 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Recovery => { 23 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Bot => { 24 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Bridge => { 25 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::Update => { 26 }
+crate::api::studio::types::shutdown::BridgeShutdownResourceDomain::InstanceLock => { 27 }
+ _ => { unimplemented!(""); }}, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::shutdown::BridgeShutdownResourceId {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::studio::types::shutdown::BridgeShutdownResourceDomain>::sse_encode(
+            self.domain,
+            serializer,
+        );
+        <String>::sse_encode(self.owner_id, serializer);
+        <Option<String>>::sse_encode(self.agent_id, serializer);
+        <Option<String>>::sse_encode(self.epoch, serializer);
+        <Option<String>>::sse_encode(self.resource_id, serializer);
     }
 }
 
@@ -67494,6 +68173,30 @@ impl SseEncode for Vec<crate::api::studio::types::runtime::BridgeRecoveryIssueAc
     }
 }
 
+impl SseEncode for Vec<crate::api::studio::types::shutdown::BridgeResourceCloseReport> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::shutdown::BridgeResourceCloseReport>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::shutdown::BridgeResourceShutdownIssue> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::shutdown::BridgeResourceShutdownIssue>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::studio::types::command::BridgeResourceStamp> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -67534,6 +68237,18 @@ impl SseEncode for Vec<crate::api::studio::types::shutdown::BridgeShutdownIssue>
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::types::shutdown::BridgeShutdownIssue>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::shutdown::BridgeShutdownResourceId> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::shutdown::BridgeShutdownResourceId>::sse_encode(
                 item, serializer,
             );
         }

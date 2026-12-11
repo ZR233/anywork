@@ -420,6 +420,7 @@ async fn epoch_handoff_waits_old_io_and_rejects_old_offers_and_flushes() -> Resu
         .send(Command::Flush {
             epoch: old,
             minimum_revision: None,
+            reuse_receipt: false,
             reply: flush_reply,
         })
         .await
@@ -750,5 +751,147 @@ async fn deletion_joins_the_original_source_without_retrying_or_acknowledging_a_
     assert_eq!(closed.error.as_ref().unwrap().to_string(), original_error);
     assert!(!closed.in_flight);
     assert!(!closed.observer_registered);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn current_write_target_is_owner_and_epoch_bound_and_reuses_the_saved_revision() -> Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let other_directory = tempfile::tempdir()?;
+    let writer = CurrentWriter::new(test_file(directory.path()), || {});
+    let other = CurrentWriter::new(test_file(other_directory.path()), || {});
+    let epoch = RuntimeEpoch::new();
+    let revision = Arc::new(AtomicU64::new(2));
+    let captures = Arc::new(AtomicUsize::new(0));
+    writer
+        .activate(
+            None,
+            epoch,
+            source(revision, captures.clone(), Arc::default()),
+        )
+        .await?;
+    let target = writer.freeze_write_target(epoch, Some(2))?;
+
+    let wrong = other.flush_write_target(&target).await.unwrap_err();
+    assert!(matches!(
+        wrong.downcast_ref::<CurrentWriteTargetError>(),
+        Some(CurrentWriteTargetError::WrongOwner)
+    ));
+    let receipt = writer.flush_write_target(&target).await?;
+    assert_eq!(receipt.snapshot_revision, 2);
+    assert_eq!(writer.flush_write_target(&target).await?, receipt);
+    assert_eq!(captures.load(Ordering::SeqCst), 1);
+    assert_eq!(writer.file.load().await?.unwrap().snapshot_revision, 2);
+
+    let next = RuntimeEpoch::new();
+    writer
+        .activate(
+            Some(epoch),
+            next,
+            source(Arc::new(AtomicU64::new(3)), Arc::default(), Arc::default()),
+        )
+        .await?;
+    let stale = writer.flush_write_target(&target).await.unwrap_err();
+    assert!(matches!(
+        stale.downcast_ref::<CurrentWriteTargetError>(),
+        Some(CurrentWriteTargetError::StaleEpoch)
+    ));
+    writer.close(next, ClosePurpose::Preserve).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordinator_flush_admitted_current_preserves_independent_commit_and_failure() -> Result<()>
+{
+    use crate::coordinator::ThreadPersistenceCoordinator;
+
+    let directory = tempfile::tempdir()?;
+    let coordinator = ThreadPersistenceCoordinator::new(
+        |path| Ok(path.to_string_lossy().into_owned()),
+        LegacyCurrentCodec {
+            schema_version: |_| anyhow::bail!("unexpected legacy Current"),
+            recognizes: |_| false,
+            decode: |_, _, _| anyhow::bail!("unexpected legacy Current"),
+        },
+    );
+    let failing = coordinator
+        .current_writer("a-failing", directory.path().join("failing"))
+        .await?;
+    let healthy = coordinator
+        .current_writer("b-healthy", directory.path().join("healthy"))
+        .await?;
+    let unbound = coordinator
+        .current_writer("unbound", directory.path().join("unbound"))
+        .await?;
+    let failed_epoch = RuntimeEpoch::new();
+    let healthy_epoch = RuntimeEpoch::new();
+    let healthy_started = Arc::new(Notify::new());
+    let healthy_checkpoint = |epoch| {
+        let mut checkpoint = ThreadCurrent::new("b-healthy".into(), epoch);
+        checkpoint.snapshot_revision = 7;
+        checkpoint
+    };
+    failing
+        .activate(
+            None,
+            failed_epoch,
+            CurrentSource::new(
+                {
+                    let healthy_started = healthy_started.clone();
+                    move |_, _| {
+                        let healthy_started = healthy_started.clone();
+                        Box::pin(async move {
+                            healthy_started.notified().await;
+                            anyhow::bail!("controlled Current capture failure")
+                        })
+                    }
+                },
+                |epoch| Box::pin(async move { Ok(ThreadCurrent::new("a-failing".into(), epoch)) }),
+            ),
+        )
+        .await?;
+    healthy
+        .activate(
+            None,
+            healthy_epoch,
+            CurrentSource::new(
+                move |epoch, _| {
+                    healthy_started.notify_one();
+                    Box::pin(async move { Ok(healthy_checkpoint(epoch)) })
+                },
+                move |epoch| Box::pin(async move { Ok(healthy_checkpoint(epoch)) }),
+            ),
+        )
+        .await?;
+
+    let results = coordinator.flush_admitted_current().await;
+    assert_eq!(
+        results.len(),
+        2,
+        "unbound registration has no admitted save"
+    );
+    let failure = results["a-failing"].as_ref().unwrap_err();
+    assert!(
+        failure
+            .chain()
+            .any(|cause| cause.to_string() == "controlled Current capture failure")
+    );
+    let saved = results["b-healthy"]
+        .as_ref()
+        .expect("the healthy writer must still save");
+    assert_eq!(saved.runtime_epoch, healthy_epoch);
+    assert_eq!(saved.snapshot_revision, 7);
+    assert_eq!(healthy.file.load().await?.unwrap().snapshot_revision, 7);
+
+    failing.close(failed_epoch, ClosePurpose::Preserve).await?;
+    healthy.close(healthy_epoch, ClosePurpose::Preserve).await?;
+    assert!(
+        unbound
+            .close(RuntimeEpoch::new(), ClosePurpose::Preserve)
+            .await
+            .is_err()
+    );
+    assert!(unbound.joined_without_source());
     Ok(())
 }

@@ -115,6 +115,7 @@ final class _EarlyExitBridge implements RustLibApi {
       shutdown: native.BridgeShutdownReport(
         outcome: native.BridgeShutdownOutcome.degraded,
         issues: externalIssues,
+        resources: const [],
         persistence: const native.BridgePendingPersistence.unknown(),
       ),
       updateHandoff: _accept(intent),
@@ -145,32 +146,52 @@ final class _EarlyExitBridge implements RustLibApi {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<StudioShutdownProgressState> _mountShutdownOverlay(
+  WidgetTester tester,
+) async {
+  final container = ProviderContainer();
+  addTearDown(container.dispose);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(
+        locale: Locale('en'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: StudioShutdownOverlay(child: SizedBox.shrink()),
+      ),
+    ),
+  );
+  return container.read(studioShutdownProgressStateProvider.notifier);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('ordinary exit shows the observed database close phase', (
+    tester,
+  ) async {
+    final overlay = await _mountShutdownOverlay(tester);
+    overlay.beginExit(null, false);
+    await tester.pump();
+    expect(find.text('Stopping subscriptions'), findsOneWidget);
+    expect(find.text('Closing databases'), findsNothing);
+
+    overlay.update(const ClosingStoresProgress());
+    await tester.pump();
+    expect(find.text('Stopping subscriptions'), findsNothing);
+    expect(find.text('Closing databases'), findsOneWidget);
+  });
 
   testWidgets(
     'update failure shows the version, a safe reason and how to retry',
     (tester) async {
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
-      final overlay = container.read(
-        studioShutdownProgressStateProvider.notifier,
-      );
+      final overlay = await _mountShutdownOverlay(tester);
       overlay.beginExit('2.0.0', true);
       overlay.fail(
         const StudioExitReport(shutdown: _clean, updateHandoff: _launchFailed),
       );
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: const MaterialApp(
-            locale: Locale('en'),
-            supportedLocales: AppLocalizations.supportedLocales,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            home: StudioShutdownOverlay(child: SizedBox.shrink()),
-          ),
-        ),
-      );
+      await tester.pump();
       expect(find.textContaining('version 2.0.0'), findsOneWidget);
       expect(
         find.textContaining('the system could not start it'),
@@ -246,6 +267,7 @@ void main() {
         );
         final transport = _ExitTransport();
         final notices = <(String?, bool)>[];
+        final phases = <StudioShutdownPhase>[];
         var closes = 0;
         var before = 0;
         StudioExitCoordinator.beforeExit = () async {
@@ -255,7 +277,7 @@ void main() {
         StudioExitCoordinator.install(
           StudioExitCoordinator(
             transport,
-            (_) {},
+            (progress) => phases.add(progress.phase),
             onBeginExit: (version, restart) => notices.add((version, restart)),
             closeClient: (_) async {
               expect(transport.earlyIntent, firstIntent);
@@ -305,6 +327,7 @@ void main() {
         expect(closes, 1);
         expect(transport.beginCalls, 1);
         expect(transport.shutdownCalls, 1);
+        expect(phases, isNot(contains(StudioShutdownPhase.stopped)));
         expect(exitCode, 0);
       },
     );
@@ -627,6 +650,7 @@ void main() {
         shutdown: native.BridgeShutdownReport(
           outcome: native.BridgeShutdownOutcome.clean,
           issues: [],
+          resources: [],
           persistence: native.BridgePendingPersistence.drained(),
         ),
         updateHandoff: native.BridgeUpdateHandoff.failed(
@@ -681,6 +705,7 @@ void main() {
         shutdown: native.BridgeShutdownReport(
           outcome: native.BridgeShutdownOutcome.degraded,
           issues: [],
+          resources: [],
           persistence: native.BridgePendingPersistence.unknown(),
         ),
         updateHandoff: native.BridgeUpdateHandoff.notRequested(),
@@ -691,6 +716,121 @@ void main() {
     expect(transport.observedUpdateHandoff, same(early));
     expect(report.updateHandoff, same(early));
   });
+
+  test(
+    'shutdown report preserves resource failure and release independently',
+    () async {
+      final finalReply = Completer<native.BridgeExitReport>();
+      final bridge = _EarlyExitBridge(finalReply: finalReply);
+      bridge.receipt.complete(const native.BridgeUpdateHandoff.notRequested());
+      final transport = TestFrbStudioTransport(mockApi: bridge);
+      transport.runtime.debugOverrideInitialization(
+        () async {},
+        rustInitialized: true,
+      );
+      transport.runtime.recordLifecycleCloseReport(CloseReport());
+      const writer = native.BridgeShutdownResourceId(
+        domain: native.BridgeShutdownResourceDomain.history,
+        ownerId: 'history-writer',
+        agentId: 'agent-1',
+        epoch: 'epoch-1',
+        resourceId: 'history-1',
+      );
+      finalReply.complete(
+        native.BridgeExitReport(
+          shutdown: native.BridgeShutdownReport(
+            outcome: native.BridgeShutdownOutcome.degraded,
+            persistence: const native.BridgePendingPersistence.drained(),
+            issues: const [
+              native.BridgeShutdownIssue(
+                stage: 'history',
+                code: 'closeFailed',
+                message: 'history close failed',
+                retryable: false,
+                correlationId: 'correlation-1',
+              ),
+            ],
+            resources: [
+              native.BridgeResourceCloseReport(
+                resource: writer,
+                operation: native.BridgeShutdownOperation.close,
+                status: native.BridgeCloseStatus.failed,
+                release: native.BridgeReleaseState.released,
+                blockedBy: const [],
+                issues: const [
+                  native.BridgeResourceShutdownIssue(
+                    code: native.BridgeShutdownIssueCode.storage,
+                    sourceCode: 'closeFailed',
+                    correlationId: 'correlation-1',
+                    retryable: false,
+                    message: 'history close failed',
+                  ),
+                ],
+                elapsedMs: BigInt.from(10),
+                remainingMs: BigInt.from(20),
+              ),
+              native.BridgeResourceCloseReport(
+                resource: writer,
+                operation: native.BridgeShutdownOperation.flushThrough,
+                status: native.BridgeCloseStatus.timedOut,
+                release: native.BridgeReleaseState.unknown,
+                blockedBy: const [],
+                issues: const [],
+                elapsedMs: BigInt.from(30),
+              ),
+              native.BridgeResourceCloseReport(
+                resource: const native.BridgeShutdownResourceId(
+                  domain: native.BridgeShutdownResourceDomain.productDatabase,
+                  ownerId: 'product',
+                ),
+                operation: native.BridgeShutdownOperation.close,
+                status: native.BridgeCloseStatus.blocked,
+                release: native.BridgeReleaseState.retained,
+                blockedBy: const [writer],
+                issues: const [],
+                elapsedMs: BigInt.zero,
+              ),
+            ],
+          ),
+          updateHandoff: const native.BridgeUpdateHandoff.notRequested(),
+        ),
+      );
+
+      final report = (await transport.shutdownRuntime(remainingMs: 1000))
+          .shutdown;
+      expect(report.outcome, StudioShutdownOutcome.degraded);
+      expect(report.allowsCleanExit, isFalse);
+      expect(report.persistence, isA<DrainedStudioPendingPersistence>());
+      expect(report.issues.single.correlationId, 'correlation-1');
+
+      final [failed, timedOut, blocked] = report.resources;
+      expect(failed.operation, StudioShutdownOperation.close);
+      expect(failed.status, StudioCloseStatus.failed);
+      expect(failed.release, StudioReleaseState.released);
+      expect(failed.blockedBy, isEmpty);
+      expect((failed.elapsedMs, failed.remainingMs), (10, 20));
+      final issue = failed.issues.single;
+      expect(issue.code, StudioShutdownIssueCode.storage);
+      expect(issue.sourceCode, 'closeFailed');
+      expect(issue.correlationId, 'correlation-1');
+      expect(issue.retryable, isFalse);
+      expect(issue.message, 'history close failed');
+      expect(timedOut.operation, StudioShutdownOperation.flushThrough);
+      expect(timedOut.status, StudioCloseStatus.timedOut);
+      expect(timedOut.release, StudioReleaseState.unknown);
+      expect(blocked.status, StudioCloseStatus.blocked);
+      expect(blocked.release, StudioReleaseState.retained);
+      expect(blocked.issues, isEmpty);
+      expect(blocked.remainingMs, isNull);
+      final blocker = blocked.blockedBy.single;
+      expect(blocker.domain, StudioShutdownResourceDomain.history);
+      expect(blocker.ownerId, failed.resource.ownerId);
+      expect(blocker.ownerId, 'history-writer');
+      expect(blocker.agentId, 'agent-1');
+      expect(blocker.epoch, 'epoch-1');
+      expect(blocker.resourceId, 'history-1');
+    },
+  );
 
   test('repeated exit joins the first native deadline and all custom cleanup owners', () async {
     final messenger =

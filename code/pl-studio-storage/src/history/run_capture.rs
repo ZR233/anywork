@@ -42,6 +42,25 @@ impl RunHistoryLease {
         }))
     }
 
+    /// Issue this reader's opaque cut at the owner's committed effect boundary,
+    /// even if newer events have already committed.
+    pub fn issue_receipt_window(
+        &self,
+        receipt: &crate::thread_writer::HistoryWriteReceipt,
+    ) -> Result<Arc<dyn RunHistoryWindow>> {
+        ensure!(
+            self.reader.database_id() == receipt.database_id(),
+            "History receipt belongs to another database"
+        );
+        let (cut, sequence) = self
+            .reader
+            .capture_published_through(Some(receipt.event_sequence()))?;
+        Ok(Arc::new(FrozenHistoryWindow {
+            source: self.clone(),
+            position: CapturedHistory { cut, sequence },
+        }))
+    }
+
     pub async fn issue_window(&self) -> Result<Arc<dyn RunHistoryWindow>> {
         let (cut, sequence) = self.reader.capture_position().await?;
         Ok(Arc::new(FrozenHistoryWindow {

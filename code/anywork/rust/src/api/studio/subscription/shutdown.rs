@@ -108,6 +108,7 @@ fn bridge_shutdown_progress(progress: StudioShutdownProgress) -> BridgeShutdownP
         StudioShutdownProgress::StoppingAgents(_) => BridgeShutdownProgress::StoppingAgents,
         StudioShutdownProgress::StoppingMcp(_) => BridgeShutdownProgress::StoppingMcp,
         StudioShutdownProgress::StoppingLsp(_) => BridgeShutdownProgress::StoppingLsp,
+        StudioShutdownProgress::ClosingStores => BridgeShutdownProgress::ClosingStores,
         StudioShutdownProgress::Stopped(_) => BridgeShutdownProgress::Stopped,
     }
 }

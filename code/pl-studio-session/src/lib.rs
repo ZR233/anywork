@@ -212,6 +212,8 @@ pub trait AssignmentSlot<A> {
     fn admission(&mut self, assignment: &A) -> AssignmentAdmission;
     fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError>;
     fn commit(&mut self, assignment: &A);
+    /// Seal execution while the original synchronous generation slot remains locked.
+    fn seal_admission(&mut self);
 }
 
 /// 一个会话代次。表只依赖这个窄合同，不依赖任何具体实现。
@@ -231,7 +233,7 @@ pub trait SessionGeneration: Clone + Send + Sync + 'static {
     fn hosts(&self, thread_id: &str) -> bool;
     fn observed_threads(&self) -> Vec<(String, AgentHost)>;
     /// 汇合该代次自己的关闭任务；表不代它取消或收束。
-    fn close(&self) -> futures::future::BoxFuture<'_, Vec<(String, Arc<ThreadAssemblyError>)>>;
+    fn close(&self) -> futures::future::BoxFuture<'_, generation::SessionCloseReport>;
     fn native_thread(&self, id: &str) -> Option<AgentHost>;
     fn retain_directory_identity(
         &self,
@@ -387,7 +389,7 @@ impl<G: SessionGeneration> SessionTable<G> {
     }
 
     /// 短持锁标记关闭并收集已发布代次，然后等待各代次自己的关闭任务。
-    pub async fn join_closes(&self) -> Vec<(String, Arc<ThreadAssemblyError>)> {
+    pub async fn join_closes(&self) -> Vec<generation::SessionCloseReport> {
         let sessions = self.begin_close();
         futures::future::join_all(
             sessions
@@ -395,16 +397,31 @@ impl<G: SessionGeneration> SessionTable<G> {
                 .map(|session| async move { session.close().await }),
         )
         .await
-        .into_iter()
-        .flatten()
-        .collect()
     }
 
-    /// 标记表进入关闭并返回当前全部代次；此后不再发布或登记。
-    pub fn begin_close(&self) -> Vec<G> {
+    /// Freeze registration and execution without cancelling or joining admitted work.
+    pub fn seal_admission(&self) {
         let mut state = self.state();
+        if state.closing {
+            return;
+        }
+        let mut targets = state.sessions.values().collect::<Vec<_>>();
+        targets.sort_by_key(|session| session.incarnation());
+        let mut slots = targets
+            .iter()
+            .map(|session| session.slot())
+            .collect::<Vec<_>>();
+        for slot in &mut slots {
+            slot.seal_admission();
+        }
+        drop(slots);
         state.closing = true;
-        state.sessions.values().cloned().collect()
+    }
+
+    /// Seal admission and return the still-owned generations for close or retry.
+    pub fn begin_close(&self) -> Vec<G> {
+        self.seal_admission();
+        self.resident_sessions()
     }
 
     pub fn resident_sessions(&self) -> Vec<G> {

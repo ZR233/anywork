@@ -45,10 +45,8 @@ impl SessionGeneration for SessionRuntime {
 
     fn close(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Vec<(String, Arc<ThreadAssemblyError>)>> + Send + '_>,
-    > {
-        Box::pin(async move { self.close_session().await.iter().cloned().collect() })
+    ) -> futures::future::BoxFuture<'_, pl_studio_session::generation::SessionCloseReport> {
+        Box::pin(self.close_session())
     }
 
     fn native_thread(&self, id: &str) -> Option<AgentHost> {

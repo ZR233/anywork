@@ -273,7 +273,7 @@ impl SessionState {
     ) -> Result<NativeActivationAdmission, ThreadAssemblyError> {
         use NativeActivationAdmission::*;
         let id = identity.id();
-        if self.close.closing {
+        if self.close.execution_is_sealed() {
             return Err(ThreadAssemblyError::Closed);
         }
         let mut report_receiver = false;
@@ -366,7 +366,7 @@ impl SessionState {
         id: &str,
         cancellation: &CancellationToken,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.close.is_sealed(id) || cancellation.is_cancelled() || !self.is_held(id) {
+        if self.close.publication_blocked(id) || cancellation.is_cancelled() || !self.is_held(id) {
             return Err(ThreadAssemblyError::Closed);
         }
         Ok(())
@@ -438,7 +438,7 @@ impl SessionState {
         id: &str,
         host: &dyn AcpMemberHost,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.close.is_sealed(id) || host.is_cancelled() {
+        if self.close.publication_blocked(id) || host.is_cancelled() {
             return Err(ThreadAssemblyError::Closed);
         }
         if !matches!(self.preparing_resources(id),
@@ -461,7 +461,12 @@ impl SessionState {
     }
 
     pub fn seal_execution(&mut self) {
-        self.close.closing = true;
+        self.close.execution_sealed = true;
+        for entry in self.members.entries.values() {
+            if let Ok(native) = entry.native() {
+                native.thread.seal_execution_admission();
+            }
+        }
     }
 
     pub fn retain_directory_identity(
@@ -491,7 +496,7 @@ impl SessionState {
     /// The existing table uses this while holding the generation slot through
     /// preflight and commit. Adapter collisions come from the actual host slots.
     pub fn assignment_admission(&self, host_slots_fit: bool) -> crate::AssignmentAdmission {
-        if self.close.closing {
+        if self.close.execution_is_sealed() {
             return crate::AssignmentAdmission::Skipping;
         }
         match self.require_assignment(host_slots_fit) {
@@ -501,7 +506,7 @@ impl SessionState {
     }
 
     pub fn require_assignment(&self, host_slots_fit: bool) -> Result<(), ThreadAssemblyError> {
-        if self.close.closing
+        if self.close.execution_is_sealed()
             || !self.members.entries.is_empty()
             || self.activation.has_root_preparations()
             || !host_slots_fit

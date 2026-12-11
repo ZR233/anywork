@@ -1,4 +1,4 @@
-"""从 Run Export v4 与 Harbor 基线产物提取 Token、缓存及 Harness 诊断指标。"""
+"""从原生 Run Export 与 Harbor 基线产物提取 Token、缓存及 Harness 诊断指标。"""
 
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def extract_native_metrics(
     artifacts: RunArtifacts,
     pricing: PricingTable | None = None,
 ) -> dict:
-    """从已校验的 Run Export v4 提取 Token、参考费用与 Harness 诊断指标。"""
+    """从已校验的原生 Run Export 提取 Token、参考费用与 Harness 诊断指标。"""
     root_thread_id = (artifacts.result or {}).get("rootThreadId")
     if root_thread_id is None:
         for event in artifacts.events:

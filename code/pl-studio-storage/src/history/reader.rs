@@ -144,6 +144,13 @@ impl HistoryReader {
     /// Freeze only this live writer's published committed watermark. The reader and
     /// source locks use the same order as query admission; no caller supplies a position.
     pub(super) fn capture_published_position(&self) -> Result<(HistoryCut, u64)> {
+        self.capture_published_through(None)
+    }
+
+    pub(super) fn capture_published_through(
+        &self,
+        through: Option<u64>,
+    ) -> Result<(HistoryCut, u64)> {
         let reader = self
             .inner
             .state
@@ -160,7 +167,11 @@ impl HistoryReader {
         if state.closing || source.read_only {
             return Err(HistoryError::Closed);
         }
-        let through = *source.committed.borrow();
+        let committed = *source.committed.borrow();
+        let through = through.unwrap_or(committed);
+        if through > committed {
+            return Err(HistoryError::InvalidCursor);
+        }
         Ok((self.inner.codec.cut(through)?, through))
     }
 

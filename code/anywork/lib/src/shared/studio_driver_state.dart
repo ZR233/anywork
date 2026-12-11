@@ -569,7 +569,7 @@ abstract final class StudioDriverState {
     for (final progress in _shutdownProgress)
       '${progress.phase.name}:${switch (progress) {
         FlushingPersistenceProgress(:final pendingCommits) => pendingCommits,
-        StoppingSubscriptionsProgress() || CancellingTurnsProgress() || StoppingAgentsProgress() || StoppingMcpProgress() || StoppingLspProgress() || StoppedProgress() => 0,
+        StoppingSubscriptionsProgress() || CancellingTurnsProgress() || StoppingAgentsProgress() || StoppingMcpProgress() || StoppingLspProgress() || ClosingStoresProgress() || StoppedProgress() => 0,
       }}',
   ];
 
@@ -593,8 +593,42 @@ abstract final class StudioDriverState {
             'correlationId': issue.correlationId,
           },
       ],
+      'resources': [
+        for (final resource in report.resources)
+          {
+            'resource': _shutdownResourceIdJson(resource.resource),
+            'operation': resource.operation.name,
+            'status': resource.status.name,
+            'release': resource.release.name,
+            'blockedBy': [
+              for (final id in resource.blockedBy) _shutdownResourceIdJson(id),
+            ],
+            'issues': [
+              for (final issue in resource.issues)
+                {
+                  'code': issue.code.name,
+                  'sourceCode': issue.sourceCode,
+                  'correlationId': issue.correlationId,
+                  'retryable': issue.retryable,
+                  'message': issue.message,
+                },
+            ],
+            'elapsedMs': resource.elapsedMs,
+            'remainingMs': resource.remainingMs,
+          },
+      ],
     };
   }
+
+  static Map<String, Object?> _shutdownResourceIdJson(
+    StudioShutdownResourceId id,
+  ) => {
+    'domain': id.domain.name,
+    'ownerId': id.ownerId,
+    'agentId': id.agentId,
+    'epoch': id.epoch,
+    'resourceId': id.resourceId,
+  };
 
   static String snapshotJson({StudioDriverFacts? observed}) {
     final facts = observed ?? readFacts();

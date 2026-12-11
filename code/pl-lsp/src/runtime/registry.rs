@@ -1,4 +1,5 @@
 //! Workspace-scoped runtime ownership and managed background work.
+use super::error::ShutdownOutcome;
 use super::{
     LspActivityKind, LspAvailabilityKind, LspLifecyclePhase, LspResult, LspRuntimeError,
     LspServerSnapshot, ResolvedLspServer,
@@ -43,6 +44,7 @@ pub struct LspRuntimeRegistry {
 #[derive(Default)]
 struct ExecutionScopes {
     partitions: BTreeMap<ExecutorId, LspRuntimeRegistry>,
+    retired_issues: Vec<Arc<LspRuntimeError>>,
     stop: CancellationToken,
     observers: TaskTracker,
 }
@@ -187,44 +189,46 @@ impl LspRuntimeRegistry {
         let root = self.workspace_root_for_query(&query).await?;
         self.query_in_workspace(root, query).await
     }
+    /// Confirm reclamation across all owned partitions, even when one fails.
+    /// `ReleasedWithIssues` proves release, but reports a degraded shutdown.
     pub async fn shutdown(&self) -> LspResult<()> {
         if !self.is_global {
             return self.shutdown_partition(false).await;
         }
+        let owner = self
+            .scopes
+            .upgrade()
+            .expect("global registry owns execution scopes");
         let observers = {
-            let owner = self
-                .scopes
-                .upgrade()
-                .expect("global registry owns execution scopes");
             let scopes = owner.lock().expect("LSP execution scopes are not poisoned");
             scopes.stop.cancel();
             scopes.observers.close();
             scopes.observers.clone()
         };
-        observers.wait().await;
         let views = self.partition_views();
-        let outcomes =
+        // An executor retirement may be waiting on its processes. It must not
+        // delay the start of reclamation in unrelated partitions.
+        let ((), outcomes) = tokio::join!(
+            observers.wait(),
             futures::future::join_all(views.iter().map(|view| view.shutdown_partition(false)))
-                .await;
-        let failures: Vec<_> = outcomes
-            .into_iter()
-            .filter_map(Result::err)
-            .map(|error| error.to_string())
-            .collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(LspRuntimeError::Unavailable(failures.join("; ")))
+        );
+        let mut outcome = ShutdownOutcome::default();
+        outcome.record_issues(std::mem::take(
+            &mut owner
+                .lock()
+                .expect("LSP execution scopes are not poisoned")
+                .retired_issues,
+        ));
+        for result in outcomes {
+            outcome.record(result);
         }
+        outcome.into_result()
     }
 
     async fn shutdown_partition(&self, observed_close: bool) -> LspResult<()> {
         let _guard = self.lifecycle.write().await;
         let roots = {
             let mut state = self.state.lock().await;
-            if let Some(error) = state.retirement_error.take() {
-                return Err(LspRuntimeError::Unavailable(error));
-            }
             state.closed = true;
             for workspace in state.workspaces.values_mut() {
                 workspace.scan_cancel.cancel();
@@ -237,23 +241,29 @@ impl LspRuntimeRegistry {
             }
             state.workspaces.keys().cloned().collect::<Vec<_>>()
         };
-        let (leased_roots, mut failures) = self.close_directory_users().await;
+        let (leased_roots, leased_outcomes) = self.close_directory_users().await;
         // Until callers of the old bare configuration entry points are migrated,
         // global shutdown must also reclaim workspaces without directory users.
-        failures.extend(
-            futures::future::join_all(
-                roots
-                    .iter()
-                    .filter(|root| !leased_roots.contains(root))
-                    .map(|root| self.reclaim_workspace(root)),
-            )
-            .await
+        let bare_outcomes = futures::future::join_all(
+            roots
+                .iter()
+                .filter(|root| !leased_roots.contains(root))
+                .map(|root| self.reclaim_workspace(root)),
+        )
+        .await;
+        let mut outcome = ShutdownOutcome::default();
+        for result in leased_outcomes
             .into_iter()
-            .filter_map(Result::err)
-            .map(|error| error.to_string()),
-        );
-        if failures.is_empty() {
-            self.state.lock().await.workspaces.clear();
+            .chain(bare_outcomes.into_iter().map(ShutdownOutcome::into_result))
+        {
+            outcome.record(result);
+        }
+        let mut state = self.state.lock().await;
+        // A prior retirement failure is diagnostic, not proof that the retry
+        // failed and not a reason to skip the actual reclaim.
+        outcome.record_issues(std::mem::take(&mut state.retirement_issues));
+        if outcome.released() {
+            state.workspaces.clear();
             self.directories
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -269,18 +279,16 @@ impl LspRuntimeRegistry {
                         .is_some_and(|entry| Arc::ptr_eq(&entry.state, &self.state))
                 {
                     scopes.partitions.remove(id);
+                    if observed_close {
+                        scopes.retired_issues.extend(outcome.issues.iter().cloned());
+                    }
                 }
             }
-            self.emit_update();
-            Ok(())
-        } else {
-            let error = format!("LSP shutdown failed: {}", failures.join("; "));
-            if observed_close {
-                self.state.lock().await.retirement_error = Some(error.clone());
-            }
-            self.emit_update();
-            Err(LspRuntimeError::Unavailable(error))
+        } else if observed_close {
+            state.retirement_issues.clone_from(&outcome.issues);
         }
+        self.emit_update();
+        outcome.into_result()
     }
     pub(crate) fn emit_update(&self) {
         let _ = self.updates.send(());
@@ -293,11 +301,12 @@ pub(super) fn workspace_key(root: &std::path::Path) -> PathBuf {
 pub(super) struct LspRuntimeState {
     pub workspaces: BTreeMap<PathBuf, LspWorkspaceState>,
     pub closed: bool,
-    retirement_error: Option<String>,
+    retirement_issues: Vec<Arc<LspRuntimeError>>,
 }
 #[derive(Default)]
 pub(super) struct LspWorkspaceState {
     pub tasks: Vec<ManagedTask>,
+    pub worker_issues: Vec<Arc<LspRuntimeError>>,
     pub retired_clients: Vec<Arc<LspClient>>,
     pub configured: bool,
     pub has_scanned: bool,
@@ -428,14 +437,13 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn failed_executor_retirement_is_reported_and_retried()
+    async fn executor_retirement_releases_failed_workers_and_preserves_their_errors()
     -> Result<(), Box<dyn std::error::Error>> {
         let registry = LspRuntimeRegistry::new();
         let executor = Executor::local()?;
         let root = std::path::Path::new(&executor.target_info().initial_directory);
         let partition = registry.execution_scope_for(&executor)?;
-        let _lease = partition.acquire_workspace(root, None, None).await?;
-        let failed = tokio::spawn(async { panic!("injected LSP worker failure") });
+        let lease = partition.acquire_workspace(root, None, None).await?;
         partition
             .state
             .lock()
@@ -444,24 +452,41 @@ mod tests {
             .get_mut(root)
             .unwrap()
             .tasks
-            .push(Arc::new(Mutex::new(Some(failed))));
+            .extend(
+                ["first LSP worker failure", "second LSP worker failure"].map(|message| {
+                    let failed = tokio::spawn(async move { panic!("{message}") });
+                    Arc::new(Mutex::new(Some(failed)))
+                }),
+            );
         let mut updates = registry.subscribe();
         executor.close().await?;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while partition.state.lock().await.retirement_error.is_none() {
+            while registry.partition_views().len() != 1 {
                 let _ = updates.recv().await;
             }
         })
         .await?;
-        assert_eq!(registry.partition_views().len(), 2);
-        let failure = registry
+        assert!(lease.is_closed());
+        assert!(partition.directories.lock().unwrap().is_empty());
+        assert!(partition.state.lock().await.workspaces.is_empty());
+        let LspRuntimeError::ReleasedWithIssues { issues } = registry
             .shutdown()
             .await
-            .expect_err("report the observed cleanup failure");
-        assert!(failure.to_string().contains("injected LSP worker failure"));
-        assert_eq!(registry.partition_views().len(), 2);
-        registry.shutdown().await?;
-        assert_eq!(registry.partition_views().len(), 1);
+            .expect_err("report both failures without retaining the partition")
+        else {
+            panic!("completed workers without retained clients must be reported as released");
+        };
+        assert_eq!(issues.len(), 2);
+        for (issue, message) in issues
+            .iter()
+            .zip(["first LSP worker failure", "second LSP worker failure"])
+        {
+            let joined = std::error::Error::source(issue.as_ref())
+                .and_then(|source| source.downcast_ref::<tokio::task::JoinError>())
+                .expect("preserve the original join error");
+            assert!(joined.is_panic());
+            assert!(joined.to_string().contains(message));
+        }
         Ok(())
     }
 }

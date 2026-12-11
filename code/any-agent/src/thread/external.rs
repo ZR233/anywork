@@ -327,6 +327,9 @@ impl Owner {
         observer: CancellationToken,
     ) -> Result<(Admission, String), ThreadError> {
         self.check_external_open()?;
+        if self.interrupt.execution_is_sealed() {
+            return Err(ThreadError::Closed);
+        }
         if observer.is_cancelled() {
             return Err(ThreadError::Cancelled);
         }

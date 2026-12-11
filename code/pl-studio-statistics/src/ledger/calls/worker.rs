@@ -13,7 +13,15 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
         let lost_batch = shared.in_flight_mutations.load(Ordering::Acquire) > 0;
         clear_reservation(&shared);
         if lost_batch {
-            record_statistics_gap(&shared, message);
+            // A panic can happen after SQL committed but before delivery of the
+            // outcome. Never claim that uncertain interval for any affected run.
+            {
+                let mut progress = shared.progress();
+                if let Some(first) = progress.processed.checked_add(1) {
+                    progress.losses.record(None, Some(first));
+                }
+            }
+            update_last_error(&shared, true, message);
         } else {
             record_last_error(&shared, message);
         }
@@ -353,6 +361,9 @@ fn finish_processed<'a>(
         }
         progress.update_agent_commits(changed_agents, revision);
         for (entry, message) in failures {
+            progress
+                .losses
+                .record(entry.mutation.export_run_id(), Some(entry.ticket));
             if let Some(agent) = entry.mutation.agent() {
                 progress.agents.entry(agent.clone()).or_default().gap = true;
             }
@@ -420,7 +431,9 @@ pub(super) fn publish_status(shared: &CallsWriter) {
     }
 }
 
+#[cfg(any(test, feature = "benchmarks"))]
 pub(super) fn record_statistics_gap(shared: &CallsWriter, message: String) {
+    shared.record_admission_loss(None);
     update_last_error(shared, true, message);
 }
 

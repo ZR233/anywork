@@ -6,7 +6,7 @@ use any_agent::thread::ApiCallEventSink;
 pub(super) struct NativeCall {
     pub(super) root_thread_id: Arc<str>,
     pub(super) thread_id: Arc<str>,
-    run_id: Option<Arc<str>>,
+    pub(super) run_id: Option<Arc<str>>,
     pub(super) identity: Option<CallIdentity>,
     receipt: ApiCallEvent,
 }
@@ -26,6 +26,13 @@ impl std::fmt::Debug for NativeCallSink {
             .debug_struct("NativeCallSink")
             .field("thread_id", &self.thread_id)
             .finish_non_exhaustive()
+    }
+}
+
+impl NativeCallSink {
+    /// A terminal receipt was presented after its execution lease stopped admitting.
+    pub(crate) fn record_rejected_receipt(&self) {
+        self.writer.record_admission_loss(self.run_id.as_deref());
     }
 }
 
@@ -87,19 +94,29 @@ impl CallsStore {
         thread_id: &str,
         run_id: &str,
         after: Option<&(i64, String)>,
+        execution: Option<&crate::AgentExecutionKey>,
     ) -> Result<Vec<RunLedgerEntry>> {
         const SELECT: &str = "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger
             WHERE kind='native' AND thread_id=? AND run_id=?";
         const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 64";
         let mut params = vec![thread_id.into(), run_id.into()];
+        let filter = if let Some(execution) = execution {
+            params.extend([
+                execution.agent.session_id.as_str().into(),
+                execution.agent.agent_id.as_str().into(),
+                execution.instance_id.as_str().into(),
+            ]);
+            " AND session_id=? AND agent_id=? AND instance_id=?"
+        } else {
+            ""
+        };
         let sql = if let Some((recorded_at, inference_id)) = after {
             params.extend([(*recorded_at).into(), inference_id.as_str().into()]);
-            format!("{SELECT} AND (recorded_at,inference_id) > (?,?) {ORDER}")
+            format!("{SELECT}{filter} AND (recorded_at,inference_id) > (?,?) {ORDER}")
         } else {
-            format!("{SELECT} {ORDER}")
+            format!("{SELECT}{filter} {ORDER}")
         };
-        self.writer
-            .db
+        self.reads
             .query_all_raw(statement(&sql, params))
             .await?
             .into_iter()
@@ -306,7 +323,39 @@ impl CallsStore {
         after: Option<&(i64, String)>,
         summary: &mut any_agent::thread::UsageSummary,
     ) -> Result<Vec<RunLedgerRow>> {
-        let entries = self.list_run_ledger(thread_id, run_id, after).await?;
+        self.read_run_page(thread_id, run_id, after, summary, None)
+            .await
+    }
+
+    /// Read only ledger facts of this execution, without treating missing rows as proof of zero calls.
+    pub async fn read_execution_capture_page(
+        &self,
+        execution: &crate::AgentExecutionKey,
+        run_id: &str,
+        after: Option<&(i64, String)>,
+        summary: &mut any_agent::thread::UsageSummary,
+    ) -> Result<Vec<RunLedgerRow>> {
+        self.read_run_page(
+            execution.thread_id.as_str(),
+            run_id,
+            after,
+            summary,
+            Some(execution),
+        )
+        .await
+    }
+
+    async fn read_run_page(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        after: Option<&(i64, String)>,
+        summary: &mut any_agent::thread::UsageSummary,
+        execution: Option<&crate::AgentExecutionKey>,
+    ) -> Result<Vec<RunLedgerRow>> {
+        let entries = self
+            .list_run_ledger(thread_id, run_id, after, execution)
+            .await?;
         Ok(entries
             .into_iter()
             .map(|entry| {

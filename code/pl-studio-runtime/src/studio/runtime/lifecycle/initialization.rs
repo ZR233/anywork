@@ -518,7 +518,30 @@ impl StudioRuntime {
                 )
             },
             self.observations.close(None),
-            self.shutdown_agent_framework(),
+            async {
+                // Startup rollback has not published an installed runtime. It
+                // still uses the same original lifecycle, Session and delivery owners.
+                let lifecycle = self.finish_thread_lifecycle().await;
+                let report = self.settle_session_execution().await;
+                let sessions = if report.production_stopped
+                    && report
+                        .resources
+                        .iter()
+                        .all(crate::ResourceCloseReport::is_released)
+                {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "startup Session cleanup did not release its resources"
+                    ))
+                };
+                let delivery = if sessions.is_ok() {
+                    self.finish_thread_delivery().await
+                } else {
+                    Ok(())
+                };
+                lifecycle.and(sessions).and(delivery)
+            },
         );
         let lsp = if sessions.is_ok() && observers.is_clean() {
             self.start_lsp_stop()

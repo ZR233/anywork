@@ -25,9 +25,11 @@ mod queue;
 mod state;
 mod worker;
 
-pub use handle::ThreadWriteBehindWriter;
 #[cfg(feature = "test-support")]
 pub use handle::test_support;
+pub use handle::{
+    DirectoryWriteError, DirectoryWriteReceipt, DirectoryWriteTarget, ThreadWriteBehindWriter,
+};
 
 fn store_error(error: impl std::fmt::Display) -> pl_protocol::PureError {
     pl_protocol::PureError::MemoryError(error.to_string())

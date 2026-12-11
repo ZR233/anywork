@@ -4,6 +4,7 @@
 //! content blobs (`events.jsonl` + `contents/<sha256>.bin`), and atomic `result.json` / `runSealed` closure after persistence flush.
 
 mod blob_sink;
+mod fs_gate;
 mod manifest;
 mod queue;
 mod reader;
@@ -16,9 +17,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use any_agent::thread::UsageSummary;
+use any_agent::thread::{UsageSummary, current::RuntimeEpoch};
 use anyhow::Result;
 use pl_tool::skill::FrozenSkillCatalog;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -28,24 +30,31 @@ pub use manifest::{
 };
 use queue::{BoundedExportQueue, ExportCommand, FinalizeWriterOutcome};
 pub use types::{
-    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
-    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
+    ArtifactReport, BuildInfoV4, CaptureError, ChatItemHeaderExportV4, CompletionCursorV4,
+    ConfigInputEntryV4, CoverageReason, CoverageReasonCode, CoverageStatus, EventBodyV4,
+    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV5, ExecutionLifecycleExportV4,
     ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
-    ExportedHistoryEventHeaderV4, ManifestConfiguration, ModelUsageExportV4, RESULT_SCHEMA_VERSION,
-    ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunInvocationV4, RunManifestV4,
-    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
-    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
+    ExportedHistoryEventHeaderV4, ManifestConfiguration, MemberSettlement, MemberSettlementStatus,
+    MissingObligation, ModelUsageExportV4, PersistenceReceiptStatus, RESULT_SCHEMA_VERSION,
+    RequiredPersistence, ResultV5, RunExportOptions, RunExportReport, RunInvocationV4,
+    RunManifestV4, SealedMemberCutV4, SettlementReport, SkillSearchManifestV4, ThreadUsageExportV4,
+    TimingReportV4, TraceSummaryV4, UsageCoverage, UsageExportV4, UsageKnownTotalsV4,
+    UsageMetricKey, UsageTotalsV4,
 };
 use worker::{
-    MemberFinalCut, MemberSnapshot, SharedMemberState, await_finalize_with_budget,
-    spawn_writer_task,
+    MemberFinalCut, MemberSnapshot, SharedMemberState, project_evidence, spawn_writer_task,
+    verified_calls_ticket,
 };
 
 use pl_studio_protocol::run_capture::{
-    CaptureFuture, LiveEffect, NewMemberRegistration, RetiredThreadCut, RunCapture, RunDrain,
-    RunHistoryWindow, RunLedgerSource,
+    CaptureFuture, CutAdmission, LiveEffect, NewMemberRegistration, RetiredThreadCut, RunCapture,
+    RunHistoryWindow, RunLedgerSource, RunSettlement,
 };
 pub use pl_studio_protocol::time::format_utc_rfc3339;
+use pl_studio_protocol::{
+    AgentId, CloseStatus, ReleaseState, ResourceCloseReport, ShutdownIssue, ShutdownIssueCode,
+    ShutdownOperation, ShutdownResourceDomain, ShutdownResourceId,
+};
 
 /// Host handle enabling atomic run export across `StudioRuntime` lifecycle stages.
 #[derive(Clone)]
@@ -72,7 +81,6 @@ struct RunExportCoordinator {
     queue: Arc<BoundedExportQueue>,
     shared_members: Arc<Mutex<SharedMemberState>>,
     state: Mutex<CoordinatorState>,
-    finalize: tokio::sync::Mutex<()>,
     run_cancel: CancellationToken,
     deadline_cancel: Mutex<Option<CancellationToken>>,
     writer_task: Mutex<Option<JoinHandle<()>>>,
@@ -93,7 +101,15 @@ struct CoordinatorState {
     enrolled_roots: BTreeSet<String>,
     primary_root_thread_id: Option<String>,
     admitted_effect_fingerprints: BTreeMap<String, BTreeMap<u64, String>>,
-    report: Option<RunExportReport>,
+    finalization: Option<Finalization>,
+}
+
+#[derive(Clone)]
+struct Finalization {
+    settlement: Arc<RunSettlement>,
+    calls_ticket: Option<u64>,
+    started: Instant,
+    completion: watch::Receiver<Option<RunExportReport>>,
 }
 
 impl RunExporter {
@@ -111,7 +127,10 @@ impl RunExporter {
             options.output_dir.clone(),
             queue.clone(),
             shared_members.clone(),
-        );
+            manifest.build.clone(),
+            manifest_sha256.clone(),
+        )
+        .await?;
         let coordinator = Arc::new(RunExportCoordinator {
             run_id: manifest.run_id.clone(),
             started_at: manifest.started_at.clone(),
@@ -121,28 +140,17 @@ impl RunExporter {
             queue: queue.clone(),
             shared_members,
             state: Mutex::new(CoordinatorState::default()),
-            finalize: tokio::sync::Mutex::new(()),
             run_cancel,
             deadline_cancel: Mutex::new(None),
             writer_task: Mutex::new(Some(writer_task)),
         });
 
-        let _ = queue
-            .admit(
-                ExportCommand::RunStarted {
-                    build: manifest.build,
-                    manifest_sha256,
-                },
-                256,
-            )
-            .await;
-
         Ok(Self { inner: coordinator })
     }
 
-    /// Session port; the host retains this handle to read the final V4 report.
+    /// Session port; the host retains this handle to read the final report.
     pub fn capture_port(&self) -> Arc<dyn RunCapture> {
-        self.inner.clone()
+        Arc::new(self.clone())
     }
 
     /// Returns the written startup manifest (`run.json`).
@@ -165,31 +173,33 @@ impl RunExporter {
         self.inner.run_cancel.clone()
     }
 
-    /// Returns the finalized report if `StudioRuntime` shutdown finalized this exporter, or builds
-    /// a non-sealed fallback report if startup failed before shutdown ran.
+    /// Observe the Session-owned finalization, if started. Startup failures do
+    /// not start a second writer operation or claim a digest from a live writer.
     pub async fn finish_report(&self) -> RunExportReport {
-        if let Some(report) = self.inner.cached_report() {
-            return report;
+        let finalization = self.inner.finalization();
+        if let Some(finalization) = &finalization
+            && let Some(report) = finalization.completion.borrow().as_ref()
+        {
+            return report.clone();
         }
-        self.inner
-            .finalize_internal(None, false, false, None, None)
-            .await
+        self.inner.unfinalized_report(finalization.as_ref())
     }
 
     /// Atomically writes `result.json` into `<output-dir>/result.json`.
-    pub fn write_result(&self, result: &ResultV4) -> Result<()> {
+    pub fn write_result(&self, result: &ResultV5) -> Result<()> {
         write_result_atomic(&self.inner.output_dir, result)
     }
 }
 
-impl RunCapture for RunExportCoordinator {
+impl RunCapture for RunExporter {
     fn run_id(&self) -> &str {
-        &self.run_id
+        &self.inner.run_id
     }
 
     /// Marks `root_thread_id` as a run root created after exporter activation.
     fn enroll_root(&self, root_thread_id: &str) {
         let mut guard = self
+            .inner
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -200,7 +210,8 @@ impl RunCapture for RunExportCoordinator {
     }
 
     fn is_enrolled_root(&self, root_thread_id: &str) -> bool {
-        self.state
+        self.inner
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .enrolled_roots
@@ -208,7 +219,8 @@ impl RunCapture for RunExportCoordinator {
     }
 
     fn is_member(&self, thread_id: &str) -> bool {
-        self.shared_members
+        self.inner
+            .shared_members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .members
@@ -216,7 +228,8 @@ impl RunCapture for RunExportCoordinator {
     }
 
     fn should_admit_effect(&self, thread_id: &str, effect_seq: u64) -> bool {
-        self.shared_members
+        self.inner
+            .shared_members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .members
@@ -230,6 +243,7 @@ impl RunCapture for RunExportCoordinator {
             return;
         }
         let mut guard = self
+            .inner
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -245,7 +259,22 @@ impl RunCapture for RunExportCoordinator {
             if !self.is_enrolled_root(&reg.root_thread_id) {
                 return;
             }
-            let Some(history) = self.history_for_thread(&reg.thread_id, "initial", reg.history)
+            let agent_id = match AgentId::new(&reg.agent_id) {
+                Ok(agent_id) => agent_id,
+                Err(error) => {
+                    self.inner.queue.fail_source(CaptureError::new(
+                        "memberAgentIdentityInvalid",
+                        format!(
+                            "invalid agent identity for thread {}: {error}",
+                            reg.thread_id
+                        ),
+                    ));
+                    return;
+                }
+            };
+            let Some(history) =
+                self.inner
+                    .history_for_thread(&reg.thread_id, "initial", reg.history)
             else {
                 return;
             };
@@ -254,11 +283,15 @@ impl RunCapture for RunExportCoordinator {
 
             {
                 let mut guard = self
+                    .inner
                     .shared_members
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.readers_released {
+                    return;
+                }
                 if let Some(existing) = guard.members.get(&reg.thread_id) {
-                    let matches = existing.agent_id == reg.agent_id
+                    let matches = existing.agent_id == agent_id
                         && existing.parent_agent_id == reg.parent_agent_id
                         && existing.role == reg.role
                         && existing.workspace_id == reg.workspace_id
@@ -267,7 +300,7 @@ impl RunCapture for RunExportCoordinator {
                         && existing.spawn_tool_call_id == reg.spawn_tool_call_id
                         && existing.initial_history_seq <= initial_history_seq;
                     if !matches {
-                        self.queue.fail_permanently(ExecutionErrorV4::export(
+                        self.inner.queue.fail_source(CaptureError::new(
                             "memberIdentityConflict",
                             format!(
                                 "conflicting member registration for thread {}",
@@ -280,7 +313,8 @@ impl RunCapture for RunExportCoordinator {
                 guard.members.insert(
                     reg.thread_id.clone(),
                     MemberSnapshot {
-                        agent_id: reg.agent_id.clone(),
+                        runtime_epoch: None,
+                        agent_id,
                         parent_agent_id: reg.parent_agent_id.clone(),
                         parent_thread_id: reg.parent_thread_id.clone(),
                         spawn_tool_call_id: reg.spawn_tool_call_id.clone(),
@@ -340,8 +374,30 @@ impl RunCapture for RunExportCoordinator {
                 }),
                 _ => unreachable!(),
             };
-            let _ = self.queue.admit(cmd, metadata_bytes).await;
+            let _ = self.inner.queue.admit(cmd, metadata_bytes).await;
         })
+    }
+
+    fn bind_member_epoch(&self, thread_id: &str, epoch: RuntimeEpoch) {
+        let mut registry = self
+            .inner
+            .shared_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(member) = registry.members.get_mut(thread_id) else {
+            return;
+        };
+        match member.runtime_epoch {
+            None => member.runtime_epoch = Some(epoch),
+            Some(bound) if bound == epoch => {}
+            Some(_) => {
+                drop(registry);
+                self.inner.queue.fail_source(CaptureError::new(
+                    "memberEpochConflict",
+                    format!("conflicting execution epoch for registered thread {thread_id}"),
+                ));
+            }
+        }
     }
 
     /// Emits `skillsDiscovered` provenance for an enrolled run member from a frozen catalog.
@@ -358,7 +414,7 @@ impl RunCapture for RunExportCoordinator {
             let report = match catalog.discovery_report() {
                 Ok(report) => report,
                 Err(error) => {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
+                    self.inner.queue.fail_source(CaptureError::new(
                         "skillsDiscoveryReportFailed",
                         format!("failed to extract frozen skill discovery provenance: {error}"),
                     ));
@@ -372,7 +428,7 @@ impl RunCapture for RunExportCoordinator {
                     .saturating_add(thread_id.len())
                     .saturating_add(std::mem::size_of::<ExportCommand>()),
                 Err(error) => {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
+                    self.inner.queue.fail_source(CaptureError::new(
                         "skillsDiscoveryReportFailed",
                         error.to_string(),
                     ));
@@ -380,6 +436,7 @@ impl RunCapture for RunExportCoordinator {
                 }
             };
             let _ = self
+                .inner
                 .queue
                 .admit(
                     ExportCommand::SkillsDiscovered {
@@ -396,6 +453,7 @@ impl RunCapture for RunExportCoordinator {
     /// does not falsely require an execution observation cut.
     fn mark_spawn_aborted(&self, thread_id: &str, reason: &str) {
         let mut guard = self
+            .inner
             .shared_members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -420,6 +478,7 @@ impl RunCapture for RunExportCoordinator {
             } = effect;
             {
                 let guard = self
+                    .inner
                     .shared_members
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -433,7 +492,7 @@ impl RunCapture for RunExportCoordinator {
             let lifecycle: Arc<[ExecutionLifecycleExportV4]> = match lifecycle {
                 Ok(facts) => facts.into_iter().map(Into::into).collect(),
                 Err(error) => {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
+                    self.inner.queue.fail_source(CaptureError::new(
                     "lifecycleExportFailed",
                     format!(
                         "failed to decode History lifecycle export for thread {thread_id}: {error}"
@@ -445,7 +504,7 @@ impl RunCapture for RunExportCoordinator {
             let lifecycle_bytes = match serde_json::to_vec(&lifecycle) {
                 Ok(bytes) => bytes.len(),
                 Err(error) => {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
+                    self.inner.queue.fail_source(CaptureError::new(
                     "lifecycleExportFailed",
                     format!(
                         "failed to encode History lifecycle export for thread {thread_id}: {error}"
@@ -458,6 +517,7 @@ impl RunCapture for RunExportCoordinator {
                 types::handoff_fingerprint(&lifecycle, current_owner_id, current_revision);
             {
                 let mut guard = self
+                    .inner
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -470,19 +530,20 @@ impl RunCapture for RunExportCoordinator {
                         return;
                     }
                     drop(guard);
-                    self.queue.fail_permanently(ExecutionErrorV4::export("effectRedeliveryConflict", format!(
+                    self.inner.queue.fail_source(CaptureError::new("effectRedeliveryConflict", format!(
                         "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
                     )));
                     return;
                 }
             }
 
-            let Some(history) = self.history_for_thread(thread_id, "live", history) else {
+            let Some(history) = self.inner.history_for_thread(thread_id, "live", history) else {
                 return;
             };
             let current_owner_id = current_owner_id.to_owned();
             {
                 let mut guard = self
+                    .inner
                     .shared_members
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -507,10 +568,11 @@ impl RunCapture for RunExportCoordinator {
                 current_owner_id,
                 current_revision,
             }));
-            if self.queue.admit(cmd, metadata_bytes).await.is_ok() {
+            if self.inner.queue.admit(cmd, metadata_bytes).await.is_ok() {
                 // Admission may wait and be cancelled. Only accepted batches suppress a later
                 // retained-handoff retry; the writer independently validates all redeliveries.
-                self.state
+                self.inner
+                    .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .admitted_effect_fingerprints
@@ -518,6 +580,7 @@ impl RunCapture for RunExportCoordinator {
                     .or_default()
                     .insert(effect_seq, effect_fp);
                 if let Some(member) = self
+                    .inner
                     .shared_members
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -533,22 +596,58 @@ impl RunCapture for RunExportCoordinator {
 
     /// Captures the immutable final source cut and own `UsageSummary` right before
     /// `ProjectionWorker` exits after `ThreadLifecycle::Closed` + writer durability flush.
-    fn record_thread_final_cut(&self, cut: RetiredThreadCut) {
-        let Some(history) = self.history_for_thread(&cut.thread_id, "final", Ok(cut.history))
+    fn record_thread_final_cut(&self, cut: RetiredThreadCut) -> CutAdmission {
+        if cut.run_id != self.inner.run_id {
+            self.inner.queue.fail_source(CaptureError::new(
+                "retiredCutRunMismatch",
+                format!(
+                    "retired cut for thread {} belongs to a different run",
+                    cut.thread_id
+                ),
+            ));
+            return CutAdmission::Rejected;
+        }
+        let Some(history) = self
+            .inner
+            .history_for_thread(&cut.thread_id, "final", Ok(cut.history))
         else {
-            return;
+            return CutAdmission::Rejected;
         };
         let mut guard = self
+            .inner
             .shared_members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(member) = guard.members.get_mut(&cut.thread_id) else {
-            return;
+            return CutAdmission::Rejected;
         };
-        if member.final_cut.is_some() {
-            return;
+        if member.runtime_epoch != Some(cut.runtime_epoch) {
+            drop(guard);
+            self.inner.queue.fail_source(CaptureError::new(
+                "retiredCutEpochMismatch",
+                format!(
+                    "retired cut for thread {} does not match its bound epoch",
+                    cut.thread_id
+                ),
+            ));
+            return CutAdmission::Rejected;
+        }
+        if cut.through_effect_seq < member.initial_effect_seq
+            || history.position().sequence < member.initial_history_seq
+        {
+            drop(guard);
+            self.inner.queue.fail_source(CaptureError::new(
+                "retiredCutRegressed",
+                format!(
+                    "retired cut for thread {} precedes its initial effect or History sequence",
+                    cut.thread_id
+                ),
+            ));
+            return CutAdmission::Rejected;
         }
         let final_cut = MemberFinalCut {
+            current_revision: cut.current_revision,
+            directory_ticket: cut.directory_ticket,
             through_effect_seq: cut.through_effect_seq,
             history,
             summary: cut.summary,
@@ -556,7 +655,19 @@ impl RunCapture for RunExportCoordinator {
             aborted: cut.aborted,
             error: cut.error,
         };
+        if let Some(existing) = &member.final_cut {
+            if existing.same_evidence(&final_cut) {
+                return CutAdmission::Accepted;
+            }
+            drop(guard);
+            self.inner.queue.fail_source(CaptureError::new(
+                "retiredCutConflict",
+                format!("conflicting retired cut for thread {}", cut.thread_id),
+            ));
+            return CutAdmission::Rejected;
+        }
         member.final_cut = Some(final_cut);
+        CutAdmission::Accepted
     }
 
     /// Arms a shared shutdown deadline watcher so a stalled exporter queue unblocks any parked
@@ -568,6 +679,7 @@ impl RunCapture for RunExportCoordinator {
         let cancel = CancellationToken::new();
         {
             let mut slot = self
+                .inner
                 .deadline_cancel
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -575,41 +687,45 @@ impl RunCapture for RunExportCoordinator {
                 prev.cancel();
             }
         }
-        let queue = self.queue.clone();
+        let queue = self.inner.queue.clone();
         tokio::spawn(async move {
             tokio::select! {
                 () = cancel.cancelled() => {}
                 () = tokio::time::sleep_until(deadline) => {
-                    queue.close_admission(ExecutionErrorV4::export("exportShutdownDeadline", "shared shutdown deadline expired while exporter queue had pending backpressure"));
+                    queue.close_admission(CaptureError::new("exportShutdownDeadline", "shared shutdown deadline expired while exporter queue had pending backpressure"));
                 }
             }
         });
     }
 
-    /// Runs inside `shutdown.rs::write_chain` after `flush_persistence` and before `store.close()`.
-    fn finalize_during_shutdown(
+    fn finalize_run(
         &self,
+        settlement: RunSettlement,
         ledger: Arc<dyn RunLedgerSource>,
-        drain: RunDrain,
-    ) -> CaptureFuture<'_, ()> {
+        deadline: Option<Instant>,
+    ) -> CaptureFuture<'_, ResourceCloseReport> {
+        let started = Instant::now();
+        if settlement.run_id != self.inner.run_id {
+            return Box::pin(async move {
+                self.inner.close_report(
+                    CloseStatus::Failed,
+                    ReleaseState::Retained,
+                    Some(shutdown_issue(
+                        ShutdownIssueCode::Unclassified,
+                        "exportSettlementMismatch",
+                        "settlement belongs to a different run",
+                    )),
+                    started,
+                    deadline,
+                )
+            });
+        }
+        let finalization = self.inner.start_finalization(settlement, ledger);
         Box::pin(async move {
-            self.finalize_internal(
-                Some(ledger),
-                drain.producers_stopped,
-                drain.persistence_flushed,
-                drain.pending_after,
-                drain.deadline.map(tokio::time::Instant::from_std),
-            )
-            .await;
+            self.inner
+                .observe_finalization(finalization, deadline)
+                .await
         })
-    }
-
-    /// Closes admission if producer drain itself failed/timed out so no dangling awaits remain.
-    fn close_admission_on_producer_timeout(&self) {
-        self.queue.close_admission(ExecutionErrorV4::export(
-            "producerDrainIncomplete",
-            "producer drain did not acknowledge before export finalization",
-        ));
     }
 }
 
@@ -629,7 +745,7 @@ impl RunExportCoordinator {
         }) {
             Ok(window) => Some(window),
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV4::export(
+                self.queue.fail_source(CaptureError::new(
                     "historyCaptureFailed",
                     format!(
                         "failed to capture {phase} History position for thread {thread_id}: {error}"
@@ -640,59 +756,165 @@ impl RunExportCoordinator {
         }
     }
 
-    fn cached_report(&self) -> Option<RunExportReport> {
+    fn finalization(&self) -> Option<Finalization> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .report
+            .finalization
             .clone()
     }
 
-    async fn finalize_internal(
-        &self,
-        calls: Option<Arc<dyn RunLedgerSource>>,
-        agent_ok: bool,
-        flush_ok: bool,
-        pending_after: Option<usize>,
-        deadline: Option<tokio::time::Instant>,
-    ) -> RunExportReport {
-        let _finalize = self.finalize.lock().await;
-        if let Some(report) = self.cached_report() {
-            return report;
+    fn start_finalization(
+        self: &Arc<Self>,
+        settlement: RunSettlement,
+        ledger: Arc<dyn RunLedgerSource>,
+    ) -> Finalization {
+        let calls_ticket = verified_calls_ticket(ledger.as_ref());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(finalization) = &state.finalization {
+            return finalization.clone();
         }
-        let finalize_start = Instant::now();
-        let outcome = match self
-            .queue
-            .enqueue_finalize(calls, agent_ok, flush_ok, pending_after)
-            .await
-        {
-            Ok(rx) => await_finalize_with_budget(&self.queue, rx, deadline).await,
-            Err(err) => FinalizeWriterOutcome::failed(*err),
+        let (publish, completion) = watch::channel(None);
+        let started = Instant::now();
+        let command = self.queue.enqueue_finalize(settlement.clone(), ledger);
+        let finalization = Finalization {
+            settlement: Arc::new(settlement),
+            calls_ticket,
+            started,
+            completion,
         };
+        state.finalization = Some(finalization.clone());
+        let coordinator = self.clone();
+        let evidence = finalization.settlement.clone();
+        tokio::spawn(async move {
+            let outcome = coordinator
+                .join_writer(command, &evidence, calls_ticket)
+                .await;
+            let report = coordinator.build_report(outcome, Some(elapsed_ms(started)));
+            // Only the owned task publishes release, after the writer and its read leases end.
+            publish.send_replace(Some(report));
+        });
+        finalization
+    }
 
-        let join_handle = self
+    async fn observe_finalization(
+        &self,
+        finalization: Finalization,
+        deadline: Option<Instant>,
+    ) -> ResourceCloseReport {
+        let wait = wait_for_report(finalization.completion);
+        let observed = if let Some(limit) = deadline {
+            tokio::select! {
+                biased;
+                report = wait => Some(report),
+                () = tokio::time::sleep_until(limit.into()) => None,
+            }
+        } else {
+            Some(wait.await)
+        };
+        let (status, release, issue) = match observed {
+            Some(Some(report)) => {
+                let issue = report.artifacts.capture_error.map(|error| {
+                    let kind = match error.code.as_str() {
+                        "exportWriteFailed" | "exportFileUnconfirmed" => ShutdownIssueCode::Io,
+                        "historyCaptureFailed" | "historyBackfillFailed" => {
+                            ShutdownIssueCode::Storage
+                        }
+                        "callLedgerReadFailed" => ShutdownIssueCode::Database,
+                        "exportWriterStopped" => ShutdownIssueCode::TaskPanicked,
+                        _ => ShutdownIssueCode::Unclassified,
+                    };
+                    shutdown_issue(
+                        kind,
+                        &error.code,
+                        "run export finalization encountered a capture fault",
+                    )
+                });
+                let status = if issue.is_some() {
+                    CloseStatus::Failed
+                } else {
+                    CloseStatus::Closed
+                };
+                (status, ReleaseState::Released, issue)
+            }
+            Some(None) => (
+                CloseStatus::Failed,
+                ReleaseState::Unknown,
+                Some(shutdown_issue(
+                    ShutdownIssueCode::TaskPanicked,
+                    "exportCompletionLost",
+                    "owned export finalization ended without a release receipt",
+                )),
+            ),
+            None => (
+                CloseStatus::TimedOut,
+                ReleaseState::Retained,
+                Some(shutdown_issue(
+                    ShutdownIssueCode::DeadlineExceeded,
+                    "exportDeadlineExceeded",
+                    "export finalization is still running and retains its read leases",
+                )),
+            ),
+        };
+        self.close_report(status, release, issue, finalization.started, deadline)
+    }
+
+    fn close_report(
+        &self,
+        status: CloseStatus,
+        release: ReleaseState,
+        issue: Option<ShutdownIssue>,
+        started: Instant,
+        deadline: Option<Instant>,
+    ) -> ResourceCloseReport {
+        ResourceCloseReport {
+            resource: ShutdownResourceId {
+                domain: ShutdownResourceDomain::RunExport,
+                owner_id: self.run_id.clone(),
+                agent_id: None,
+                epoch: None,
+                resource_id: None,
+            },
+            operation: ShutdownOperation::Finalize,
+            status,
+            release,
+            blocked_by: Vec::new(),
+            issues: issue.into_iter().collect(),
+            elapsed_ms: elapsed_ms(started),
+            remaining_ms: deadline.map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64
+            }),
+        }
+    }
+
+    async fn join_writer(
+        &self,
+        command: Result<tokio::sync::oneshot::Receiver<FinalizeWriterOutcome>, Box<CaptureError>>,
+        evidence: &RunSettlement,
+        calls_ticket: Option<u64>,
+    ) -> FinalizeWriterOutcome {
+        let handle = self
             .writer_task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(handle) = join_handle {
-            if let Some(limit) = deadline {
-                let mut handle = handle;
-                if tokio::time::timeout_at(limit, &mut handle).await.is_err() {
-                    handle.abort();
-                    let _ = handle.await;
-                }
-            } else {
-                let _ = handle.await;
-            }
-        }
-        // These are read-only sources, never execution owners. Release them before store.close(),
-        // including the timeout path after the writer task has actually stopped.
-        self.shared_members
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .members
-            .clear();
+            .take()
+            .expect("the unique finalizer owns the writer task");
+        let joined = handle.await;
+        // The worker no longer owns source windows or the ledger. Take the
+        // shared registry's windows and release them outside its lock.
+        let members = {
+            let mut state = self
+                .shared_members
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.readers_released = true;
+            std::mem::take(&mut state.members)
+        };
         if let Some(cancel) = self
             .deadline_cancel
             .lock()
@@ -702,29 +924,155 @@ impl RunExportCoordinator {
             cancel.cancel();
         }
 
-        let export_finalize_ms = Some(finalize_start.elapsed().as_millis() as u64);
-        let mut guard = self
+        let failure = match joined {
+            Ok(()) => match command {
+                Ok(reply) => match reply.await {
+                    Ok(outcome) => return outcome,
+                    Err(error) => CaptureError::new("exportWriterStopped", error.to_string()),
+                },
+                Err(error) => *error,
+            },
+            Err(error) => self
+                .queue
+                .fatal_error()
+                .unwrap_or_else(|| CaptureError::new("exportWriterStopped", error.to_string())),
+        };
+        let (settlement, artifacts) =
+            project_evidence(&self.run_id, Some(evidence), &members, calls_ticket);
+        FinalizeWriterOutcome::unsealed(
+            settlement,
+            artifacts,
+            self.queue.batch_progress(),
+            Some(failure.clone()),
+            failure.message,
+        )
+    }
+
+    fn unfinalized_report(&self, finalization: Option<&Finalization>) -> RunExportReport {
+        let (settlement, artifacts) = {
+            let state = self
+                .shared_members
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            project_evidence(
+                &self.run_id,
+                finalization.map(|finalization| finalization.settlement.as_ref()),
+                &state.members,
+                finalization.and_then(|finalization| finalization.calls_ticket),
+            )
+        };
+        // Completion may have arrived while the fallback was being assembled.
+        if let Some(finalization) = finalization
+            && let Some(report) = finalization.completion.borrow().as_ref()
+        {
+            return report.clone();
+        }
+        let failure = self.queue.fatal_error();
+        let reason = failure
+            .as_ref()
+            .map(|error| error.message.clone())
+            .unwrap_or_else(|| {
+                if finalization.is_some() {
+                    "owned export finalization has not published completion".to_owned()
+                } else {
+                    "no Session-owned export finalization was started".to_owned()
+                }
+            });
+        let outcome = FinalizeWriterOutcome::unsealed(
+            settlement,
+            artifacts,
+            self.queue.batch_progress(),
+            failure,
+            reason,
+        );
+        self.build_report(outcome, None)
+    }
+
+    fn build_report(
+        &self,
+        mut outcome: FinalizeWriterOutcome,
+        export_finalize_ms: Option<u64>,
+    ) -> RunExportReport {
+        let root_thread_id = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = &guard.report {
-            return existing.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .primary_root_thread_id
+            .clone();
+        if let Some(root) = &root_thread_id
+            && outcome.settlement.status == CoverageStatus::NotApplicable
+        {
+            outcome.settlement.status = CoverageStatus::Partial;
+            outcome.settlement.members.push(MemberSettlement {
+                thread_id: root.clone(),
+                status: MemberSettlementStatus::Missing,
+                missing_obligations: vec![MissingObligation::FinalCut],
+            });
+            outcome.artifacts.status = CoverageStatus::Partial;
+            outcome
+                .artifacts
+                .record(CoverageReasonCode::MemberRegistration, Some(root));
+            outcome
+                .artifacts
+                .record(CoverageReasonCode::MemberSettlement, Some(root));
         }
-        let report = RunExportReport {
+        RunExportReport {
             run_id: self.run_id.clone(),
             started_at: self.started_at.clone(),
             manifest_sha256: self.manifest_sha256.clone(),
-            root_thread_id: guard.primary_root_thread_id.clone(),
+            root_thread_id,
             trace_complete: outcome.trace_complete,
             usage_complete: outcome.usage_complete,
             cost_complete: outcome.cost_complete,
             trace: outcome.trace,
             usage: outcome.usage,
             export_finalize_ms,
-            failure: outcome.failure,
-        };
-        guard.report = Some(report.clone());
-        report
+            settlement: outcome.settlement,
+            artifacts: outcome.artifacts,
+        }
+    }
+}
+
+impl Drop for RunExportCoordinator {
+    fn drop(&mut self) {
+        if let Some(cancel) = self
+            .deadline_cancel
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            cancel.cancel();
+        }
+        if let Some(handle) = self
+            .writer_task
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            // Startup might not have produced a Session to own finalization.
+            self.queue.request_writer_stop();
+            handle.abort();
+        }
+    }
+}
+
+async fn wait_for_report(
+    mut completion: watch::Receiver<Option<RunExportReport>>,
+) -> Option<RunExportReport> {
+    completion.wait_for(Option::is_some).await.ok()?.clone()
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis() as u64
+}
+
+fn shutdown_issue(code: ShutdownIssueCode, source_code: &str, message: &str) -> ShutdownIssue {
+    ShutdownIssue {
+        code,
+        source_code: Some(source_code.to_owned()),
+        correlation_id: None,
+        retryable: code == ShutdownIssueCode::DeadlineExceeded,
+        message: message.to_owned(),
     }
 }
 

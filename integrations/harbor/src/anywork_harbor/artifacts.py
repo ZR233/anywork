@@ -1,4 +1,4 @@
-"""原生版本 4 归档的只读验证边界。"""
+"""当前原生归档的只读验证边界（run/events v4，result v5）。"""
 
 import hashlib
 import json
@@ -84,13 +84,17 @@ def iter_manifest(root: Path, reference: dict):
 
 def _validators() -> dict:
     # 构建时直接打包 canonical schema，不维护另一份协议。
-    directory = files("_anywork_run_export_schema").joinpath("v4")
-    schemas = {
-        name: json.loads(directory.joinpath(f"{name}.schema.json").read_text())
-        for name in ("run", "result", "events", "native")
-    }
+    directory = files("_anywork_run_export_schema")
+
+    def load(version, name):
+        return json.loads(directory.joinpath(version, f"{name}.schema.json").read_text())
+
+    schemas = {name: load("v5", name) for name in ("run", "result")}
+    schemas.update({name: load("v4", name) for name in ("events", "native")})
+    # Shared v4 definitions are resolved by reference only, never as active result/run schemas.
+    resources = [*schemas.values(), load("v4", "run"), load("v4", "result")]
     registry = Registry().with_resources(
-        (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
+        (schema["$id"], Resource.from_contents(schema)) for schema in resources
     )
     return {
         name: Draft202012Validator(schema, registry=registry, format_checker=FormatChecker())
@@ -190,6 +194,7 @@ def read_and_validate_run_artifacts(
 
 
 def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifacts:
+    success = success or expected_exit == 0
     if root.is_symlink() or not root.is_dir():
         raise ValueError("归档根目录无效")
     validators = _validators()
@@ -214,7 +219,11 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
     if str(run_uuid) != manifest["runId"]:
         raise ValueError("运行标识不是 canonical UUID")
     result_path = root / "result.json"
-    result = read_json(safe_file(root, "result.json")) if result_path.exists() else None
+    result = (
+        read_json(safe_file(root, "result.json"))
+        if result_path.exists() or result_path.is_symlink()
+        else None
+    )
     if result is None and success:
         raise ValueError("缺少最终结果")
     if result is not None:
@@ -223,6 +232,13 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
             raise ValueError("结果身份与 manifest 不一致")
         if expected_exit is not None and result["exitCode"] != expected_exit:
             raise ValueError("结果退出码与真实进程不一致")
+        if result["exitCode"] == 0:
+            success = True
+        shutdown = result["shutdown"]
+        if result["exitCode"] == 13 and (
+            shutdown["outcome"] != "degraded" and shutdown["persistence"]["kind"] == "drained"
+        ):
+            raise ValueError("关闭失败退出码缺少异常关闭或持久化事实")
     events = []
     events_incomplete = False
     events_sha256 = hashlib.sha256()
@@ -269,7 +285,7 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
             if parent is None and data["parentAgentId"] is not None:
                 raise ValueError("根成员不能有父智能体")
             members[thread], agents[data["agentId"]] = data, thread
-            completions[thread], calls[thread] = {}, set()
+            completions[thread], receipts[thread], calls[thread] = {}, {}, set()
         elif kind == "runSealed":
             run_seal = data
         else:
@@ -277,10 +293,15 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 raise ValueError("未登记成员或成员封口后仍写入")
             initial = members[thread]["initialHistoryCursor"]
             if kind == "inferenceFinished":
-                key = (thread, data["billing"]["inferenceId"])
-                if key in receipts or source["effectSeq"] is None:
-                    raise ValueError("重复调用账单或缺少效果水位")
-                receipts[key] = event
+                inference = data["billing"]["inferenceId"]
+                if inference in receipts[thread]:
+                    raise ValueError("重复调用账单")
+                if (
+                    source["effectSeq"] is not None
+                    and source["effectSeq"] <= members[thread]["initialEffectSeq"]
+                ):
+                    raise ValueError("调用账单早于成员初始水位")
+                receipts[thread][inference] = event
             elif kind == "completion":
                 header, atom = data["header"]["event"], data["atom"]
                 seq, event_id = header["seq"], header["eventId"]
@@ -312,8 +333,43 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 ):
                     raise ValueError("成员封口身份无效")
                 seals[thread] = data
-    complete = bool(result and result["traceComplete"])
-    if complete or success:
+    trace_complete = bool(result and result["traceComplete"])
+    artifact_complete = bool(result and result["artifacts"]["status"] == "complete")
+    if result:
+        settlement = result["settlement"]
+        artifact_report = result["artifacts"]
+        member_status = {member["threadId"]: member["status"] for member in settlement["members"]}
+        if len(member_status) != len(settlement["members"]):
+            raise ValueError("结算成员重复")
+        resources = {
+            tuple(sorted(item["resource"].items()))
+            for item in artifact_report["requiredPersistence"]
+        }
+        if len(resources) != len(artifact_report["requiredPersistence"]):
+            raise ValueError("必需持久化资源回执重复")
+        if result["rootThreadId"] is None:
+            if (
+                members
+                or settlement["status"] != "notApplicable"
+                or artifact_report["status"] == "complete"
+                or (artifact_report["status"] == "partial" and result["exitCode"] != 12)
+            ):
+                raise ValueError("未建立根运行的结算或产物状态无效")
+        elif "notApplicable" in (settlement["status"], artifact_report["status"]):
+            raise ValueError("已建立根运行不能省略结算或产物状态")
+        if artifact_complete and not trace_complete:
+            raise ValueError("完整产物缺少轨迹证据")
+        if trace_complete and settlement["status"] != "complete":
+            raise ValueError("完整轨迹缺少成员结算证据")
+        trace = result["trace"]
+        if trace["eventsSha256"] is not None and (
+            events_incomplete
+            or trace["eventsSha256"] != events_sha256
+            or trace["eventCount"] != len(events)
+            or trace["lastEventSeq"] != (len(events) or None)
+        ):
+            raise ValueError("事件摘要或数量不一致")
+    if trace_complete:
         if events_incomplete:
             raise ValueError("完整运行包含未完成事件行")
         if (
@@ -323,23 +379,23 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
             or not run_seal["traceComplete"]
         ):
             raise ValueError("缺少完整运行封口")
+        if any(run_seal[field] != result[field] for field in ("usageComplete", "costComplete")):
+            raise ValueError("结果与运行封口的用量或费用覆盖不一致")
         trace = result["trace"]
+        if not trace["sealed"] or trace["eventsSha256"] is None:
+            raise ValueError("完整轨迹缺少摘要或封口")
         if (
-            not trace["sealed"]
-            or trace["eventsPath"] != "events.jsonl"
-            or trace["eventsSha256"] != events_sha256
-            or trace["eventCount"] != len(events)
-            or trace["lastEventSeq"] != len(events)
+            set(members) != set(seals)
+            or set(members) != set(member_status)
+            or len(run_seal["members"]) != len(members)
         ):
-            raise ValueError("事件摘要、数量或封口不一致")
-        if set(members) != set(seals) or len(run_seal["members"]) != len(members):
             raise ValueError("成员集合未完整封口")
         roots = [thread for thread, member in members.items() if member["parentThreadId"] is None]
         if roots != [result["rootThreadId"]]:
             raise ValueError("根成员不唯一或与结果不一致")
         cuts = {cut["threadId"]: cut for cut in run_seal["members"]}
-        if len(cuts) != len(members):
-            raise ValueError("最终成员重复")
+        if set(cuts) != set(members):
+            raise ValueError("最终成员重复或与登记不一致")
         for thread, member in members.items():
             seal, cut = seals[thread], cuts[thread]
             if seal["summary"]["appliedSequence"] != seal["throughEffectSeq"]:
@@ -350,6 +406,11 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 or not cut["sealed"]
                 or cut["agentId"] != member["agentId"]
                 or cut["parentAgentId"] != member["parentAgentId"]
+                or cut["aborted"] != seal["aborted"]
+                or (
+                    member_status[thread] == "spawnAborted"
+                    and (not seal["aborted"] or seal["status"] != "aborted")
+                )
             ):
                 raise ValueError("最终成员水位不一致")
             end = seal["historyCut"]["historySeq"]
@@ -357,24 +418,22 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 event["source"]["historyEventSeq"] > end for event in completions[thread].values()
             ):
                 raise ValueError("完成原件超出成员 History 封口")
-            if (
-                sum(owner == thread for owner, _ in receipts)
-                != seal["summary"]["totals"]["inferenceCount"]
-            ):
+            if len(receipts[thread]) != seal["summary"]["totals"]["inferenceCount"]:
                 raise ValueError("调用账单数量与权威用量摘要不一致")
-            for (owner, _), receipt in receipts.items():
-                if owner == thread and not (
-                    member["initialEffectSeq"]
-                    < receipt["source"]["effectSeq"]
-                    <= seal["throughEffectSeq"]
+            for receipt in receipts[thread].values():
+                effect_seq = receipt["source"]["effectSeq"]
+                if (
+                    effect_seq is None
+                    or not member["initialEffectSeq"] < effect_seq <= seal["throughEffectSeq"]
                 ):
                     raise ValueError("调用账单超出封口水位")
             parent, spawn = member["parentThreadId"], member["spawnToolCallId"]
             if spawn is not None and parent is not None and spawn not in calls[parent]:
                 raise ValueError("子智能体缺少真实父工具调用")
         if result["usage"] is not None:
-            summaries = {value["threadId"]: value for value in result["usage"]["byThread"]}
-            if set(summaries) != set(seals):
+            by_thread = result["usage"]["byThread"]
+            summaries = {value["threadId"]: value for value in by_thread}
+            if set(summaries) != set(seals) or len(summaries) != len(by_thread):
                 raise ValueError("用量成员集合不一致")
             for thread, seal in seals.items():
                 if (
@@ -383,12 +442,12 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 ):
                     raise ValueError("权威用量摘要与最终水位不一致")
     if success and (
-        not complete
+        not artifact_complete
         or result["exitCode"] != 0
-        or result["outcome"] != "completed"
         or result["executionOutcome"] != "completed"
+        or result["executionError"] is not None
         or result["shutdown"]["outcome"] != "clean"
         or result["shutdown"]["persistence"]["kind"] != "drained"
     ):
         raise ValueError("成功结果缺少完整轨迹或清洁关闭")
-    return RunArtifacts(root, manifest, result, events, complete, originals)
+    return RunArtifacts(root, manifest, result, events, artifact_complete, originals)

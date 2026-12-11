@@ -182,6 +182,7 @@ struct CallsWriterProgress {
     admitted: u64,
     processed: u64,
     gap: bool,
+    losses: CallsLosses,
     last_error: Option<String>,
     status: u64,
     observation_sequence: u64,
@@ -301,6 +302,9 @@ use crate::ledger::SessionCostRollupRead;
 mod batch;
 mod cost_material;
 mod dual_costs;
+mod settlement;
+use settlement::{CallsLosses, WriterTask};
+pub use settlement::{CallsWriteError, CallsWriteReceipt, CallsWriteTarget};
 mod queue;
 mod worker;
 
@@ -325,6 +329,7 @@ struct CallsWriter {
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
+    finished: tokio_util::sync::CancellationToken,
     deleted_threads: Mutex<BTreeSet<String>>,
     /// 已永久删除的 `(session_id, agent_id)`；迟到的 ACP 统计不得复活它。
     deleted_agents: Mutex<BTreeSet<(String, String)>>,
@@ -338,7 +343,7 @@ pub struct CallsStore {
     /// 读取故障注入接缝：仅测试装配安装；生产路径不持有该状态。
     #[cfg(any(test, feature = "test-support"))]
     read_controls: Arc<Mutex<BTreeMap<ReadControlScope, CallReadControl>>>,
-    task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    task: Arc<tokio::sync::Mutex<WriterTask>>,
 }
 
 /// 读取故障注入接缝：由测试装配经 `set_*_read_control` 安装。
@@ -511,6 +516,7 @@ impl CallsWriter {
                 if let Some(agent) = mutation.agent() {
                     progress.agents.entry(agent.clone()).or_default().gap = true;
                 }
+                progress.losses.record(mutation.export_run_id(), None);
                 let error = progress.last_error.clone();
                 progress.update_health(true, error)
             };
@@ -593,14 +599,9 @@ impl CallsStore {
         self.writer.progress().gap
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_statistics_gap(&self) {
-        let exhausted = {
-            let mut progress = self.writer.progress();
-            let error = progress.last_error.clone();
-            progress.update_health(true, error)
-        };
-        publish_status(&self.writer);
-        self.writer.wake_observation_exhaustion(exhausted);
+        self.writer.record_admission_loss(None);
     }
 
     pub async fn open(path: &Path) -> Result<Self> {
@@ -682,6 +683,7 @@ impl CallsStore {
             session_cost_signals: pl_bus::Bus::new(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
+            finished: tokio_util::sync::CancellationToken::new(),
             deleted_threads: Mutex::new(BTreeSet::new()),
             deleted_agents: Mutex::new(BTreeSet::new()),
         });
@@ -690,56 +692,13 @@ impl CallsStore {
             reads,
             #[cfg(any(test, feature = "test-support"))]
             read_controls: Default::default(),
-            task: Arc::new(tokio::sync::Mutex::new(None)),
+            task: Arc::new(tokio::sync::Mutex::default()),
         })
-    }
-
-    pub async fn start(&self) {
-        let mut task = self.task.lock().await;
-        if task.is_none() {
-            *task = Some(tokio::spawn(supervise_writer(self.writer.clone())));
-        }
     }
 
     #[cfg(feature = "benchmarks")]
     pub fn observation(&self) -> &Arc<observation::Observation> {
         &self.writer.observation
-    }
-
-    /// Joins the writer after shutdown has sealed admission, keeping the database readable.
-    pub(crate) async fn join_stopped_writer(&self) -> Result<()> {
-        if !self.writer.stopping.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let mut task = self.task.lock().await;
-        let completion = match task.as_mut() {
-            Some(handle) => handle.await.context("failed to join calls writer"),
-            None => Ok(()),
-        };
-        task.take();
-        completion
-    }
-
-    pub async fn close(&self) -> Result<()> {
-        self.stop_best_effort();
-        let completion = self.join_stopped_writer().await;
-        let mut log = self.writer.log.lock().await;
-        if self.writer.db.get_sqlite_connection_pool().is_closed() {
-            return completion;
-        }
-        log.close();
-        let reads = self.reads.close_by_ref().await;
-        let checkpoint = self
-            .writer
-            .db
-            .execute_unprepared("PRAGMA wal_checkpoint(PASSIVE)")
-            .await;
-        let database = self.writer.db.close_by_ref().await;
-        completion?;
-        reads?;
-        checkpoint?;
-        database?;
-        Ok(())
     }
 
     /// 测试夹具：只按 thread 删除、不带 Agent 墓碑的入口；生产的永久删除先解析 Agent 并
@@ -1426,16 +1385,7 @@ impl CallsStore {
 
     /// Stop accepting statistics without waiting for the optional projection to drain.
     pub fn stop_best_effort(&self) {
-        {
-            let _admission = self
-                .writer
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.writer.stopping.store(true, Ordering::Release);
-        }
-        self.writer.work_notify.notify_one();
-        self.writer.retry_notify.notify_one();
+        self.seal_writer();
     }
 
     #[cfg(any(test, feature = "benchmarks", feature = "test-support"))]

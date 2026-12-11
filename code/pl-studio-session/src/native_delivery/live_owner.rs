@@ -170,6 +170,11 @@ impl LiveOwner {
         let runtime_epoch = handle.runtime_epoch();
         conversation.require_current_owner(runtime_epoch).await?;
         conversation.attach_execution(&binding)?;
+        if export_history.is_some()
+            && let Some(exporter) = &projector.run_export
+        {
+            exporter.bind_member_epoch(&id, runtime_epoch);
+        }
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
         let prepared = async {
             bus.observe_loop(handle.clone());

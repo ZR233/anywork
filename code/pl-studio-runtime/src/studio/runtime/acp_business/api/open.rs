@@ -524,6 +524,12 @@ impl AcpBusinessOwner {
                         failure.kind = AcpBusinessFailureKind::Publication;
                         failure
                     })?;
+                    // Install the child report gate before any business caller
+                    // can submit through the published Session member.
+                    owner
+                        .bind_acp_result_delivery(&identity, &resources)
+                        .await
+                        .map_err(|error| projection::preparation(&error.to_string()))?;
                     preparation
                         .publish()
                         .map_err(|_| projection::preparation("ACP publication was closed"))?;
@@ -541,10 +547,6 @@ impl AcpBusinessOwner {
                             )
                             .await;
                     }
-                    owner
-                        .bind_acp_result_delivery(&identity, &resources)
-                        .await
-                        .map_err(|error| projection::preparation(&error.to_string()))?;
                     if identity.parent_agent_id.is_none() {
                         resources.start_interaction_wakeups().await;
                     }

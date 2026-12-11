@@ -350,9 +350,8 @@ pub async fn shutdown_runtime(
             bridge_issues.extend(update_issues);
             // Fold the caller-observed external failures, the early-exit bridge broadcast failures
             // and the bridge-owned ones into the runtime orchestration itself. The runtime finalizer
-            // treats any of them as a failed success precondition, so `Clean` (and therefore
-            // `Stopped` + instance-lock release) is only reachable when both the bridge and the
-            // runtime settled every owner.
+            // treats unconfirmed ownership as an instance-release blocker. The report's
+            // `Clean` outcome additionally requires all necessary stages to have succeeded.
             let mut issues = external_issues;
             if matches!(intent, BridgeExitIntent::Exit) {
                 match tokio::time::timeout(
@@ -446,6 +445,7 @@ pub async fn shutdown_runtime(
                 BridgeShutdownReport {
                     outcome: BridgeShutdownOutcome::Degraded,
                     issues,
+                    resources: Vec::new(),
                     persistence: BridgePendingPersistence::Unknown,
                 }
             }

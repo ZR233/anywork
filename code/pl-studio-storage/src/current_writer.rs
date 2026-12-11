@@ -121,6 +121,32 @@ pub struct CurrentSaveReceipt {
     pub snapshot_revision: u64,
 }
 
+/// A minimum Current revision observed by one writer in one runtime epoch.
+#[derive(Debug, Clone)]
+pub struct CurrentWriteTarget {
+    owner: std::sync::Weak<Shared>,
+    epoch: RuntimeEpoch,
+    revision: Option<u64>,
+}
+
+impl CurrentWriteTarget {
+    pub fn runtime_epoch(&self) -> RuntimeEpoch {
+        self.epoch
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.unwrap_or(0)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CurrentWriteTargetError {
+    #[error("current target belongs to another writer")]
+    WrongOwner,
+    #[error("current runtime epoch is stale or not admitted")]
+    StaleEpoch,
+}
+
 /// Cloneable only to publish the same underlying failure to all close waiters and observers.
 #[derive(Debug, Clone)]
 pub struct CurrentFailure(Arc<anyhow::Error>);
@@ -318,6 +344,7 @@ enum Command {
     Flush {
         epoch: RuntimeEpoch,
         minimum_revision: Option<u64>,
+        reuse_receipt: bool,
         reply: oneshot::Sender<Result<CurrentSaveReceipt>>,
     },
     ProcessObservation {
@@ -512,6 +539,71 @@ impl CurrentWriter {
             .context("current writer stopped before epoch admission")?
     }
 
+    /// Freeze the revision under the existing epoch/dirty-state lock. A caller-provided
+    /// minimum can name an already-settled Core revision whose notification is still in flight.
+    pub fn freeze_write_target(
+        &self,
+        epoch: RuntimeEpoch,
+        minimum_revision: Option<u64>,
+    ) -> std::result::Result<CurrentWriteTarget, CurrentWriteTargetError> {
+        self.shared.read(|state| {
+            if state.view.runtime_epoch != Some(epoch) {
+                return Err(CurrentWriteTargetError::StaleEpoch);
+            }
+            Ok(self.target_from_state(state, epoch, minimum_revision))
+        })
+    }
+
+    pub(crate) fn freeze_admitted_prefix(&self) -> Option<CurrentWriteTarget> {
+        self.shared.read(|state| {
+            state
+                .view
+                .runtime_epoch
+                .map(|epoch| self.target_from_state(state, epoch, None))
+        })
+    }
+
+    fn target_from_state(
+        &self,
+        state: &State,
+        epoch: RuntimeEpoch,
+        minimum_revision: Option<u64>,
+    ) -> CurrentWriteTarget {
+        CurrentWriteTarget {
+            owner: Arc::downgrade(&self.shared),
+            epoch,
+            revision: state.view.observed_revision.max(minimum_revision),
+        }
+    }
+
+    /// A successful atomic Current save at or beyond this target. This is not a
+    /// final handoff or join receipt; use the existing close/closed_receipt for those.
+    pub async fn flush_write_target(
+        &self,
+        target: &CurrentWriteTarget,
+    ) -> Result<CurrentSaveReceipt> {
+        ensure!(
+            target.owner.ptr_eq(&Arc::downgrade(&self.shared)),
+            CurrentWriteTargetError::WrongOwner
+        );
+        let receipt = self.shared.read(|state| {
+            ensure!(
+                state.view.runtime_epoch == Some(target.epoch),
+                CurrentWriteTargetError::StaleEpoch
+            );
+            Ok(current_covering_receipt(
+                state,
+                target.epoch,
+                target.revision,
+            ))
+        })?;
+        if let Some(receipt) = receipt {
+            return Ok(receipt);
+        }
+        self.request_flush(target.epoch, target.revision, true)
+            .await
+    }
+
     pub async fn flush(&self, epoch: RuntimeEpoch) -> Result<CurrentSaveReceipt> {
         self.flush_at_revision(epoch, None).await
     }
@@ -521,12 +613,22 @@ impl CurrentWriter {
         epoch: RuntimeEpoch,
         minimum_revision: Option<u64>,
     ) -> Result<CurrentSaveReceipt> {
+        self.request_flush(epoch, minimum_revision, false).await
+    }
+
+    async fn request_flush(
+        &self,
+        epoch: RuntimeEpoch,
+        minimum_revision: Option<u64>,
+        reuse_receipt: bool,
+    ) -> Result<CurrentSaveReceipt> {
         self.wait_with_confirmed_current(epoch, async {
             let (reply, result) = oneshot::channel();
             self.commands
                 .send(Command::Flush {
                     epoch,
                     minimum_revision,
+                    reuse_receipt,
                     reply,
                 })
                 .await
@@ -848,12 +950,21 @@ async fn run(
                         let result = activate_source(&shared, &mut active, previous, epoch, *source, &sender).await;
                         let _ = reply.send(result);
                     }
-                    Command::Flush { epoch, minimum_revision, reply } => {
+                    Command::Flush { epoch, minimum_revision, reuse_receipt, reply } => {
                         if reply.is_closed() { continue; }
-                        let admitted = shared.read(|s| s.view.lifecycle == CurrentLifecycle::Open && s.view.runtime_epoch.as_ref() == Some(&epoch));
-                        let result = if admitted {
+                        let (admitted, saved) = shared.read(|s| (
+                            s.view.lifecycle == CurrentLifecycle::Open && s.view.runtime_epoch == Some(epoch),
+                            reuse_receipt.then(|| current_covering_receipt(s, epoch, minimum_revision)).flatten(),
+                        ));
+                        let result = if let Some(saved) = saved {
+                            Ok(saved)
+                        } else if admitted {
                             save(&file, &shared, active.as_mut().expect("open writer source"), minimum_revision, None).await
-                        } else { Err(anyhow!("stale current runtime epoch or closing writer")) };
+                        } else if reuse_receipt {
+                            Err(CurrentWriteTargetError::StaleEpoch.into())
+                        } else {
+                            Err(anyhow!("stale current runtime epoch or closing writer"))
+                        };
                         let _ = reply.send(result);
                     }
                     Command::ProcessObservation { save: observation, reply } => {
@@ -946,6 +1057,26 @@ async fn save_process_observation(
         .context("settle persisted process observation")
         .map_err(process_save_error)?;
     result
+}
+
+fn current_covering_receipt(
+    state: &State,
+    epoch: RuntimeEpoch,
+    minimum_revision: Option<u64>,
+) -> Option<CurrentSaveReceipt> {
+    if state.view.runtime_epoch != Some(epoch) || state.close_purpose == Some(ClosePurpose::Delete)
+    {
+        return None;
+    }
+    state
+        .view
+        .receipt
+        .as_ref()
+        .filter(|receipt| {
+            receipt.runtime_epoch == epoch
+                && minimum_revision.is_none_or(|revision| receipt.snapshot_revision >= revision)
+        })
+        .cloned()
 }
 
 async fn save(

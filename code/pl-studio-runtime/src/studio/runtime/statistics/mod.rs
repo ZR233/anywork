@@ -239,11 +239,20 @@ pub(crate) fn observe_global_model_performance(
 
 /// 协议 RunCapture 的账本适配：账本 owner 在 `pl-studio-statistics`，不能反向实现
 /// 上层协议 trait，由装配层提供唯一的 trait 对象适配。
-pub(crate) struct CallsRunLedgerSource(pub std::sync::Arc<CallsStore>);
+pub(crate) struct CallsRunLedgerSource {
+    pub(crate) calls: CallsStore,
+    pub(crate) settled_target: Option<pl_studio_statistics::ledger::calls::CallsWriteReceipt>,
+}
 
 impl pl_studio_protocol::run_capture::RunLedgerSource for CallsRunLedgerSource {
     fn has_statistics_gap(&self) -> bool {
-        self.0.statistics_gap()
+        self.settled_target.is_none()
+    }
+
+    fn committed_ticket(&self) -> Option<u64> {
+        self.settled_target
+            .as_ref()
+            .map(|receipt| receipt.through_ticket)
     }
 
     fn read_page<'a>(
@@ -260,7 +269,7 @@ impl pl_studio_protocol::run_capture::RunLedgerSource for CallsRunLedgerSource {
         let after = after.map(|pos| (pos.recorded_at, pos.inference_id.clone()));
         Box::pin(async move {
             let rows = self
-                .0
+                .calls
                 .read_capture_page(thread_id, run_id, after.as_ref(), summary)
                 .await?;
             Ok(rows

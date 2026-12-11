@@ -650,6 +650,10 @@ impl Owner {
         }
         let needs_admission =
             call.operation_id.is_none() || (model.is_some() && call.model.is_none());
+        if needs_admission && self.interrupt.execution_is_sealed() {
+            let _ = reply.send(Err(ThreadError::Cancelled));
+            return;
+        }
         let generation = call.interaction_generation;
         if needs_admission
             && (!self.candidate_gate_open(generation)

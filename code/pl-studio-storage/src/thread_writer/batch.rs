@@ -55,7 +55,14 @@ pub(super) fn select(
         let mut bytes = 0_u64;
         let mut gap = false;
         let mut last = head.sequence;
-        let flushing = progress.flush_target > progress.durable;
+        let cut = progress
+            .write_cuts
+            .first_key_value()
+            .map(|(&sequence, _)| sequence)
+            .or_else(|| {
+                (progress.flush_target > progress.durable).then_some(progress.flush_target)
+            });
+        let flushing = cut.is_some();
         for effect in &progress.effects {
             if effect.prepared.is_none()
                 || (count > 0 && last.checked_add(1) != Some(effect.sequence))
@@ -71,7 +78,7 @@ pub(super) fn select(
             last = effect.sequence;
             if count == MAX_EFFECTS
                 || bytes >= MAX_BYTES
-                || (flushing && last >= progress.flush_target)
+                || cut.is_some_and(|sequence| last >= sequence)
             {
                 break;
             }

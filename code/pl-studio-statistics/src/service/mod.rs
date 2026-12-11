@@ -332,16 +332,18 @@ impl ServiceInner {
                 if acp::measurement_candidate(&observation) {
                     lease.retain_candidate(*observation);
                 }
-                self.ingress.terminal(fact)
+                self.admit_for_execution(lease, || self.ingress.terminal(fact))
             }
             StatisticsInput::AcpMeasurement(measurement) => {
                 let fact = acp::measurement_fact(lease, &measurement)?;
-                self.ingress.measurement(fact)
+                self.admit_for_execution(lease, || self.ingress.measurement(fact))
             }
             StatisticsInput::AcpCost(observation) => {
                 let fact = acp::cost_fact(lease, &observation)?;
-                self.projection
-                    .for_current_execution(&agent, &instance_id, || self.ingress.cost(fact))
+                self.admit_for_execution(lease, || {
+                    self.projection
+                        .for_current_execution(&agent, &instance_id, || self.ingress.cost(fact))
+                })
             }
         };
         match admitted {
@@ -356,6 +358,27 @@ impl ServiceInner {
                 Err(error)
             }
         }
+    }
+
+    /// ACP preparation may read the lease, so prepare first and recheck the
+    /// original gate at queue admission. Retirement and the handoff cannot cross.
+    fn admit_for_execution(
+        &self,
+        lease: &Lease,
+        admit: impl FnOnce() -> Result<u64, StatisticsAdmissionError>,
+    ) -> Result<u64, StatisticsAdmissionError> {
+        let lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lease.state();
+        if lifecycle.closed || state.ended {
+            return Err(StatisticsAdmissionError::Closed);
+        }
+        if let Some(error) = state.rejection {
+            return Err(error);
+        }
+        admit()
     }
 
     fn end_execution(&self, lease: &Arc<Lease>) {
@@ -860,7 +883,6 @@ impl StatisticsService {
         }
         if let Err(error) = self.inner.calls.join_stopped_writer().await {
             tracing::warn!(%error, "call writer did not settle before the final agent snapshot");
-            self.inner.calls.mark_statistics_gap();
         }
         for agent in self.inner.projection.settle() {
             if let Err(error) = self.inner.projection.refresh(&agent).await {

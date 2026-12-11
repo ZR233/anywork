@@ -15,10 +15,19 @@ pub struct MemberAdmission {
     pub operation_gates: OperationGates,
     pub sealed_agents: BTreeMap<String, usize>,
     pub closing: bool,
+    pub(crate) execution_sealed: bool,
 }
 
 impl MemberAdmission {
+    pub fn execution_is_sealed(&self) -> bool {
+        self.execution_sealed || self.closing
+    }
+
     pub fn is_sealed(&self, id: &str) -> bool {
+        self.execution_sealed || self.publication_blocked(id)
+    }
+
+    pub(crate) fn publication_blocked(&self, id: &str) -> bool {
         self.closing || self.sealed_agents.contains_key(id)
     }
 
@@ -77,7 +86,7 @@ impl MemberAdmission {
                 identity.thread_id.to_string(),
             ));
         }
-        if self.closing {
+        if self.execution_is_sealed() {
             return Err(ThreadAssemblyError::Closed);
         }
         members
@@ -115,7 +124,7 @@ impl MemberAdmission {
     }
 
     pub fn native_for_execution(&self, members: &EntryRegistry, id: &str) -> Option<AgentHost> {
-        if self.closing {
+        if self.execution_is_sealed() {
             return None;
         }
         let native = members.entries.get(id)?.native().ok()?;
@@ -182,7 +191,7 @@ impl MemberAdmission {
         cancelled: bool,
         unpublished: bool,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.is_sealed(id) || cancelled {
+        if self.publication_blocked(id) || cancelled {
             return Err(ThreadAssemblyError::Closed);
         }
         if !unpublished {
@@ -206,7 +215,7 @@ impl MemberAdmission {
         id: &str,
         cancelled: bool,
     ) -> Result<(), ThreadAssemblyError> {
-        if self.is_sealed(id) || cancelled {
+        if self.publication_blocked(id) || cancelled {
             return Err(ThreadAssemblyError::Closed);
         }
         if !members.entries.get(id).is_some_and(

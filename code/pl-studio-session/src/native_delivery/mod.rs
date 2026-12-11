@@ -74,7 +74,7 @@ pub trait NativeProductPublication: Send + Sync {
         issue: Option<StudioRecoveryIssue>,
     );
     /// Freeze the product writer's already-admitted target and wait for exactly that ticket.
-    fn flush_admitted_directory(&self) -> BoxFuture<'_, Result<()>>;
+    fn flush_admitted_directory(&self) -> BoxFuture<'_, Result<u64>>;
 }
 
 /// Concrete services owned by one projection driver and the two narrow product boundaries.

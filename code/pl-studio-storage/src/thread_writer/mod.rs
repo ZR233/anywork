@@ -41,12 +41,14 @@ pub mod tool_task;
 pub use batch::events::store_json;
 use channel::*;
 pub use channel::{
-    HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
-    ProjectionTransfer, ReviewDeliveryRetention,
+    HistoryChannel, HistoryStatus, HistoryTargetWrongOwner, HistoryWriteTarget,
+    PendingProjectionRetention, ProjectionRetention, ProjectionTransfer, ReviewDeliveryRetention,
 };
 pub use prepared::{PreparedHistoryFacts, RetainedResourceFact, ReviewDeliveryFact};
 use sink::*;
-pub use sink::{AdmissionObserver, NativeHistoryProjection, ThreadStorageSink};
+pub use sink::{
+    AdmissionObserver, HistoryWriteReceipt, NativeHistoryProjection, ThreadStorageSink,
+};
 pub use terminal::{
     TerminalBudgetBlocked, TerminalIntegrityError, TerminalMaterialRetention, finish_material_bytes,
 };

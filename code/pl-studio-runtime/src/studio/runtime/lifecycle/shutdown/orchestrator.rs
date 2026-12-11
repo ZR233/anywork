@@ -20,10 +20,18 @@ use crate::{
 };
 use anyhow::Result;
 use futures::stream::FuturesUnordered;
+use pl_studio_protocol::run_capture::{
+    MissingObligation, RunMembership, RunSettlement, UnsettledRunMember,
+};
+use pl_studio_session::shutdown::{
+    RegistrationBoundary, SessionConsumers, SessionShutdownReport, WriteConfirmation,
+};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 单个外部服务阶段的上限；多个完整超时不得简单相加超出总预算。
+#[cfg(test)]
 pub(super) const SERVICE_STAGE_LIMIT: Duration = Duration::from_secs(5);
 /// 只读事实观测（runtime 快照、持久化计数）的上限：绝不允许在阶段之外无界等待。
 const FACTS_LIMIT: Duration = Duration::from_secs(2);
@@ -51,8 +59,14 @@ impl StudioRuntime {
         &self,
     ) -> Result<StudioShutdownReport> {
         let report = self
-            .execute_shutdown(ShutdownBudget::unbounded(), Vec::new())
-            .await;
+            .shutdown_run
+            .start_or_join(self, ShutdownBudget::unbounded(), Vec::new(), true)
+            .join()
+            .await
+            .map_or_else(
+                |_| StudioShutdownReport::panicked(),
+                |report| (*report).clone(),
+            );
         if report.is_clean() {
             Ok(report)
         } else {
@@ -74,14 +88,19 @@ impl StudioRuntime {
         external_issues: Vec<StudioShutdownIssue>,
     ) -> StudioShutdownReport {
         // 同步封闭 runtime 准入闩：先于任何 await 与锁等待，退出期间拒绝迟到安装与新 mutation。
-        self.shutdown_latch.arm();
-        self.composer_staging.close();
+        self.seal_shutdown_admission();
         let requested = Duration::from_millis(u64::from(remaining_ms));
         let deadline = self.shutdown_run.fixed_deadline(requested);
         let budget = ShutdownBudget::at_deadline(deadline);
-        self.shutdown_run.spawn_once(self, budget, external_issues);
-        match self.shutdown_run.wait(Some(deadline)).await {
-            Some(report) => report,
+        if let Some(exporter) = &self.agent_facility.run_export {
+            exporter.arm_shutdown_deadline(Some(deadline));
+        }
+        let attempt = self
+            .shutdown_run
+            .start_or_join(self, budget, external_issues, false);
+        match attempt.join_until(deadline.into()).await {
+            Some(Ok(report)) => (*report).clone(),
+            Some(Err(_)) => StudioShutdownReport::panicked(),
             None => StudioShutdownReport::deadline_exceeded(
                 "deadline",
                 crate::StudioError::internal().correlation_id,
@@ -107,8 +126,7 @@ impl StudioRuntime {
     /// 本步有界：独立 owner 的取消广播各自带锁上限，不做任何可能无界阻塞的 join；状态观测与
     /// 推进只持有无 await 的短临界区，绝不在任何锁上无界等待。
     pub async fn fence_exit_admission(&self) -> Vec<StudioShutdownIssue> {
-        self.shutdown_latch.arm();
-        self.composer_staging.close();
+        self.seal_shutdown_admission();
         let mut issues = Vec::new();
         let snapshot = self.runtime_state.snapshot();
         // 只对可关闭状态推进为 `ShuttingDown`；未安装 / 初始化中 / 已进入关闭或终态既不触发
@@ -128,7 +146,12 @@ impl StudioRuntime {
                 &anyhow::Error::from(error),
             ));
         }
-        self.broadcast_cancel().await;
+        if let Err(error) = self.shutdown_run.request_stop(self).await {
+            issues.push(shutdown_issue_from_error(
+                "requestStop",
+                &anyhow::Error::from(error),
+            ));
+        }
         if !issues.is_empty() {
             for issue in &issues {
                 tracing::error!(
@@ -168,7 +191,27 @@ impl StudioRuntime {
         budget: ShutdownBudget,
         external_issues: Vec<StudioShutdownIssue>,
     ) -> StudioShutdownReport {
-        let mut collector = ShutdownCollector::new(budget);
+        let mut collector = ShutdownCollector::new(budget.clone());
+
+        // Seal and signal before observing diagnostic-only state or awaiting
+        // any Session, database or optional cleanup.
+        let initial = self.runtime_state.snapshot();
+        if !matches!(
+            initial.state.kind(),
+            StudioRuntimeStateKind::Uninitialized | StudioRuntimeStateKind::Stopped
+        ) {
+            self.seal_shutdown_admission();
+            match budget
+                .wait(None, self.shutdown_run.request_stop(self))
+                .await
+            {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    collector.record_error("requestStop", collector.elapsed_ms(), &error.into())
+                }
+                None => collector.record_timeout("requestStop", collector.elapsed_ms()),
+            }
+        }
 
         // 只读持久化事实先于快照观测，让后续任何早期失败的诊断都带真实 owner / 水位。
         self.capture_persistence_facts(&mut collector).await;
@@ -201,6 +244,7 @@ impl StudioRuntime {
                 StudioShutdownReport {
                     outcome: StudioShutdownOutcome::Clean,
                     issues: Vec::new(),
+                    resources: Vec::new(),
                     persistence: StudioPendingPersistence::Drained,
                 }
             };
@@ -208,7 +252,7 @@ impl StudioRuntime {
 
         // 单向终止闩：先于任何阶段武装，拒绝迟到安装；快照不可用时也照样封闭，绝不因只读观测
         // 失败而漏掉独立取消（准入封闭与取消不依赖 runtime 快照）。
-        self.shutdown_latch.arm();
+        self.seal_shutdown_admission();
         if let Some(exporter) = &self.agent_facility.run_export {
             exporter.arm_shutdown_deadline(budget.deadline());
         }
@@ -258,15 +302,15 @@ impl StudioRuntime {
             collector.record_error("beginShutdown", stage_elapsed_ms, &error.into());
         }
 
-        // 提交准入后**先**向所有独立 owner 广播取消，并启动/常驻保留 MCP/LSP/SSH 的 owned 关闭
-        // job。真正的阶段 join 与 finalize 仍在后续同一编排内、复用同一批 job。
-        self.broadcast_cancel().await;
-
         let stages = self
             .run_shutdown_stages(budget, collector.pending_hint)
             .await;
         collector.writer_reclaimed = stages.writer_reclaimed;
+        collector.calls_reclaimed = stages.calls_reclaimed;
         collector.persistence = stages.persistence;
+        for report in stages.domains {
+            collector.record_domain(report);
+        }
         for outcome in stages.outcomes {
             collector.record_stage(outcome);
         }
@@ -387,7 +431,6 @@ impl StudioRuntime {
         self.observations.request_close();
         self.thread_observations.close_deliveries();
         self.account_usage.request_close();
-        self.statistics.request_close();
         // A member's terminal save can be blocked by SQLite while Dart is joining its readers.
         // Start the original MCP owner's retained stop now; the Session close still joins the
         // same completion and only then removes its scope. No writer/transport is released here.
@@ -438,219 +481,151 @@ impl StudioRuntime {
             Default::default(),
         ));
 
-        // 写入生产者：它们是可靠保存的前提，其停止必须先于持久化 drain 与 writer 停止——编排在
-        // 生产者收束观测结束后才推进持久化（有界退出路径下个别生产者超时也继续，但缺 ACK 会成为
-        // issue、不会伪报 Clean）。这些阶段彼此独立，因此并发发起、并发等待（不会用前一个的等待
-        // 耗尽后续阶段预算）。
-        let (sessions_ready_tx, sessions_ready_rx) = tokio::sync::oneshot::channel::<bool>();
-        let (lsp_projection_tx, lsp_projection_rx) = tokio::sync::oneshot::channel::<bool>();
-        let (transport_ready_tx, transport_ready_rx) = tokio::sync::oneshot::channel::<bool>();
-        let mut producers: FuturesUnordered<StageBranch> = FuturesUnordered::new();
-        producers.push(self.stage_branch(
-            budget,
-            stage_order::ACCOUNT_USAGE,
-            "accountUsage",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.account_usage.close().await },
-        ));
-        producers.push(self.stage_branch(
-            budget,
-            stage_order::MODEL_CATALOG,
-            "modelCatalog",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.stop_model_catalog_probes().await },
-        ));
-        producers.push(self.stage_branch(
-            budget,
-            stage_order::RECOVERY,
-            "recovery",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.stop_recovery_scan().await },
-        ));
-        producers.push(self.stage_branch(
-            budget,
-            stage_order::TITLE,
-            "title",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move {
-                runtime.title_tasks.cancel_and_wait().await;
-                Ok::<(), anyhow::Error>(())
-            },
-        ));
-        // Thread/审计收束是可靠的保存前提：严格路径真实等待，退出路径仍受同一期限裁剪。
-        producers.push(self.stage_branch(
-            budget,
-            stage_order::AGENT_FRAMEWORK,
-            "agentFramework",
+        let lifecycle = run_stage_owned(
+            self.clone(),
+            budget.clone(),
+            stage_order::LIFECYCLE,
+            "threadLifecycle",
             None,
-            |runtime| async move { runtime.shutdown_agent_framework().await },
-        ));
+            |runtime| async move { runtime.finish_thread_lifecycle().await },
+        )
+        .map(|mut outcome| {
+            if let StageStatus::ServiceFailure(failure) = &outcome.status
+                && let super::stages::ServiceStopFailure::Failed(error) = failure.as_ref()
+                && error
+                    .downcast_ref::<std::sync::Arc<tokio::task::JoinError>>()
+                    .is_some()
+            {
+                outcome.status = StageStatus::ReleasedWithIssue(std::sync::Arc::new(
+                    error
+                        .downcast_ref::<std::sync::Arc<tokio::task::JoinError>>()
+                        .expect("classified join failure")
+                        .clone()
+                        .into(),
+                ));
+            }
+            outcome
+        })
+        .shared();
 
-        // 远端服务依赖组（独立外部 owner）：与写入收束链（生产者 → 持久化）并发发起、并发等待，
-        // 不被持久化 drain 拖后，也不反过来抢占生产者尚未开始的等待预算。这些 owner 直接承载或
-        // 观测远端 MCP/LSP/工具通信，SSH transport 必须在它们的停止请求与结果处理**之后**才关闭
-        // （见下方 `ssh_branch` 的依赖闸门）；它们彼此独立，因此在同一组内并发发起、并发收束，
-        // 而不是串行等待，每个分支都有界（见各自 limit）。
-        let mut remote_dependents: FuturesUnordered<StageBranch> = FuturesUnordered::new();
-        remote_dependents.push(self.stage_branch(
-            budget,
+        let session = async {
+            let lifecycle = lifecycle.clone().await;
+            if let Some(blocked) =
+                StageOutcome::blocked(stage_order::AGENT_FRAMEWORK, "agentFramework", &[lifecycle])
+            {
+                return Err(blocked);
+            }
+            if budget.expired() {
+                return Err(StageOutcome::not_started(
+                    stage_order::AGENT_FRAMEWORK,
+                    "agentFramework",
+                ));
+            }
+            let since = Instant::now();
+            budget
+                .wait(None, self.settle_session_execution())
+                .await
+                .map(Arc::new)
+                .ok_or_else(|| StageOutcome {
+                    order: stage_order::AGENT_FRAMEWORK,
+                    stage: "agentFramework",
+                    status: StageStatus::TimedOut,
+                    elapsed: since.elapsed(),
+                })
+        }
+        .shared();
+
+        let observation = run_observer_stage(
+            self.observations.clone(),
+            budget.clone(),
+            stage_order::LSP_STATE,
+        )
+        .shared();
+        let lsp = async {
+            let (session, observation) = futures::join!(session.clone(), observation.clone());
+            if let Some(blocked) =
+                StageOutcome::blocked(stage_order::LSP_STOP, "lspStop", &[observation]).or_else(
+                    || session_blocked(stage_order::LSP_STOP, "lspStop", &session, |c| c.lsp),
+                )
+            {
+                return blocked;
+            }
+            if budget.expired() {
+                return StageOutcome::not_started(stage_order::LSP_STOP, "lspStop");
+            }
+            let job = self.start_lsp_stop().await;
+            join_service_outcome(budget.clone(), stage_order::LSP_STOP, "lspStop", job, None).await
+        }
+        .shared();
+
+        let tool_refresh = run_stage_owned(
+            self.clone(),
+            budget.clone(),
             stage_order::TOOL_REFRESH,
             "toolRefresh",
-            Some(SERVICE_STAGE_LIMIT),
+            None,
             |runtime| async move { runtime.stop_tool_refresh().await },
-        ));
-        // 两个认证 owner 各自汇合，任一失败都不能跳过另一个。ACP 仍由原 supervisor 回收进程和管道。
-        remote_dependents.push(self.stage_branch(
-            budget,
-            stage_order::CHATGPT_AUTH,
-            "chatgptAuth",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.chatgpt_auth.close().await },
-        ));
-        remote_dependents.push(self.stage_branch(
-            budget,
+        )
+        .shared();
+        let acp_auth = run_stage_owned(
+            self.clone(),
+            budget.clone(),
             stage_order::ACP_AUTH,
             "acpAuth",
-            Some(SERVICE_STAGE_LIMIT),
+            None,
             |runtime| async move { runtime.acp_accounts.cancel_and_join().await },
-        ));
-        // ACP server 准备持有下载、校验/解压阻塞任务、文件锁与发布提交；取消已广播，这里是有界
-        // join。超时保留 owner 与 join 句柄，令 `Clean` 不可达并可重试。
-        remote_dependents.push(self.stage_branch(
-            budget,
-            stage_order::ACP_INSTALL,
-            "acpInstall",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.acp_install.cancel_and_join().await },
-        ));
-        remote_dependents.push(self.stage_branch(
-            budget,
+        )
+        .shared();
+
+        let acp_detection = run_stage_owned(
+            self.clone(),
+            budget.clone(),
             stage_order::ACP_LOCAL_DETECTION,
             "acpLocalDetection",
-            Some(SERVICE_STAGE_LIMIT),
+            None,
             |runtime| async move { runtime.acp_detection.close().await },
-        ));
+        )
+        .shared();
 
-        // Session 与本次 lspState 都必须真实 ACK，才允许启动 retained stop job。
-        let lsp_runtime = self.clone();
-        remote_dependents.push(
-            async move {
-                let dependency_started = Instant::now();
-                let (sessions, projection) = futures::join!(sessions_ready_rx, lsp_projection_rx);
-                if !matches!(sessions, Ok(true)) || !matches!(projection, Ok(true)) {
-                    return vec![StageOutcome { order: stage_order::LSP_STOP, stage: "lspStop", status: StageStatus::Failed(anyhow::anyhow!("Session or LSP projection resources have not closed; shared LSP retained")), elapsed: dependency_started.elapsed() }];
-                }
-                let lsp_job = lsp_runtime.start_lsp_stop().await;
-                let stop = join_service_outcome(
-                    budget,
-                    stage_order::LSP_STOP,
-                    "lspStop",
-                    lsp_job,
-                    Some(SERVICE_STAGE_LIMIT),
-                )
-                .await;
-                let acked = stop.is_done();
-                let mut outcomes = vec![stop];
-                if acked {
-                    outcomes.push(
-                        run_stage_owned(
-                            lsp_runtime,
-                            budget,
-                            stage_order::LSP_STOPPED,
-                            "lspStopped",
-                            Some(SERVICE_STAGE_LIMIT),
-                            |runtime| async move { runtime.external_runtimes.lsp_state.stopped().await },
-                        )
-                        .await,
-                    );
-                }
-                outcomes
-            }
-            .boxed(),
-        );
-
-        // 三类 observer 并发收束；lspState 只发送本次结果的 ACK，结果仍仅由原阶段收集一次。
-        let mut independent: FuturesUnordered<StageBranch> = FuturesUnordered::new();
-        let observations = self.observations.clone();
-        independent.push(
-            async move {
-                let outcome =
-                    run_observer_stage(observations, budget, stage_order::LSP_STATE).await;
-                let _ = lsp_projection_tx.send(outcome.is_done());
-                vec![outcome]
-            }
-            .boxed(),
-        );
-        #[cfg(feature = "bot")]
-        independent.push(self.stage_branch(
-            budget,
-            stage_order::BOTS,
-            "bots",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move {
-                runtime
-                    .bots
-                    .shutdown()
-                    .await
-                    .map_err(|error| anyhow::Error::from(error.studio_error()))
-            },
-        ));
-
-        // 写入生产者依赖的共享完成信号：写入链在生产者收束观测结束后继续持久化；SSH 依赖同一份
-        // 生产者事实——远端工具由 Turn / Agent 等生产者驱动，它们未收束时不得先切断 SSH 通信——
-        // 但 SSH 只等这条依赖边，不等与它无关的持久化 / 数据库提交。信号载荷刻意区分两件事实：
-        // 收到信号 = 依赖已结束观测（含失败 / 有界超时 / 预算耗尽），载荷 `bool` = 实际是否全部
-        // 成功 ACK。信号不携带 outcome，避免复制不可 Clone 的诊断，也不引入第二份事实源：写入链
-        // 仍是生产者 outcome 的唯一持有与记录方。
-        let (producers_settled_tx, producers_settled_rx) = tokio::sync::oneshot::channel::<bool>();
-
-        // SSH transport 关闭的依赖闸门：并发等待全部远端依赖（MCP/LSP stop 链、工具刷新、
-        // MCP watcher）的停止请求与结果处理，以及写入生产者的收束观测，之后才在常驻槽位请求
-        // SSH 回收；仍只 join 已启动的那一次 owned task，真实结果不被 `let _ =` 吞掉。依赖等待与
-        // 真正的 SSH stop 分别计时：依赖等待只做闸门，SSH stop 的耗时由 `join_service_outcome` 的
-        // `elapsed` 单独给出。Session 或 LSP 尚未真正关闭时保留 transport，使原 owner 可重试。
-        let ssh_runtime = self.clone();
-        let ssh_branch = async move {
-            let dependents_started = Instant::now();
-            let (mut outcomes, producers_signal, transport_signal) = futures::join!(
-                drain_stage_branches(&mut remote_dependents),
-                producers_settled_rx,
-                transport_ready_rx,
-            );
-            let dependents_elapsed_ms = dependents_started.elapsed().as_millis() as u64;
-            // 区分「依赖已结束观测」与「实际全部成功 ACK」：前者只要信号送达即成立，后者只由载荷
-            // `true` 表达。资源依赖的真实 ACK 决定是否允许关闭共享 transport。
-            let producers_observed = producers_signal.is_ok();
-            let producers_acked = matches!(&producers_signal, Ok(true));
-            tracing::info!(
-                pid = std::process::id(),
-                stage = "sshTransport",
-                resource = "service",
-                dependents_settled = outcomes.len(),
-                dependents_elapsed_ms,
-                producers_observed,
-                producers_acked,
-                "Studio shutdown SSH dependency gate released; requesting transport recycle"
-            );
-            if !matches!(transport_signal, Ok(true))
-                || !outcomes
-                    .iter()
-                    .any(|outcome| outcome.stage == "lspStop" && outcome.is_done())
+        let ssh = async {
+            let (session, lsp, tools) =
+                futures::join!(session.clone(), lsp.clone(), tool_refresh.clone(),);
+            if let Some(blocked) = StageOutcome::blocked(stage_order::SSH, "ssh", &[lsp, tools])
+                .or_else(|| session_blocked(stage_order::SSH, "ssh", &session, |c| c.ssh))
             {
-                outcomes.push(StageOutcome {
-                    order: stage_order::SSH,
-                    stage: "ssh",
-                    status: StageStatus::Failed(anyhow::anyhow!(
-                        "Session or LSP resources have not closed; shared SSH retained"
-                    )),
-                    elapsed: Duration::ZERO,
-                });
-                return outcomes;
+                return blocked;
             }
-            // Session 和 LSP 均已交还其进程后，关闭本地执行器并等待受管任务收束。
-            // 常驻槽位保留真实任务；上层等待超时不会丢弃后台回收的所有权。
-            let executor_job = ensure_service_stop(&ssh_runtime.service_stops.executor, {
-                let executor = ssh_runtime.thread_factory.local_executor();
+            if budget.expired() {
+                return StageOutcome::not_started(stage_order::SSH, "ssh");
+            }
+            let job = self.start_ssh_stop().await;
+            join_service_outcome(budget.clone(), stage_order::SSH, "ssh", job, None).await
+        };
+
+        let executor = async {
+            // Both ACP hosts borrow this exact local Executor at Runtime construction.
+            // SSH has no dependency on these local peers.
+            let (session, lsp, auth, detection, tools) = futures::join!(
+                session.clone(),
+                lsp.clone(),
+                acp_auth.clone(),
+                acp_detection.clone(),
+                tool_refresh.clone()
+            );
+            if let Some(blocked) = StageOutcome::blocked(
+                stage_order::EXECUTOR,
+                "executor",
+                &[lsp, auth, detection, tools],
+            )
+            .or_else(|| session_blocked(stage_order::EXECUTOR, "executor", &session, |c| c.lsp))
+            {
+                return blocked;
+            }
+            if budget.expired() {
+                return StageOutcome::not_started(stage_order::EXECUTOR, "executor");
+            }
+            let job = ensure_service_stop(&self.service_stops.executor, {
+                let executor = self.thread_factory.local_executor();
                 move || {
                     ServiceStopJob::spawn(async move {
                         executor.close().await.map_err(anyhow::Error::from)
@@ -658,111 +633,346 @@ impl StudioRuntime {
                 }
             })
             .await;
-            outcomes.push(
-                join_service_outcome(
-                    budget,
-                    stage_order::EXECUTOR,
-                    "executor",
-                    executor_job,
-                    Some(SERVICE_STAGE_LIMIT),
-                )
-                .await,
-            );
-            let ssh_job = ssh_runtime.start_ssh_stop().await;
-            outcomes.push(
-                join_service_outcome(
-                    budget,
-                    stage_order::SSH,
-                    "ssh",
-                    ssh_job,
-                    Some(SERVICE_STAGE_LIMIT),
-                )
-                .await,
-            );
-            outcomes
+            join_service_outcome(budget.clone(), stage_order::EXECUTOR, "executor", job, None).await
         };
 
-        // 写入收束链：生产者停止观测先于可靠持久化 drain/writer 停止（有向顺序，不可颠倒）；
-        // 真正的停止 ACK 由各生产者 outcome 决定并在收尾判定，缺 ACK 不会伪报 Clean。整条链与上面
-        // 的独立资源并发进行——独立服务不会被持久化 drain 的等待拖后。
-        let write_chain = {
-            let progress = progress.clone();
-            let runtime = self.clone();
-            async move {
-                // Acknowledge all producers before stopping their writer. Independent cleanup
-                // continues if one of these waits reaches its deadline.
-                let mut outcomes = drain_stage_branches(&mut producers).await;
-                // 放行 SSH 依赖闸门并如实携带「实际是否全部成功 ACK」：写入链仍是 outcome 唯一记录方，
-                // 这里只传事实、不复制诊断。
-                let producers_acked = outcomes.iter().all(StageOutcome::is_done);
-                let _ = producers_settled_tx.send(producers_acked);
-                let agent_ok = outcomes
-                    .iter()
-                    .any(|outcome| outcome.stage == "agentFramework" && outcome.is_done());
-                if !agent_ok && let Some(exporter) = &runtime.agent_facility.run_export {
-                    exporter.close_admission_on_producer_timeout();
+        let lsp_stopped = async {
+            let stop = lsp.clone().await;
+            if let Some(blocked) =
+                StageOutcome::blocked(stage_order::LSP_STOPPED, "lspStopped", &[stop])
+            {
+                return blocked;
+            }
+            run_stage_owned(
+                self.clone(),
+                budget.clone(),
+                stage_order::LSP_STOPPED,
+                "lspStopped",
+                None,
+                |runtime| async move { runtime.external_runtimes.lsp_state.stopped().await },
+            )
+            .await
+        };
+
+        let titles = run_stage_owned(
+            self.clone(),
+            budget.clone(),
+            stage_order::TITLE,
+            "title",
+            None,
+            |runtime| async move {
+                runtime.title_tasks.cancel_and_wait().await;
+                Ok(())
+            },
+        )
+        .shared();
+        let recovery = run_stage_owned(
+            self.clone(),
+            budget.clone(),
+            stage_order::RECOVERY,
+            "recovery",
+            None,
+            |runtime| async move { runtime.stop_recovery_scan().await },
+        )
+        .shared();
+
+        let mut independent: FuturesUnordered<StageBranch> = FuturesUnordered::new();
+        independent.push(self.stage_branch(
+            budget.clone(),
+            stage_order::ACCOUNT_USAGE,
+            "accountUsage",
+            None,
+            |runtime| async move { runtime.account_usage.close().await },
+        ));
+        independent.push(self.stage_branch(
+            budget.clone(),
+            stage_order::MODEL_CATALOG,
+            "modelCatalog",
+            None,
+            |runtime| async move { runtime.stop_model_catalog_probes().await },
+        ));
+        independent.push(self.stage_branch(
+            budget.clone(),
+            stage_order::CHATGPT_AUTH,
+            "chatgptAuth",
+            None,
+            |runtime| async move { runtime.chatgpt_auth.close().await },
+        ));
+        independent.push(self.stage_branch(
+            budget.clone(),
+            stage_order::ACP_INSTALL,
+            "acpInstall",
+            None,
+            |runtime| async move { runtime.acp_install.cancel_and_join().await },
+        ));
+        #[cfg(feature = "bot")]
+        independent.push(self.stage_branch(
+            budget.clone(),
+            stage_order::BOTS,
+            "bots",
+            None,
+            |runtime| async move {
+                runtime
+                    .bots
+                    .shutdown()
+                    .await
+                    .map_err(|error| error.studio_error().into())
+            },
+        ));
+
+        if let Some(pending) = pending_before {
+            progress.emit(crate::StudioShutdownProgress::FlushingPersistence(
+                crate::FlushingPersistenceProgress::new(pending as u64),
+            ));
+        }
+        let directory_prefix = run_stage_owned(
+            self.clone(),
+            budget.clone(),
+            stage_order::DIRECTORY_PREFIX,
+            "directoryPrefix",
+            None,
+            |runtime| async move { runtime.flush_directory_prefix().await },
+        );
+        let history_prefix = self.stage_branch(
+            budget.clone(),
+            stage_order::HISTORY_PREFIX,
+            "historyPrefix",
+            None,
+            |runtime| async move { runtime.flush_history_prefix().await },
+        );
+        let current_prefix = self.stage_branch(
+            budget.clone(),
+            stage_order::CURRENT_PREFIX,
+            "currentPrefix",
+            None,
+            |runtime| async move { runtime.flush_current_prefix().await },
+        );
+        independent.push(history_prefix);
+        independent.push(current_prefix);
+        let calls_prefix = run_stage_owned(
+            self.clone(),
+            budget.clone(),
+            stage_order::CALLS_PREFIX,
+            "callsPrefix",
+            None,
+            |runtime| async move {
+                let calls = runtime.statistics.calls();
+                let target = calls.freeze_write_target();
+                calls.flush_write_target(&target).await?;
+                Ok(())
+            },
+        );
+        let write_chain = async {
+            let session = session.clone().await;
+            let delivery = match session_blocked(
+                stage_order::THREAD_DELIVERY,
+                "threadDelivery",
+                &session,
+                |c| c.product_database,
+            ) {
+                Some(blocked) => blocked,
+                None => {
+                    run_stage_owned(
+                        self.clone(),
+                        budget.clone(),
+                        stage_order::THREAD_DELIVERY,
+                        "threadDelivery",
+                        None,
+                        |runtime| async move { runtime.finish_thread_delivery().await },
+                    )
+                    .await
                 }
-                let _ = sessions_ready_tx.send(agent_ok);
-                let _ = transport_ready_tx.send(agent_ok);
-                // 只在真实已知时发布 pending count；未知不伪造 0。
-                if let Some(pending_before) = pending_before {
-                    progress.emit(crate::StudioShutdownProgress::FlushingPersistence(
-                        crate::FlushingPersistenceProgress::new(pending_before as u64),
-                    ));
-                }
-                // 可靠保存在严格路径真实等待（大量历史 drain 不是失败）；退出路径共享同一期限。
-                let flush_ok = if producers_acked {
-                    let persistence = run_stage_owned(
-                        runtime.clone(),
-                        budget,
+            };
+            let (titles, recovery) = futures::join!(titles.clone(), recovery.clone());
+            let persistence = match StageOutcome::blocked(
+                stage_order::PERSISTENCE,
+                "persistence",
+                &[delivery.clone(), titles, recovery],
+            ) {
+                Some(blocked) => blocked,
+                None => {
+                    run_stage_owned(
+                        self.clone(),
+                        budget.clone(),
                         stage_order::PERSISTENCE,
                         "persistence",
                         None,
                         |runtime| async move { runtime.flush_persistence().await },
                     )
-                    .await;
-                    let confirmed = persistence.is_done();
-                    outcomes.push(persistence);
-                    confirmed
-                } else {
-                    false
-                };
-                // 观测真实剩余待保存事实；有界只读，未知即 Unknown，绝不用 0 冒充。
-                let pending_after = runtime.observe_pending(budget).await;
-                if let Some(exporter) = &runtime.agent_facility.run_export {
-                    exporter
-                        .finalize_during_shutdown(
-                            std::sync::Arc::new(statistics::CallsRunLedgerSource(
-                                std::sync::Arc::new(runtime.statistics.calls().clone()),
-                            )),
-                            pl_studio_protocol::run_capture::RunDrain {
-                                deadline: budget.deadline(),
-                                producers_stopped: agent_ok,
-                                persistence_flushed: flush_ok,
-                                pending_after,
-                            },
-                        )
-                        .await;
+                    .await
                 }
-                (outcomes, agent_ok, flush_ok, pending_after)
-            }
+            };
+            (
+                delivery,
+                persistence,
+                self.observe_pending(budget.clone()).await,
+            )
         };
 
-        // 写入链、非 SSH 依赖的本地资源、以及依赖闸门后的 SSH 回收三者同时推进：SSH 内只等它的
-        // 两条依赖边（`remote_dependents` 的远端服务/工具停止与写入生产者停止 ACK），不等与它
-        // 无关的持久化 / 数据库提交——因此保存锁阻塞时 MCP/LSP、远端依赖与 SSH transport 仍能
-        // 各自及时收束。
-        let independent_branch = async move { drain_stage_branches(&mut independent).await };
-        let (
-            (write_outcomes, agent_ok, flush_ok, pending_after),
-            mut independent_outcomes,
-            mut ssh_outcomes,
-        ) = futures::join!(write_chain, independent_branch, ssh_branch);
+        let calls = async {
+            let session = session.clone().await;
+            let writer =
+                match session_blocked(stage_order::CALLS_WRITER, "callsWriter", &session, |c| {
+                    c.calls_database
+                }) {
+                    Some(blocked) => blocked,
+                    None => {
+                        run_stage_owned(
+                            self.clone(),
+                            budget.clone(),
+                            stage_order::CALLS_WRITER,
+                            "callsWriter",
+                            None,
+                            |runtime| async move {
+                                let calls = runtime.statistics.calls();
+                                let settled = calls.seal_writer();
+                                calls.join_writer().await?;
+                                calls.flush_write_target(&settled).await?;
+                                Ok(())
+                            },
+                        )
+                        .await
+                    }
+                };
+            let writer = match &writer.status {
+                StageStatus::ServiceFailure(failure)
+                    if matches!(failure.as_ref(), super::stages::ServiceStopFailure::Failed(error)
+                        if error.downcast_ref::<pl_studio_statistics::ledger::calls::CallsWriteError>().is_some()) =>
+                {
+                    StageOutcome {
+                        status: StageStatus::ReleasedWithIssue(Arc::new(anyhow::Error::new(
+                            failure.clone(),
+                        ))),
+                        ..writer
+                    }
+                }
+                _ => writer,
+            };
+            let projection = match StageOutcome::blocked(
+                stage_order::STATISTICS_PROJECTION,
+                "statisticsProjection",
+                std::slice::from_ref(&writer),
+            ) {
+                Some(blocked) => blocked,
+                None => {
+                    run_stage_owned(
+                        self.clone(),
+                        budget.clone(),
+                        stage_order::STATISTICS_PROJECTION,
+                        "statisticsProjection",
+                        None,
+                        |runtime| async move { runtime.statistics.close_projections().await },
+                    )
+                    .await
+                }
+            };
+            let released = writer.is_released() && projection.is_released();
+            (writer, projection, released)
+        };
 
-        // 汇总所有阶段的真实结果：按稳定权重排序，报告顺序不随完成先后抖动。
-        let mut outcomes = write_outcomes;
-        outcomes.append(&mut independent_outcomes);
-        outcomes.append(&mut ssh_outcomes);
+        let capture = async {
+            let exporter = self.agent_facility.run_export.as_ref()?;
+            let session = session.clone().await;
+            let run_id = exporter.run_id();
+            let ledger = self.statistics.calls();
+            let target = ledger.freeze_run_write_target(run_id);
+            let calls_target_is_final = session.as_ref().is_ok_and(|report| {
+                report.membership == RegistrationBoundary::Frozen
+                    && report
+                        .members
+                        .iter()
+                        .filter(|member| exporter.is_member(&member.thread_id))
+                        .all(|member| {
+                            member.execution_stopped
+                                && member.delivery_stopped
+                                && member.consumers.calls_database == crate::ReleaseState::Released
+                        })
+            });
+            let settled_calls = budget
+                .wait(None, ledger.flush_write_target(&target))
+                .await
+                .and_then(Result::ok);
+            let settlement = run_settlement(exporter.as_ref(), &session);
+            Some(
+                exporter
+                    .finalize_run(
+                        settlement,
+                        Arc::new(statistics::CallsRunLedgerSource {
+                            calls: ledger.clone(),
+                            settled_target: settled_calls.filter(|_| calls_target_is_final),
+                        }),
+                        budget.deadline(),
+                    )
+                    .await,
+            )
+        };
+
+        let (common, remote, write, prefix, calls_prefix, calls, export, mut outcomes) = futures::join!(
+            async {
+                futures::join!(
+                    lifecycle.clone(),
+                    session.clone(),
+                    titles.clone(),
+                    recovery.clone(),
+                    observation.clone()
+                )
+            },
+            async {
+                futures::join!(
+                    tool_refresh.clone(),
+                    acp_auth.clone(),
+                    acp_detection.clone(),
+                    lsp.clone(),
+                    lsp_stopped,
+                    ssh,
+                    executor
+                )
+            },
+            write_chain,
+            directory_prefix,
+            calls_prefix,
+            calls,
+            capture,
+            drain_stage_branches(&mut independent),
+        );
+        let (lifecycle, session, titles, recovery, observation) = common;
+        let (tools, auth, detection, lsp, lsp_stopped, ssh, executor) = remote;
+        let (delivery, flush, pending_after) = write;
+        let (calls_writer, calls_projection, calls_released) = calls;
+        let agent_ok = session
+            .as_ref()
+            .is_ok_and(|report| report.production_stopped);
+        let flush_ok = flush.is_done();
+        let export_released = export
+            .as_ref()
+            .is_none_or(crate::ResourceCloseReport::is_released);
+        let mut domains = match session {
+            Ok(report) => report.resources.clone(),
+            Err(stage) => {
+                outcomes.push(stage);
+                Vec::new()
+            }
+        };
+        domains.extend(export);
+        outcomes.extend([
+            lifecycle,
+            titles,
+            recovery,
+            observation,
+            tools,
+            auth,
+            detection,
+            lsp,
+            lsp_stopped,
+            ssh,
+            executor,
+            delivery,
+            flush,
+            prefix,
+            calls_prefix,
+            calls_writer,
+            calls_projection,
+        ]);
         outcomes.sort_by_key(|outcome| outcome.order);
 
         let persistence = match (agent_ok, flush_ok, pending_after) {
@@ -772,15 +982,17 @@ impl StudioRuntime {
                 ));
                 StudioPendingPersistence::Drained
             }
-            (_, _, Some(count)) => StudioPendingPersistence::Pending {
+            (_, _, Some(count)) if count > 0 => StudioPendingPersistence::Pending {
                 count: count as u64,
             },
-            (_, _, None) => StudioPendingPersistence::Unknown,
+            _ => StudioPendingPersistence::Unknown,
         };
 
         StageReport {
             outcomes,
-            writer_reclaimed: flush_ok,
+            writer_reclaimed: flush_ok && export_released,
+            calls_reclaimed: calls_released && export_released,
+            domains,
             persistence,
         }
     }
@@ -809,51 +1021,92 @@ impl StudioRuntime {
     }
 
     async fn finalize_shutdown(&self, collector: &mut ShutdownCollector) {
-        // 仍有运行中的 writer 时不得关闭数据库，也不得释放实例锁。
+        // A historical error is not evidence that a reader or writer still
+        // owns a database. The retained writer slot and the terminal write
+        // stage give the product database its own release condition.
         let writer_retained = self
             .agent_facility
             .persistence
             .try_lock()
             .map(|slot| slot.is_some())
             .unwrap_or(true);
-        if writer_retained {
-            let stage_elapsed_ms = collector.elapsed_ms();
-            collector.record_error(
-                "persistenceOwnerRetained",
-                stage_elapsed_ms,
-                &anyhow::anyhow!("persistence writer owner is still retained"),
-            );
-        }
         let drained = matches!(collector.persistence, StudioPendingPersistence::Drained);
-        let can_close = !collector.has_issues()
-            && drained
-            && collector.writer_reclaimed
+        let can_close = collector.writer_reclaimed
             && !writer_retained
-            && !collector.expired();
-        if can_close {
-            let result = run_stage_owned(
-                self.clone(),
-                collector.budget,
-                stage_order::STORE,
-                "store",
-                None,
-                |runtime| async move {
-                    // The write chain has finished export reconciliation against this ledger.
-                    runtime.statistics.calls().close().await?;
-                    runtime.store.product().close().await
-                },
-            )
-            .await;
-            collector.store_closed = result.is_done();
-            if !collector.store_closed {
-                collector.record_stage(result);
+            && collector.external_store_users.is_empty();
+        let calls_can_close =
+            collector.calls_reclaimed && collector.external_store_users.is_empty();
+        if !collector.budget.expired() && (can_close || calls_can_close) {
+            self.shutdown_progress
+                .emit(crate::StudioShutdownProgress::ClosingStores);
+        }
+        let product = async {
+            if !can_close {
+                return StageOutcome::blocked_resources(
+                    stage_order::STORE,
+                    "productDatabase",
+                    database_blockers(collector, "persistence"),
+                );
             }
+            Some(
+                run_stage_owned(
+                    self.clone(),
+                    collector.budget.clone(),
+                    stage_order::STORE,
+                    "productDatabase",
+                    None,
+                    |runtime| async move { runtime.store.product().close().await },
+                )
+                .await,
+            )
+        };
+        let calls = async {
+            if !calls_can_close {
+                return StageOutcome::blocked_resources(
+                    stage_order::CALLS_STORE,
+                    "callsDatabase",
+                    database_blockers(collector, "callsWriter"),
+                );
+            }
+            Some(
+                run_stage_owned(
+                    self.clone(),
+                    collector.budget.clone(),
+                    stage_order::CALLS_STORE,
+                    "callsDatabase",
+                    None,
+                    |runtime| async move { runtime.statistics.calls().close_databases().await },
+                )
+                .await,
+            )
+        };
+        let (product, calls) = futures::join!(product, calls);
+        collector.store_closed = product.as_ref().is_some_and(StageOutcome::is_released)
+            && calls.as_ref().is_some_and(StageOutcome::is_released);
+        if let Some(result) = product {
+            collector.record_stage(result);
+        }
+        if let Some(result) = calls {
+            collector.record_stage(result);
         }
 
-        let clean = !collector.has_issues()
-            && matches!(collector.persistence, StudioPendingPersistence::Drained)
-            && collector.store_closed;
-        if clean {
+        // External consumers enter as structured reports. The current
+        // upstream issue-only input is conservative: unknown release retains
+        // the instance without blocking independent resource close.
+        let can_release_instance = drained
+            && collector.store_closed
+            && !collector.external_release_unconfirmed
+            && collector
+                .resources
+                .iter()
+                .filter(|report| {
+                    matches!(
+                        report.operation,
+                        crate::ShutdownOperation::Close | crate::ShutdownOperation::Finalize
+                    )
+                })
+                .all(crate::ResourceCloseReport::is_released);
+        if can_release_instance {
             if let Err(error) = self
                 .runtime_state
                 .apply(StudioRuntimeCommand::FinishShutdown {
@@ -865,14 +1118,14 @@ impl StudioRuntime {
                 let stage_elapsed_ms = collector.elapsed_ms();
                 collector.record_error("finishShutdown", stage_elapsed_ms, &error.into());
             } else {
+                self.instance_lock.release();
                 self.shutdown_progress
                     .emit(crate::StudioShutdownProgress::Stopped(Default::default()));
-                self.instance_lock.release();
                 return;
             }
         }
 
-        // Degraded：不发布 Stopped，也不释放实例锁；进程退出由 OS 语义兜底。
+        // Retained or unknown ownership prevents another instance epoch.
         let message = collector
             .issues
             .first()
@@ -917,4 +1170,110 @@ impl StudioRuntime {
             .map(|outcome| vec![outcome])
             .boxed()
     }
+}
+
+fn session_blocked(
+    order: usize,
+    stage: &'static str,
+    session: &Result<Arc<SessionShutdownReport>, StageOutcome>,
+    release: impl Fn(SessionConsumers) -> crate::ReleaseState,
+) -> Option<StageOutcome> {
+    let blockers = match session {
+        Err(outcome) => vec![outcome.resource()],
+        Ok(report) if release(report.consumers) == crate::ReleaseState::Released => Vec::new(),
+        Ok(report) => {
+            let mut ids: Vec<_> = report
+                .members
+                .iter()
+                .filter(|member| release(member.consumers) != crate::ReleaseState::Released)
+                .map(|member| member.close.resource.clone())
+                .collect();
+            ids.extend(
+                report
+                    .resources
+                    .iter()
+                    .filter(|entry| {
+                        entry.resource.domain == crate::ShutdownResourceDomain::Session
+                            && !entry.is_released()
+                    })
+                    .map(|entry| entry.resource.clone()),
+            );
+            ids
+        }
+    };
+    StageOutcome::blocked_resources(order, stage, blockers)
+}
+
+fn run_settlement(
+    exporter: &dyn pl_studio_protocol::run_capture::RunCapture,
+    session: &Result<Arc<SessionShutdownReport>, StageOutcome>,
+) -> RunSettlement {
+    let Ok(session) = session else {
+        return RunSettlement {
+            run_id: exporter.run_id().to_owned(),
+            membership: RunMembership::Unconfirmed,
+            unsettled_members: Vec::new(),
+        };
+    };
+    let membership = match session.membership {
+        RegistrationBoundary::Frozen => RunMembership::Frozen,
+        RegistrationBoundary::Unconfirmed => RunMembership::Unconfirmed,
+    };
+    let unsettled_members = session
+        .members
+        .iter()
+        .filter(|member| exporter.is_member(&member.thread_id))
+        .filter_map(|member| {
+            let mut obligations = Vec::new();
+            if !member.delivery_stopped {
+                obligations.push(MissingObligation::ReliableDelivery);
+            }
+            if !member.obligations.final_cut && !member.execution_stopped {
+                obligations.push(MissingObligation::FinalCut);
+            }
+            // The original reliable delivery owner issued the cut and save
+            // acknowledgements. Never infer them from runtime pending totals.
+            if member.obligations.final_cut {
+                if member.obligations.current != WriteConfirmation::Confirmed {
+                    obligations.push(MissingObligation::Current);
+                }
+                if member.obligations.history != WriteConfirmation::Confirmed {
+                    obligations.push(MissingObligation::History);
+                }
+                if member.obligations.directory != WriteConfirmation::Confirmed {
+                    obligations.push(MissingObligation::Directory);
+                }
+            }
+            (!obligations.is_empty()).then(|| UnsettledRunMember {
+                thread_id: member.thread_id.clone(),
+                obligations,
+            })
+        })
+        .collect();
+    RunSettlement {
+        run_id: exporter.run_id().to_owned(),
+        membership,
+        unsettled_members,
+    }
+}
+
+fn database_blockers(
+    collector: &ShutdownCollector,
+    writer: &str,
+) -> Vec<crate::ShutdownResourceId> {
+    let mut blockers = collector.external_store_users.clone();
+    blockers.extend(
+        collector
+            .resources
+            .iter()
+            .filter(|report| {
+                let resource = &report.resource;
+                (resource.owner_id == writer
+                    || resource.domain == crate::ShutdownResourceDomain::RunExport
+                    || (writer == "callsWriter" && resource.owner_id == "statisticsProjection"))
+                    && !report.is_released()
+            })
+            .map(|report| report.resource.clone()),
+    );
+    blockers
 }

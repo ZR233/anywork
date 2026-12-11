@@ -113,5 +113,6 @@ fn pending_from_queue(shared: &WriterShared) -> usize {
         .queue
         .lock()
         .expect("write-behind queue lock poisoned")
+        .entries
         .len()
 }

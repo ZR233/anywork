@@ -496,7 +496,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get shutdownPhaseStoppingLsp => 'Stopping language servers';
 
   @override
-  String get shutdownPhaseStopped => 'Shutdown complete';
+  String get shutdownPhaseClosingStores => 'Closing databases';
+
+  @override
+  String get shutdownPhaseStopped => 'Runtime stopped';
 
   @override
   String shutdownPendingCommits(int count) {

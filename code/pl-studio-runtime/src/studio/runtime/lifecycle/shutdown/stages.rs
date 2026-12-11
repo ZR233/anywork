@@ -3,11 +3,11 @@
 use futures::stream::StreamExt;
 
 use super::run::ShutdownRun;
-use crate::StudioPendingPersistence;
 use crate::studio::StudioRuntime;
 use crate::studio::runtime::observation_lifecycle::{
     ObservationCloseError, RuntimeObservationOwner,
 };
+use crate::{ShutdownResourceDomain, ShutdownResourceId, StudioPendingPersistence};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
@@ -16,42 +16,52 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 本次关闭可用的时间预算；`deadline` 为绝对上限，多个阶段共享同一剩余时间。
-///
-/// `None` 表示真正无界（严格路径）：不是用一个巨大的假魔数冒充“无上限”。
-#[derive(Debug, Clone, Copy)]
+/// One deadline for a shutdown attempt. An exit caller may place a deadline
+/// on an already-running strict attempt; it cannot extend an existing deadline.
+#[derive(Debug, Clone)]
 pub(super) struct ShutdownBudget {
-    deadline: Option<Instant>,
+    deadline: Arc<tokio::sync::watch::Sender<Option<Instant>>>,
 }
 
 impl ShutdownBudget {
     pub(super) fn at_deadline(deadline: Instant) -> Self {
         Self {
-            deadline: Some(deadline),
+            deadline: Arc::new(tokio::sync::watch::channel(Some(deadline)).0),
         }
     }
 
-    /// 严格路径不设墙钟上限：失败保留 owner 并允许显式重试。
     pub(super) fn unbounded() -> Self {
-        Self { deadline: None }
+        Self {
+            deadline: Arc::new(tokio::sync::watch::channel(None).0),
+        }
+    }
+
+    pub(super) fn set_deadline(&self, deadline: Instant) {
+        self.deadline.send_if_modified(|current| {
+            if current.is_none_or(|present| deadline < present) {
+                *current = Some(deadline);
+                true
+            } else {
+                false
+            }
+        });
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.deadline
+        *self.deadline.borrow()
     }
 
     pub(super) fn remaining(&self) -> Option<Duration> {
-        self.deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+        self.deadline().map(|deadline| {
+            deadline.saturating_duration_since(tokio::time::Instant::now().into_std())
+        })
     }
 
     pub(super) fn expired(&self) -> bool {
-        self.deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        self.deadline()
+            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline.into())
     }
 
-    /// 单个阶段可等待的上限：无界预算下等价于阶段上限；有界预算下再取与总剩余的最小值。
-    /// 预算已耗尽时返回 `None`。
     pub(super) fn observe_wait(&self, limit: Duration) -> Option<Duration> {
         match self.remaining() {
             None => Some(limit),
@@ -60,40 +70,39 @@ impl ShutdownBudget {
         }
     }
 
-    /// 阶段的等待策略。
-    ///
-    /// `limit = None` 表示该阶段在严格（无界）预算下必须真实收束：不人为制造墙钟超时，避免
-    /// 把正常的大量历史 drain 误判为失败；退出（有界）预算下仍与同一绝对期限取最小。
-    /// `limit = Some(_)` 是外部服务自身收束上界，严格与退出路径都遵守。
-    fn stage_policy(&self, limit: Option<Duration>) -> StagePolicy {
-        match self.deadline {
-            None => match limit {
-                Some(limit) => StagePolicy::Bounded(limit),
-                None => StagePolicy::Unbounded,
-            },
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return StagePolicy::Skipped;
-                }
-                match limit {
-                    Some(limit) => StagePolicy::Bounded(limit.min(remaining)),
-                    None => StagePolicy::Bounded(remaining),
+    /// Bounds observation, not ownership. The existing wait future is polled
+    /// across a deadline update; it is not restarted.
+    pub(super) async fn wait<F: Future>(
+        &self,
+        limit: Option<Duration>,
+        future: F,
+    ) -> Option<F::Output> {
+        let stage_limit = limit.map(|limit| tokio::time::Instant::now() + limit);
+        let mut deadlines = self.deadline.subscribe();
+        tokio::pin!(future);
+        loop {
+            let deadline = deadlines
+                .borrow_and_update()
+                .map(tokio::time::Instant::from_std);
+            let effective = deadline.into_iter().chain(stage_limit).min();
+            tokio::select! {
+                biased;
+                value = &mut future => return Some(value),
+                () = async {
+                    if let Some(deadline) = effective {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => return None,
+                result = deadlines.changed() => {
+                    if result.is_err() {
+                        return None;
+                    }
                 }
             }
         }
     }
-}
-
-/// 单个阶段的等待策略。
-#[derive(Debug, Clone, Copy)]
-enum StagePolicy {
-    /// 在给定上限内等待。
-    Bounded(Duration),
-    /// 真实等待，不设本地墙钟上限（严格路径的存储 / Thread / writer 收束）。
-    Unbounded,
-    /// 预算已耗尽：取消已广播，跳过等待但不 abort 原任务。
-    Skipped,
 }
 
 /// 一次外部服务关闭任务真实结果；可多次观测，不因等待超时丢失。
@@ -163,6 +172,7 @@ pub(crate) struct ServiceStopSlots {
 /// 阶段在各自分支内产生本结构，回到编排线程后按 `order` 统一聚合。它不持有
 /// `ShutdownCollector`，因此多个独立阶段可以真正并发发起与并发等待，而不是被一把共享锁串行化。
 /// `elapsed` 是该阶段自身的收束耗时，用于日志确认独立阶段确实并发完成。
+#[derive(Clone)]
 pub(super) struct StageOutcome {
     pub(super) order: usize,
     pub(super) stage: &'static str,
@@ -171,20 +181,103 @@ pub(super) struct StageOutcome {
 }
 
 impl StageOutcome {
+    pub(super) fn not_started(order: usize, stage: &'static str) -> Self {
+        Self {
+            order,
+            stage,
+            status: StageStatus::Skipped,
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn blocked(
+        order: usize,
+        stage: &'static str,
+        dependencies: &[StageOutcome],
+    ) -> Option<Self> {
+        let blockers: Vec<_> = dependencies
+            .iter()
+            .filter(|outcome| !outcome.is_released())
+            .map(Self::resource)
+            .collect();
+        Self::blocked_resources(order, stage, blockers)
+    }
+
+    pub(super) fn blocked_resources(
+        order: usize,
+        stage: &'static str,
+        blockers: Vec<ShutdownResourceId>,
+    ) -> Option<Self> {
+        (!blockers.is_empty()).then_some(Self {
+            order,
+            stage,
+            status: StageStatus::Blocked(blockers),
+            elapsed: Duration::ZERO,
+        })
+    }
+
+    pub(super) fn is_released(&self) -> bool {
+        matches!(
+            self.status,
+            StageStatus::Done | StageStatus::ReleasedWithIssue(_)
+        )
+    }
+
     /// 该阶段是否真实确认收束（用于写入链的成功判定）。
+    pub(super) fn resource(&self) -> ShutdownResourceId {
+        use ShutdownResourceDomain as Domain;
+        let domain = match self.order {
+            stage_order::AGENT_FRAMEWORK => Domain::Session,
+            stage_order::PERSISTENCE | stage_order::DIRECTORY_PREFIX => Domain::Directory,
+            stage_order::HISTORY_PREFIX => Domain::History,
+            stage_order::CURRENT_PREFIX => Domain::Current,
+            stage_order::LIFECYCLE => Domain::Lifecycle,
+            stage_order::THREAD_DELIVERY => Domain::ReliableDelivery,
+            stage_order::MODEL_CATALOG | stage_order::TOOL_REFRESH => Domain::Catalog,
+            stage_order::RECOVERY => Domain::Recovery,
+            stage_order::TITLE => Domain::Titles,
+            stage_order::LSP_STATE | stage_order::LSP_STOPPED => Domain::Observation,
+            stage_order::LSP_STOP => Domain::Lsp,
+            stage_order::SSH => Domain::Ssh,
+            stage_order::CHATGPT_AUTH | stage_order::ACP_AUTH => Domain::Authentication,
+            #[cfg(feature = "bot")]
+            stage_order::BOTS => Domain::Bot,
+            stage_order::ACP_INSTALL | stage_order::ACP_LOCAL_DETECTION => Domain::Acp,
+            stage_order::ACCOUNT_USAGE | stage_order::CALLS_WRITER | stage_order::CALLS_PREFIX => {
+                Domain::Calls
+            }
+            stage_order::STATISTICS_PROJECTION => Domain::Observation,
+            stage_order::EXECUTOR => Domain::LocalExecutor,
+            stage_order::STORE => Domain::ProductDatabase,
+            stage_order::CALLS_STORE => Domain::CallsDatabase,
+            _ => Domain::Runtime,
+        };
+        ShutdownResourceId {
+            domain,
+            owner_id: self.stage.to_owned(),
+            agent_id: None,
+            epoch: None,
+            resource_id: None,
+        }
+    }
+
     pub(super) fn is_done(&self) -> bool {
         matches!(&self.status, StageStatus::Done)
     }
 }
 
 /// 并发阶段的终态；失败原因保留 typed / JoinError 事实，留待统一聚合时脱敏记录。
+#[derive(Clone)]
 pub(super) enum StageStatus {
     /// 阶段真实完成并确认收束。
     Done,
     /// 阶段自身返回错误。
-    Failed(anyhow::Error),
+    Failed(Arc<anyhow::Error>),
+    ReleasedWithIssue(Arc<anyhow::Error>),
     /// 外部服务关闭任务确认失败。
     ServiceFailure(Arc<ServiceStopFailure>),
+    /// Operation was not started because a real upstream resource is not released.
+    Blocked(Vec<ShutdownResourceId>),
     /// 阶段未在上限内收束；是否保留 owner/handle 取决于具体阶段。
     TimedOut,
     /// 共享预算已耗尽，取消已广播但未 join。
@@ -198,6 +291,8 @@ pub(super) enum StageStatus {
 pub(super) struct StageReport {
     pub(super) outcomes: Vec<StageOutcome>,
     pub(super) writer_reclaimed: bool,
+    pub(super) calls_reclaimed: bool,
+    pub(super) domains: Vec<crate::ResourceCloseReport>,
     pub(super) persistence: StudioPendingPersistence,
 }
 
@@ -232,6 +327,14 @@ pub(super) async fn run_stage_owned<Fut>(
 where
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
+    if budget.expired() {
+        return StageOutcome {
+            order,
+            stage,
+            status: StageStatus::Skipped,
+            elapsed: Duration::ZERO,
+        };
+    }
     let owner = runtime.shutdown_run.clone();
     let job = ShutdownRun::start_stage(runtime, order, make);
     let outcome = join_service_outcome(budget, order, stage, job.clone(), limit).await;
@@ -252,15 +355,22 @@ pub(super) async fn run_observer_stage(
     order: usize,
 ) -> StageOutcome {
     let started = Instant::now();
-    let report = observations
-        .close(budget.deadline().map(tokio::time::Instant::from_std))
-        .await;
-    let status = if report.is_clean() {
-        StageStatus::Done
-    } else if !report.failures.is_empty() {
-        StageStatus::Failed(ObservationCloseError(report).into())
-    } else {
-        StageStatus::TimedOut
+    let report = budget.wait(None, observations.close(None)).await;
+    let status = match report {
+        Some(report) if report.is_clean() => StageStatus::Done,
+        Some(report) if !report.failures.is_empty() => {
+            let released = report.sealed
+                && report.workers_finished
+                && report.pending.is_empty()
+                && report.failures.iter().all(|failure| !failure.retained);
+            let error = Arc::new(ObservationCloseError(report).into());
+            if released {
+                StageStatus::ReleasedWithIssue(error)
+            } else {
+                StageStatus::Failed(error)
+            }
+        }
+        _ => StageStatus::TimedOut,
     };
     StageOutcome {
         order,
@@ -292,6 +402,14 @@ pub(super) async fn join_service_outcome(
     let status = wait_stage(budget, limit, async move {
         match job.join().await {
             Ok(()) => StageStatus::Done,
+            Err(failure)
+                if order == stage_order::LSP_STOP
+                    && matches!(failure.as_ref(), ServiceStopFailure::Failed(error)
+                    if matches!(error.downcast_ref::<pl_lsp::runtime::LspRuntimeError>(),
+                        Some(pl_lsp::runtime::LspRuntimeError::ReleasedWithIssues { .. }))) =>
+            {
+                StageStatus::ReleasedWithIssue(Arc::new(anyhow::Error::new(failure)))
+            }
             Err(failure) => StageStatus::ServiceFailure(failure),
         }
     })
@@ -325,6 +443,15 @@ pub(super) mod stage_order {
     pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_LOCAL_DETECTION: usize = 22;
     pub(in crate::studio::runtime::lifecycle::shutdown) const EXECUTOR: usize = 23;
     pub(in crate::studio::runtime::lifecycle::shutdown) const STORE: usize = 24;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const CALLS_STORE: usize = 25;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const LIFECYCLE: usize = 26;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const THREAD_DELIVERY: usize = 27;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const DIRECTORY_PREFIX: usize = 28;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const CALLS_WRITER: usize = 29;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const CALLS_PREFIX: usize = 30;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const STATISTICS_PROJECTION: usize = 31;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const HISTORY_PREFIX: usize = 32;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const CURRENT_PREFIX: usize = 33;
 }
 
 /// 在常驻槽位上只启动一次真正的 stop 工作；已存在则返回同一共享句柄。
@@ -346,19 +473,41 @@ async fn wait_stage(
     limit: Option<Duration>,
     wait: impl Future<Output = StageStatus>,
 ) -> StageStatus {
-    match budget.stage_policy(limit) {
-        StagePolicy::Skipped => StageStatus::Skipped,
-        StagePolicy::Bounded(limit) => tokio::time::timeout(limit, wait)
-            .await
-            .unwrap_or(StageStatus::TimedOut),
-        StagePolicy::Unbounded => wait.await,
-    }
+    budget
+        .wait(limit, wait)
+        .await
+        .unwrap_or(StageStatus::TimedOut)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::sync::oneshot;
+
+    #[tokio::test(start_paused = true)]
+    async fn exit_deadline_bounds_an_existing_strict_wait_without_cancelling_the_job() {
+        let budget = ShutdownBudget::unbounded();
+        let (release, released) = oneshot::channel();
+        let job = ServiceStopJob::spawn(async move {
+            released.await?;
+            Ok(())
+        });
+        let observing =
+            join_service_outcome(budget.clone(), stage_order::SSH, "ssh", job.clone(), None);
+        tokio::pin!(observing);
+        assert!(futures::poll!(&mut observing).is_pending());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        budget.set_deadline(deadline.into_std());
+        budget.set_deadline((deadline + Duration::from_secs(20)).into_std());
+        assert!(futures::poll!(&mut observing).is_pending());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(matches!(observing.await.status, StageStatus::TimedOut));
+        assert!(!job.completion.is_finished());
+
+        release.send(()).unwrap();
+        assert!(job.join().await.is_ok());
+    }
 
     #[tokio::test]
     async fn timed_out_service_wait_retains_original_business_error_for_retry() {

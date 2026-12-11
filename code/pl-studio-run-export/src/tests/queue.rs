@@ -1,12 +1,8 @@
-use std::time::Duration;
-
-use anyhow::Result;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::super::queue::{BoundedExportQueue, ExportCommand};
 use super::super::types::MAX_QUEUED_BATCHES;
-use super::super::worker::await_finalize_with_budget;
+use pl_studio_protocol::run_capture::{RunMembership, RunSettlement};
 
 fn command() -> ExportCommand {
     ExportCommand::SkillsDiscovered {
@@ -45,26 +41,37 @@ async fn freeing_a_queue_slot_unblocks_a_waiting_producer() {
     assert!(!cancellation.is_cancelled());
 }
 
-#[tokio::test(start_paused = true)]
-async fn finalize_deadline_rejects_a_waiting_producer_and_cancels_the_run() -> Result<()> {
+#[tokio::test]
+async fn finalize_seals_admission_without_cancelling_run_or_reordering_accepted_batches() {
     let cancellation = CancellationToken::new();
     let queue = BoundedExportQueue::new(cancellation.clone());
     fill(&queue).await;
     let mut waiting = Box::pin(queue.admit(command(), 64));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let result = queue
-        .enqueue_finalize(None, false, false, Some(1))
-        .await
+    let reply = queue
+        .enqueue_finalize(
+            RunSettlement {
+                run_id: "run-1".into(),
+                membership: RunMembership::Frozen,
+                unsettled_members: Vec::new(),
+            },
+            std::sync::Arc::new(super::FixtureLedger::default()),
+        )
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let outcome = await_finalize_with_budget(&queue, result, Some(deadline)).await;
-    assert!(!outcome.trace_complete);
-    assert!(!outcome.trace.sealed);
-    assert_eq!(outcome.failure.unwrap().code, "exportDeadlineExceeded");
+    drop(reply);
     let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut waiting) else {
-        panic!("closing admission must wake blocked producers");
+        panic!("sealing admission must wake and reject blocked producers");
     };
-    assert_eq!(error.code, "exportDeadlineExceeded");
-    assert!(cancellation.is_cancelled());
-    Ok(())
+    assert_eq!(error.code, "exportAdmissionClosed");
+    for _ in 0..MAX_QUEUED_BATCHES {
+        assert!(matches!(
+            queue.pop().await,
+            Some(ExportCommand::SkillsDiscovered { .. })
+        ));
+    }
+    assert!(matches!(
+        queue.pop().await,
+        Some(ExportCommand::Finalize { .. })
+    ));
+    assert!(!cancellation.is_cancelled());
 }

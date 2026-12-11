@@ -120,6 +120,7 @@ def _read_trial(
     native_path = directory / "native/result.json"
     native = {}
     native_invalid = False
+    artifacts = None
     purposes = []
     extracted = None
     if native_path.is_file():
@@ -148,9 +149,15 @@ def _read_trial(
     if native_invalid:
         reasons.append("nativeArtifactInvalid")
         validation = "failed"
+    elif artifacts is not None and not artifacts.complete and validation != "failed":
+        validation = "partial"
     if not trial.reward_valid:
         reasons.append("harborRewardInvalid")
-    if any(error in ("AnywkSetupError", "AnywkArtifactError") for error in errors):
+    if (
+        any(error in ("AnywkSetupError", "AnywkArtifactError", "AnywkShutdownError") for error in errors)
+        or native.get("exitCode") in (12, 13)
+        or adapter.get("cliExitCode") in (12, 13)
+    ):
         reasons.append("anywkInfrastructureError")
     if not cleanup.get("clean"):
         reasons.append("cleanupFailed")
@@ -194,7 +201,7 @@ def _read_trial(
         "cleanup": cleanup,
         "artifactValidation": validation,
         "agentVersion": agent_version,
-        "cliCompleted": native.get("outcome") == "completed" and native.get("exitCode") == 0,
+        "cliCompleted": native.get("executionOutcome") == "completed" and native.get("exitCode") == 0,
         "traceComplete": native.get("traceComplete"),
         "usageComplete": native.get("usageComplete"),
         "costComplete": complete_cost,
@@ -215,7 +222,8 @@ def _read_trial(
         else None,
         "exportCostComplete": native.get("costComplete"),
         "runId": native.get("runId"),
-        "nativeOutcome": native.get("outcome"),
+        "executionOutcome": native.get("executionOutcome"),
+        "shutdownHealth": (native.get("shutdown") or {}).get("outcome"),
         "nativeExitCode": native.get("exitCode"),
         "usage": usage,
         "purposeUsage": purposes,

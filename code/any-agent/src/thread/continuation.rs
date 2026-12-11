@@ -196,17 +196,22 @@ impl Owner {
             cancellation: CancellationToken::new(),
         };
         let restored = self.current_saved_lifecycle.is_some();
-        if restored {
-            input = self
+        let admission = if restored {
+            let (restored_input, admission) = self
                 .prepare_current_resume(self.runtime_epoch, self.interrupt.stops(), input)
                 .map_err(|e| ThreadError::CurrentResume(Arc::new(e)))?;
-        }
+            input = restored_input;
+            Some(admission)
+        } else {
+            None
+        };
         let primary_input_id = self.first_pending_input_id();
         self.start_run_with_execution(
             input,
             super::execution::RunReply::Driver,
             primary_input_id,
             Some(operation.execution_id.clone()),
+            admission,
         )
         .map_err(|(error, _)| error)?;
         self.driver.enable(options);
@@ -351,7 +356,7 @@ impl Owner {
     }
 
     fn validate_continuation_admission(&mut self) -> Result<(), ThreadError> {
-        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
+        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.execution_is_sealed() {
             return Err(ThreadError::Closed);
         }
         if self

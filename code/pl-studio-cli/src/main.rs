@@ -113,10 +113,18 @@ fn run_native(runtime: &tokio::runtime::Runtime, request: PreparedExec) -> ExitC
             "anywk: 导出失败 {} ({})",
             export_error.message, export_error.code
         );
-    } else if let Some(export) = &report.export
-        && let Some(failure) = &export.failure
-    {
-        eprintln!("anywk: 导出失败 {} ({})", failure.message, failure.code);
+    }
+    if let Some(export) = &report.export {
+        if let Some(failure) = &export.artifacts.capture_error {
+            eprintln!("anywk: 捕获失败 {} ({})", failure.message, failure.code);
+        }
+        for reason in &export.artifacts.coverage_reasons {
+            if let Some(thread) = &reason.thread_id {
+                eprintln!("anywk: 产物证据不完整 {:?} ({thread})", reason.code);
+            } else {
+                eprintln!("anywk: 产物证据不完整 {:?}", reason.code);
+            }
+        }
     }
     for issue in &report.shutdown.issues {
         eprintln!("anywk: 关闭失败 {} ({})", issue.stage, issue.code);
@@ -125,7 +133,7 @@ fn run_native(runtime: &tokio::runtime::Runtime, request: PreparedExec) -> ExitC
         && let Err(error) = writeln!(std::io::stdout().lock(), "{}", report.final_text)
     {
         eprintln!("anywk: 无法写入最终文本: {error}");
-        return ExitCode::from(if code == 13 { 13 } else { 11 });
+        return ExitCode::from(if code == 0 { 11 } else { code });
     }
     ExitCode::from(code)
 }

@@ -635,16 +635,12 @@ impl StudioAgentHost {
                 return Err(ControlError::Closed);
             }
             let lease = owner.acquire_child_wake_lease(caller.as_str(), &reservation.id);
-            let admission = crate::studio::runtime::acp_business::AcpUnsentPrompt::new();
-            let run = session
-                .submit_with_admission(
+            let run = resources
+                .submit_collaboration_prompt(
                     vec![crate::acp_schema::ContentBlock::Text(
                         pl_acp::session::schema::TextContent::new(request.message),
                     )],
-                    Vec::new(),
-                    None,
-                    Some(admission.token()),
-                    |_| {},
+                    true,
                 )
                 .await
                 .map_err(ControlError::service)?;
@@ -1097,49 +1093,14 @@ impl AgentControlHost for StudioAgentHost {
             owner
                 .ensure_agent_admission_open(&message.target)
                 .map_err(ControlError::service)?;
-            let session = resources
-                .session()
-                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
-            resources
-                .ensure_input_ready()
-                .map_err(ControlError::service)?;
             let content = vec![crate::acp_schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
             let lease = owner.acquire_child_wake_lease(caller, &message.target);
-            let admission = crate::studio::runtime::acp_business::AcpUnsentPrompt::new();
-            let _prompt_admission = resources.begin_collaboration_prompt().await;
-            let current = session.snapshot().await.map_err(ControlError::service)?;
-            let send_result = match current.active_run {
-                Some(run) => {
-                    session
-                        .replace_with_admission(
-                            run,
-                            content,
-                            Vec::new(),
-                            pl_acp::session::ReplaceOptions {
-                                admission: Some(admission.token()),
-                                ..Default::default()
-                            },
-                            |_| {},
-                        )
-                        .await
-                }
-                None => {
-                    session
-                        .submit_with_admission(
-                            content,
-                            Vec::new(),
-                            None,
-                            Some(admission.token()),
-                            |_| {},
-                        )
-                        .await
-                }
-            };
-            let run = send_result.map_err(ControlError::service)?;
-            // The replaced run is already settled by its own terminal callback; only this run owns
-            // the acquisition.
+            let run = resources
+                .submit_collaboration_prompt(content, false)
+                .await
+                .map_err(ControlError::service)?;
             lease.bind_acp_run(super::wake_leases::acp_run_key(run));
             let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
             self.bind_accepted_run(&run_ref).await?;

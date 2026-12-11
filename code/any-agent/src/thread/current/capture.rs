@@ -154,7 +154,7 @@ impl Owner {
         epoch: RuntimeEpoch,
         expected_stop_generation: u64,
         mut input: TurnInput,
-    ) -> Result<TurnInput, CurrentError> {
+    ) -> Result<(TurnInput, super::super::cancellation::ActiveExecution), CurrentError> {
         if epoch != self.runtime_epoch || input.turn_id.is_empty() {
             return Err(CurrentError::InvalidIdentity);
         }
@@ -186,6 +186,13 @@ impl Owner {
         let CurrentRead::Complete(mut current) = self.read_current(None)? else {
             return Err(CurrentError::NotPaused);
         };
+        // Reserve the successor before restoring mutable business state. The
+        // same active token then owns the Turn; seal cannot reject between the
+        // restoration and its already admitted execution.
+        let admission = self
+            .interrupt
+            .activate(&input.cancellation)
+            .map_err(|_| CurrentError::Closed)?;
         current.reconcile_saved_local_state()?;
         self.install_current_business_state(&current)?;
         self.publish_snapshot();
@@ -202,7 +209,7 @@ impl Owner {
         input.content = direct.unwrap_or_default();
         self.current_saved_execution = None;
         self.current_saved_lifecycle = None;
-        Ok(input)
+        Ok((input, admission))
     }
 
     pub(in crate::thread) fn finish_current_work_if_idle(&mut self) {

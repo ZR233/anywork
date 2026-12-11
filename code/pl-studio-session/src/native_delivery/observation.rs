@@ -47,7 +47,8 @@ impl NativeObservation {
                     progress.finished = true;
                     progress.error = Some(error.clone());
                 });
-                bail!("Thread product observer join failed: {error:#}");
+                return Err(crate::error::shared_session_error(error)
+                    .context("join Thread reliable delivery task"));
             }
             if purpose == ClosePurpose::Preserve && !self.state.progress.borrow().finished {
                 let error = Arc::new(anyhow::anyhow!(
@@ -66,13 +67,15 @@ impl NativeObservation {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
         {
-            bail!("Thread product observer join failed: {error:#}");
+            return Err(crate::error::shared_session_error(error.clone())
+                .context("join Thread reliable delivery task"));
         }
         if purpose == ClosePurpose::Delete {
             return Ok(());
         }
         if let Some(error) = self.state.progress.borrow().error.as_ref() {
-            bail!("Thread product observer failed: {error:#}");
+            return Err(crate::error::shared_session_error(error.clone())
+                .context("settle Thread reliable delivery"));
         }
         Ok(())
     }
@@ -162,6 +165,20 @@ impl NativeObservation {
         self.state.deletion.cancelled().await;
     }
 
+    /// Match the original Core, not merely the ThreadId reused across activations.
+    pub fn observes(&self, thread: &AgentHost) -> bool {
+        self.thread.same_instance(thread)
+    }
+
+    /// Physical task termination is deliberately independent of final writer receipts.
+    pub async fn delivery_has_exited(&self) -> bool {
+        self.task
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn progress(&self) -> watch::Receiver<Progress> {
         self.state.progress.subscribe()
     }
@@ -246,7 +263,8 @@ impl NativeObservation {
         loop {
             let state = progress.borrow().clone();
             if let Some(error) = state.error {
-                bail!("Thread product observer failed: {error:#}");
+                return Err(crate::error::shared_session_error(error.clone())
+                    .context("settle Thread reliable delivery"));
             }
             if state.finished {
                 break;
@@ -284,7 +302,8 @@ async fn await_settled_target(
     loop {
         let state = progress.borrow().clone();
         if let Some(error) = state.error {
-            bail!("Thread {id} product observation failed: {error:#}");
+            return Err(crate::error::shared_session_error(error)
+                .context(format!("settle Thread {id} reliable delivery")));
         }
         if state.initialized
             && state.applied >= target

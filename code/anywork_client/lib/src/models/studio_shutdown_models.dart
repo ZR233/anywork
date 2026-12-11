@@ -86,16 +86,133 @@ class StudioShutdownIssue {
   final String correlationId;
 }
 
+enum StudioShutdownResourceDomain {
+  runtime,
+  lifecycle,
+  session,
+  thread,
+  program,
+  acp,
+  reliableDelivery,
+  observation,
+  directory,
+  current,
+  history,
+  calls,
+  productDatabase,
+  callsDatabase,
+  runExport,
+  localExecutor,
+  remoteExecutor,
+  mcp,
+  lsp,
+  ssh,
+  authentication,
+  catalog,
+  titles,
+  recovery,
+  bot,
+  bridge,
+  update,
+  instanceLock,
+}
+
+enum StudioShutdownOperation {
+  sealAdmission,
+  requestStop,
+  settle,
+  flushThrough,
+  finalize,
+  close,
+}
+
+enum StudioCloseStatus { closed, failed, blocked, timedOut, notStarted }
+
+enum StudioReleaseState { released, retained, unknown }
+
+enum StudioShutdownIssueCode {
+  thread,
+  threadAssembly,
+  program,
+  taskPanicked,
+  taskCancelled,
+  observation,
+  storage,
+  database,
+  io,
+  persistenceGap,
+  deadlineExceeded,
+  unclassified,
+}
+
+/// Owner and incarnation of the resource, not a second lifecycle state.
+final class StudioShutdownResourceId {
+  const StudioShutdownResourceId({
+    required this.domain,
+    required this.ownerId,
+    this.agentId,
+    this.epoch,
+    this.resourceId,
+  });
+
+  final StudioShutdownResourceDomain domain;
+  final String ownerId;
+  final String? agentId;
+  final String? epoch;
+  final String? resourceId;
+}
+
+final class StudioResourceShutdownIssue {
+  const StudioResourceShutdownIssue({
+    required this.code,
+    this.sourceCode,
+    this.correlationId,
+    required this.retryable,
+    required this.message,
+  });
+
+  final StudioShutdownIssueCode code;
+  final String? sourceCode;
+  final String? correlationId;
+  final bool retryable;
+  final String message;
+}
+
+/// The owning domain's shutdown observation. Status does not imply release.
+final class StudioResourceCloseReport {
+  const StudioResourceCloseReport({
+    required this.resource,
+    required this.operation,
+    required this.status,
+    required this.release,
+    required this.blockedBy,
+    required this.issues,
+    required this.elapsedMs,
+    this.remainingMs,
+  });
+
+  final StudioShutdownResourceId resource;
+  final StudioShutdownOperation operation;
+  final StudioCloseStatus status;
+  final StudioReleaseState release;
+  final List<StudioShutdownResourceId> blockedBy;
+  final List<StudioResourceShutdownIssue> issues;
+  final int elapsedMs;
+  final int? remainingMs;
+}
+
 /// 一次应用退出的 typed 报告（冻结的最低接口形状，见 design/18 §18.5.1）。
 class StudioShutdownReport {
   const StudioShutdownReport({
     required this.outcome,
     required this.issues,
     required this.persistence,
+    this.resources = const [],
   });
 
   final StudioShutdownOutcome outcome;
   final List<StudioShutdownIssue> issues;
+  final List<StudioResourceCloseReport> resources;
   final StudioPendingPersistence persistence;
 
   bool get isClean => outcome == StudioShutdownOutcome.clean;

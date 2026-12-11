@@ -1,9 +1,14 @@
 //! Directory users and registry-owned, cancellation-safe final reclamation.
-use super::registry::{ManagedTask, join_task};
+use super::error::ShutdownOutcome;
+use super::registry::join_task;
 use super::{
     LspAvailabilityKind, LspLifecyclePhase, LspResult, LspRuntimeError, LspRuntimeRegistry,
 };
 use crate::host::LspHostBackend;
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -29,28 +34,15 @@ struct DirectoryMembers {
 }
 
 #[derive(Clone)]
-struct ReleaseTask {
-    task: ManagedTask,
-    result: Arc<Mutex<Option<Result<(), String>>>>,
-}
+struct ReleaseTask(Shared<BoxFuture<'static, ShutdownOutcome>>);
 
 impl ReleaseTask {
     fn finished(&self) -> bool {
-        self.task
-            .try_lock()
-            .is_ok_and(|task| task.as_ref().is_none_or(|task| task.is_finished()))
+        self.0.peek().is_some()
     }
 
     async fn wait(&self) -> LspResult<()> {
-        join_task(&self.task)
-            .await
-            .map_err(|error| LspRuntimeError::Unavailable(error.to_string()))?;
-        self.result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .unwrap_or_else(|| Err("LSP directory reclamation did not complete".into()))
-            .map_err(LspRuntimeError::Unavailable)
+        self.0.clone().await.into_result()
     }
 }
 
@@ -305,15 +297,13 @@ fn start_release(
     {
         return task.clone();
     }
-    let result = Arc::new(Mutex::new(None));
-    let outcome = result.clone();
     let owner = registry.clone();
     let root = root.to_owned();
     let directory = directory.clone();
     let task = runtime.spawn(async move {
         let _gate = directory.gate.lock().await;
         let result = owner.reclaim_workspace(&root).await;
-        if result.is_ok() {
+        if result.released() {
             let mut directories = owner
                 .directories
                 .lock()
@@ -331,16 +321,28 @@ fn start_release(
                 directories.remove(&root);
             }
         }
-        *outcome
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(result.map_err(|error| error.to_string()));
         owner.emit_update();
+        result
     });
-    let task = ReleaseTask {
-        task: Arc::new(tokio::sync::Mutex::new(Some(task))),
-        result,
-    };
+    // Replaying the same outcome preserves the original errors for concurrent
+    // close callers. Dropping a waiter does not cancel the spawned owner.
+    let task = ReleaseTask(
+        async move {
+            match task.await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let mut outcome = ShutdownOutcome::default();
+                    outcome.record(Err(LspRuntimeError::shutdown_step(
+                        "LSP directory reclamation task failed",
+                        error,
+                    )));
+                    outcome
+                }
+            }
+        }
+        .boxed()
+        .shared(),
+    );
     members.release = Some(task.clone());
     task
 }
@@ -427,7 +429,7 @@ impl LspRuntimeRegistry {
         }
     }
 
-    pub(super) async fn close_directory_users(&self) -> (Vec<PathBuf>, Vec<String>) {
+    pub(super) async fn close_directory_users(&self) -> (Vec<PathBuf>, Vec<LspResult<()>>) {
         let runtime = tokio::runtime::Handle::current();
         let (roots, tasks): (Vec<_>, Vec<_>) = self
             .directories
@@ -447,20 +449,15 @@ impl LspRuntimeRegistry {
                 )
             })
             .unzip();
-        let failures = futures::future::join_all(tasks.iter().map(ReleaseTask::wait))
-            .await
-            .into_iter()
-            .filter_map(Result::err)
-            .map(|error| error.to_string())
-            .collect();
-        (roots, failures)
+        let outcomes = futures::future::join_all(tasks.iter().map(ReleaseTask::wait)).await;
+        (roots, outcomes)
     }
 
-    pub(super) async fn reclaim_workspace(&self, root: &Path) -> LspResult<()> {
+    pub(super) async fn reclaim_workspace(&self, root: &Path) -> ShutdownOutcome {
         let tasks = {
             let mut state = self.state.lock().await;
             let Some(workspace) = state.workspaces.get_mut(root) else {
-                return Ok(());
+                return ShutdownOutcome::default();
             };
             workspace.configured = false;
             workspace.scan_cancel.cancel();
@@ -472,15 +469,20 @@ impl LspRuntimeRegistry {
             }
             workspace.tasks.clone()
         };
-        let mut failures: Vec<_> = futures::future::join_all(tasks.iter().map(join_task))
+        // A JoinError indicates a failed but finished task. It says nothing
+        // about its client process: release still requires every client below.
+        let worker_issues = futures::future::join_all(tasks.iter().map(join_task))
             .await
             .into_iter()
             .filter_map(Result::err)
-            .map(|error| error.to_string())
-            .collect();
-        let clients = {
-            let state = self.state.lock().await;
-            let workspace = state.workspaces.get(root).expect("owned workspace");
+            .map(|error| Arc::new(LspRuntimeError::shutdown_step("LSP worker failed", error)))
+            .collect::<Vec<_>>();
+        let (clients, mut outcome) = {
+            let mut state = self.state.lock().await;
+            let workspace = state.workspaces.get_mut(root).expect("owned workspace");
+            workspace.worker_issues.extend(worker_issues);
+            let mut outcome = ShutdownOutcome::default();
+            outcome.record_issues(workspace.worker_issues.clone());
             let mut clients = workspace.retired_clients.clone();
             clients.extend(
                 workspace
@@ -496,20 +498,15 @@ impl LspRuntimeRegistry {
             );
             clients.sort_by_key(|client| Arc::as_ptr(client) as usize);
             clients.dedup_by_key(|client| Arc::as_ptr(client) as usize);
-            clients
+            (clients, outcome)
         };
-        failures.extend(
-            futures::future::join_all(clients.iter().map(|client| client.shutdown()))
-                .await
-                .into_iter()
-                .filter_map(Result::err)
-                .map(|error| error.to_string()),
-        );
-        if !failures.is_empty() {
-            return Err(LspRuntimeError::Unavailable(format!(
-                "LSP directory reclamation failed: {}",
-                failures.join("; ")
-            )));
+        for result in
+            futures::future::join_all(clients.iter().map(|client| client.shutdown())).await
+        {
+            outcome.record(result);
+        }
+        if !outcome.released() {
+            return outcome;
         }
         let mut state = self.state.lock().await;
         if let Some(workspace) = state.workspaces.remove(root)
@@ -524,6 +521,6 @@ impl LspRuntimeRegistry {
                 },
             );
         }
-        Ok(())
+        outcome
     }
 }

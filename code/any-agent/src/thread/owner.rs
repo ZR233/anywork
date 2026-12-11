@@ -771,8 +771,14 @@ impl Owner {
                 input,
                 reply,
             } => match self.prepare_current_resume(epoch, expected_stop_generation, input) {
-                Ok(input) => {
-                    match self.start_run(input, super::execution::RunReply::Current(reply), None) {
+                Ok((input, admission)) => {
+                    match self.start_run_with_execution(
+                        input,
+                        super::execution::RunReply::Current(reply),
+                        None,
+                        None,
+                        Some(admission),
+                    ) {
                         Err((error, reply)) => reply.reject(error),
                         Ok(()) => self.active.as_mut().unwrap().restored = true,
                     }

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "support/long_run.rs"]
+mod long_run;
 #[path = "support/config.rs"]
 mod support_config;
 use support_config::config_store;
@@ -122,7 +124,7 @@ async fn direct_connection_ignores_missing_and_broken_user_configuration_and_exp
             let replacement = Environment::new(&server.base_url())?;
             let config = config_store(ConfigPaths::from_config_dir(&replacement.home))?.load()?;
             config_store(ConfigPaths::from_config_dir(&home))?.save(&config)?;
-            let result: pl_studio_run_export::ResultV4 =
+            let result: pl_studio_run_export::ResultV5 =
                 serde_json::from_slice(&std::fs::read(export.join("result.json"))?)?;
             let id = result.root_thread_id.context("exported root Thread")?;
             let runtime = pl_studio_runtime::StudioRuntime::initialize(
@@ -812,18 +814,14 @@ async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Re
         );
         assert!(result.stdout.is_empty());
         if expected == 3 {
-            let result: pl_studio_run_export::ResultV4 =
+            let result: pl_studio_run_export::ResultV5 =
                 serde_json::from_slice(&std::fs::read(blocked_export.join("result.json"))?)?;
-            assert_eq!(
-                result.outcome,
-                pl_studio_run_export::ResultOutcome::BlockedOnInput
-            );
             assert_eq!(
                 result.execution_outcome,
                 Some(pl_studio_run_export::ExecutionOutcome::BlockedOnInput)
             );
             assert_eq!(result.exit_code, 3);
-            assert!(result.error.is_none());
+            assert!(result.execution_error.is_none());
         }
         let requests = server.finish().await?;
         assert_eq!(requests.len(), 1, "exit {expected} must end model requests");
@@ -1265,8 +1263,8 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
 #[tokio::test]
 async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Result<()> {
     use pl_studio_run_export::{
-        EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4, ExportedContentV4, ResultOutcome,
-        ResultV4, RunManifestV4,
+        EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4, ExportedContentV4, ResultV5,
+        RunManifestV4,
     };
     use pl_studio_runtime::{
         ChatTerminalOutcome, HistoryEntityState,
@@ -1585,6 +1583,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     );
     uuid::Uuid::parse_str(&manifest.run_id)?;
     assert_eq!(manifest.schema_version, 4);
+    assert_eq!(manifest.export_schema.result, 5);
 
     let events_bytes = std::fs::read(export_dir.join("events.jsonl"))?;
     let events_sha = pl_studio_run_export::sha256_hex(&events_bytes);
@@ -1859,9 +1858,8 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     assert!(sealed_threads >= 2);
     assert!(seen_run_sealed);
 
-    let result_doc: ResultV4 =
+    let result_doc: ResultV5 =
         serde_json::from_slice(&std::fs::read(export_dir.join("result.json"))?)?;
-    assert_eq!(result_doc.outcome, ResultOutcome::Completed);
     assert_eq!(
         result_doc.execution_outcome,
         Some(ExecutionOutcome::Completed)
@@ -1887,7 +1885,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
 #[tokio::test]
 async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result<()> {
-    use pl_studio_run_export::{ExecutionOutcome, ResultOutcome, ResultV4};
+    use pl_studio_run_export::{ExecutionOutcome, ResultV5};
 
     let no_usage_sse = Reply::Sse(vec![
         serde_json::json!({"type":"response.created","response":{"id":"no-usage","model":MODEL}}),
@@ -1919,9 +1917,8 @@ async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result
     );
     assert_eq!(String::from_utf8(res.stdout)?, "unreported ok\n");
 
-    let result_doc: ResultV4 =
+    let result_doc: ResultV5 =
         serde_json::from_slice(&std::fs::read(export_dir.join("result.json"))?)?;
-    assert_eq!(result_doc.outcome, ResultOutcome::Completed);
     assert_eq!(
         result_doc.execution_outcome,
         Some(ExecutionOutcome::Completed)
@@ -2001,7 +1998,7 @@ async fn export_preflight_rejects_bad_output_dir_without_modifying_files() -> Re
 #[cfg(unix)]
 #[tokio::test]
 async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> {
-    use pl_studio_run_export::{ResultOutcome, ResultV4};
+    use pl_studio_run_export::{CoverageStatus, ExecutionErrorStage, ExecutionOutcome, ResultV5};
 
     // 1. Corrupt config.toml triggers StartupFailed(2) while still writing run.json + result.json.
     let server = FixtureServer::start(Vec::new()).await?;
@@ -2019,8 +2016,14 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
     .await?;
     assert_eq!(r_bad.status.code(), Some(2));
     assert!(out_bad.join("run.json").exists());
-    let res_bad: ResultV4 = serde_json::from_slice(&std::fs::read(out_bad.join("result.json"))?)?;
-    assert_eq!(res_bad.outcome, ResultOutcome::StartupFailed);
+    let res_bad: ResultV5 = serde_json::from_slice(&std::fs::read(out_bad.join("result.json"))?)?;
+    assert_eq!(res_bad.execution_outcome, None);
+    assert_eq!(
+        res_bad.execution_error.as_ref().map(|error| error.stage),
+        Some(ExecutionErrorStage::Startup)
+    );
+    assert_eq!(res_bad.settlement.status, CoverageStatus::NotApplicable);
+    assert_eq!(res_bad.artifacts.status, CoverageStatus::NotApplicable);
     assert_eq!(res_bad.exit_code, 2);
     assert!(!res_bad.trace_complete);
     assert!(!res_bad.trace.sealed);
@@ -2056,8 +2059,8 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
     );
     assert!(out_sig.join("run.json").exists());
     assert!(out_sig.join("events.jsonl").exists());
-    let res_sig: ResultV4 = serde_json::from_slice(&std::fs::read(out_sig.join("result.json"))?)?;
-    assert_eq!(res_sig.outcome, ResultOutcome::Cancelled);
+    let res_sig: ResultV5 = serde_json::from_slice(&std::fs::read(out_sig.join("result.json"))?)?;
+    assert_eq!(res_sig.execution_outcome, Some(ExecutionOutcome::Cancelled));
     assert_eq!(res_sig.exit_code, 143);
     assert_eq!(
         res_sig.shutdown.outcome,

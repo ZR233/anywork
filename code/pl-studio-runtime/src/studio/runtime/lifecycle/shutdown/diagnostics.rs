@@ -2,7 +2,9 @@
 
 use super::stages::{ServiceStopFailure, ShutdownBudget, StageOutcome, StageStatus};
 use crate::{
-    StudioPendingPersistence, StudioShutdownIssue, StudioShutdownOutcome, StudioShutdownReport,
+    CloseStatus, ReleaseState, ResourceCloseReport, ShutdownIssue, ShutdownIssueCode,
+    ShutdownOperation, StudioPendingPersistence, StudioShutdownIssue, StudioShutdownOutcome,
+    StudioShutdownReport,
 };
 use std::time::Instant;
 
@@ -39,10 +41,14 @@ pub(super) struct ShutdownCollector {
     pub(super) budget: ShutdownBudget,
     pub(super) started: Instant,
     pub(super) issues: Vec<StudioShutdownIssue>,
+    pub(super) resources: Vec<ResourceCloseReport>,
     pub(super) persistence: StudioPendingPersistence,
     pub(super) store_closed: bool,
+    pub(super) external_release_unconfirmed: bool,
+    pub(super) external_store_users: Vec<crate::ShutdownResourceId>,
     /// 持久化 writer 是否已在本次编排中实际 ack 并移交（成功 flush 之后）。
     pub(super) writer_reclaimed: bool,
+    pub(super) calls_reclaimed: bool,
     pub(super) owner_id: Option<String>,
     pub(super) save_watermark: Option<u64>,
     pub(super) pending_hint: Option<usize>,
@@ -58,9 +64,13 @@ impl ShutdownCollector {
             budget,
             started: Instant::now(),
             issues: Vec::new(),
+            resources: Vec::new(),
             persistence: StudioPendingPersistence::Unknown,
             store_closed: false,
+            external_release_unconfirmed: false,
+            external_store_users: Vec::new(),
             writer_reclaimed: false,
+            calls_reclaimed: false,
             owner_id: None,
             save_watermark: None,
             pending_hint: None,
@@ -71,12 +81,12 @@ impl ShutdownCollector {
         }
     }
 
-    pub(super) fn expired(&self) -> bool {
-        self.budget.expired()
-    }
-
     pub(super) fn has_issues(&self) -> bool {
         !self.issues.is_empty()
+            || self
+                .resources
+                .iter()
+                .any(|report| report.status == CloseStatus::Blocked)
     }
 
     pub(super) fn elapsed_ms(&self) -> u128 {
@@ -122,7 +132,48 @@ impl ShutdownCollector {
     /// 前置条件：只要存在任何一条，收束阶段就不会判定 `Clean`，也不会发布 `Stopped` 或释放
     /// 实例锁。诊断保留真实 `code` / `correlation_id`，不伪造 runtime 阶段的收束事实。
     pub(super) fn seed_external_issues(&mut self, issues: Vec<StudioShutdownIssue>) {
+        self.external_release_unconfirmed |= !issues.is_empty();
         for issue in issues {
+            let update = issue.stage == "updateOperations";
+            let resource = crate::ShutdownResourceId {
+                domain: if update {
+                    crate::ShutdownResourceDomain::Update
+                } else {
+                    crate::ShutdownResourceDomain::Bridge
+                },
+                owner_id: issue.stage.clone(),
+                agent_id: None,
+                epoch: None,
+                resource_id: None,
+            };
+            // The progress channel and installer are not database consumers.
+            // Other external close failures do not yet prove read-lease release.
+            if !update && !matches!(issue.stage.as_str(), "progress" | "progress-cancel") {
+                self.external_store_users.push(resource.clone());
+            }
+            self.resources.push(ResourceCloseReport {
+                resource,
+                operation: ShutdownOperation::Close,
+                status: if matches!(issue.code.as_str(), "deadlineExceeded" | "timeout") {
+                    CloseStatus::TimedOut
+                } else {
+                    CloseStatus::Failed
+                },
+                release: ReleaseState::Unknown,
+                blocked_by: Vec::new(),
+                issues: vec![ShutdownIssue {
+                    code: ShutdownIssueCode::Unclassified,
+                    source_code: Some(issue.code.clone()),
+                    message: issue.message.clone(),
+                    correlation_id: Some(issue.correlation_id.clone()),
+                    retryable: issue.retryable,
+                }],
+                elapsed_ms: 0,
+                remaining_ms: self
+                    .budget
+                    .remaining()
+                    .map(|time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX)),
+            });
             tracing::error!(
                 pid = std::process::id(),
                 stage = %issue.stage,
@@ -271,6 +322,52 @@ impl ShutdownCollector {
     /// 阶段在各自分支内只产生 `StageOutcome`，回到编排线程后按固定顺序聚合：这样多个独立阶段
     /// 可以真正并发发起与并发等待，而不会被共享的 `ShutdownCollector` 串行化，报告顺序仍稳定。
     pub(super) fn record_stage(&mut self, outcome: StageOutcome) {
+        let resource = outcome.resource();
+        let prefix_errors = match &outcome.status {
+            StageStatus::ServiceFailure(failure) => match failure.as_ref() {
+                ServiceStopFailure::Failed(error) => {
+                    error.downcast_ref::<super::super::framework::PrefixWriteFailures>()
+                }
+                ServiceStopFailure::Panicked(_) => None,
+            },
+            _ => None,
+        };
+        if let Some(failures) = prefix_errors {
+            for (thread, error) in &failures.0 {
+                let stage = outcome.stage;
+                let elapsed_ms = u64::try_from(outcome.elapsed.as_millis()).unwrap_or(u64::MAX);
+                let first = self.issues.len();
+                self.record_error(stage, u128::from(elapsed_ms), error);
+                let issues = self.issues[first..]
+                    .iter()
+                    .map(|issue| ShutdownIssue {
+                        code: shutdown_issue_code(error),
+                        source_code: Some(issue.code.clone()),
+                        correlation_id: Some(issue.correlation_id.clone()),
+                        retryable: issue.retryable,
+                        message: issue.message.clone(),
+                    })
+                    .collect();
+                self.resources.push(ResourceCloseReport {
+                    resource: crate::ShutdownResourceId {
+                        resource_id: Some(thread.clone()),
+                        ..resource.clone()
+                    },
+                    operation: ShutdownOperation::FlushThrough,
+                    status: CloseStatus::Failed,
+                    release: ReleaseState::Unknown,
+                    blocked_by: Vec::new(),
+                    issues,
+                    elapsed_ms,
+                    remaining_ms: self
+                        .budget
+                        .remaining()
+                        .map(|time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX)),
+                });
+            }
+            return;
+        }
+        let first_issue = self.issues.len();
         let StageOutcome {
             stage,
             status,
@@ -278,6 +375,59 @@ impl ShutdownCollector {
             ..
         } = outcome;
         let stage_elapsed_ms = elapsed.as_millis();
+        let (close_status, release, blocked_by, typed_code) = match &status {
+            StageStatus::Done => (
+                CloseStatus::Closed,
+                ReleaseState::Released,
+                Vec::new(),
+                None,
+            ),
+            StageStatus::Blocked(dependencies) => (
+                CloseStatus::Blocked,
+                ReleaseState::Retained,
+                dependencies.clone(),
+                None,
+            ),
+            StageStatus::TimedOut => (
+                CloseStatus::TimedOut,
+                ReleaseState::Unknown,
+                Vec::new(),
+                Some(ShutdownIssueCode::DeadlineExceeded),
+            ),
+            StageStatus::Skipped => (
+                CloseStatus::NotStarted,
+                ReleaseState::Unknown,
+                Vec::new(),
+                None,
+            ),
+            StageStatus::ReleasedWithIssue(error) => (
+                CloseStatus::Failed,
+                ReleaseState::Released,
+                Vec::new(),
+                Some(shutdown_issue_code(error)),
+            ),
+            StageStatus::Failed(error) => (
+                CloseStatus::Failed,
+                ReleaseState::Unknown,
+                Vec::new(),
+                Some(shutdown_issue_code(error)),
+            ),
+            StageStatus::ServiceFailure(failure) => {
+                let code = match failure.as_ref() {
+                    ServiceStopFailure::Failed(error) => shutdown_issue_code(error),
+                    ServiceStopFailure::Panicked(join) if join.is_cancelled() => {
+                        ShutdownIssueCode::TaskCancelled
+                    }
+                    ServiceStopFailure::Panicked(_) => ShutdownIssueCode::TaskPanicked,
+                };
+                (
+                    CloseStatus::Failed,
+                    ReleaseState::Unknown,
+                    Vec::new(),
+                    Some(code),
+                )
+            }
+        };
         match status {
             StageStatus::Done => {
                 tracing::info!(
@@ -289,8 +439,16 @@ impl ShutdownCollector {
                     "Studio shutdown stage completed"
                 );
             }
-            StageStatus::Failed(error) => {
+            StageStatus::Failed(error) | StageStatus::ReleasedWithIssue(error) => {
                 self.record_error(stage, stage_elapsed_ms, &error);
+            }
+            StageStatus::Blocked(dependencies) => {
+                tracing::warn!(
+                    stage,
+                    ?dependencies,
+                    stage_elapsed_ms,
+                    "Studio shutdown stage blocked"
+                );
             }
             StageStatus::TimedOut => self.record_timeout(stage, stage_elapsed_ms),
             StageStatus::Skipped => self.record_skipped(stage, stage_elapsed_ms),
@@ -298,6 +456,64 @@ impl ShutdownCollector {
                 self.record_service_failure(stage, stage_elapsed_ms, &failure);
             }
         }
+        let issues = self.issues[first_issue..]
+            .iter()
+            .filter_map(|issue| {
+                Some(ShutdownIssue {
+                    code: typed_code?,
+                    source_code: Some(issue.code.clone()),
+                    correlation_id: Some(issue.correlation_id.clone()),
+                    retryable: issue.retryable,
+                    message: issue.message.clone(),
+                })
+            })
+            .collect();
+        self.resources.push(ResourceCloseReport {
+            resource,
+            operation: if matches!(
+                stage,
+                "directoryPrefix" | "callsPrefix" | "historyPrefix" | "currentPrefix"
+            ) {
+                ShutdownOperation::FlushThrough
+            } else {
+                ShutdownOperation::Close
+            },
+            status: close_status,
+            release,
+            blocked_by,
+            issues,
+            elapsed_ms: u64::try_from(stage_elapsed_ms).unwrap_or(u64::MAX),
+            remaining_ms: self
+                .budget
+                .remaining()
+                .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+        });
+    }
+
+    pub(super) fn record_domain(&mut self, report: ResourceCloseReport) {
+        // The owner emitted the original fact. Legacy issue readers receive
+        // a projection of the same safe diagnostics, never a new root error.
+        // Export errors are separate artifact facts; only unconfirmed physical
+        // release of its reader/writer can affect resource cleanup.
+        if report.resource.domain != crate::ShutdownResourceDomain::RunExport {
+            for issue in &report.issues {
+                tracing::warn!(resource = ?report.resource, status = ?report.status, code = ?issue.code,
+                    correlation_id = issue.correlation_id.as_deref(), "Studio domain shutdown reported an issue");
+                self.issues.push(StudioShutdownIssue {
+                    stage: report.resource.owner_id.clone(),
+                    code: issue.source_code.clone().unwrap_or_else(|| {
+                        serde_json::to_value(issue.code)
+                            .ok()
+                            .and_then(|code| code.as_str().map(str::to_owned))
+                            .unwrap_or_else(|| "unclassified".into())
+                    }),
+                    message: issue.message.clone(),
+                    retryable: issue.retryable,
+                    correlation_id: issue.correlation_id.clone().unwrap_or_default(),
+                });
+            }
+        }
+        self.resources.push(report);
     }
 
     pub(super) fn report(self) -> StudioShutdownReport {
@@ -311,9 +527,26 @@ impl ShutdownCollector {
                 StudioShutdownOutcome::Degraded
             },
             issues: self.issues,
+            resources: self.resources,
             persistence: self.persistence,
         }
     }
+}
+
+fn shutdown_issue_code(error: &anyhow::Error) -> ShutdownIssueCode {
+    use crate::studio::runtime::observation_lifecycle::ObservationCloseError;
+    for cause in error.chain() {
+        if cause.is::<ObservationCloseError>() {
+            return ShutdownIssueCode::Observation;
+        }
+        if cause.is::<std::io::Error>() {
+            return ShutdownIssueCode::Io;
+        }
+        if cause.is::<sea_orm::DbErr>() {
+            return ShutdownIssueCode::Database;
+        }
+    }
+    ShutdownIssueCode::Unclassified
 }
 
 /// 已脱敏的错误来源链摘要。

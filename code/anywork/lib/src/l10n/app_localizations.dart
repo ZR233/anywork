@@ -971,10 +971,16 @@ abstract class AppLocalizations {
   /// **'Stopping language servers'**
   String get shutdownPhaseStoppingLsp;
 
+  /// No description provided for @shutdownPhaseClosingStores.
+  ///
+  /// In en, this message translates to:
+  /// **'Closing databases'**
+  String get shutdownPhaseClosingStores;
+
   /// No description provided for @shutdownPhaseStopped.
   ///
   /// In en, this message translates to:
-  /// **'Shutdown complete'**
+  /// **'Runtime stopped'**
   String get shutdownPhaseStopped;
 
   /// No description provided for @shutdownPendingCommits.

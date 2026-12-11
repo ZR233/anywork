@@ -452,6 +452,9 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
             return Err(ThreadError::Closed);
         }
+        if self.interrupt.execution_is_sealed() {
+            return Err(ThreadError::Cancelled);
+        }
         if !self
             .model
             .as_ref()

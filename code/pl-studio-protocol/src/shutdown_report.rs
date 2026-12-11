@@ -6,6 +6,136 @@
 
 use serde::{Deserialize, Serialize};
 
+use any_agent::thread::current::RuntimeEpoch;
+
+use crate::AgentId;
+
+/// Domain whose owner can attest to the operation and physical release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShutdownResourceDomain {
+    Runtime,
+    Lifecycle,
+    Session,
+    Thread,
+    Program,
+    Acp,
+    ReliableDelivery,
+    Observation,
+    Directory,
+    Current,
+    History,
+    Calls,
+    ProductDatabase,
+    CallsDatabase,
+    RunExport,
+    LocalExecutor,
+    RemoteExecutor,
+    Mcp,
+    Lsp,
+    Ssh,
+    Authentication,
+    Catalog,
+    Titles,
+    Recovery,
+    Bot,
+    Bridge,
+    Update,
+    InstanceLock,
+}
+
+/// Stable identity of a resource or owner, possibly scoped to a member incarnation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShutdownResourceId {
+    pub domain: ShutdownResourceDomain,
+    pub owner_id: String,
+    pub agent_id: Option<AgentId>,
+    pub epoch: Option<RuntimeEpoch>,
+    pub resource_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShutdownOperation {
+    SealAdmission,
+    RequestStop,
+    Settle,
+    FlushThrough,
+    Finalize,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseStatus {
+    Closed,
+    Failed,
+    Blocked,
+    TimedOut,
+    NotStarted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReleaseState {
+    Released,
+    Retained,
+    Unknown,
+}
+
+/// Failure categories preserved at the original owner boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShutdownIssueCode {
+    Thread,
+    ThreadAssembly,
+    Program,
+    TaskPanicked,
+    TaskCancelled,
+    Observation,
+    Storage,
+    Database,
+    Io,
+    PersistenceGap,
+    DeadlineExceeded,
+    Unclassified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShutdownIssue {
+    pub code: ShutdownIssueCode,
+    /// Original API diagnostic code, if the owning domain has one.
+    pub source_code: Option<String>,
+    pub correlation_id: Option<String>,
+    pub retryable: bool,
+    /// Redacted diagnostic. Never includes prompts, tool output or credentials.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceCloseReport {
+    pub resource: ShutdownResourceId,
+    pub operation: ShutdownOperation,
+    pub status: CloseStatus,
+    pub release: ReleaseState,
+    pub blocked_by: Vec<ShutdownResourceId>,
+    pub issues: Vec<ShutdownIssue>,
+    pub elapsed_ms: u64,
+    pub remaining_ms: Option<u64>,
+}
+
+impl ResourceCloseReport {
+    /// Use only the physical owner's explicit release as dependency evidence.
+    /// An anomalous exit may still release resources; an unobserved one never does.
+    pub fn is_released(&self) -> bool {
+        self.release == ReleaseState::Released
+            && matches!(self.status, CloseStatus::Closed | CloseStatus::Failed)
+    }
+}
+
 /// 关闭结果分类。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +181,7 @@ pub struct StudioShutdownIssue {
 pub struct StudioShutdownReport {
     pub outcome: StudioShutdownOutcome,
     pub issues: Vec<StudioShutdownIssue>,
+    pub resources: Vec<ResourceCloseReport>,
     pub persistence: StudioPendingPersistence,
 }
 
@@ -60,6 +191,7 @@ impl StudioShutdownReport {
         Self {
             outcome: StudioShutdownOutcome::NotStarted,
             issues: Vec::new(),
+            resources: Vec::new(),
             persistence: StudioPendingPersistence::Drained,
         }
     }
@@ -76,6 +208,7 @@ impl StudioShutdownReport {
                 retryable: true,
                 correlation_id,
             }],
+            resources: Vec::new(),
             persistence: StudioPendingPersistence::Unknown,
         }
     }
@@ -95,6 +228,7 @@ impl StudioShutdownReport {
                 retryable: false,
                 correlation_id,
             }],
+            resources: Vec::new(),
             persistence: StudioPendingPersistence::Unknown,
         }
     }

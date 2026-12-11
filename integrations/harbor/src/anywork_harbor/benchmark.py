@@ -567,7 +567,13 @@ async def run_plan(args):
                 cost_missing = any(not r.get("costComplete") for r in records)
                 total_spent = sum_decimal(r["costUsd"] for r in records) if not cost_missing else None
             if cost_missing or any(
-                not r.get("cleanupClean", True) or r.get("artifactValidation") == "failed"
+                not r.get("cleanupClean", True)
+                or r.get("artifactValidation") == "failed"
+                or r.get("nativeExitCode") in (12, 13)
+                or any(
+                    error in ("AnywkArtifactError", "AnywkShutdownError")
+                    for error in r.get("exceptionTypes", [])
+                )
                 for r in records
             ):
                 state["stopReason"] = "unknownCostOrUncleanInfrastructure"

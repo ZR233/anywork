@@ -462,7 +462,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get shutdownPhaseStoppingLsp => '正在关闭语言服务';
 
   @override
-  String get shutdownPhaseStopped => '退出流程已完成';
+  String get shutdownPhaseClosingStores => '正在关闭数据库';
+
+  @override
+  String get shutdownPhaseStopped => '运行时已停止';
 
   @override
   String shutdownPendingCommits(int count) {

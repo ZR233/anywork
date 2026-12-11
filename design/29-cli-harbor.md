@@ -90,7 +90,7 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 | SIGINT | 130 |
 | SIGTERM | 143 |
 
-错误叠加时优先级为关闭失败 13、导出失败 12、原任务或启动结果。原终态和信号仍保留，不能用成功覆盖取消。帮助和版本使用 clap 的成功退出，参数解析错误退出 2。
+退出码优先判断已建立的必需产物（12），其次判断实际清理和全局权威持久化（13），最后使用原任务或启动结果。两类错误叠加时仍分别记录。运行未建立且产物不适用时不报 12；无输出目录时仍核实权威持久化及关闭。取消信号只在执行尚无确定结果时决定终态。帮助和版本使用 clap 的成功退出，参数解析错误退出 2。
 
 ## 29.5 技能来源与权限
 
@@ -104,7 +104,7 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 
 ## 29.6 运行轨迹、用量与关闭结果导出
 
-指定 `--output-dir` 后，命令行宿主将运行事实写入独立的 Run Export v4 归档目录。`run.json`、`events.jsonl` 各行与 `result.json` 均声明 `schemaVersion: 4`；运行标识为标准 UUID，归档 blob 以 SHA-256 校验和寻址，与会话资源 UUID 无关。
+指定 `--output-dir` 后，命令行宿主将运行事实写入独立的 Run Export 归档目录。`run.json` 和 `events.jsonl` 各行声明 `schemaVersion: 4`，最终 `result.json` 声明 `schemaVersion: 5`；运行标识为标准 UUID，归档 blob 以 SHA-256 校验和寻址，与会话资源 UUID 无关。
 
 工具原件导出沿用 [09](./09-tool-runtime.md#91-工具身份所有权与历史落盘栅栏) 的作者数据、模型内容与框架真实终态，历史中的实际交付不由当前渲染器重建。运行归档不是完整的线上请求抓包。需要核对生产请求正文时，使用 [06](./06-model.md) 的 `ANYWORK_WIRE_CAPTURE_DIR` 捕获入口并关联对应推理及供应商响应；捕获文件不包含认证头，其格式化文件长度也不是发送正文长度。提交前捕获的正文不能单独证明请求已经到达供应商。
 
@@ -112,17 +112,17 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 - `events.jsonl` 由单个写入任务按连续 `eventSeq` 追加。它覆盖运行开始、成员登记、冻结技能来源、调用账单、History 原件、执行生命周期、线程封口与运行封口。`source` 保留可用的 History event/seq、effect、Turn、attempt、tool call 与 Current owner/revision；文件次序不代替跨线程因果关系，未知值继续为空。
 - `Completion` 保留 canonical History 事件头、typed atom、原件 blob `payload` 与资源目录 blob `contentsManifest`。HistoryReader 按固定 cut 以最多 128 个 canonical events 一页流式枚举；payload、metadata 与资源字节按最多 64 KiB 范围复制。普通文本正文在 `/text`：短正文可内联，外置正文以 `ResourceReference` 指向资源，并按同一 `jsonPointer` 列入 NDJSON 清单；清单只列外置资源，允许为空，不内联到小头。清单条目使用 `resourceRef` 关联会话资源，材料身份与读取边界见 [17.26](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
 - `contents/<sha256>.bin` 保存本次实际读出的原件、清单和资源字节；History 原件身份、来源及原生工具已截断的事实继续保留。重复内容核对长度与哈希，冲突或符号链接越界明确失败。History 事件逐页处理，不在内存中累计整次运行的原件或所有原始账单。
-- `result.json` 在原生关闭返回后原子写入，是唯一最终完成标记。它保留执行终态、最终退出码、最终助手文本、独立的轨迹／用量／费用完整性、事件文件哈希、原生关闭报告和原始执行错误。缺少封口或最终标记的产物不能被判为完整；消费端的坏行、缺失内容及哈希验证由 Harbor 适配器验证。
+- `result.json` 在原生关闭返回后原子写入，是唯一最终完成标记。它分别保留 `executionOutcome`、`executionError`、`settlement`、`artifacts` 与 typed `shutdown`，另记录 `exitCode`、`finalText`、轨迹／用量／费用覆盖和事件文件哈希。`settlement` 提供结算状态、成员和缺失义务；`artifacts` 提供必需持久化回执和捕获失败、覆盖不足的原因。未建立根运行时 settlement 与 capture 为 `notApplicable`。不存在把关闭或产物错误覆盖到执行错误的 `outcome` 或 `error` 字段。缺少封口或最终标记的产物不能被判为完整；消费端的坏行、缺失内容及哈希验证由 Harbor 适配器验证。
 
 导出器在新根线程及其所有子线程开始写入前登记成员，并为每个成员保留 HistoryReader cut。子线程提前关闭不会移除其成员资格或重建 History reader。最终补齐从同一固定 cut 读取所有仍是 canonical original 的事件，包括被界面隐藏的执行记录；导出任务真正停止后释放所有读取句柄，再关闭原存储。
 
-入口采用有界背压，最多容纳 256 批次、16 MiB 冻结元数据；计量包括原件、成员身份、执行生命周期与技能发现元数据的实际大小。正常拥塞计入真实任务墙钟时间，准入后即继续原有可靠交接，不等待写盘确认。永久写入错误、身份冲突或关闭期限到期均拒绝后续准入并唤醒等待者，取消本次执行，同时继续原有持久化与关闭义务。文件读写使用异步文件接口；关闭期限到期时取消并等待导出任务，不遗留继续读取存储或追加封口的后台任务。
+入口采用有界背压，最多容纳 256 批次、16 MiB 冻结元数据；计量包括原件、成员身份、执行生命周期与技能发现元数据的实际大小。封门与入队在同一边界裁决，拒绝和唤醒尚未受理的生产者，对已受理记录保持原次序。普通或部分封门不取消运行；不可恢复的捕获写入错误按现有策略通知运行，明确报告最后稳定位置和未写范围。
 
-关闭顺序为生产者停止确认、原持久化排空、导出补齐／对账／排空／刷盘、原存储关闭、命令行写结果；各阶段共用原有绝对清理期限。导出失败独立记录，不使原本可以安全完成的存储关闭失败。耗时中 `exportFinalizeMs` 是关闭区间的子区间，不能再次加到关闭耗时上。
+每次运行只运行一个受管封口任务。已确认的成员分别回补原历史和账本；个别成员缺边界不抹掉其他成员的证据。不以全局关停成功、全局 pending 或事件总数证明源完整性。只有成员注册边界、各成员终止证明、原始 effect/History/推理回执覆盖、内容与序列、已受理项结算、按序封口和文件刷盘及摘要均已核对，才允许发布完整结果。超时不冒充已排空，不对活动 writer 的输出宣称最终摘要。原任务实际结束后释放 History/Calls 的读取权限，原存储再按真实依赖关闭。`exportFinalizeMs` 已包含在关闭区间内。
 
-原对话效果水位保持连续。调用库排空后，导出器按成员和运行编号分页读取已提交账本，并复用原生用量归并器。读账本失败或统计缺口会标记用量和费用不完整。按冻结账号和模型分组，不重复累计父线程收到的子报告。Run Export 升级至 **v4**，按双维费用契约独立导出 `Standard` 与 `Actual` 精确十进制金额、覆盖状态与币种分组（不将标准与实际混算或互为 fallback）：未知值为 `null`，有效贡献的小计单列为 `knownTotals`；明确零值保持零，`noCharge` 或显式 `subscription(overage=included)` 的实际费用为已知零，未定价、未知策略或跨币种保持独立分组或未知。Harbor 适配器（`report schemaVersion = 2`、配置 v36、调用库 v14）内部使用精确 `Decimal` 汇总并以 `Standard` 作为主评测费用口径、独立报告 `Actual` 费用（仅在写入上游固定 Harbor/ATIF 数值字段边界时做带上下溢保护的 `float` 适配，保留精确字符串为权威值）。词元溢出不否定独立已知的费用，内容导出失败也不抹除已完整对账的用量证据。
+原对话效果水位保持连续。调用库排空后，导出器按成员和运行编号分页读取已提交账本，并复用原生用量归并器。读账本失败或统计缺口会标记用量和费用不完整。按冻结账号和模型分组，不重复累计父线程收到的子报告。事件与用量沿用 v4 双维费用契约，按各自口径独立导出 `Standard` 与 `Actual` 精确十进制金额、覆盖状态与币种分组（不将标准与实际混算或互为 fallback）：未知值为 `null`，有效贡献的小计单列为 `knownTotals`；明确零值保持零，`noCharge` 或显式 `subscription(overage=included)` 的实际费用为已知零，未定价、未知策略或跨币种保持独立分组或未知。Harbor 适配器（`report schemaVersion = 2`、配置 v36、调用库 v14）内部使用精确 `Decimal` 汇总并以 `Standard` 作为主评测费用口径、独立报告 `Actual` 费用（仅在写入上游固定 Harbor/ATIF 数值字段边界时做带上下溢保护的 `float` 适配，保留精确字符串为权威值）。词元溢出不否定独立已知的费用，内容导出失败也不抹除已完整对账的用量证据。
 
-轨迹完整而供应商缺少用量或定价时，正常任务仍可退出 `0`。多原因叠加时遵循 `shutdownFailed (13) > exportFailed (12) > 原任务或信号终态`，原始错误与执行结果均保留。强制终止不保证最终产物；不能将模拟供应商、单平台或文件结构检查外推为真实模型和跨平台验收。
+轨迹完整而供应商缺少用量或定价时，正常任务仍可退出 `0`。退出码按 [29.4](#294-任务完成与关闭) 裁决；与运行数据无关的关闭失败不会把完整产物降级。强制终止不保证最终产物；不能将模拟供应商、单平台或文件结构检查外推为真实模型和跨平台验收。
 
 归档不包含 UI 展示字段，只保留真实 History 身份、事件序号、typed atom、来源及 canonical 原件和资源。消费者只支持当前格式，运行期不保留旧格式分支。
 
@@ -138,7 +138,7 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 
 模型账单中的编排计数只包含响应与传输已有的观测，不携带后续工具并发数、执行耗时、缓存收益或未采集的词元估算。V3 schema 中这组旧字段原本就是可选字段，新的归档不再写出它们；已有归档原样保留。分析工具并发应核对生命周期和真实任务结果，不能将字段缺失或旧归档中的默认零解读为没有并发。
 
-适配器必须在 `run()` 返回前校验本次全新目录的版本、运行标识、真实退出码、原生关闭报告、事件连续性与哈希、成员与来源关系、内容长度与哈希、最终封口，并使用固定 Harbor 版本的官方类型及验证器验证 ATIF。`usageComplete` 或 `costComplete` 为假本身不使正常任务失败：未知值保持 `null`，已知小计不冒充总量。Harbor `ModelUsage` 的词元字段默认值为零，因此不完整模型组只保留原生已知事实，并显式填充 `model_usage` 字典（包括空字典），避免自动回填把未知值变成零。具体接入与取消契约见 [Harbor 实施议题](https://github.com/ZR233/anywork/issues/424)，官方类型基线见该议题固定的 [ATIF 类型](https://github.com/harbor-framework/harbor/tree/06d0e86a8cfbac213548e0caec533afc5d81ff31/src/harbor/models/trajectories)及 [AgentContext](https://github.com/harbor-framework/harbor/blob/06d0e86a8cfbac213548e0caec533afc5d81ff31/src/harbor/models/agent/context.py)。
+适配器必须在 `run()` 返回前校验本次全新目录的版本、运行标识、真实退出码、原生关闭报告、事件连续性与哈希、成员与来源关系、内容长度与哈希、最终封口，并使用固定 Harbor 版本的官方类型及验证器验证 ATIF。非零退出也严格验证声称完整的产物，校验通过标为 `passed`，证据缺失才标 `partial`，损坏标 `failed`。12 及产物不完整的 13 分类为 `AnywkArtifactError`；13 且产物通过严格校验分类为 `AnywkShutdownError`，继续评分、不自动重试、不认可奖励，仍保留候选源码与可用轨迹。供应商错误从 `executionError.turnFailure` 读取。独立报告执行结果、产物验证、关停状态与奖励有效性。`usageComplete` 或 `costComplete` 为假本身不使正常任务失败：未知值保持 `null`，已知小计不冒充总量。Harbor `ModelUsage` 的词元字段默认值为零，因此不完整模型组只保留原生已知事实，并显式填充 `model_usage` 字典（包括空字典），避免自动回填把未知值变成零。具体接入与取消契约见 [Harbor 实施议题](https://github.com/ZR233/anywork/issues/424)，官方类型基线见该议题固定的 [ATIF 类型](https://github.com/harbor-framework/harbor/tree/06d0e86a8cfbac213548e0caec533afc5d81ff31/src/harbor/models/trajectories)及 [AgentContext](https://github.com/harbor-framework/harbor/blob/06d0e86a8cfbac213548e0caec533afc5d81ff31/src/harbor/models/agent/context.py)。
 
 
 ## 29.8 本地评测与桌面分发

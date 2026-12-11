@@ -8,9 +8,10 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 class CustomBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
         root = Path(self.root)
-        packaged = root / "_anywork_run_export_schema/v4"
-        canonical = root / "../../code/pl-studio-run-export/schemas/run-export/v4"
-        source = packaged if packaged.is_dir() else canonical
-        if not source.is_dir():
-            raise FileNotFoundError("缺少原生版本 4 canonical schema")
-        build_data["force_include"][str(source.resolve())] = "_anywork_run_export_schema/v4"
+        for schema_version in ("v4", "v5"):
+            packaged = root / "_anywork_run_export_schema" / schema_version
+            canonical = root / "../../code/pl-studio-run-export/schemas/run-export" / schema_version
+            source = packaged if packaged.is_dir() else canonical
+            if not source.is_dir():
+                raise FileNotFoundError(f"缺少原生 {schema_version} canonical schema")
+            build_data["force_include"][str(source.resolve())] = f"_anywork_run_export_schema/{schema_version}"
