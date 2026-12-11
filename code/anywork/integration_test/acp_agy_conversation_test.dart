@@ -1236,7 +1236,7 @@ Future<void> _verifyUsage(
         .isNotEmpty,
     'account list displays the CLI quota group',
   );
-  await scene.capture('agy-account-list');
+  debugPrint('AGY_USAGE list quota loaded automatically');
 
   await tester.tap(find.descendant(of: card, matching: find.text(accountName)));
   final refresh = find.byKey(
@@ -1262,5 +1262,5 @@ Future<void> _verifyUsage(
     timeout: const Duration(seconds: 45),
   );
   expect(find.text(groups.first.name), findsWidgets);
-  await scene.capture('agy-account-details');
+  debugPrint('AGY_USAGE details quota refreshed');
 }
