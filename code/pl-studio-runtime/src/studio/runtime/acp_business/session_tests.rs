@@ -946,6 +946,7 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         0
     );
     let recovered = runtime
+        .sessions()
         .read_session_retry_input(draft.identity.thread_id.clone())
         .await?
         .context("saved retry input")?;
@@ -975,6 +976,7 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
     let restarted = restart_fixture(&fixture).await?;
     assert!(
         restarted
+            .sessions()
             .read_session_retry_input(draft.identity.thread_id.clone())
             .await?
             .is_some()
@@ -992,6 +994,7 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
     let restarted = restart_fixture(&fixture).await?;
     assert!(
         restarted
+            .sessions()
             .read_session_retry_input(draft.identity.thread_id)
             .await?
             .is_none()

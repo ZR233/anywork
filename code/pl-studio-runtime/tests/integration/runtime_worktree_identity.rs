@@ -352,7 +352,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         let retained = lease_fact(&env.home, &thread.thread_id, false).await?;
         ensure!(retained["state"] == "active", "unexpected lease: {retained}");
         let id = pl_studio_runtime::ThreadId::new(&thread.thread_id)?;
-        let input = env.runtime.read_session_retry_input(id.clone()).await?
+        let input = env.runtime.sessions().read_session_retry_input(id.clone()).await?
             .context("the rejected input was not retained")?;
         ensure!(input.content.text == "must not reach a model");
         ensure!(input.active_start.as_ref().is_some_and(|start| start.operation_id == "input-rejected-initial"));
@@ -369,7 +369,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         recovery_ready(&env.runtime).await?;
         ensure!(lease_fact(&env.home, &thread.thread_id, false).await? == retained);
         ensure!(env.runtime.sessions().read_thread(&thread.thread_id).await?.workspace_path == submitted_path);
-        ensure!(env.runtime.read_session_retry_input(id).await? == Some(input));
+        ensure!(env.runtime.sessions().read_session_retry_input(id).await? == Some(input));
         ensure!(
             env.root_provider.recorded().is_empty() && env.child_provider.recorded().is_empty()
         );

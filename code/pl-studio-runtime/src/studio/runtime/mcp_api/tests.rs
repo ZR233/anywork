@@ -514,6 +514,7 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
         assert_eq!(thread.visibility, crate::studio::ThreadVisibility::Active);
         let recovered = env
             .runtime
+            .sessions()
             .read_session_retry_input(crate::ThreadId::new(&thread.id)?)
             .await?
             .context("direct start retained its original input")?;
@@ -628,6 +629,7 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
     );
     let saved = env
         .runtime
+        .sessions()
         .read_session_retry_input(thread_id.clone())
         .await?
         .context("the published composer can recover the frozen input")?;
@@ -638,6 +640,7 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
     let reopened = StudioRuntime::initialize(options(&env.home)).await?;
     assert!(
         reopened
+            .sessions()
             .read_session_retry_input(thread_id.clone())
             .await?
             .is_some()
@@ -649,6 +652,7 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
     let reopened = StudioRuntime::initialize(options(&env.home)).await?;
     assert!(
         reopened
+            .sessions()
             .read_session_retry_input(thread_id.clone())
             .await?
             .is_none()

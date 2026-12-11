@@ -271,6 +271,7 @@ pub async fn studio_read_session_retry_input(
     active_bridge()
         .await?
         .studio
+        .sessions()
         .read_session_retry_input(studio::ThreadId::new(thread_id)?)
         .await?
         .map(draft_view)

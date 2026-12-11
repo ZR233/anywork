@@ -81,15 +81,6 @@ impl StudioRuntime {
     }
 
     /// The original frozen input of a published session that still needs user input.
-    pub async fn read_session_retry_input(
-        &self,
-        thread_id: ThreadId,
-    ) -> Result<Option<SessionDraft>> {
-        self.session_service
-            .read_session_retry_input(thread_id)
-            .await
-    }
-
     pub async fn discard_session_retry_input(
         &self,
         thread_id: ThreadId,
