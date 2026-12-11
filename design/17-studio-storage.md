@@ -346,6 +346,8 @@ Lua `proc.wait` 准备返回进程终态时，原 Current writer 保存待发通
 
 调用诊断保留 7 天，文件同步后由独立任务更新定位索引。诊断故障只影响诊断读取。性能样本表按调用完成时间和调用身份保留最近 `3000` 条有效样本，在统计事务内裁剪；裁剪不影响账本、累计摘要与费用，按 Agent 的累计查询与历史分页也不受样本裁剪影响。已被裁剪的旧记录若之后收到 AGY 补全，账本照常更新，但正常裁剪后不应挤掉更新的样本。性能查询直接使用样本中的模型、输出词元与计时信息，旧统计口径的速率无须回填。调用历史在同一读切面按稳定调用身份关联已保留的 AGY 账本记录，仅投影已核实的词元用量，不在性能表重复保存输入、缓存、推理或总词元。
 
+Session 的 `ConversationRegistry` 按 Thread 复用活动投影，删除时在原持久化准入下注销；它不创建第二个 Current 或 History writer。Runtime 的旧格式接线显式借用 `StudioStorage`，不能通过全域解引用透传 Storage 接口。
+
 `ConversationStore` 只负责当前产品绑定、允许真正发布的事实进入对应端口，并保留执行与读取责任；它不把持久化历史复制成第二份完成集合。`PreparedEffect` 携带当前 State、typed Turn/Source 变化、History 事件与 `retained_resources`。`retained_resources` 只记录本 effect 中真实 delivery 或 delivery repair 的资源引用及可缺省的 `turn_id`，不复制 `latestTask` 或另建 `history_tool_tasks` 事实。
 
 工具的完整作者结果与真实完成状态一起保存，后续状态发布不得以缺失正文覆盖已有完成事实。`task.read` 按 Program 身份读取原件，`proc` 按 PID 读取进程证据；后台完成虽在时间线中归入收件箱消息，仍保留原任务身份。Core 的完成缓存有界，读取依次使用仍在内存中的完成事实、可靠 effect 窗口及已附着的 `HistorySink`；原 History owner 负责排队交接和冷历史读取。缓存淘汰和关闭重开不触发业务重执行，回读失败不伪装成空结果。

@@ -67,7 +67,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 
 现役目录调用由 Runtime 连接 `pl-studio-session::directory_state`：Session 维护唯一的有序索引、成员/子交互及其修订，使用 Storage 的产品库和原写回队列；Runtime 适配观察作用域，不重做索引。冷读由 Session 判定成员资格并打开历史，在没有活动目录条目时才读取已存目录，不为读请求激活会话。Native 可靠交付由 `pl-studio-session::native_delivery` 消费原 effect，通过窄端口与原执行 owner、Storage writer 和产品观察接线交接。
 
-应用级 `pl-studio-session::SessionService` 拥有唯一会话表、目录读写及生命周期协调。每个会话代次由 Session 的具体 owner 在原锁内维护 `SessionState`：成员、准备、发布和关闭共用同一份状态；代次外通过业务命令推进，不直接修改成员表。Native 与 ACP 共用成员发送资格与后代取消范围，分别绑定原 Native execution ID 或 ACP run。Runtime 注入必要的物理资源与协议能力，不再维护一份会话生命周期。
+应用级 `pl-studio-session::SessionService` 拥有唯一会话表、冷读、草稿与驻留，并直接实现 Native 输入提交、精确停止与续跑。Session 的 Registry 在原锁内维护一份 `SessionState`，负责成员准备、发布及关闭准入。Native 与 ACP 共用成员发送资格与后代取消范围，分别绑定原 Native execution ID 或 ACP run。Runtime 仍提供宿主代次适配、Native 模型和工具的物理装配、Worktree/SSH 与 ACP 协议，保留需要这些资源的剩余生命周期接线。
 
 裁剪构建仍使用 `pl-studio-migration` 的基础接口；关闭完整迁移和 Bot 特性时，不启用旧解码或连接器实现。使用统计账本的 Session 链路与只用统计 DTO 的协议链路不同：后者不因依赖 `pl-studio-statistics` 而启用数据库。
 
