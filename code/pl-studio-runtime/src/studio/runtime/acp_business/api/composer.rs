@@ -2,6 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::attachment_delivery::{
     BoundMethods, Cause, FileFacts, FileMethod, Method, MethodFailure, Quote,
 };
+use pl_studio_session::prompt_input::input_fingerprint;
 use std::sync::Mutex;
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
     composer::{ComposerChannel, submit},
     studio::{
         runtime::composer::{
-            source::{PreparedSource, input_fingerprint, sources},
+            source::{PreparedSource, sources},
             staging::Operation,
         },
         store::attachment::{AttachmentPublicationUncertain, authority::ComposerDestination},
@@ -630,7 +631,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 }
                 drop(publication);
                 if first.is_some() {
-                    studio.finish_session_retry_input(&target.thread_id).await;
+                    studio.domain.finish_session_retry_input(&target.thread_id).await;
                 }
                 record_acp_prompt_title(
                     &resources,

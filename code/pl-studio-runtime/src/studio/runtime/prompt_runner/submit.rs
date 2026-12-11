@@ -1,7 +1,9 @@
 //! 输入提交入口：内容校验、持久资源准备与 core 的原子路由受理。
 
 use anyhow::{Context, Result, bail};
-use pl_studio_session::prompt_input::validate_prompt_content;
+use pl_studio_session::prompt_input::{
+    PromptIdentity, submission_step_limit, validate_prompt_content,
+};
 use std::sync::Arc;
 
 use crate::studio::ThreadRecord;
@@ -18,11 +20,11 @@ use pl_model::attachment_delivery::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::super::composer::source::{PreparedSource, input_fingerprint, sources};
+use super::super::composer::source::{PreparedSource, sources};
 use super::super::session_draft::{DraftStart, DraftStartState};
 use crate::studio::store::attachment::authority::{ComposerDestination, FileVersion};
 use crate::{
-    AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization, MessagePresentation,
+    AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization,
     composer::{ComposerChannel, submit},
 };
 
@@ -91,11 +93,11 @@ impl SessionCommandOwner {
             self.draft_start
                 .ensure_first_input_admission(&thread_id, first.map(Arc::as_ref))?;
             validate_prompt_content(&input)?;
-            let by_value = input.clone();
-            let fingerprint = tokio::task::spawn_blocking(move || {
-                input_fingerprint(&by_value.text, &by_value.attachments)
-            })
-            .await?;
+            let frozen = input.clone();
+            let presentation = options.presentation;
+            let identity =
+                tokio::task::spawn_blocking(move || PromptIdentity::freeze(&frozen, presentation))
+                    .await?;
             ensure_live(cancel)?;
             anyhow::ensure!(
                 !self.shutdown_latch.is_committed(),
@@ -131,14 +133,7 @@ impl SessionCommandOwner {
                     result = self.prepare_prompt_admission(&thread_id, UserThreadAction::Submit, &input.input_id) => result?,
                 };
                 ensure_thread_not_archived(&record, UserThreadAction::Submit)?;
-                let identity = PromptIdentity {
-                    id: input.input_id.clone(),
-                    text: input.text.clone(),
-                    fingerprint,
-                    presentation: options.presentation,
-                    has_attachments: !input.attachments.is_empty(),
-                };
-                if let Some(receipt) = accepted_prompt(&thread, &thread_id, &identity)? {
+                if let Some(receipt) = identity.accepted(&thread, &thread_id)? {
                     return Ok(receipt);
                 }
                 // Replays may reference staging consumed by the already accepted input.
@@ -242,15 +237,15 @@ impl SessionCommandOwner {
             permit = fence.session.agent_operation(thread_id) => permit,
         };
         let record = self.validate_native_fence(&fence).await?;
-        if let Some(receipt) = accepted_prompt(&fence.thread, thread_id, &fence.identity)? {
+        if let Some(receipt) = fence.identity.accepted(&fence.thread, thread_id)? {
             return Ok(receipt);
         }
 
         let mut context = Vec::new();
-        let prompt = &fence.identity.text;
+        let prompt = fence.identity.text();
         if !prompt.is_empty() {
             context.push(ContextContent::Text {
-                text: prompt.clone().into(),
+                text: prompt.to_owned().into(),
             });
         }
         let mut attachments = Vec::with_capacity(parts.len());
@@ -267,24 +262,7 @@ impl SessionCommandOwner {
             authorities.extend(part.authorities);
             uploads.extend(part.temporary);
         }
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct PromptPayload<'a> {
-            text: &'a str,
-            input_fingerprint: &'a str,
-            presentation: MessagePresentation,
-            attachments: &'a [AttachmentRecord],
-        }
-        let payload = any_agent::context::OpaquePayload::new(
-            "pl.studio.prompt",
-            2,
-            serde_json::to_string(&PromptPayload {
-                text: prompt,
-                input_fingerprint: &fence.identity.fingerprint,
-                presentation: fence.options.presentation,
-                attachments: &attachments,
-            })?,
-        )?;
+        let payload = fence.identity.payload(&attachments)?;
         if let Some(suggestions) =
             self.thread_factory
                 .skill_suggestions(thread_id, prompt, &fence.thread.snapshot())
@@ -317,7 +295,7 @@ impl SessionCommandOwner {
         };
         let input = any_agent::thread::input::ThreadInput {
             purpose: any_agent::thread::input::InputPurpose::Message,
-            id: fence.identity.id.clone(),
+            id: fence.identity.id().to_owned(),
             payload,
             context,
         };
@@ -358,12 +336,9 @@ impl SessionCommandOwner {
                 return Err(error);
             }
         };
-        if record.last_user_message_at.is_none() {
-            self.finish_session_retry_input(thread_id).await;
-        }
-        self.directory
-            .record_user_message(thread_id, crate::studio::unix_seconds());
-        self.domain.residency().touch(thread_id);
+        self.domain
+            .record_native_prompt_accepted(thread_id, record.last_user_message_at.is_none())
+            .await;
         Ok(StudioSubmitPromptResponse {
             thread_id: thread_id.clone(),
             input_id: accepted.input.id,
@@ -391,56 +366,6 @@ struct NativeFence {
     caller_cancel: Option<CancellationToken>,
     operation_cancel: CancellationToken,
     first_input: Option<Arc<DraftStart>>,
-}
-
-#[derive(Clone)]
-struct PromptIdentity {
-    id: String,
-    text: String,
-    fingerprint: String,
-    presentation: MessagePresentation,
-    has_attachments: bool,
-}
-
-fn accepted_prompt(
-    thread: &AgentHost,
-    thread_id: &str,
-    identity: &PromptIdentity,
-) -> Result<Option<StudioSubmitPromptResponse>> {
-    let snapshot = thread.snapshot();
-    let Some(previous) = snapshot
-        .inputs
-        .iter()
-        .find(|record| record.input.id == identity.id)
-    else {
-        return Ok(None);
-    };
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct AcceptedPrompt {
-        text: String,
-        input_fingerprint: Option<String>,
-        presentation: MessagePresentation,
-        attachments: Vec<serde::de::IgnoredAny>,
-    }
-    let accepted: AcceptedPrompt = serde_json::from_str(previous.input.payload.content())?;
-    let same = match accepted.input_fingerprint {
-        Some(fingerprint) => fingerprint == identity.fingerprint,
-        None => {
-            !identity.has_attachments
-                && accepted.attachments.is_empty()
-                && accepted.text == identity.text
-        }
-    };
-    anyhow::ensure!(
-        same && accepted.presentation == identity.presentation,
-        "input identity conflicts with an accepted prompt"
-    );
-    Ok(Some(StudioSubmitPromptResponse {
-        thread_id: thread_id.into(),
-        input_id: previous.input.id.clone(),
-        cursor: previous.accepted_sequence,
-    }))
 }
 
 fn route_revision(thread: &AgentHost, record: &ThreadRecord) -> Result<u64> {
@@ -628,48 +553,4 @@ async fn prepare_native_part(
         authorities,
         temporary,
     })
-}
-
-fn submission_step_limit(
-    requested: Option<std::num::NonZeroU32>,
-    is_root: bool,
-) -> any_agent::thread::ModelStepLimit {
-    use any_agent::thread::ModelStepLimit;
-    let policy = if is_root {
-        ModelStepLimit::Unlimited
-    } else {
-        pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT
-    };
-    match (policy, requested) {
-        (policy, None) => policy,
-        (ModelStepLimit::Unlimited, Some(limit)) => ModelStepLimit::Limited(limit),
-        (ModelStepLimit::Limited(policy), Some(limit)) => {
-            ModelStepLimit::Limited(policy.min(limit))
-        }
-    }
-}
-
-#[cfg(test)]
-mod budget_tests {
-    use super::submission_step_limit;
-    use any_agent::thread::ModelStepLimit;
-    use std::num::NonZeroU32;
-
-    #[test]
-    fn explicit_submission_budget_tightens_without_loosening_child_policy() {
-        let short = NonZeroU32::new(3).unwrap();
-        let large = NonZeroU32::new(1000).unwrap();
-        let child_policy = pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT;
-        assert_eq!(submission_step_limit(None, true), ModelStepLimit::Unlimited);
-        assert_eq!(submission_step_limit(None, false), child_policy);
-        assert_eq!(
-            submission_step_limit(Some(short), true),
-            ModelStepLimit::Limited(short)
-        );
-        assert_eq!(
-            submission_step_limit(Some(short), false),
-            ModelStepLimit::Limited(short)
-        );
-        assert_eq!(submission_step_limit(Some(large), false), child_policy);
-    }
 }

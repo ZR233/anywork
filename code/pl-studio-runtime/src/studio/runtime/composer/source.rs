@@ -8,7 +8,6 @@ use any_agent::context::ResourceReference;
 use anyhow::{Context, Result, ensure};
 use image::{ImageDecoder, ImageReader};
 use pl_model::attachment_delivery::{FileFacts, Phase};
-use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     sync::Mutex,
@@ -829,51 +828,6 @@ pub(in crate::studio::runtime) fn safe_filename(filename: &str) -> String {
         return "attachment".into();
     }
     clean.into()
-}
-
-pub(in crate::studio::runtime) fn input_fingerprint(
-    text: &str,
-    attachments: &[ComposerAttachmentSource],
-) -> String {
-    let mut hash = Sha256::new();
-    let mut part = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    };
-    part(text.as_bytes());
-    for input in attachments {
-        match input {
-            ComposerAttachmentSource::LocalFile {
-                path,
-                security_bookmark,
-            } => {
-                part(b"local-file");
-                part(path.as_os_str().as_encoded_bytes());
-                part(security_bookmark.as_deref().unwrap_or_default());
-            }
-            ComposerAttachmentSource::Bytes { filename, bytes } => {
-                part(b"bytes");
-                part(filename.as_bytes());
-                part(bytes);
-            }
-            ComposerAttachmentSource::RemoteUrl { url, filename } => {
-                part(b"url");
-                part(url.as_bytes());
-                part(filename.as_deref().unwrap_or_default().as_bytes());
-            }
-            ComposerAttachmentSource::Retained {
-                reference,
-                filename,
-                ..
-            } => {
-                part(b"retained");
-                part(reference.id().as_bytes());
-                part(&reference.byte_len().to_le_bytes());
-                part(filename.as_bytes());
-            }
-        }
-    }
-    hex::encode(hash.finalize())
 }
 
 #[cfg(test)]
