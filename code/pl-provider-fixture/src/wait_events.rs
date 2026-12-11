@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn close_dispatch_uses_the_original_pid_and_checks_its_terminal_result() {
         let pid = "opaque-original-process";
-        let mut body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"},{"name":"wait"},{"name":"end_turn"}],"input":[
+        let mut body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}],"input":[
             {"role":"user","content":MARK_PROCESS_START},
             {"type":"function_call","name":"run_code","call_id":START_CALL},
             {"type":"function_call_output","call_id":START_CALL,"output":tool_running_receipt(START_CALL)},

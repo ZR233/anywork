@@ -619,7 +619,7 @@ mod tests {
                         pl_tool::lua::LuaTool::new().registration()?,
                         crate::agent_host::tools::discovery()?,
                         any_agent::control::task_control::register()?,
-                        any_agent::control::end_turn::register()?,
+                        any_agent::control::return_control_now::register()?,
                         any_agent::control::wait::register()?,
                     ],
                 ),

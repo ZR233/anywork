@@ -57,6 +57,26 @@ impl StudioRuntime {
         Ok(())
     }
 
+    /// Joins the probes already admitted by startup without taking their ownership.
+    /// The caller waits before publishing a Native CLI runtime; shutdown still owns cancellation.
+    pub(in crate::studio::runtime) async fn await_startup_model_catalog_probes(
+        &self,
+    ) -> Result<()> {
+        let probes: Vec<_> = self
+            .model_catalog_tasks
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .probes
+            .values()
+            .map(|probe| Arc::clone(&probe.task))
+            .collect();
+        for probe in probes {
+            wait_probe(&probe).await?;
+        }
+        Ok(())
+    }
+
     /// Starts or joins the same account/query operation. The runtime, not this caller, owns it.
     pub async fn sync_account_models(
         &self,

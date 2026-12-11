@@ -127,7 +127,7 @@ fn controls() -> Result<Vec<Registration>> {
         pl_tool::lua::LuaTool::new().registration()?,
         crate::agent_host::tools::discovery()?,
         any_agent::control::task_control::register()?,
-        any_agent::control::end_turn::register()?,
+        any_agent::control::return_control_now::register()?,
         any_agent::control::wait::register()?,
     ])
 }
@@ -518,7 +518,13 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                 .filter_map(|tool| tool["name"].as_str())
                 .collect::<Vec<_>>())
             .as_deref()
-            == Some(&["discover_tools", "end_turn", "run_code", "task", "wait"])),
+            == Some(&[
+                "discover_tools",
+                "return_control_now",
+                "run_code",
+                "task",
+                "wait"
+            ])),
         "the real request must expose exactly the Native controls"
     );
     Ok(())

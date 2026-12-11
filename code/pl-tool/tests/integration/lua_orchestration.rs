@@ -1317,7 +1317,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             );
             assert!(tools.iter().all(|tool| matches!(
                 tool["name"].as_str(),
-                Some("run_code" | "discover_tools" | "task" | "wait" | "end_turn")
+                Some("run_code" | "discover_tools" | "task" | "wait" | "return_control_now")
             )));
         }
     }
@@ -1574,7 +1574,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     assert!(requests.lock().unwrap().iter().all(|request| {
         request.tools.iter().map(|tool| tool.tool_id.as_str()).eq([
             "discover_tools",
-            "end_turn",
+            "return_control_now",
             "run_code",
             "task",
             "wait",

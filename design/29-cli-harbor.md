@@ -4,7 +4,7 @@
 
 `anywk` 是 Studio 的非交互式命令行宿主，使用生产 `Cli` 身份、原生配置、项目、会话、模型路由、任务状态及关闭流程。它不持有第二套智能体循环或完成判断。运行锁元数据中的宿主为 `cli`；同一 Studio home 的实例互斥仍由原生运行锁负责。
 
-当前支持 `--help`、`--version`、Native `exec`、ACP `exec-acp` 与 `acp-options`；版本来自产品版本，与 Rust 工作区包版本分开。帮助和版本查询在初始化运行时前完成。执行命令只执行单任务并按终态退出；Native `exec` 传入 `--output-dir` 时启用面向外部分析的原子运行归档导出，未传时保持标准输出与退出行为完全不变。执行命令的标准输出只写最终助手文本，不能将其视为完整评测数据；`acp-options` 只输出对端实际声明的会话配置。Harbor 通过本地可选 Python 包与外层取消控制接入。没有交互终端界面、SSH 工作区、恢复执行或 ACP 服务端。
+当前支持 `--help`、`--version`、Native `exec`、ACP `exec-acp` 与 `acp-options`；版本来自产品版本，与 Rust 工作区包版本分开。帮助和版本查询在初始化运行时前完成。执行命令只执行单任务并按终态退出；Native 根会话没有下一用户 Turn，仍需已受理的子任务或 Program 结果时，结束本次模型响应即可自动等待，不能调用 `return_control_now` 代替等待。主动交还控制权可能提前结束本次 CLI 并使未完成工作随关停取消；退出码不代替业务验收。Native `exec` 传入 `--output-dir` 时启用面向外部分析的原子运行归档导出，未传时保持标准输出与退出行为完全不变。执行命令的标准输出只写最终助手文本，不能将其视为完整评测数据；`acp-options` 只输出对端实际声明的会话配置。Harbor 通过本地可选 Python 包与外层取消控制接入。没有交互终端界面、SSH 工作区、恢复执行或 ACP 服务端。
 
 本地工具沿用原生执行器，不要求预装远端 SSH 辅助程序。远端辅助程序与宿主 MCP 的资源来源保持显式外部来源；命令行本身不启动 HTTP 监听器或调用后台更新入口。基准配置通过已有能力配置关闭不参与评测的 MCP、在线模型发现与自学习，不增加另一套子系统开关。CLI 不自动加载并连接机器人，也不启动 ACP 包版本后台检查。
 
@@ -23,6 +23,8 @@ anywk exec --no-user-config --base-url https://example.com/v1 \
 ```
 
 所有命令的 `--studio-home` 可选，按显式参数、`ANYWORK_HOME`、平台默认 `.anywork` 的顺序解析；`--cwd` 默认进程启动目录。数据根与运行锁使用同一解析结果。同一 home 下桌面与 CLI 宿主互斥，不等待或绕过占用；不同 home 可并行。用户配置模式要求已有有效 `config.toml`，账号、模型与推理强度默认采用所选工作模式的路由；`--mode` 默认 `mode.auto`。`--model` 可在默认账号内换模，`--account` 切换账号时要求同时指定 `--model`；换模后使用所选模型自身的推理默认值，显式 `--reasoning-effort` 优先。所有选择沿原生资格校验，不静默换模。
+
+使用用户配置的 Native `exec` 在解析任务路由前等待本次启动发起的在线模型目录探测收束；探测并行运行，沿用现有网络时限和缓存/失败语义。首条输入仍按最新有效配置校验且只提交一次。桌面后台发现、ACP CLI 与临时供应商模式不受影响。
 
 所有共享宿主参数的命令（`anywk exec`、`anywk exec-acp`、`anywk acp-options`）与桌面端启动入口（`anywork --keep-builtin-resources`，仅解析 `--` 之前的原生参数）均支持显式调试开关 `--keep-builtin-resources`（对应 `BuiltinResourcePolicy::Preserve`）：
 - 默认不传该开关时采用 `Refresh` 策略，启动期取得运行锁后将二进制内置的 `instructions/` 与 `skills/` 完整镜像发布到 `<studio_home>/studio/builtin/`，先校验两个目录的文件类型、普通内置 Skill 主文档及指令清单，再发布候选树。命中缓存时复用同一校验。还原本机编辑后清理旧版 `studio/skills/.system/`。

@@ -76,7 +76,7 @@ pub fn native_tools(
         lua.registration().unwrap(),
         any_agent::control::discover_tools::register().unwrap(),
         any_agent::control::task_control::register().unwrap(),
-        any_agent::control::end_turn::register().unwrap(),
+        any_agent::control::return_control_now::register().unwrap(),
         any_agent::control::wait::register().unwrap(),
     ]
     .into_iter()
