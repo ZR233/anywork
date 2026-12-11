@@ -4,6 +4,7 @@ mod model_route;
 
 mod archive;
 mod archive_freeze;
+mod archive_host;
 mod archive_worktrees;
 mod delete;
 mod projects;

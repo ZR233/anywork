@@ -1,4 +1,9 @@
 //! Application owner for cold reads, drafts, residency and the single generation table.
+mod archive_command;
+pub use archive_command::{
+    ArchiveAdmission, ArchiveCommandHost, ArchiveGeneration, ArchiveThreadCommandReply,
+    StudioArchiveThreadResult, archive_native_work_busy,
+};
 mod continuation;
 mod lifecycle;
 mod prompt;

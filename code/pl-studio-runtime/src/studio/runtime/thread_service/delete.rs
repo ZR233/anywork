@@ -274,14 +274,15 @@ impl StudioRuntime {
             let mut blocked_worktrees = Vec::new();
             // Worktree progress is retained by its original archive owner. Removing means all
             // producers have joined, not that each independent physical target has disappeared.
-            if let Some(mut archive) = self
+            if let Some(entry) = self
                 .store
                 .product()
-                .load_deletion_archive::<ThreadArchiveOperation>(
+                .load_deletion_archive::<crate::studio::store::thread_archive::RuntimeArchiveJournalEntry>(
                     &ArchiveScope::Thread(root_id.clone()).key(),
                 )
                 .await?
             {
+                let mut archive = entry.operation;
                 failures.record(
                     "删除专属工作树",
                     self.clean_deleted_worktrees(&mut archive).await,

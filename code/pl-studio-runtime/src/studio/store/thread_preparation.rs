@@ -28,25 +28,9 @@ impl StudioStore {
         self.product.thread_preparation_for_deletion(id).await
     }
 
-    pub(in crate::studio) async fn begin_deletion_preparation(
-        &self,
-        identity: PreparationIdentity,
-        published: bool,
-    ) -> Result<()> {
-        self.product
-            .begin_deletion_preparation(identity, published)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
+    #[cfg(test)]
     pub(crate) async fn thread_preparations(&self) -> Result<Vec<ThreadPreparationRecord>> {
         self.product.thread_preparations().await
-    }
-
-    pub(in crate::studio) async fn thread_preparations_for_deletion(
-        &self,
-    ) -> Result<Vec<ThreadPreparationRecord>> {
-        self.product.thread_preparations_for_deletion().await
     }
 
     pub(crate) async fn begin_thread_preparation(
@@ -118,17 +102,7 @@ impl StudioStore {
             .map_err(adapt_preparation_error)
     }
 
-    pub(crate) async fn confirm_preparation_temp_cleanup(
-        &self,
-        identity: &PreparationIdentity,
-        binding: &PreparationBinding,
-    ) -> Result<()> {
-        self.product
-            .confirm_preparation_temp_cleanup(identity, binding)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
+    #[cfg(test)]
     pub(crate) async fn confirm_preparation_stop(&self, id: &str) -> Result<()> {
         self.product
             .confirm_preparation_stop(id)
