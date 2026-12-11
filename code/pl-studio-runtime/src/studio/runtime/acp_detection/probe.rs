@@ -99,7 +99,7 @@ async fn detect(
 ) -> Result<AcpLocalDetectionState, AcpLocalDetectionState> {
     check_budget(operation, output)?;
     // Caller creates the cwd. The shared worker never creates directories.
-    let root = inner.store.paths().acp_probe_root();
+    let root = inner.paths.acp_probe_root();
     std::fs::create_dir_all(&root).map_err(|_| failed(FailureKind::Execution))?;
     let directory = tempfile::Builder::new()
         .prefix(".local-detection-")
@@ -109,7 +109,7 @@ async fn detect(
     resources.directory = Some(directory.clone());
     // Generic command resolution, never template installation/config lookup.
     let launch = resolve_launch(
-        &inner.store,
+        &inner.paths,
         &inner.services.definition,
         &directory,
         &operation.cancel,

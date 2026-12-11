@@ -1,5 +1,4 @@
 use pl_studio_storage::studio_store::StudioStorage;
-use std::path::PathBuf;
 
 use crate::history::HistoryStore;
 use crate::studio::storage::history_migration::prepare_history;
@@ -291,15 +290,5 @@ impl StudioStore {
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.thread_persistence().history_maintenance().await
-    }
-
-    /// 一条 ACP 接入专属的空探测工作目录；只由稳定接入 ID 派生，不使用用户项目。
-    pub(crate) fn acp_probe_dir(&self, account_id: &str) -> anyhow::Result<PathBuf> {
-        self.paths().acp_probe_dir(account_id)
-    }
-
-    /// 官方 ACP server 安装根；下载/staging/已发布安装共用同一产品路径入口。
-    pub(crate) fn acp_servers_root(&self) -> PathBuf {
-        self.paths().acp_servers_root()
     }
 }

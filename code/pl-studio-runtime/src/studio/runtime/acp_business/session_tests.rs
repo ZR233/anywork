@@ -474,7 +474,7 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
     }
     assert!(!fixture.home.path().join("pid").exists());
     assert!(!fixture.home.path().join("calls").exists());
-    assert!(!fixture.runtime.store.acp_servers_root().exists());
+    assert!(!fixture.runtime.store.paths().acp_servers_root().exists());
     fixture.runtime.shutdown_runtime().await?;
     Ok(())
 }

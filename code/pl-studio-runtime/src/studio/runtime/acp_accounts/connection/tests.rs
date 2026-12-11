@@ -642,7 +642,7 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
     with_cleanup(&fixture.runtime, async {
         let script = format!("#!/usr/bin/python3\n{}", crate::acp_transport_fixture::PEER);
         crate::studio::runtime::acp_install::seed_synthetic_install(
-            &fixture.runtime.store,
+            fixture.runtime.store.product().paths(),
             script.as_bytes(),
         );
         let entry = fixture
@@ -1284,7 +1284,7 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
     with_cleanup(&fixture.runtime, async {
         let script = format!("#!/usr/bin/python3\n{}", crate::acp_transport_fixture::PEER);
         crate::studio::runtime::acp_install::seed_synthetic_install(
-            &fixture.runtime.store,
+            fixture.runtime.store.product().paths(),
             script.as_bytes(),
         );
         let entry = fixture

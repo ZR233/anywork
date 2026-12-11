@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use super::acp_ops::AcpTaskSlot;
 use super::acp_worker::{AcpWorker, PROCESS_CLEANUP_LIMIT, Reclaim};
 use crate::config::AcpServiceDefinition;
-use crate::studio::StudioStore;
+use crate::studio::paths::StudioPaths;
 use pl_remote_helper::Executor;
 
 #[derive(Clone)]
@@ -36,7 +36,7 @@ pub(crate) type AcpLocalDetectionAcceptance =
     super::acp_ops::TopicAcceptance<AcpLocalDetectionSnapshot>;
 
 struct Inner {
-    store: StudioStore,
+    paths: StudioPaths,
     source: Executor,
     services: ProbeServices,
     slot: Mutex<Slot>,
@@ -100,14 +100,14 @@ impl AcpLocalDetectionRuntime {
         )
     }
 
-    pub(crate) fn new(store: StudioStore, executor: Executor) -> Self {
-        Self::with_services(store, executor, ProbeServices::new())
+    pub(crate) fn new(paths: StudioPaths, executor: Executor) -> Self {
+        Self::with_services(paths, executor, ProbeServices::new())
     }
 
-    fn with_services(store: StudioStore, executor: Executor, services: ProbeServices) -> Self {
+    fn with_services(paths: StudioPaths, executor: Executor, services: ProbeServices) -> Self {
         Self {
             inner: Arc::new(Inner {
-                store,
+                paths,
                 source: executor,
                 services,
                 updates: tokio::sync::watch::Sender::new(()),
@@ -584,7 +584,7 @@ sys.stderr.flush()
                 Box::pin(async move { control.reclaim(operation).await })
             });
             runtime.acp_detection = AcpLocalDetectionRuntime::with_services(
-                runtime.store.clone(),
+                runtime.store.product().paths().clone(),
                 runtime.acp_detection.inner.source.clone(),
                 services,
             );
@@ -702,17 +702,11 @@ sys.stderr.flush()
             })
             .await
             .expect("root and descendant must both close their inherited notification socket");
-            let probe_root = self
-                .runtime
-                .acp_detection
-                .inner
-                .store
-                .paths()
-                .acp_probe_root();
+            let probe_root = self.runtime.acp_detection.inner.paths.acp_probe_root();
             for call in self.calls() {
                 assert!(
                     call.cwd.starts_with(&probe_root),
-                    "probe cwd must belong to StudioStore"
+                    "probe cwd must belong to the Studio probe root"
                 );
                 assert!(!call.cwd.exists(), "probe cwd must outlive only its worker");
                 assert!(!Path::new(&format!("/proc/{}", call.pid)).exists());

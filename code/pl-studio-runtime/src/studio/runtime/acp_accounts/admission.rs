@@ -22,7 +22,7 @@ use super::registry::{
     AcceptedAction, AcceptedIntent, AcpAccountInner, ConnectionIdentity, Operation,
 };
 use crate::config::{AcpDefinitionsSnapshot, ConfigRuntime, SettingsCommitObserver};
-use crate::studio::StudioStore;
+use crate::studio::paths::StudioPaths;
 use pl_remote_helper::Executor;
 
 /// 认证 owner 本体；`Clone` 只克隆共享句柄，不复制事实。
@@ -57,13 +57,13 @@ impl AcpAccountRuntime {
     }
 
     pub(crate) fn new(
-        store: StudioStore,
+        paths: StudioPaths,
         config: ConfigRuntime,
         source: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
         Self {
-            inner: Arc::new(AcpAccountInner::new(store, config, source, mcp_source)),
+            inner: Arc::new(AcpAccountInner::new(paths, config, source, mcp_source)),
         }
     }
 
@@ -132,13 +132,13 @@ impl AcpAccountRuntime {
                 .inner
                 .config
                 .resolve_acp_definition(account_id, expected_connection_revision)?;
-            let paths = self.inner.store.paths().clone();
+            let paths = self.inner.paths.clone();
             let installation_id = match definition.launch {
                 crate::config::AcpLaunch::Command { .. } => Ok(None),
                 crate::config::AcpLaunch::Template(template) => {
                     let cancellation = tokio_util::sync::CancellationToken::new();
                     super::super::acp_install::verified_install(
-                        &self.inner.store,
+                        &self.inner.paths,
                         template,
                         &cancellation,
                     )
@@ -225,7 +225,7 @@ impl AcpAccountRuntime {
         let inner = self.inner.clone();
         let result = tokio::task::spawn_blocking(move || {
             inner.config.with_acp_snapshot(|_, _| {
-                super::config_cache::expire(inner.store.paths(), &definition, observation_id)
+                super::config_cache::expire(&inner.paths, &definition, observation_id)
             })?
         })
         .await;

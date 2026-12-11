@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::studio::paths::StudioPaths;
+
 #[cfg(test)]
 pub(crate) use pl_acp_install::source;
 pub(crate) use pl_acp_install::{
@@ -14,17 +16,17 @@ pub(crate) use pl_acp_install::{
 pub(crate) use pl_acp_install::{archive, paths, prepare};
 
 struct StudioAcpInstallHost {
-    store: crate::studio::StudioStore,
+    paths: StudioPaths,
     accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
 }
 
 impl pl_acp_install::AcpInstallHost for StudioAcpInstallHost {
     fn home(&self) -> PathBuf {
-        self.store.paths().home().to_path_buf()
+        self.paths.home().to_path_buf()
     }
 
     fn acp_servers_root(&self) -> PathBuf {
-        self.store.acp_servers_root()
+        self.paths.acp_servers_root()
     }
 
     fn installation_ready(&self, provider: crate::AcpProvider, version: &str) {
@@ -55,11 +57,11 @@ impl AcpInstallRuntime {
     }
 
     pub(crate) fn new(
-        store: crate::studio::StudioStore,
+        paths: StudioPaths,
         accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     ) -> Self {
         Self(pl_acp_install::AcpInstallRuntime::new(Arc::new(
-            StudioAcpInstallHost { store, accounts },
+            StudioAcpInstallHost { paths, accounts },
         )))
     }
 }
@@ -73,7 +75,7 @@ impl Deref for AcpInstallRuntime {
 }
 
 pub(in crate::studio::runtime) async fn verified_install(
-    store: &crate::studio::StudioStore,
+    studio_paths: &StudioPaths,
     provider: crate::config::AcpProvider,
     cancellation: &CancellationToken,
 ) -> Result<VerifiedInstall, PrepareFailure> {
@@ -81,8 +83,8 @@ pub(in crate::studio::runtime) async fn verified_install(
         crate::config::AcpProvider::Antigravity => crate::AcpProvider::Antigravity,
     };
     pl_acp_install::verified_install(
-        store.paths().home().to_path_buf(),
-        store.acp_servers_root(),
+        studio_paths.home().to_path_buf(),
+        studio_paths.acp_servers_root(),
         provider,
         cancellation,
     )
@@ -92,15 +94,15 @@ pub(in crate::studio::runtime) async fn verified_install(
 /// 合成生命周期 peer 的测试安装；只在隔离测试 home 构造本地回执，不下载或冒充真实发行验收。
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::studio::runtime) fn seed_synthetic_install(
-    store: &crate::studio::StudioStore,
+    studio_paths: &StudioPaths,
     program: &[u8],
 ) {
-    seed_synthetic_install_version(store, source::MINIMUM_SUPPORTED_VERSION, program);
+    seed_synthetic_install_version(studio_paths, source::MINIMUM_SUPPORTED_VERSION, program);
 }
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
 pub(in crate::studio::runtime) fn seed_synthetic_install_version(
-    store: &crate::studio::StudioStore,
+    studio_paths: &StudioPaths,
     version: &str,
     program: &[u8],
 ) -> std::path::PathBuf {
@@ -122,8 +124,8 @@ pub(in crate::studio::runtime) fn seed_synthetic_install_version(
     let id = source::installation_id(crate::AcpProvider::Antigravity, &release);
     let key = source::storage_key(&id).unwrap();
     let root = paths::ManagedRoot::open(
-        store.paths().home(),
-        store.acp_servers_root(),
+        studio_paths.home(),
+        studio_paths.acp_servers_root(),
         crate::AcpInstallStage::Publish,
     )
     .unwrap();

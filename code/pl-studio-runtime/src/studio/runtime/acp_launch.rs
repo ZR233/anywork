@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{AcpLaunch, AcpProvider, AcpServiceDefinition};
-use crate::studio::StudioStore;
+use crate::studio::paths::StudioPaths;
 
 /// Memory-only frozen launch. Never serialize it into a product/session document.
 pub(super) struct ResolvedAcpLaunch {
@@ -175,7 +175,7 @@ pub(super) enum AcpLaunchError {
 }
 
 pub(super) async fn resolve_launch(
-    store: &StudioStore,
+    studio_paths: &StudioPaths,
     definition: &AcpServiceDefinition,
     cwd: &Path,
     cancellation: &CancellationToken,
@@ -218,7 +218,7 @@ pub(super) async fn resolve_launch(
         }
         AcpLaunch::Template(template) => {
             let verified: super::acp_install::VerifiedInstall =
-                super::acp_install::verified_install(store, *template, cancellation)
+                super::acp_install::verified_install(studio_paths, *template, cancellation)
                     .await
                     .map_err(AcpLaunchError::Template)?;
             tracing::debug!(
@@ -256,9 +256,7 @@ mod tests {
     #[tokio::test]
     async fn real_child_uses_frozen_path_env_argv_cwd_and_confirms_root_exit() {
         let temp = tempfile::tempdir().unwrap();
-        let store = StudioStore::open(temp.path().join("home/data/studio.sqlite"))
-            .await
-            .unwrap();
+        let paths = StudioPaths::resolve(Some(temp.path().join("home"))).unwrap();
         let cwd = temp.path().join("actual workspace");
         let bin = cwd.join("relative-bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -301,7 +299,7 @@ wait
             ]),
         };
         let cancel = CancellationToken::new();
-        let resolved = resolve_launch(&store, &definition, &cwd, &cancel)
+        let resolved = resolve_launch(&paths, &definition, &cwd, &cancel)
             .await
             .ok()
             .expect("resolve generic command");
@@ -447,16 +445,14 @@ wait
     #[tokio::test]
     async fn missing_template_is_explicit_and_generic_requires_no_managed_installation() {
         let temp = tempfile::tempdir().unwrap();
-        let store = StudioStore::open(temp.path().join("home/data/studio.sqlite"))
-            .await
-            .unwrap();
+        let paths = StudioPaths::resolve(Some(temp.path().join("home"))).unwrap();
         let template = AcpServiceDefinition::template(
             "template".into(),
             "Template".into(),
             AcpProvider::Antigravity,
         );
         let result =
-            resolve_launch(&store, &template, temp.path(), &CancellationToken::new()).await;
+            resolve_launch(&paths, &template, temp.path(), &CancellationToken::new()).await;
         assert!(matches!(
             result,
             Err(AcpLaunchError::Template(
@@ -475,7 +471,7 @@ wait
             env: BTreeMap::new(),
         };
         let launch = resolve_launch(
-            &store,
+            &paths,
             &generic,
             temp.path(),
             &tokio_util::sync::CancellationToken::new(),
