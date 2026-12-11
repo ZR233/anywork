@@ -638,7 +638,7 @@ fn submission_step_limit(
     let policy = if is_root {
         ModelStepLimit::Unlimited
     } else {
-        crate::studio::thread_factory::StudioThreadFactory::CHILD_MODEL_STEP_LIMIT
+        pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT
     };
     match (policy, requested) {
         (policy, None) => policy,
@@ -659,8 +659,7 @@ mod budget_tests {
     fn explicit_submission_budget_tightens_without_loosening_child_policy() {
         let short = NonZeroU32::new(3).unwrap();
         let large = NonZeroU32::new(1000).unwrap();
-        let child_policy =
-            crate::studio::thread_factory::StudioThreadFactory::CHILD_MODEL_STEP_LIMIT;
+        let child_policy = pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT;
         assert_eq!(submission_step_limit(None, true), ModelStepLimit::Unlimited);
         assert_eq!(submission_step_limit(None, false), child_policy);
         assert_eq!(
