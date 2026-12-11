@@ -1,6 +1,6 @@
 //! Shared real storage and observation fixture for lifecycle regressions.
 pub(crate) use super::*;
-pub(crate) use crate::studio::{StudioStore, ThreadStorageBinding};
+pub(crate) use crate::studio::StudioStore;
 pub(crate) use crate::test_support::storage::{
     HistoryChannel, ThreadStorageSink, register_test_thread, spawn_live_projection_for_thread,
 };
@@ -10,6 +10,7 @@ pub(crate) use any_agent::{
 };
 use anyhow::Context as _;
 pub(crate) use anyhow::Result;
+use pl_studio_session::conversation_store::ProjectionBinding;
 pub(crate) use pl_tool::collaboration::thread::WorkspaceRelease;
 pub(crate) use std::{
     collections::BTreeMap,
@@ -418,7 +419,7 @@ impl Fixture {
         let thread = AgentHost::start_current(id.into(), None)?;
         crate::studio::session_runtime::close_storage::NativeStorageAttachment::attach_history_for_test(
             thread.clone(),
-            sink.clone(),
+            sink.clone().into_storage(),
         )
         .await
         .map_err(anyhow::Error::new)?;
@@ -428,7 +429,7 @@ impl Fixture {
             .conversation_store_for(&protocol.workspace_id, id)
             .await?;
         conversation.attach_current(thread.clone()).await?;
-        let binding = Arc::new(ThreadStorageBinding::new(sink, channel, conversation));
+        let binding = ProjectionBinding::new(sink.into_storage(), channel, conversation);
         let activation = self.activation(id, parent);
         self.owner.0.state().session.members.insert_entry(
             id.into(),

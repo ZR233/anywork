@@ -86,7 +86,7 @@ impl NativeExecutionDelivery for ExecutionDelivery {
             let history = self.store.history(id).await?;
             Ok(ProjectionStorage {
                 conversation,
-                binding: Arc::clone(&binding.projection),
+                binding: binding,
                 history,
             })
         })

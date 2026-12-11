@@ -51,7 +51,7 @@ pub use runtime_options::{
 };
 pub use runtime_state::*;
 pub use startup::{StudioStartupError, StudioStartupErrorKind, StudioStartupRecovery};
-pub(crate) use storage::thread_writer::{HistoryChannel, ThreadStorageBinding};
+pub(crate) use storage::thread_writer::HistoryChannel;
 pub use store::attachment::authority::HostAttachmentAuthorization;
 pub use store::{StudioDatabaseError, StudioStore};
 pub use worktree::worktree_lease::WorkspaceUsageLease;

@@ -31,7 +31,7 @@ impl StorageAttachment for PausedAttachment {
     fn attach(
         &self,
         thread: AgentHost,
-        storage: ThreadStorageSink,
+        storage: pl_studio_storage::thread_writer::ThreadStorageSink,
         current: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
     ) -> futures::future::BoxFuture<'static, Result<(), Arc<ThreadError>>> {
         let gate = if thread.runtime_epoch() == self.epoch {

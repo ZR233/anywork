@@ -608,7 +608,10 @@ impl StudioThreadFactory {
         &self,
         thread: &crate::Thread,
         current: &any_agent::thread::current::ThreadCurrent,
-    ) -> Result<crate::studio::ThreadStorageBinding, ThreadAssemblyError> {
+    ) -> Result<
+        std::sync::Arc<pl_studio_session::conversation_store::ProjectionBinding>,
+        ThreadAssemblyError,
+    > {
         if current.thread_id != thread.id {
             return Err(ThreadAssemblyError::Identity(thread.id.clone()));
         }

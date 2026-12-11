@@ -2083,11 +2083,11 @@ pub(crate) mod archive_tests {
             );
             let thread = owner.assemble(prepared).await?;
             let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
-            let binding = Arc::new(sink.binding());
+            let binding = sink.binding();
             drop(sink);
             let completing_thread = thread.clone();
             let storage = binding.storage.clone();
-            let completion = super::super::close_storage::retain_attachment(
+            let completion = pl_studio_session::close_storage::retain_attachment(
                 Arc::new(super::super::close_storage::NativeStorageAttachment),
                 completing_thread,
                 storage,

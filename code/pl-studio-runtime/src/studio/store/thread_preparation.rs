@@ -115,37 +115,6 @@ impl StudioStore {
             .map_err(adapt_preparation_error)
     }
 
-    pub(crate) async fn target_preparation_save(
-        &self,
-        id: &str,
-        incarnation: &str,
-        through: u64,
-    ) -> Result<()> {
-        self.product
-            .target_preparation_save(id, incarnation, through)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
-    pub(crate) async fn confirm_preparation_save(
-        &self,
-        id: &str,
-        incarnation: &str,
-        through: u64,
-    ) -> Result<()> {
-        self.product
-            .confirm_preparation_save(id, incarnation, through)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
-    pub(crate) async fn revoke_preparation_save(&self, id: &str, incarnation: &str) -> Result<()> {
-        self.product
-            .revoke_preparation_save(id, incarnation)
-            .await
-            .map_err(adapt_preparation_error)
-    }
-
     pub(crate) async fn set_preparation_disposition(
         &self,
         id: &str,

@@ -47,7 +47,7 @@ impl SessionRuntime {
             CloseStorage::execution(
                 state.storage_attachment.clone(),
                 thread.clone(),
-                storage.clone(),
+                storage.binding(),
                 state.agent_services.is_some(),
             )
         });
