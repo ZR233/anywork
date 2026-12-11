@@ -113,6 +113,10 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
         .submit_prompt(submission(&a, "closing-prompt", true));
     let overlap = async {
         timeout(DEADLINE, reached).await??;
+        // Studio can replay an authoritative resident input body. Once consumed, Core keeps
+        // only a digest of the materialized input, not the original attachment source request.
+        // Hold Turn admission (not input admission) to test replay without racing consumption.
+        let hold = b_owner.hold_turn_admission().await?;
         let accepted = timeout(
             DEADLINE,
             runtime
@@ -122,6 +126,10 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
         .await??;
         assert_eq!(accepted.thread_id, b);
         assert_eq!(runtime.store.list_thread_attachments(&b).await?.len(), 1);
+        assert!(b_owner.snapshot().inputs.iter().any(|record| {
+            record.input.id == accepted.input_id
+                && record.state == any_agent::thread::input::InputState::Pending
+        }));
         let replay = timeout(
             DEADLINE,
             runtime
@@ -141,6 +149,7 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
             .context("changed input reused an accepted identity")?;
         assert!(conflict.to_string().contains("input identity conflicts"));
         assert_eq!(runtime.store.list_thread_attachments(&b).await?.len(), 1);
+        drop(hold);
         let close = runtime.shutdown_runtime();
         let release_after_b_closes = async {
             timeout(DEADLINE, async {
