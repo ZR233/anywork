@@ -1,9 +1,13 @@
 //! Independent, immutable review-delivery diagnostics; never a replacement terminal report.
+mod current;
 use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
     thread::inbox::ThreadMessage,
 };
 use anyhow::{Result, ensure};
+pub use current::{
+    ReviewCurrentWrite, ReviewFeedbackSettlement, review_feedback_receipt_extension_id,
+};
 use serde::{Deserialize, Serialize};
 
 pub const FACT_FORMAT: &str = "pl.studio.review-delivery-fact";

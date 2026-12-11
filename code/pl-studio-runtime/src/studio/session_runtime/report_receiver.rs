@@ -1,13 +1,11 @@
 //! Temporary, storage-only report reception shares the ordinary identity/Entry owner.
-use super::review_delivery::ReviewDeliveryFactExt;
 use super::{
-    EntryPurpose, SessionRuntime, ThreadAssemblyError,
-    agent_review::{ReviewFeedbackSettlement, review_feedback_receipt_extension_id},
-    owner::StudioSessionOwner,
+    EntryPurpose, SessionRuntime, ThreadAssemblyError, owner::StudioSessionOwner,
     pending_delivery::PendingNativeDelivery,
 };
 use any_agent::thread::{AgentHost, ThreadLifecycle, inbox::ThreadMessage};
 use anyhow::{Context, Result};
+use pl_studio_session::review_delivery::{ReviewCurrentWrite, ReviewFeedbackSettlement};
 use std::sync::Arc;
 
 enum Recipient {
@@ -22,13 +20,7 @@ enum StorageWrite {
     Pending(PendingNativeDelivery),
     PendingSource(PendingNativeDelivery),
     ClearPendingSource(PendingNativeDelivery),
-    ReviewSettlement(ReviewFeedbackSettlement),
-    ClearReviewSettlement(ReviewFeedbackSettlement),
-    ClearReviewReceipt {
-        message: ThreadMessage,
-        sequence: u64,
-    },
-    ReviewDelivery(super::review_delivery::ReviewDeliveryFact),
+    Review(ReviewCurrentWrite),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -177,8 +169,12 @@ impl StudioSessionOwner {
         fact: super::review_delivery::ReviewDeliveryFact,
     ) -> Result<super::review_delivery::ReviewDeliveryFact> {
         let saved = fact.clone();
-        self.write_storage_message(owner, source, StorageWrite::ReviewDelivery(fact))
-            .await?;
+        self.write_storage_message(
+            owner,
+            source,
+            StorageWrite::Review(ReviewCurrentWrite::RecordDelivery(fact)),
+        )
+        .await?;
         Ok(saved)
     }
 
@@ -208,8 +204,12 @@ impl StudioSessionOwner {
         source: &str,
         settlement: ReviewFeedbackSettlement,
     ) -> Result<()> {
-        self.write_storage_message(owner, source, StorageWrite::ReviewSettlement(settlement))
-            .await
+        self.write_storage_message(
+            owner,
+            source,
+            StorageWrite::Review(ReviewCurrentWrite::SaveSettlement(settlement)),
+        )
+        .await
     }
 
     pub(crate) async fn clear_review_feedback_settlement(
@@ -221,7 +221,7 @@ impl StudioSessionOwner {
         self.write_storage_message(
             owner,
             source,
-            StorageWrite::ClearReviewSettlement(settlement),
+            StorageWrite::Review(ReviewCurrentWrite::ClearSettlement(settlement)),
         )
         .await
     }
@@ -236,7 +236,7 @@ impl StudioSessionOwner {
         self.write_storage_message(
             owner,
             target,
-            StorageWrite::ClearReviewReceipt { message, sequence },
+            StorageWrite::Review(ReviewCurrentWrite::ClearReceipt { message, sequence }),
         )
         .await
     }
@@ -271,109 +271,7 @@ impl StudioSessionOwner {
             StorageWrite::ClearPendingSource(pending) => {
                 super::pending_delivery::clear_pending_marker(thread, pending).await?;
             }
-            StorageWrite::ReviewSettlement(settlement) => {
-                use any_agent::thread::extensions::ExtensionMutation;
-                let extension_id = settlement.extension_id();
-                if !thread.snapshot().extensions.contains_key(&extension_id) {
-                    thread
-                        .mutate_extensions(vec![ExtensionMutation::Put {
-                            id: extension_id.clone(),
-                            expected_revision: None,
-                            payload: settlement.encode()?,
-                        }])
-                        .await?;
-                }
-                let saved = thread
-                    .snapshot()
-                    .extensions
-                    .get(&extension_id)
-                    .map(|record| ReviewFeedbackSettlement::decode(&extension_id, &record.payload))
-                    .transpose()?
-                    .context("review feedback settlement was not committed")?;
-                anyhow::ensure!(
-                    saved == *settlement,
-                    "review feedback settlement conflicts with its Current marker"
-                );
-            }
-            StorageWrite::ClearReviewSettlement(settlement) => {
-                use any_agent::thread::extensions::ExtensionMutation;
-                let extension_id = settlement.extension_id();
-                if let Some(record) = thread.snapshot().extensions.get(&extension_id).cloned() {
-                    let saved = ReviewFeedbackSettlement::decode(&extension_id, &record.payload)?;
-                    anyhow::ensure!(
-                        saved == *settlement,
-                        "review feedback settlement changed before cleanup"
-                    );
-                    thread
-                        .mutate_extensions(vec![ExtensionMutation::Delete {
-                            id: extension_id,
-                            expected_revision: record.revision,
-                        }])
-                        .await?;
-                }
-            }
-            StorageWrite::ClearReviewReceipt { message, sequence } => {
-                use any_agent::thread::extensions::ExtensionMutation;
-                let extension_id = review_feedback_receipt_extension_id(&message.id);
-                if let Some(record) = thread.snapshot().extensions.get(&extension_id).cloned() {
-                    let receipt = any_agent::thread::inbox::message_receipt(
-                        &thread.snapshot(),
-                        &extension_id,
-                        message,
-                    )?
-                    .context("review feedback receipt extension is unreadable")?;
-                    anyhow::ensure!(
-                        receipt.sequence == *sequence,
-                        "review feedback receipt changed before cleanup"
-                    );
-                    thread
-                        .mutate_extensions(vec![ExtensionMutation::Delete {
-                            id: extension_id,
-                            expected_revision: record.revision,
-                        }])
-                        .await?;
-                }
-            }
-            StorageWrite::ReviewDelivery(fact) => {
-                use any_agent::thread::extensions::ExtensionMutation;
-                let extension_id = fact.extension_id();
-                if !thread.snapshot().extensions.contains_key(&extension_id) {
-                    thread
-                        .mutate_extensions(vec![ExtensionMutation::Put {
-                            id: extension_id.clone(),
-                            expected_revision: None,
-                            payload: fact.encode()?,
-                        }])
-                        .await?;
-                }
-                let saved = thread
-                    .snapshot()
-                    .extensions
-                    .get(&extension_id)
-                    .map(|record| {
-                        super::review_delivery::ReviewDeliveryFact::decode(&record.payload)
-                    })
-                    .transpose()?
-                    .context("review delivery CAS has no current carrier")?;
-                anyhow::ensure!(
-                    saved.message.digest() == fact.message.digest(),
-                    "review delivery identity conflicts with its current carrier"
-                );
-                if let Some(record) = thread.snapshot().extensions.get(&extension_id) {
-                    let carrier =
-                        super::review_delivery::ReviewDeliveryFact::decode(&record.payload)?;
-                    anyhow::ensure!(
-                        carrier.message.digest() == saved.message.digest(),
-                        "review delivery carrier conflicts with durable original"
-                    );
-                    thread
-                        .mutate_extensions(vec![ExtensionMutation::Delete {
-                            id: extension_id,
-                            expected_revision: record.revision,
-                        }])
-                        .await?;
-                }
-            }
+            StorageWrite::Review(write) => write.apply(thread).await?,
         }
         if !matches!(write, StorageWrite::Pending(_)) {
             self.store
