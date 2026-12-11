@@ -22,6 +22,25 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.89.0](https://github.com/ZR233/anywork/compare/v6.88.0...v6.89.0) (2026-12-11)
+
+
+### Features
+
+* **harbor:** 支持直连参数基准、历史报告发布与 Pages 图表页 ([#861](https://github.com/ZR233/anywork/issues/861)) ([29ac4e5](https://github.com/ZR233/anywork/commit/29ac4e58f4d462be243d3d9f73edcaebfb15744d))
+* **studio:** 展示 Antigravity CLI 的账户额度 ([#860](https://github.com/ZR233/anywork/issues/860)) ([3790278](https://github.com/ZR233/anywork/commit/37902785bee7f1f3825e9f88c0bc2d1880f34faa))
+
+
+### Bug Fixes
+
+* **studio:** 恢复 LSP 技能主动使用引导 ([#864](https://github.com/ZR233/anywork/issues/864)) ([24c835b](https://github.com/ZR233/anywork/commit/24c835b783ad19671a924974b8b048c4133d7e9c))
+* 修复过期观察与 ACP 进程回收顺序导致的偶发 CI 失败 ([#866](https://github.com/ZR233/anywork/issues/866)) ([345713b](https://github.com/ZR233/anywork/commit/345713ba03ac50f771560f5663f994626b657859))
+
+
+### Refactoring
+
+* **studio:** 精简 Runtime 并迁移领域所有权 ([#845](https://github.com/ZR233/anywork/issues/845)) ([7402d24](https://github.com/ZR233/anywork/commit/7402d24309d76ecaa23ce03809aed7cd9fd86086))
+
 ## [6.88.0](https://github.com/ZR233/anywork/compare/v6.87.0...v6.88.0) (2026-12-11)
 
 
