@@ -29,10 +29,10 @@ fn turn(id: &str, text: &str) -> TurnInput {
 }
 
 async fn install_native_controls(thread: &AgentHost) -> Result<()> {
-    install_controls(thread, false).await
+    install_controls(thread, false, "resident_fixture").await
 }
 
-async fn install_controls(thread: &AgentHost, add_mcp: bool) -> Result<()> {
+async fn install_controls(thread: &AgentHost, add_mcp: bool, resident_id: &str) -> Result<()> {
     use any_agent::{
         context::OpaquePayload,
         tool::{
@@ -60,8 +60,8 @@ async fn install_controls(thread: &AgentHost, add_mcp: bool) -> Result<()> {
             Ok(ToolOutput::json(json!("resident")))
         }
     }
-    let definition = ToolDefinition::text("resident_fixture", "RESIDENT_CURRENT interface.")?;
-    let resident = Registration::prepare("resident_fixture".into(), definition.clone(), false)?
+    let definition = ToolDefinition::text(resident_id, "RESIDENT_CURRENT interface.")?;
+    let resident = Registration::prepare(resident_id.into(), definition.clone(), false)?
         .attach(ToolHandle::new(Resident(definition)))
         .with_documentation(ToolDocumentation::Resident);
     let mut tools = vec![
@@ -322,7 +322,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         }
         if !change_skill {
             // An unrelated OnDemand publication occurs while the paid compaction reply is held.
-            install_controls(&thread, true).await?;
+            install_controls(&thread, true, "resident_fixture").await?;
         }
         release_compaction.notify_one();
         timeout(Duration::from_secs(5), run)
@@ -631,7 +631,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
 async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_protocols() -> Result<()>
 {
     for protocol in [Protocol::Chat, Protocol::ResponsesHttp] {
-        let steps = (0..21)
+        let steps = (0..22)
             .map(|index| {
                 let id = format!("reply-{index}");
                 let reply = if protocol == Protocol::Chat {
@@ -706,6 +706,28 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
             }).count(),
             1,
         );
+        install_controls(&thread, false, "new_resident").await?;
+        thread
+            .run_turn(turn("sdk-replaced", "user turn 20"))
+            .await?;
+        let snapshot = thread.snapshot();
+        let references = snapshot.context.records.iter().filter(|record| {
+            matches!(&record.source, any_agent::context::ContextSource::RuntimeFact { source_id }
+                if source_id == crate::context_preparation::facts::RESIDENT_SOURCE)
+        }).collect::<Vec<_>>();
+        let [old, new] = references.as_slice() else {
+            anyhow::bail!("expected one replacement for the original resident fact");
+        };
+        let [ContextContent::Text { text: old }] = old.content.as_slice() else {
+            anyhow::bail!("expected original reference text");
+        };
+        let [ContextContent::Text { text: new }] = new.content.as_slice() else {
+            anyhow::bail!("expected replacement reference text");
+        };
+        assert!(old.contains("id: resident_fixture"));
+        assert!(new.contains("This reference supersedes earlier resident references."));
+        assert!(new.contains("id: new_resident"));
+        assert!(!new.contains("id: resident_fixture"));
         thread
             .register_tools(vec![
                 pl_tool::lua::LuaTool::new().registration()?,
@@ -715,7 +737,7 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
                 pl_tool::wait::register()?,
             ])
             .await?;
-        thread.run_turn(turn("sdk-cleared", "user turn 20")).await?;
+        thread.run_turn(turn("sdk-cleared", "user turn 21")).await?;
         assert!(
             thread.snapshot().runtime_facts.iter().any(|fact| {
                 fact.source_id == crate::context_preparation::facts::RESIDENT_SOURCE
@@ -725,7 +747,7 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
         );
         thread.close().await?;
         let mut requests = fixture.finish().await?;
-        assert_eq!(requests.len(), 21);
+        assert_eq!(requests.len(), 22);
         let cleared = requests
             .pop()
             .context("request after removing resident tools")?;
@@ -734,6 +756,14 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
                 .body
                 .to_string()
                 .contains("This source has no active facts")
+        );
+        let updated = requests
+            .pop()
+            .context("request after replacing resident tools")?;
+        let updated_wire = updated.body.to_string();
+        assert!(updated_wire.contains("This reference supersedes earlier resident references."));
+        assert!(
+            updated_wire.rfind("id: new_resident") > updated_wire.rfind("id: resident_fixture")
         );
         let mut prior_fact = None;
         for request in requests {

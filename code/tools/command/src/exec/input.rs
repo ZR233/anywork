@@ -15,7 +15,7 @@ pub struct ExecInput {
     /// Open stdin pipe for proc.write. No PTY.
     #[serde(default)]
     pub interactive: bool,
-    /// Existing directory relative to domain cwd. Defaults to domain cwd.
+    /// Existing directory; relative paths resolve against domain cwd, which is the default.
     #[serde(default, deserialize_with = "present")]
     pub cwd: Option<PathBuf>,
     /// Milliseconds from admission. Omit for no deadline.

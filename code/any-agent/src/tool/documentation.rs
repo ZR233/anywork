@@ -108,7 +108,9 @@ pub fn call_form(definition: &ToolDefinition) -> String {
 
 const BLOCK_BYTES: usize = 768;
 const REFERENCE_BYTES: usize = 4096;
-const HEADING: &str = "Current resident Lua interfaces (compact). Use known calls directly. Query details by ID for missing parameters or constraints.\n";
+const HEADING: &str = "Current resident Lua interfaces (compact). This reference supersedes earlier resident references. Use known valid calls directly. Query details only for missing parameters or constraints.\n";
+const OMISSION: &str =
+    "Some resident references were omitted for space. Find them with discover_tools as needed.\n";
 
 /// Renders bounded hints from the frozen resident declarations. Discovery keeps the full schemas.
 pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<String> {
@@ -128,9 +130,11 @@ pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<Stri
                 ProgramExecution::Awaited => "awaited",
                 ProgramExecution::Spawned => "spawned",
             };
+            let call = format!("\nid: {}\ncall: {}\n", doc.id, doc.call);
+            let index = format!("{call}For missing parameters, use discover_tools details by ID.\n");
             let header = format!(
-                "\nid: {}\ncall: {}\nsummary: {}\nexecution: {execution}; parallel: {}\n",
-                doc.id, doc.call, entry.declaration.definition.summary(), doc.parallel
+                "{call}summary: {}\nexecution: {execution}; parallel: {}\n",
+                entry.declaration.definition.summary(), doc.parallel
             );
             let (hint, expanded) = match doc.input {
                 LuaInput::Json { schema } => (
@@ -151,28 +155,36 @@ pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<Stri
                 writeln!(detailed, "returns: {output}").expect("writing to String");
             }
             let minimal = header + &hint;
-            (minimal, detailed)
+            (index, [detailed, minimal])
         })
         .collect::<Vec<_>>();
 
-    let base_bytes = HEADING.len()
-        + blocks
-            .iter()
-            .map(|(minimal, _)| minimal.len())
-            .sum::<usize>();
-    // The fixed Studio set fits even with all complex signatures represented by hints.
-    let mut available = REFERENCE_BYTES.checked_sub(base_bytes)?;
     let mut text = String::from(HEADING);
-    for (minimal, detailed) in blocks {
-        let additional = detailed.len().saturating_sub(minimal.len());
-        if detailed.len() <= BLOCK_BYTES && additional <= available {
-            available -= additional;
-            text.push_str(&detailed);
-        } else if minimal.len() <= BLOCK_BYTES {
-            text.push_str(&minimal);
-        } else {
-            return None;
+    let index_bytes: usize = blocks.iter().map(|(index, _)| index.len()).sum();
+    if index_bytes > REFERENCE_BYTES - HEADING.len()
+        || blocks.iter().any(|(index, _)| index.len() > BLOCK_BYTES)
+    {
+        text.push_str(OMISSION);
+    }
+
+    // Set aside all the indices that fit before spending any space on details.
+    let mut available = REFERENCE_BYTES - text.len();
+    let mut selected = Vec::new();
+    for (index, upgrades) in blocks {
+        if index.len() <= BLOCK_BYTES && index.len() <= available {
+            available -= index.len();
+            selected.push((index, upgrades));
         }
+    }
+
+    for (index, upgrades) in selected {
+        let bytes_for_block = available + index.len();
+        let block = upgrades
+            .into_iter()
+            .find(|block| block.len() <= BLOCK_BYTES && block.len() <= bytes_for_block)
+            .unwrap_or(index);
+        available = bytes_for_block - block.len();
+        text.push_str(&block);
     }
     Some(text)
 }
@@ -434,5 +446,76 @@ mod tests {
             assert!(!block.contains('界'));
         }
         assert!(!text.contains("^x$"));
+    }
+
+    #[test]
+    fn oversized_index_does_not_hide_other_tools_or_change_discovery() {
+        use crate::{
+            control::discover_tools::{DiscoveryInput, discover},
+            tool::opaque::ToolCatalogEntry,
+        };
+
+        let schema = json!({"type": "object", "properties": {"command": {"type": "string"}}});
+        let long_id = "长".repeat(260);
+        let oversized = entry(&long_id, schema.clone());
+        let mut normal = entry("执行", schema.clone());
+        Arc::make_mut(&mut normal.declaration).definition =
+            ToolDefinition::json("执行", "读取工作区文件。", schema.clone()).unwrap();
+
+        let reference = render_resident_reference(&[normal, oversized.clone()]).unwrap();
+        assert!(reference.contains("id: 执行"));
+        assert!(reference.contains("summary: 读取工作区文件。"));
+        assert!(reference.contains("omitted"));
+        assert!(!reference.contains(&long_id));
+        assert!(reference.len() <= REFERENCE_BYTES);
+
+        let result = discover(
+            DiscoveryInput::Details {
+                ids: vec![long_id.clone()],
+            },
+            &[ToolCatalogEntry {
+                instance_id: uuid::Uuid::new_v4(),
+                document: oversized,
+            }],
+        )
+        .unwrap();
+        let tool = &result.data().unwrap()["tools"][0];
+        assert_eq!(tool["id"], long_id);
+        assert_eq!(tool["input"]["schema"], schema);
+    }
+
+    #[test]
+    fn overfull_reference_keeps_complete_indices_and_uses_space_for_later_smaller_tools() {
+        let schema = json!({"type": "object"});
+        let mut entries = (0..10)
+            .map(|index| entry(&format!("a{index}_{}", "界".repeat(98)), schema.clone()))
+            .collect::<Vec<_>>();
+        entries.push(entry("z", schema.clone()));
+        let reference = render_resident_reference(&entries).unwrap();
+        assert!(reference.contains("omitted"));
+        assert!(reference.contains("\nid: z\n"));
+        assert!(reference.len() <= REFERENCE_BYTES);
+        let blocks = reference.split("\nid: ").skip(1).collect::<Vec<_>>();
+        assert!(blocks.len() < entries.len());
+        for block in blocks {
+            assert!(block.len() + "\nid: ".len() <= BLOCK_BYTES);
+            let (id, rest) = block.split_once('\n').unwrap();
+            assert!(entries.iter().any(|tool| tool.declaration.tool_id == id));
+            assert!(rest.starts_with(&format!("call: tools[\"{id}\"](args)\n")));
+        }
+        entries.reverse();
+        assert_eq!(render_resident_reference(&entries), Some(reference));
+    }
+
+    #[test]
+    fn omission_message_distinguishes_budget_exhaustion_from_an_empty_catalog() {
+        let schema = json!({"type": "object"});
+        let mut tool = entry(&"界".repeat(260), schema);
+        let reference = render_resident_reference(&[tool.clone()]).unwrap();
+        assert!(reference.contains("omitted"));
+        assert!(!reference.contains("\nid: "));
+        tool.documentation = ToolDocumentation::OnDemand;
+        assert_eq!(render_resident_reference(&[tool]), None);
+        assert_eq!(render_resident_reference(&[]), None);
     }
 }
