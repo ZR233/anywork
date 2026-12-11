@@ -421,7 +421,9 @@ impl WorkspaceRegistrationSink<'_> {
             registration,
             metadata,
         } = prepared;
-        let mut registration = registration.attach(ToolHandle::new(author));
+        let mut registration = registration
+            .attach(ToolHandle::new(author))
+            .with_documentation(metadata.documentation);
         if let Some(contract) = metadata.presentation {
             registration =
                 registration.with_presentation_contract(ToolPresentationContract::new(contract));

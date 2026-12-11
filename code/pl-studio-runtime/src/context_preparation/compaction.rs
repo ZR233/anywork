@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use any_agent::{
-    model::{ModelError, ModelFailureKind, ToolCallMode},
+    model::{ModelError, ModelFailureKind},
     thread::{
         context_preparation::{
             ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
@@ -21,7 +21,7 @@ use pl_model::{
 
 use crate::instruction::{InstructionCatalog, StandalonePurpose};
 
-use super::facts::{append_preview_facts, current_facts};
+use super::facts::{RESIDENT_SOURCE, current_facts, is_tool_sdk_source, resident_fact};
 use super::instructions::{InstructionBinding, instruction_binding, restore_current_instructions};
 use super::mode_workflow::{ModePreparation, freeze_mode_for_turn, prepare_workflow};
 
@@ -79,7 +79,7 @@ pub(crate) fn preparer(
             .clone(),
         wire_api: route.model.extra.binding.transport.protocol,
         instruction_binding,
-        supports_workflow: route.model.extra.capabilities.supports_function_calling(),
+        supports_function_calling: route.model.extra.capabilities.supports_function_calling(),
         models: models.clone(),
         config_owner,
         role: route.role.clone(),
@@ -96,7 +96,7 @@ struct StudioCompaction {
     base_instructions: String,
     wire_api: pl_model::protocol::WireApi,
     instruction_binding: InstructionBinding,
-    supports_workflow: bool,
+    supports_function_calling: bool,
     models: pl_model::config::AgentModelConfig,
     config_owner: Option<crate::config::ConfigRuntime>,
     role: pl_model::config::AgentRoleId,
@@ -110,6 +110,27 @@ impl std::fmt::Debug for StudioCompaction {
 }
 
 impl ContextPreparationHook for StudioCompaction {
+    fn validate_program_facts(
+        &self,
+        catalog: &[any_agent::tool::opaque::ProgramCatalogEntry],
+        facts: &[any_agent::thread::RuntimeFact],
+    ) -> Result<(), any_agent::thread::ThreadError> {
+        use any_agent::thread::ThreadError;
+        let expected = if self.supports_function_calling {
+            resident_fact(catalog)
+        } else {
+            None
+        };
+        if !facts
+            .iter()
+            .filter(|fact| fact.source_id == RESIDENT_SOURCE)
+            .eq(expected.iter())
+        {
+            return Err(ThreadError::InvalidContext);
+        }
+        Ok(())
+    }
+
     async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
         self.prepare_step(request)
             .await
@@ -143,7 +164,9 @@ impl StudioCompaction {
             mutations: mode_mutations,
             new_turn,
         } = freeze_mode_for_turn(&mut request, self.modes.as_ref())?;
-        if mode.as_ref().is_some_and(|mode| mode.workflow().is_some()) && !self.supports_workflow {
+        if mode.as_ref().is_some_and(|mode| mode.workflow().is_some())
+            && !self.supports_function_calling
+        {
             return Err(receipt_error(std::io::Error::other(
                 "workflow Mode requires a model supporting function calling",
             )));
@@ -156,9 +179,7 @@ impl StudioCompaction {
         } else {
             Vec::new()
         };
-        if !excluded_tool_ids.is_empty() {
-            exclude_workflow_tools(&mut request.model, &excluded_tool_ids);
-        }
+        request.exclude_tools(&excluded_tool_ids);
         // Source summarization must see the committed source instructions, not the target repair.
         let mut source_context = request.committed_context.clone();
         let mut instruction_repair = restore_current_instructions(
@@ -180,7 +201,7 @@ impl StudioCompaction {
             &mut instruction_repair.replacement,
             &mut source_context,
         );
-        let facts = current_facts(&request, mode.as_deref())?;
+        let facts = current_facts(&request, mode.as_deref(), self.supports_function_calling)?;
         let unchanged = |inputs| ContextPreparation::Prepared {
             excluded_tool_ids: excluded_tool_ids.clone(),
             inputs,
@@ -212,11 +233,7 @@ impl StudioCompaction {
             {
                 return Ok(unchanged(inputs));
             }
-            let mut preview = request.model.clone();
-            let mut records = preview.context.records.to_vec();
-            // Capacity includes freshly projected state and this step's frozen input.
-            append_preview_facts(&mut records, &facts, request.extension_sequence);
-            preview.context.records = records.into();
+            let preview = request.preview_with_facts(&facts).map_err(receipt_error)?;
             let decision = self
                 .model
                 .compaction_decision(
@@ -288,7 +305,7 @@ impl StudioCompaction {
                 // These facts are restored from their current owners after replacement.
                 // Their text cannot be reliably removed once paraphrased into a summary.
                 !matches!(&record.source, ContextSource::RuntimeFact { source_id }
-                    if matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
+                    if is_tool_sdk_source(source_id) || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
             })
             .cloned()
             .collect();
@@ -524,44 +541,6 @@ fn active_text_summary(
             && matches!(&record.source, any_agent::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
             && record.content.iter().any(|content| matches!(content, any_agent::context::ContextContent::Text { .. }))
     }))
-}
-
-fn exclude_workflow_tools(
-    request: &mut any_agent::model::ModelRequest,
-    excluded_tool_ids: &[String],
-) {
-    // The capacity preview must describe exactly the tool plan the real step will use.
-    // `any_agent::tool::opaque::ToolPlan` derives declarations, solo identities and the
-    // scheduling mode from one map, and applies `excluded_tool_ids` to that map before a
-    // real call. Excluding a tool here therefore has to drop its exclusive-call identity
-    // too, and keep the mode consistent with the retained set; otherwise the preview
-    // advertises a solo identity whose declaration was excluded.
-    request.tools = request
-        .tools
-        .iter()
-        .filter(|tool| !excluded_tool_ids.contains(&tool.tool_id))
-        .cloned()
-        .collect::<Vec<_>>()
-        .into();
-    request.solo_tool_ids = request
-        .solo_tool_ids
-        .iter()
-        .filter(|tool_id| !excluded_tool_ids.contains(tool_id))
-        .cloned()
-        .collect::<Vec<_>>()
-        .into();
-    // Same rule as the frozen plan: non-empty and every retained tool solo means strictly
-    // sequential calls; otherwise only the retained solo tools keep their constraint.
-    let every_retained_tool_is_solo = !request.tools.is_empty()
-        && request
-            .tools
-            .iter()
-            .all(|tool| request.solo_tool_ids.contains(&tool.tool_id));
-    request.tool_call_mode = if every_retained_tool_is_solo {
-        ToolCallMode::Sequential
-    } else {
-        ToolCallMode::Parallel
-    };
 }
 
 // Reliable admission must complete before the auxiliary model can run.

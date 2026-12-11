@@ -7,27 +7,23 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecInput {
-    /// The shell command to execute.
+    /// Shell command.
     pub command: String,
-    /// Execution domain from Platform, defaulting to `workspace`.
+    /// Platform domain. Default workspace.
     #[serde(default, deserialize_with = "present")]
     pub domain: Option<String>,
-    /// Keep stdin open for proc.write and proc.close (default false: null-device stdin).
-    /// This enables pipe input, not a PTY terminal.
+    /// Open stdin pipe for proc.write. No PTY.
     #[serde(default)]
     pub interactive: bool,
-    /// Existing directory on the selected target. Relative paths are resolved from that domain's
-    /// default working directory. Omit this field or use `.` to run there.
+    /// Existing directory; relative paths resolve against domain cwd, which is the default.
     #[serde(default, deserialize_with = "present")]
     pub cwd: Option<PathBuf>,
-    /// Positive milliseconds from process-manager admission, including startup and capture.
-    /// Omission imposes no wall-clock deadline. Approval time is excluded.
+    /// Milliseconds from admission. Omit for no deadline.
     #[serde(default, deserialize_with = "present")]
     // Keep zero expressible so the shared semantic validator can reject the original value
     // before authorization, without a model substituting null/default to satisfy the schema.
     pub timeout_ms: Option<u64>,
-    /// Positive combined stdout + stderr UTF-8 byte budget (default and maximum: 65536).
-    /// Metadata, JSON escaping and protocol wrappers are additional and do not consume this budget.
+    /// Combined stdout/stderr UTF-8 bytes. Default 65536.
     #[serde(default, deserialize_with = "present")]
     pub max_output_bytes: Option<usize>,
 }

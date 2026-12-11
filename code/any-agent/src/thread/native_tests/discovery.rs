@@ -124,3 +124,188 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
     assert_eq!(complete(running).await.model_steps, 5);
     thread.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn frozen_program_docs_track_eligible_declarations_not_instances() {
+    use crate::tool::{
+        documentation::render_resident_reference,
+        opaque::{ToolDocumentation, ToolManager},
+    };
+
+    let mut registry = ToolManager::default();
+    let authority = ToolAuthorization::unique();
+    let tools = |reversed: bool| {
+        let program = ProgramAuthor(|_, _| async { Ok(ToolOutput::json(json!(null))) });
+        let control = register_run_code(
+            Registration::prepare("run_code".into(), program.definition().clone(), false)
+                .unwrap()
+                .attach(ToolHandle::new(program)),
+            |_| {
+                Ok(ProgramTiming {
+                    wake_interval: None,
+                    timeout: None,
+                })
+            },
+        )
+        .unwrap();
+        let probe = |id: &str, documentation, authorization: &ToolAuthorization| {
+            let author = ProbeProcess {
+                started: CancellationToken::new(),
+                finish: CancellationToken::new(),
+            };
+            Registration::prepare(id.into(), author.definition().clone(), false)
+                .unwrap()
+                .attach(ToolHandle::new(author))
+                .with_documentation(documentation)
+                .with_authorization(authorization.clone())
+        };
+        let mut registrations = vec![
+            control,
+            discover_tools::register().unwrap(),
+            probe("read", ToolDocumentation::Resident, &authority),
+            probe(
+                "query",
+                ToolDocumentation::OnDemand,
+                &ToolAuthorization::unique(),
+            ),
+        ];
+        if reversed {
+            registrations.reverse();
+        }
+        registrations
+    };
+    registry.replace(tools(false)).unwrap();
+    let plan = registry.freeze();
+    let original = plan.program_catalog();
+    let sdk = render_resident_reference(&original);
+    assert!(sdk.as_ref().unwrap().contains("id: read"));
+
+    registry.replace(tools(true)).unwrap();
+    for _ in 0..100 {
+        assert_eq!(
+            render_resident_reference(&registry.freeze().program_catalog()),
+            sdk
+        );
+    }
+    let mut excluded = registry.freeze();
+    excluded.exclude_tools(&["run_code".into(), "query".into()]);
+    assert_eq!(render_resident_reference(&excluded.program_catalog()), sdk);
+    authority.revoke();
+    assert_eq!(render_resident_reference(&plan.program_catalog()), sdk);
+    assert!(render_resident_reference(&registry.freeze().program_catalog()).is_none());
+    registry
+        .replace(vec![discover_tools::register().unwrap()])
+        .unwrap();
+    assert!(registry.freeze().program_catalog().is_empty());
+    drop(excluded);
+    drop(plan);
+    registry.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unpublished_catalog_changes_do_not_discard_a_prepared_model_request() {
+    use crate::thread::context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+
+    #[derive(Debug)]
+    struct Observe(mpsc::UnboundedSender<bool>);
+    impl ContextPreparationHook for Observe {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            self.0
+                .send(request.has_tool("mcp__fixture_lookup"))
+                .unwrap();
+            ContextPreparation::Unchanged
+        }
+    }
+
+    struct HeldModel {
+        scripted: ScriptedModel,
+        barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    }
+    impl ModelSession for HeldModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let prepared = self.scripted.prepare(request).await?;
+            if let Some((entered, release)) = self.barrier.take() {
+                entered.send(()).unwrap();
+                release.await.unwrap();
+            }
+            Ok(prepared)
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    let (prepared, entered) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    let (steps, mut requests) = mpsc::unbounded_channel();
+    let (catalogs, mut observed) = mpsc::unbounded_channel();
+    let thread = AgentHost::start(
+        "catalog-before-admission".into(),
+        DynModelSession::new(HeldModel {
+            scripted: ScriptedModel(steps),
+            barrier: Some((prepared, released)),
+        }),
+    )
+    .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(Observe(catalogs))))
+        .await
+        .unwrap();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    entered.await.unwrap();
+    assert_eq!(observed.recv().await, Some(false));
+    let author = ProbeProcess {
+        started: CancellationToken::new(),
+        finish: CancellationToken::new(),
+    };
+    let registration = Registration::prepare(
+        "mcp__fixture_lookup".into(),
+        author.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(author));
+    install(
+        &thread,
+        |_, _| async { panic!("test only requests documentation") },
+        vec![registration],
+    )
+    .await;
+    release.send(()).unwrap();
+    let first = next_step(&mut requests).await;
+    assert!(
+        observed.try_recv().is_err(),
+        "the prepared request was discarded"
+    );
+
+    let details = |call_id| {
+        call(
+            call_id,
+            "discover_tools",
+            json!({"op":"details","ids":["mcp__fixture_lookup"]}),
+        )
+    };
+    first.respond.send(vec![details("before-refresh")]).unwrap();
+    let next = next_step(&mut requests).await;
+    assert_eq!(observed.recv().await, Some(true));
+    assert_eq!(
+        catalog_result(&next, "before-refresh")["unavailableIds"],
+        json!(["mcp__fixture_lookup"])
+    );
+    next.respond.send(vec![details("after-refresh")]).unwrap();
+    let final_step = next_step(&mut requests).await;
+    assert_eq!(
+        catalog_result(&final_step, "after-refresh")["tools"][0]["id"],
+        "mcp__fixture_lookup"
+    );
+    final_step.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    thread.close().await.unwrap();
+}

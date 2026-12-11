@@ -7,7 +7,7 @@ use any_agent::{
     model::ToolPresentationContract,
     tool::{
         ToolOutput,
-        opaque::{CallContext, PreparedRegistration, Registration, ToolError},
+        opaque::{CallContext, PreparedRegistration, Registration, ToolDocumentation, ToolError},
     },
 };
 use anyhow::Result;
@@ -22,6 +22,7 @@ use super::{StudioAgentHost, owner::query::SessionInput};
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AgentToolOptions {
     pub presentation: Option<&'static str>,
+    pub documentation: ToolDocumentation,
 }
 
 pub(crate) trait AgentToolSink {
@@ -69,7 +70,9 @@ impl AgentToolSink for NativeAgentTools {
                 Error = ToolError,
             >,
     {
-        let mut registration = prepared.attach(ToolHandle::new(tool));
+        let mut registration = prepared
+            .attach(ToolHandle::new(tool))
+            .with_documentation(options.documentation);
         if let Some(presentation) = options.presentation {
             registration = registration
                 .with_presentation_contract(ToolPresentationContract::new(presentation));
@@ -111,6 +114,13 @@ pub(crate) fn register<S: AgentToolSink>(
             continue;
         };
         let options = AgentToolOptions {
+            documentation: match kind {
+                AgentControlKind::Interrupt => ToolDocumentation::OnDemand,
+                AgentControlKind::Send
+                | AgentControlKind::List
+                | AgentControlKind::Close
+                | AgentControlKind::Spawn => ToolDocumentation::Resident,
+            },
             presentation: match kind {
                 AgentControlKind::Spawn => Some("builtin.spawn_agent@1"),
                 AgentControlKind::Send => Some("builtin.send_message@1"),
@@ -182,6 +192,7 @@ fn register_query_kind<S: AgentToolSink>(
     let prepared = sink.prepare(
         &definition,
         AgentToolOptions {
+            documentation: ToolDocumentation::OnDemand,
             presentation: match kind {
                 QueryKind::Session => Some("builtin.read_agent_session@1"),
                 QueryKind::Model => Some("builtin.get_delegation_models@1"),
