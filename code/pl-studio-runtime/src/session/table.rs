@@ -62,6 +62,13 @@ impl SessionGeneration for SessionRuntime {
         self.0.retain_directory_identity(identity)
     }
 
+    fn member_operation<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, tokio::sync::OwnedMutexGuard<()>> {
+        Box::pin(self.0.agent_operation(id))
+    }
+
     fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         self.0.require_member_execution_open(id)
     }

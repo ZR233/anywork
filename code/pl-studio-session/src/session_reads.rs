@@ -7,7 +7,7 @@ mod history;
 
 pub use access::{ThreadAccess, require_thread_access};
 pub use conversation::project_thread_snapshot;
-pub use history::open_native_history;
+pub use history::{ColdHistoryFormatCheck, open_history_database_read_only, open_native_history};
 
 use anyhow::Result;
 use pl_studio_protocol::{StudioError, Thread, recovery_types::StudioRecoveryIssue};

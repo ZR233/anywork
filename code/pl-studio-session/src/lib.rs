@@ -236,6 +236,10 @@ pub trait SessionGeneration: Clone + Send + Sync + 'static {
         &self,
         identity: &pl_studio_protocol::AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError>;
+    fn member_operation<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, tokio::sync::OwnedMutexGuard<()>>;
     fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError>;
     fn evict_idle_native<'a>(
         &'a self,

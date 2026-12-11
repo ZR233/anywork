@@ -266,7 +266,7 @@ impl StudioRuntime {
                 history.close().await?;
             }
             for id in &ids {
-                self.store.forget_deleted_persistence(id)?;
+                self.sessions().forget_deleted_persistence(id)?;
             }
             self.agent_facility
                 .directory_state

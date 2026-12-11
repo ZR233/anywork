@@ -76,14 +76,6 @@ impl StudioStore {
         self.product.database_for_test()
     }
 
-    pub(in crate::studio) fn forget_deleted_persistence(
-        &self,
-        thread_id: &str,
-    ) -> anyhow::Result<()> {
-        self.conversations
-            .forget_deleted(self.thread_persistence(), thread_id)
-    }
-
     /// Admits or reuses a history writer. Cold queries must use `open_history_reader`.
     pub(crate) async fn history(&self, thread_id: &str) -> anyhow::Result<HistoryStore> {
         let session = self.registered_session_paths(thread_id)?;
@@ -215,31 +207,16 @@ impl StudioStore {
         .await
     }
 
-    pub(in crate::studio) async fn open_history_database_read_only(
+    async fn open_history_database_read_only(
         &self,
         thread_id: &str,
     ) -> anyhow::Result<crate::history::HistoryReader> {
-        self.ensure_delete_read_allowed(thread_id).await?;
-        let paths = self.registered_session_paths(thread_id)?;
-        let path = paths.history_database();
-        // Keep missing-with-journal distinct from NotFound in cold feeds, too.
-        #[cfg(not(feature = "history-migration"))]
-        prepare_history(&path, paths.root(), thread_id).await?;
-        if !tokio::fs::try_exists(&path).await? {
-            return Err(crate::StudioError::new(
-                crate::StudioErrorCode::NotFound,
-                "Thread history database does not exist",
-                false,
-            )
-            .into());
-        }
-        crate::history::HistoryStore::open_reader(
-            path,
+        pl_studio_session::session_reads::open_history_database_read_only(
+            self.product(),
             thread_id,
-            crate::history::HistoryLimits::default(),
+            cold_history_format_check(),
         )
         .await
-        .map_err(anyhow::Error::from)
     }
 
     #[cfg(test)]
@@ -294,5 +271,19 @@ impl StudioStore {
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.thread_persistence().history_maintenance().await
+    }
+}
+
+/// Only the cropped build needs to distinguish a missing current History DB from an
+/// unsupported legacy format. The enabled build still never migrates from a cold reader.
+pub(in crate::studio) fn cold_history_format_check()
+-> Option<pl_studio_session::session_reads::ColdHistoryFormatCheck> {
+    #[cfg(feature = "history-migration")]
+    {
+        None
+    }
+    #[cfg(not(feature = "history-migration"))]
+    {
+        Some(|path, root, id| Box::pin(prepare_history(path, root, id)))
     }
 }

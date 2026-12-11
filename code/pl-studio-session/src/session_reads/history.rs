@@ -1,10 +1,12 @@
 //! Native history reads stay on the Storage owner's existing reader/deletion gate.
-use std::future::Future;
+use std::{future::Future, path::Path};
 
 use anyhow::{Context, Result};
 use pl_studio_protocol::{StudioError, StudioErrorCode, StudioErrorReason, Turn};
 use pl_studio_storage::{
-    history::{HISTORY_PROTOCOL_VERSION, HistoryReader, HistoryTurnHead},
+    history::{
+        HISTORY_PROTOCOL_VERSION, HistoryLimits, HistoryReader, HistoryStore, HistoryTurnHead,
+    },
     studio_store::StudioStorage,
 };
 
@@ -27,6 +29,35 @@ pub async fn open_native_history(
             open_cold,
         )
         .await
+}
+
+/// A physical format check used by builds that cannot read older History journals.
+pub type ColdHistoryFormatCheck =
+    for<'a> fn(&'a Path, &'a Path, &'a str) -> futures::future::BoxFuture<'a, Result<()>>;
+
+/// Cold open only: check deletion, resolve the canonical registered path, and open read-only.
+pub async fn open_history_database_read_only(
+    storage: &StudioStorage,
+    thread_id: &str,
+    check_format: Option<ColdHistoryFormatCheck>,
+) -> Result<HistoryReader> {
+    storage.ensure_delete_read_allowed(thread_id).await?;
+    let paths = storage.registered_session_paths(thread_id)?;
+    let path = paths.history_database();
+    if let Some(check_format) = check_format {
+        check_format(&path, paths.root(), thread_id).await?;
+    }
+    if !tokio::fs::try_exists(&path).await? {
+        return Err(StudioError::new(
+            StudioErrorCode::NotFound,
+            "Thread history database does not exist",
+            false,
+        )
+        .into());
+    }
+    HistoryStore::open_reader(path, thread_id, HistoryLimits::default())
+        .await
+        .map_err(anyhow::Error::from)
 }
 
 impl SessionReads<'_> {

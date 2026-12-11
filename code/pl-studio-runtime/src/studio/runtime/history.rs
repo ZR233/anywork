@@ -16,12 +16,8 @@ impl SessionReadOwner {
         thread_id: &str,
         history_protocol_version: u32,
     ) -> Result<crate::history::HistoryReader> {
-        self.canonical()
-            .open_history_reader(
-                thread_id,
-                history_protocol_version,
-                self.store.open_history_database_read_only(thread_id),
-            )
+        self.domain
+            .open_history_reader(thread_id, history_protocol_version)
             .await
     }
 }
@@ -33,7 +29,7 @@ impl StudioRuntime {
         thread_id: &str,
         history_protocol_version: u32,
     ) -> Result<crate::history::HistoryReader> {
-        self.session_reads
+        self.sessions()
             .open_history_reader(thread_id, history_protocol_version)
             .await
     }
@@ -44,13 +40,6 @@ impl StudioRuntime {
         thread_id: &str,
         head: crate::history::HistoryTurnHead,
     ) -> Result<crate::Turn> {
-        self.session_reads
-            .canonical()
-            .read_history_turn(
-                thread_id,
-                head,
-                self.store.open_history_database_read_only(thread_id),
-            )
-            .await
+        self.sessions().read_history_turn(thread_id, head).await
     }
 }

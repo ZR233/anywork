@@ -6,7 +6,9 @@ use pl_studio_protocol::{
     ThreadDirectoryQuery,
 };
 use pl_studio_storage::{
-    resource_store::FileResourceStore, studio_store::StudioStorage,
+    history::{HistoryReader, HistoryTurnHead},
+    resource_store::FileResourceStore,
+    studio_store::StudioStorage,
     thread_delete::ThreadDeleteOperation,
 };
 use std::{future::Future, path::PathBuf, sync::Arc};
@@ -17,9 +19,14 @@ use crate::{
     composer_staging::Operation,
     conversation_store::{ConversationRegistry, ConversationStore},
     directory_state::StudioDirectoryState,
+    interaction_command::{UserThreadAction, ensure_user_root_target},
+    records::ThreadRecord,
     residency::ThreadResidency,
     session_draft::{DraftStartRequest, DraftWorkspaceHost, SessionDraftService},
-    session_reads::{NativeActivationRoute, RecoveryReadFacts, SessionReads},
+    session_reads::{
+        ColdHistoryFormatCheck, NativeActivationRoute, RecoveryReadFacts, SessionReads,
+        open_history_database_read_only,
+    },
 };
 
 /// The same admission latch is used by draft commands and the application's exit orchestration.
@@ -48,6 +55,7 @@ pub struct SessionReadLease<G: SessionGeneration> {
     storage: StudioStorage,
     recovery: Arc<dyn RecoveryReadFacts + Send>,
     sessions: WeakSessionTable<G>,
+    check_history_format: Option<ColdHistoryFormatCheck>,
 }
 
 impl<G: SessionGeneration> SessionReadLease<G> {
@@ -68,6 +76,30 @@ impl<G: SessionGeneration> SessionReadLease<G> {
         self.sessions
             .upgrade()?
             .resident_for_thread(&self.directory, thread_id)
+    }
+
+    pub async fn open_history_reader(&self, id: &str, protocol: u32) -> Result<HistoryReader> {
+        self.canonical()
+            .open_history_reader(
+                id,
+                protocol,
+                open_history_database_read_only(&self.storage, id, self.check_history_format),
+            )
+            .await
+    }
+
+    pub async fn read_history_turn(
+        &self,
+        id: &str,
+        head: HistoryTurnHead,
+    ) -> Result<pl_studio_protocol::Turn> {
+        self.canonical()
+            .read_history_turn(
+                id,
+                head,
+                open_history_database_read_only(&self.storage, id, self.check_history_format),
+            )
+            .await
     }
 
     pub fn weak_table(&self) -> &WeakSessionTable<G> {
@@ -118,6 +150,7 @@ impl<G: SessionGeneration> SessionService<G> {
         draft_workspaces: Arc<dyn DraftWorkspaceHost>,
         shutdown: ShutdownLatch,
         native: Arc<dyn NativeSessionHost<G>>,
+        check_history_format: Option<ColdHistoryFormatCheck>,
     ) -> Self {
         Self {
             reads: Arc::new(SessionReadLease {
@@ -125,6 +158,7 @@ impl<G: SessionGeneration> SessionService<G> {
                 storage,
                 recovery,
                 sessions: table.downgrade(),
+                check_history_format,
             }),
             table,
             conversations,
@@ -251,6 +285,70 @@ impl<G: SessionGeneration> SessionService<G> {
         Ok(thread)
     }
 
+    /// Restore the owner without global lifecycle admission, then take its own input permit.
+    pub async fn prepare_prompt_admission(
+        &self,
+        id: &str,
+        action: UserThreadAction,
+        input_id: &str,
+    ) -> Result<(
+        ThreadRecord,
+        any_agent::thread::AgentHost,
+        G,
+        tokio::sync::OwnedMutexGuard<()>,
+    )> {
+        let started = std::time::Instant::now();
+        let thread = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            thread = self.ensure_thread_owner(id) => thread?,
+        };
+        let operation_started = std::time::Instant::now();
+        let session = self
+            .reads
+            .resident_for_thread(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+        let permit = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            permit = session.member_operation(id) => permit,
+        };
+        tracing::debug!(
+            target: "prompt_submission",
+            thread_id = id,
+            input_id,
+            ?action,
+            owner_ready_us = operation_started.duration_since(started).as_micros() as u64,
+            operation_wait_us = operation_started.elapsed().as_micros() as u64,
+            "prompt thread admission acquired"
+        );
+        let record = self.reads.canonical().require_directory_thread(id)?;
+        ensure_user_root_target(&record, action)?;
+        self.validate_prompt_owner(id, &session, &thread)?;
+        Ok((record, thread, session, permit))
+    }
+
+    pub fn validate_prompt_owner(
+        &self,
+        id: &str,
+        session: &G,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<()> {
+        let current = self
+            .reads
+            .resident_for_thread(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+        if session.incarnation() != current.incarnation()
+            || !session
+                .native_thread(id)
+                .is_some_and(|owner| owner.same_instance(thread))
+        {
+            return Err(ThreadAssemblyError::Closed.into());
+        }
+        session.require_member_execution_open(id)?;
+        Ok(())
+    }
+
     /// A reader can outlive the runtime without prolonging a physical generation.
     #[doc(hidden)]
     pub fn read_lease(&self) -> &Arc<SessionReadLease<G>> {
@@ -297,6 +395,25 @@ impl<G: SessionGeneration> SessionService<G> {
             .directory
             .read_thread_directory_page(cursor, limit)
             .await
+    }
+
+    /// Opens immutable Native History; no Current read, activation or writer flush.
+    pub async fn open_history_reader(&self, id: &str, protocol: u32) -> Result<HistoryReader> {
+        self.reads.open_history_reader(id, protocol).await
+    }
+
+    pub async fn read_history_turn(
+        &self,
+        id: &str,
+        head: HistoryTurnHead,
+    ) -> Result<pl_studio_protocol::Turn> {
+        self.reads.read_history_turn(id, head).await
+    }
+
+    #[doc(hidden)]
+    pub fn forget_deleted_persistence(&self, id: &str) -> Result<()> {
+        self.conversations
+            .forget_deleted(self.reads.storage.thread_persistence(), id)
     }
 
     /// Read a registered projection if its current owner still exists. No writer is opened.

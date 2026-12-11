@@ -212,6 +212,7 @@ impl StudioRuntime {
                 recovery: workspace_recovery.clone(),
                 observations: thread_observations.clone(),
             }),
+            crate::studio::store::cold_history_format_check(),
         ));
         let session_reads = std::sync::Arc::new(super::super::SessionReadOwner {
             domain: session_service.read_lease().clone(),
