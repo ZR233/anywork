@@ -79,6 +79,10 @@ Profile 的专属无版本 DTO 分别接收 `provider` / `account_id` 与 `model
 
 账号设置以 `Native` 与 `Acp` 类型化分支汇集两类接入，不使用空 `base_url` 或空模型目录伪装 ACP。ACP 定义唯一位于 `<StudioHome>/acp/<id>.toml`，所有项目与会话消费 ConfigRuntime 发布的同一用户级资源快照；不扫描项目、checkout、worktree、会话或父目录，不继承 LSP 的覆盖规则。文件不复制进会话目录，workspace 只决定本次真实 cwd。普通查询/订阅不扫描、不联网、不安装或启动服务；启动及显式重载读取目录，无配置是正常空目录。
 
+原生账号可在自身账号表保存 `remote_compaction_policy = "enabled"` 或 `"disabled"`，只影响该账号的 Responses 路由。缺省或选择 `auto` 表示由资源能力自动决定；保存时省略 Auto。账号包含 Responses 模型时在账号编辑中提供三态选择，其他账号不展示该项；编辑其他字段不清除已有策略。它与模型级自动压缩阈值独立，决策和历史回放见[模型协议](./06-model.md#上下文窗口自动压缩阈值与远程压缩)。
+
+旧全局压缩设置只在配置迁移边界读取：明确选择过文本压缩（旧值 `local`）时，为迁移时已有的适用账号保留关闭意愿；缺省或旧值 `remote_v2` 迁为默认 Auto。已有明确账号级选择优先，新建账号不继承旧全局设置。迁移保留账号身份、注册类型、凭据关联和历史，当前格式不再读取或写入全局选择。
+
 一文件一接入，根 `schema_version=1` 与 `id` 必填，ID 与文件名一致，仅接受 ASCII 字母、数字、`-`、`_`、`.`，拒绝空值、`.`、`..`。`display_name` 可省略并显示 ID，`enabled` 缺省 true，`args`/`env` 缺省为空。启动来源互斥：`command`（宿主 PATH 程序名或绝对路径，附独立 args）或 `template`（当前为 `antigravity`）；模板不能另填 command/args。显式 env 在宿主白名单后覆盖，不做 Shell 拼接、`~`、命令替换或隐式变量展开，不配置 cwd、Native API key、模型名单、effort、mode 或控件 schema。ID 沿用 account_id，不增加映射键。不同登录环境用不同 ID/显式 env，新增通用 ACP v1/stdio 程序无需修改供应商枚举。
 
 ConfigRuntime 的目录快照包含健康定义及逐文件诊断；坏文件或冲突仅使该项不可选，不重置健康项，不存在同名优先级覆盖。诊断只含路径、ID、阶段与可修复原因，不回显 env 值或文档原文。设置保存或删除单文件时核对文档修订，只改变该目标。ACP 与 MCP 的文档修订采用路径和内容的非零 63 位摘要，可通过桌面客户端的有符号整数无损往返。目录资源修订独立于单文档修订和进程内连接修订。外部编辑仅在显式重载后生效，不引入 watcher、轮询或第二服务清单。
