@@ -2252,7 +2252,7 @@ pub(crate) mod archive_tests {
         let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
         let projection = spawn_live_projection_for_thread(store.clone(), &protocol.id);
         let mut prepared = spec(protocol.id.clone(), None, temp.path());
-        prepared.history_sink = Some(sink);
+        prepared.history_sink = Some(sink.binding());
         // Invalid extension initialization occurs after history attachment but before
         // publish_observation.
         prepared.initial_extensions.insert(

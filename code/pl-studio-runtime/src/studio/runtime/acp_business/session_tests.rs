@@ -4047,7 +4047,7 @@ impl crate::thread_assembler::StudioActivationFactory for ColdNativeLeaf {
                 source: error.into_boxed_dyn_error(),
             },
         )?;
-        spec.history_sink = Some(persistence);
+        spec.history_sink = Some(persistence.binding());
         Ok(spec)
     }
 }

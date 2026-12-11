@@ -170,7 +170,7 @@ impl StudioActivationFactory for ReactivationFactory {
                 ),
             ),
             capacity: Default::default(),
-            history_sink: Some(sink),
+            history_sink: Some(sink.binding()),
         })
     }
 }

@@ -19,6 +19,7 @@ pub mod directory_state;
 pub mod error;
 pub mod interaction_router;
 pub mod mode;
+pub mod native_assembly;
 pub mod native_delivery;
 pub mod permission_projection;
 pub mod plan_confirmation;

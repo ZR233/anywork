@@ -2567,7 +2567,7 @@ mod required {
         let projection = spawn_live_projection_for_thread(runtime.store.clone(), id);
         let mut spec =
             crate::test_support::archive_test_spec(id.into(), Some(root.id.clone()), &workspace);
-        spec.history_sink = Some(sink);
+        spec.history_sink = Some(sink.binding());
         spec.initial_extensions.insert(
             "fixture.private-required".into(),
             any_agent::context::OpaquePayload::text("valid initialization"),

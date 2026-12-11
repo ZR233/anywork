@@ -728,7 +728,7 @@ mod tests {
             crate::studio::delegation::EXTENSION.into(),
             crate::studio::delegation::encode(Default::default())?,
         );
-        spec.history_sink = Some(sink);
+        spec.history_sink = Some(sink.binding());
         let mut activation = ThreadActivation::native_test("root", None);
         activation.agent.session_id = owner.id().clone();
         owner.install_explicit_activation(activation);

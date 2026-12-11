@@ -190,6 +190,43 @@ pub enum NativeActivation {
 }
 
 impl<H: Send + 'static> GenerationRegistry<H> {
+    /// Register the paused Native Core and exact storage/lease before any setup callback.
+    pub fn register_native_entry(
+        &self,
+        spec: &mut crate::native_assembly::StudioThreadSpec,
+        activation: ThreadActivation,
+        attach_current: impl FnOnce(&H) -> bool,
+    ) -> Result<(AgentHost, Arc<dyn NativePreparationHost>), ThreadAssemblyError> {
+        // The paused owner receives the entire physical package before its admission or
+        // observation becomes visible. Its retirement path also owns failed candidates.
+        let thread = crate::native_resources::open_paused_native(&spec.id, spec.current.take())?;
+        let resources = self.state().session.native_preparation(&spec.id)?.clone();
+        let mut state = self.state();
+        // The factory's History writer already exists, even if Core setup fails before attach.
+        // Retain the exact binding now, without polling its History/Current attachment.
+        let close_storage = spec.history_sink.as_ref().map(|storage| {
+            crate::close_storage::CloseStorage::execution(
+                state.storage_attachment.clone(),
+                thread.clone(),
+                storage.clone(),
+                attach_current(&state.host),
+            )
+        });
+        state.session.members.register_paused_native(
+            spec.id.clone(),
+            activation,
+            thread.clone(),
+            spec.execution,
+            spec.parent_id.clone(),
+            crate::members::NativeMemberAttachment {
+                resources: resources.clone(),
+                workspace_usage: spec.workspace_usage.take(),
+                close_storage,
+            },
+        );
+        Ok((thread, resources))
+    }
+
     pub fn reserve_member(
         self: &Arc<Self>,
         id: &str,

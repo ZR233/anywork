@@ -251,7 +251,7 @@ impl StudioThreadFactory {
             tools: Vec::new(),
             resources: ResourceAccess::new(parts.store),
             capacity: Default::default(),
-            history_sink: Some(parts.persistence),
+            history_sink: Some(parts.persistence.binding()),
         }
     }
 

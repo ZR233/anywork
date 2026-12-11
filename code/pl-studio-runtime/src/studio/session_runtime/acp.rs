@@ -325,7 +325,10 @@ impl SessionRuntime {
         let reservation = self.reserve_resources(
             identity.thread_id.as_str(),
             parent.as_deref(),
-            Some(PreparedResources::Acp(resources.clone())),
+            Some((
+                PreparedResources::Acp(resources.clone()),
+                resources.cancellation.clone(),
+            )),
         )?;
         self.0
             .state()
