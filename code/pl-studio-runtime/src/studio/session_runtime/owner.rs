@@ -79,6 +79,7 @@ impl super::agents::StudioAgentHost {
         self.owner()?
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ControlError::Closed)
@@ -145,6 +146,7 @@ impl super::agents::StudioAgentHost {
         let services = owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("agent product queries were not configured")?;
@@ -428,11 +430,11 @@ impl SessionRuntime {
         if state.session.close.closing
             || !state.session.members.entries.is_empty()
             || state.session.activation.has_root_preparations()
-            || state.agent_services.is_some()
+            || state.host.agent_services.is_some()
         {
             return Err(ThreadAssemblyError::Closed);
         }
-        state.agent_services = Some(Arc::new(StudioSessionOwner {
+        state.host.agent_services = Some(Arc::new(StudioSessionOwner {
             factory,
             config,
             store,
@@ -449,17 +451,14 @@ impl SessionRuntime {
     pub(crate) fn agent_profiles_snapshot(
         &self,
     ) -> Result<crate::config::AgentProfilesSnapshot, ThreadAssemblyError> {
-        let services =
-            self.0
-                .state()
-                .agent_services
-                .clone()
-                .ok_or_else(|| ThreadAssemblyError::Resource {
-                    operation: "read Agent Profile catalog",
-                    source: Box::new(std::io::Error::other(
-                        "Agent Profile service is not configured",
-                    )),
-                })?;
+        let services = self.0.state().host.agent_services.clone().ok_or_else(|| {
+            ThreadAssemblyError::Resource {
+                operation: "read Agent Profile catalog",
+                source: Box::new(std::io::Error::other(
+                    "Agent Profile service is not configured",
+                )),
+            }
+        })?;
         Ok(services.config.agent_profiles_snapshot()?)
     }
 }
@@ -990,7 +989,7 @@ mod tests {
             "an empty History cannot synthesize Current execution facts"
         );
         assert!(owner.thread("cold").is_none());
-        let services = owner.0.state().agent_services.clone().unwrap();
+        let services = owner.0.state().host.agent_services.clone().unwrap();
         assert!(services.authorize("cold", "sibling").await.is_err());
         assert!(services.authorize("cold", "root").await.is_err());
         // Exercise the tool against the frozen v5 wire cursor, without opening

@@ -25,7 +25,7 @@ impl SessionRuntime {
                 operation: "close preparation candidates",
                 source: source.into_boxed_dyn_error(),
             })?;
-        let services = self.0.state().agent_services.clone();
+        let services = self.0.state().host.agent_services.clone();
         if let Some(services) = services {
             services
                 .factory
@@ -51,13 +51,13 @@ impl SessionRuntime {
             resources
                 .tool_binding
                 .observe_binding(thread.runtime_binding());
-            if let Some(services) = self.0.state().agent_services.as_ref() {
+            if let Some(services) = self.0.state().host.agent_services.as_ref() {
                 services.factory.notify_lsp_binding_changed();
             }
         }
     }
     pub(crate) async fn publish_prepared_root(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().agent_services.clone() };
+        let services = { self.0.state().host.agent_services.clone() };
         if let Some(services) = services
             && services
                 .store
@@ -97,7 +97,7 @@ impl SessionRuntime {
             self.join_close_storage_for_purpose(id, purpose).await?;
             thread.release_owned_resources().await;
         }
-        let services = self.0.state().agent_services.clone();
+        let services = self.0.state().host.agent_services.clone();
         if let Some(services) = services {
             services
                 .factory

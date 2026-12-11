@@ -56,7 +56,7 @@ impl StudioAgentHost {
 
     pub(crate) fn spawn_enabled(&self) -> Result<bool, ControlError> {
         Ok(self.identity.parent_agent_id.is_none()
-            && self.owner()?.0.state().child_factory.is_some())
+            && self.owner()?.0.state().host.child_factory.is_some())
     }
 
     pub(crate) fn validate_instance(&self) -> Result<(), ControlError> {
@@ -150,6 +150,7 @@ impl StudioAgentHost {
         let services = owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ControlError::Closed)?;
@@ -192,6 +193,7 @@ impl StudioAgentHost {
         let state = owner.0.state();
         state.session.control_target_identity(
             state
+                .host
                 .agent_services
                 .as_ref()
                 .map(|services| &*services.events),
@@ -232,6 +234,7 @@ fn control_directory(
     state: &State,
 ) -> Option<&pl_studio_session::directory_state::StudioDirectoryState> {
     state
+        .host
         .agent_services
         .as_ref()
         .map(|services| &*services.events)
@@ -270,7 +273,7 @@ fn push_preparing_row(
                     .map(|activation| activation.agent.clone())
             })
             .or_else(|| {
-                state.agent_services.as_ref().and_then(|services| {
+                state.host.agent_services.as_ref().and_then(|services| {
                     services
                         .events
                         .agent_execution_identity(id)
@@ -375,7 +378,7 @@ async fn cleanup_spawn_failure(
 ) -> ControlError {
     let abort_reason = format!("child_spawn_aborted: {operation}");
     owner.release_all_child_wake_leases(id);
-    if let Some(services) = { owner.0.state().agent_services.clone() } {
+    if let Some(services) = { owner.0.state().host.agent_services.clone() } {
         services
             .factory
             .mark_run_export_spawn_aborted(id, &abort_reason);
@@ -514,6 +517,7 @@ impl StudioAgentHost {
         let services = owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ControlError::Closed)?;
@@ -657,7 +661,7 @@ impl StudioAgentHost {
         owner: &SessionRuntime,
         id: &str,
     ) -> Result<(), ControlError> {
-        let services = { owner.0.state().agent_services.clone() };
+        let services = { owner.0.state().host.agent_services.clone() };
         if let Some(services) = services {
             services
                 .factory
@@ -771,7 +775,7 @@ impl StudioAgentHost {
         let (_, reservation) = owner
             .reserve_child(&context)
             .map_err(ControlError::service)?;
-        if let Some(services) = { owner.0.state().agent_services.clone() } {
+        if let Some(services) = { owner.0.state().host.agent_services.clone() } {
             services
                 .factory
                 .begin_child_preparation(&caller, &reservation.id)
@@ -930,7 +934,7 @@ impl StudioAgentHost {
             return Err(cleanup_spawn_failure(&owner, &id, error).await);
         }
         let _operation = operation;
-        if let Some(services) = { owner.0.state().agent_services.clone() }
+        if let Some(services) = { owner.0.state().host.agent_services.clone() }
             && let Err(error) = services.store.publish_preparation(&id).await
         {
             return Ok(AgentSpawnResult {
@@ -994,7 +998,7 @@ impl AgentControlHost for StudioAgentHost {
         let caller = self.caller(&context)?;
         let parent_operation = owner.agent_operation(&caller).await;
         self.validate_instance()?;
-        let services = owner.0.state().agent_services.clone();
+        let services = owner.0.state().host.agent_services.clone();
         if services.is_some() {
             let admission = owner.clone();
             let caller = caller.clone();
@@ -1056,7 +1060,7 @@ impl AgentControlHost for StudioAgentHost {
         self.validate_instance()?;
         Self::ensure_archive_execution_admission(&owner, caller).await?;
         Self::ensure_archive_execution_admission(&owner, &message.target).await?;
-        let services = owner.0.state().agent_services.clone();
+        let services = owner.0.state().host.agent_services.clone();
         if let Some(services) = &services {
             services
                 .authorize(caller, &message.target)
@@ -1142,7 +1146,7 @@ impl AgentControlHost for StudioAgentHost {
             });
         }
         if owner.thread(&message.target).is_none() {
-            let services = owner.0.state().agent_services.clone();
+            let services = owner.0.state().host.agent_services.clone();
             if let Some(services) = services {
                 services
                     .activate_child(&owner, caller, &message.target)
@@ -1350,7 +1354,7 @@ impl AgentControlHost for StudioAgentHost {
             }
             rows.push(row);
         }
-        let services = owner.0.state().agent_services.clone();
+        let services = owner.0.state().host.agent_services.clone();
         if let Some(services) = services {
             let loaded = rows
                 .iter()
@@ -1440,7 +1444,7 @@ impl AgentControlHost for StudioAgentHost {
         let owner = self.owner()?;
         let root_operation = owner.agent_operation(caller).await;
         self.validate_instance()?;
-        let services = owner.0.state().agent_services.clone();
+        let services = owner.0.state().host.agent_services.clone();
         if let Some(services) = services {
             let admission = owner.clone();
             let root = caller.to_owned();
@@ -1509,7 +1513,7 @@ impl SessionRuntime {
                     }
                 }
             }
-            (any, native, state.agent_services.clone())
+            (any, native, state.host.agent_services.clone())
         };
         if let Some(services) = services {
             match services.events.members_for_root(root) {
@@ -1812,9 +1816,9 @@ pub(crate) mod archive_tests {
         root: String,
         factory: impl StudioChildFactory,
     ) -> Result<AgentSpawnResult, ControlError> {
-        owner.0.state().child_factory = Some(crate::thread_assembler::children::ChildFactory::new(
-            factory,
-        ));
+        owner.0.state().host.child_factory = Some(
+            crate::thread_assembler::children::ChildFactory::new(factory),
+        );
         let context = AgentCallContext {
             caller: crate::AgentId::new(root.clone()).unwrap(),
             call_id: "archive-first-write".into(),

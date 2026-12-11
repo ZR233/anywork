@@ -325,7 +325,7 @@ impl SessionRuntime {
                 return Err(ThreadAssemblyError::CloseDisposition(id.clone()));
             }
         }
-        let standalone = state.agent_services.is_none();
+        let standalone = state.host.agent_services.is_none();
         for (_, id) in targets {
             if let Some(entry) = state.session.members.entries.get_mut(id) {
                 // Standalone assemblers have no Studio persistence contract. Studio seals only
@@ -420,6 +420,7 @@ impl SessionRuntime {
                         .workspace_disposition
                         .unwrap_or_default();
                     state
+                        .host
                         .child_factory
                         .clone()
                         .map(|factory| (factory, disposition))

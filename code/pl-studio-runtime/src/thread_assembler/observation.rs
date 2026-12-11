@@ -202,11 +202,11 @@ impl SessionRuntime {
         if state.session.close.closing
             || !state.session.members.entries.is_empty()
             || state.session.activation.has_root_preparations()
-            || state.observation.is_some()
+            || state.host.observation.is_some()
         {
             return Err(ThreadAssemblyError::Closed);
         }
-        state.observation = Some(AssemblyObservation::from_callbacks(
+        state.host.observation = Some(AssemblyObservation::from_callbacks(
             observe,
             drain,
             current_turn,
@@ -229,7 +229,7 @@ impl SessionRuntime {
                 {
                     *observation_installed = true;
                 }
-                state.observation.clone()
+                state.host.observation.clone()
             };
         if let Some(observer) = observer
             && let Ok(resources) = self.native_resources(thread)
@@ -258,7 +258,7 @@ impl SessionRuntime {
         if self.execution_observation_was_not_installed(id) {
             return Ok(());
         }
-        let observer = self.0.state().observation.clone();
+        let observer = self.0.state().host.observation.clone();
         if let Some(observer) = observer {
             match observer {
                 AssemblyObservation::Native(delivery) => delivery.drain(id, purpose).await?,
@@ -283,6 +283,7 @@ impl SessionRuntime {
         let observer = self
             .0
             .state()
+            .host
             .observation
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
@@ -349,7 +350,7 @@ impl SessionRuntime {
             // physical admission immediately, but let Core join it during its own close.
             thread.begin_owned_resource_shutdown();
         }
-        let observer = self.0.state().observation.clone();
+        let observer = self.0.state().host.observation.clone();
         let observed: Option<futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>> =
             match observer {
                 Some(AssemblyObservation::Native(delivery)) => {
@@ -418,7 +419,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn current_terminal_turn(&self, id: &str) -> Option<Arc<crate::Turn>> {
-        let observer = self.0.state().observation.clone()?;
+        let observer = self.0.state().host.observation.clone()?;
         match observer {
             AssemblyObservation::Native(delivery) => delivery.current_turn(id),
             #[cfg(test)]

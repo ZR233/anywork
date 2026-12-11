@@ -1880,6 +1880,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         let services = owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("agent services")?;

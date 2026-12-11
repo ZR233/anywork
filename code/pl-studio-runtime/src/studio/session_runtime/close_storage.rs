@@ -2,9 +2,9 @@
 
 use super::{ClosePurpose, EntryPurpose, SessionRuntime, ThreadAssemblyError};
 use any_agent::thread::{ThreadError, ThreadLifecycle};
-pub(crate) use pl_studio_session::close_storage::{
-    CloseStorage, NativeStorageAttachment, StorageAttachment, wait_with_confirmed_current,
-};
+pub(crate) use pl_studio_session::close_storage::{CloseStorage, wait_with_confirmed_current};
+#[cfg(test)]
+pub(crate) use pl_studio_session::close_storage::{NativeStorageAttachment, StorageAttachment};
 use pl_studio_session::{
     close_storage::{
         PrivateStorageJoin, join_deleted_storage, join_preserved_storage,
@@ -20,7 +20,7 @@ impl SessionRuntime {
         &self,
         id: &str,
     ) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().agent_services.clone() };
+        let services = { self.0.state().host.agent_services.clone() };
         if let Some(services) = services {
             pl_studio_session::close_storage::require_activation_checkpoint_ready(
                 services.store.product(),
@@ -45,7 +45,7 @@ impl SessionRuntime {
             crate::thread_assembler::AcpCloseWait::Bounded,
         )
         .await?;
-        let services = { self.0.state().agent_services.clone() };
+        let services = { self.0.state().host.agent_services.clone() };
         let Some(services) = services else {
             return Ok(());
         };
@@ -133,7 +133,7 @@ impl SessionRuntime {
             return Ok(());
         }
         let services =
-            { self.0.state().agent_services.clone() }.ok_or(ThreadAssemblyError::Closed)?;
+            { self.0.state().host.agent_services.clone() }.ok_or(ThreadAssemblyError::Closed)?;
         if services
             .store
             .thread_preparation(&record.id)
@@ -169,7 +169,7 @@ impl SessionRuntime {
         &self,
         id: &str,
     ) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().agent_services.clone() };
+        let services = { self.0.state().host.agent_services.clone() };
         let preparation = match &services {
             Some(services) => services
                 .store
@@ -320,6 +320,7 @@ impl SessionRuntime {
             (
                 statistics,
                 state
+                    .host
                     .agent_services
                     .as_ref()
                     .map(|services| services.statistics.clone()),
@@ -336,7 +337,7 @@ impl SessionRuntime {
         retired: bool,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().agent_services.clone() };
+        let services = { self.0.state().host.agent_services.clone() };
         if let Some(services) = services {
             let record = if purpose == ClosePurpose::Delete {
                 services.store.thread_preparation_for_deletion(id).await
@@ -504,6 +505,7 @@ impl SessionRuntime {
                     let services = self
                         .0
                         .state()
+                        .host
                         .agent_services
                         .clone()
                         .ok_or(ThreadAssemblyError::Closed)?;
@@ -631,7 +633,7 @@ impl SessionRuntime {
         let Some(token) = token else {
             return Ok(false);
         };
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return Ok(false);
         };
         Ok(services
@@ -788,7 +790,7 @@ impl SessionRuntime {
                     preparation_storage: Some(token),
                     completion,
                     ..
-                }) => state.agent_services.clone().map(|services| {
+                }) => state.host.agent_services.clone().map(|services| {
                     (
                         services.store.product().clone(),
                         token.clone(),

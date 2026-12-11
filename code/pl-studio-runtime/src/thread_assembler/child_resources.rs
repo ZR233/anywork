@@ -64,7 +64,7 @@ impl super::SessionRuntime {
     pub(crate) fn publish_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
         let unpublished = state.session.publish_native_child(id)?;
-        if let Some(services) = &state.agent_services {
+        if let Some(services) = &state.host.agent_services {
             services.factory.publish_native_tool_admission(id);
         }
         drop(state);
@@ -138,7 +138,7 @@ impl super::SessionRuntime {
             super::AcpCloseWait::Bounded,
         )
         .await?;
-        let services = { self.0.state().agent_services.clone() };
+        let services = { self.0.state().host.agent_services.clone() };
         let stopped = UnpublishedChild::confirm_stopped(
             id,
             services.as_ref().map(|services| services.store.product()),

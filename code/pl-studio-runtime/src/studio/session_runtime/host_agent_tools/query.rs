@@ -102,7 +102,7 @@ impl SessionRuntime {
         has_native_child: bool,
         catalog_frozen: bool,
     ) -> Result<Option<Registration>, ThreadAssemblyError> {
-        if self.0.state().agent_services.is_none() {
+        if self.0.state().host.agent_services.is_none() {
             return Err(ThreadAssemblyError::Resource {
                 operation: "prepare Agent query catalog",
                 source: Box::new(std::io::Error::other(

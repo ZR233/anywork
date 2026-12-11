@@ -175,18 +175,17 @@ pub(crate) use pl_studio_session::session_state::ChildReservation;
 #[cfg(test)]
 pub(crate) use pl_studio_session::session_state::PreparingChild;
 
-impl super::State {
-    fn child_admission(
-        &self,
-        context: &pl_tool::collaboration::control::AgentCallContext,
-    ) -> Result<(String, ChildFactory), ThreadAssemblyError> {
-        let caller = self.session.require_child_caller(context)?;
-        let factory = self
-            .child_factory
-            .clone()
-            .ok_or(ThreadAssemblyError::Closed)?;
-        Ok((caller, factory))
-    }
+fn child_admission(
+    state: &super::State,
+    context: &pl_tool::collaboration::control::AgentCallContext,
+) -> Result<(String, ChildFactory), ThreadAssemblyError> {
+    let caller = state.session.require_child_caller(context)?;
+    let factory = state
+        .host
+        .child_factory
+        .clone()
+        .ok_or(ThreadAssemblyError::Closed)?;
+    Ok((caller, factory))
 }
 
 impl super::SessionRuntime {
@@ -195,7 +194,7 @@ impl super::SessionRuntime {
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<ChildFactory, ThreadAssemblyError> {
         let state = self.0.state();
-        state.child_admission(context).map(|(_, factory)| factory)
+        child_admission(&state, context).map(|(_, factory)| factory)
     }
 
     pub(crate) fn reserve_child(
@@ -203,7 +202,7 @@ impl super::SessionRuntime {
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<(ChildFactory, ChildReservation), ThreadAssemblyError> {
         let mut state = self.0.state();
-        let (caller, factory) = state.child_admission(context)?;
+        let (caller, factory) = child_admission(&state, context)?;
         state.session.require_child_capacity(&caller)?;
         let id = crate::studio::new_id("thread");
         // Preparation belongs to the session; a published child must not inherit call cancellation.

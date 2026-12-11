@@ -187,7 +187,7 @@ async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() 
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner).await?;
-    let services = fixture.owner.0.state().agent_services.clone().unwrap();
+    let services = fixture.owner.0.state().host.agent_services.clone().unwrap();
     let source_thread = fixture.add("child", Some("parent")).await?;
     source_thread
         .send_message(any_agent::thread::inbox::ThreadMessage {
@@ -543,7 +543,7 @@ async fn replay_after_recipient_acceptance(before_source_ack: bool) -> Result<()
         let fixture = Fixture::new(store.clone())?;
         resources.install(&fixture.owner).await?;
         // Recipient acceptance/cleanup completes, but the terminal operation has not yet settled.
-        let services = fixture.owner.0.state().agent_services.clone().unwrap();
+        let services = fixture.owner.0.state().host.agent_services.clone().unwrap();
         if !before_source_ack {
             services
                 .redeliver_parent_report(&fixture.owner, &parent.id, original.clone())

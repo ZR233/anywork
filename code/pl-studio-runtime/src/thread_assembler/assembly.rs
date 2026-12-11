@@ -48,7 +48,7 @@ impl SessionRuntime {
                 state.storage_attachment.clone(),
                 thread.clone(),
                 storage.binding(),
-                state.agent_services.is_some(),
+                state.host.agent_services.is_some(),
             )
         });
         state.session.members.register_paused_native(
@@ -133,7 +133,7 @@ impl SessionRuntime {
         }
         let mut state = self.0.state();
         let ready = state.session.complete_native_installation(&spec.id)?;
-        if ready && let Some(services) = &state.agent_services {
+        if ready && let Some(services) = &state.host.agent_services {
             services.factory.publish_native_tool_admission(&spec.id);
         }
         Ok::<_, ThreadAssemblyError>(())
@@ -251,30 +251,18 @@ impl SessionRuntime {
         resources: Option<crate::session::PreparedResources>,
     ) -> Result<Reservation, ThreadAssemblyError> {
         use crate::session::PreparedResources;
-        let mut state = self.0.state();
-        let registry = self.0.clone();
-        state.session.reserve(
-            id,
-            parent,
-            |unpublished| {
-                let resources = resources.unwrap_or_else(|| {
-                    PreparedResources::Native(unpublished.map_or_else(
-                        || Arc::new(crate::session::NativeResources::default()) as _,
-                        |child| child.workspace.native_resources(),
-                    ))
-                });
-                let cancellation = match &resources {
-                    PreparedResources::Native(_) => Default::default(),
-                    PreparedResources::Acp(acp) => acp.host().cancellation.clone(),
-                };
-                (resources, cancellation)
-            },
-            move |id| {
-                let mut state = registry.state();
-                state.session.release_reservation(id);
-                drop(state);
-                registry.changed.notify_waiters();
-            },
-        )
+        self.0.reserve_member(id, parent, |unpublished| {
+            let resources = resources.unwrap_or_else(|| {
+                PreparedResources::Native(unpublished.map_or_else(
+                    || Arc::new(crate::session::NativeResources::default()) as _,
+                    |child| child.workspace.native_resources(),
+                ))
+            });
+            let cancellation = match &resources {
+                PreparedResources::Native(_) => Default::default(),
+                PreparedResources::Acp(acp) => acp.host().cancellation.clone(),
+            };
+            (resources, cancellation)
+        })
     }
 }

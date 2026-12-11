@@ -131,28 +131,15 @@ pub(crate) use pl_studio_session::session_state::FailedPreparation;
 #[cfg(test)]
 pub(crate) use pl_studio_session::session_state::Preparation;
 
-/// One transaction boundary for registration, activation publication and close admission.
-/// Sub-owners never acquire independent locks: a commit spanning them remains atomic.
-#[derive(Debug)]
-pub(crate) struct State {
-    pub(crate) session: pl_studio_session::session_state::SessionState,
-    pub(crate) storage_attachment: Arc<dyn close_storage::StorageAttachment>,
+/// Installation data that still depends on the Runtime's physical composition.
+#[derive(Debug, Default)]
+pub(crate) struct RuntimeAssembly {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            session: Default::default(),
-            storage_attachment: Arc::new(close_storage::NativeStorageAttachment),
-            agent_services: None,
-            observation: None,
-            child_factory: None,
-        }
-    }
-}
+pub(crate) type State = pl_studio_session::generation::GenerationState<RuntimeAssembly>;
 
 pub(crate) use pl_studio_session::members::EntryPurpose;
 
@@ -182,63 +169,26 @@ impl SessionAssignment {
     }
 }
 
-pub(crate) struct AssignmentGuard<'a> {
-    state: std::sync::MutexGuard<'a, State>,
-}
+pub(crate) type AssignmentGuard<'a> =
+    pl_studio_session::generation::AssignmentGuard<'a, RuntimeAssembly>;
 
-impl<'a> AssignmentGuard<'a> {
-    pub(crate) fn new(state: std::sync::MutexGuard<'a, State>) -> Self {
-        Self { state }
-    }
-}
-
-impl AssignmentGuard<'_> {
-    #[cfg(test)]
-    pub(crate) fn ensure_pre_assembly(&self) -> Result<(), ThreadAssemblyError> {
-        if self.state.session.close.closing
-            || !self.state.session.members.entries.is_empty()
-            || self.state.session.activation.has_root_preparations()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn admission(
-        &self,
-        assignment: &SessionAssignment,
-    ) -> pl_studio_session::AssignmentAdmission<ThreadAssemblyError> {
-        self.state
-            .session
-            .assignment_admission(self.slots_fit(assignment))
-    }
-
-    pub(crate) fn accepts(
-        &self,
-        assignment: &SessionAssignment,
-    ) -> Result<(), ThreadAssemblyError> {
-        self.state
-            .session
-            .require_assignment(self.slots_fit(assignment))
-    }
-
-    pub(crate) fn commit(&mut self, assignment: &SessionAssignment) {
+impl pl_studio_session::generation::HostAssignment<SessionAssignment> for RuntimeAssembly {
+    fn install(&mut self, assignment: &SessionAssignment) {
         match assignment.kind() {
             AssignmentKind::Installation {
                 services,
                 child_factory,
             } => {
                 if let Some(services) = services {
-                    self.state.agent_services = Some(Arc::clone(services));
+                    self.agent_services = Some(Arc::clone(services));
                 }
-                self.state.child_factory = Some(child_factory.clone());
+                self.child_factory = Some(child_factory.clone());
             }
             AssignmentKind::Observation(observation) => {
-                self.state.observation = Some(observation.clone());
+                self.observation = Some(observation.clone());
             }
             AssignmentKind::WorkspaceRecovery(publisher) => {
                 let services = self
-                    .state
                     .agent_services
                     .as_mut()
                     .expect("recovery admission requires agent services");
@@ -248,17 +198,14 @@ impl AssignmentGuard<'_> {
         }
     }
 
-    // The host binds its actual factory/observation/recovery slots under the table's
-    // existing assignment guard. Session evaluates domain availability for every slot.
-    fn slots_fit(&self, assignment: &SessionAssignment) -> bool {
+    fn fits(&self, assignment: &SessionAssignment) -> bool {
         match assignment.kind() {
             AssignmentKind::Installation { services, .. } => {
-                (services.is_none() || self.state.agent_services.is_none())
-                    && self.state.child_factory.is_none()
+                (services.is_none() || self.agent_services.is_none())
+                    && self.child_factory.is_none()
             }
-            AssignmentKind::Observation(_) => self.state.observation.is_none(),
+            AssignmentKind::Observation(_) => self.observation.is_none(),
             AssignmentKind::WorkspaceRecovery(_) => self
-                .state
                 .agent_services
                 .as_ref()
                 .is_some_and(|services| services.workspace_recovery.is_none()),
@@ -266,17 +213,7 @@ impl AssignmentGuard<'_> {
     }
 }
 
-pub(crate) type Registry = pl_studio_session::generation::GenerationRegistry<State>;
-
-impl pl_studio_session::generation::GenerationResources for State {
-    fn seal(&mut self) {
-        self.session.seal_execution();
-    }
-
-    fn cancel_on_drop(&mut self) {
-        self.session.cancel_preparations_and_members();
-    }
-}
+pub(crate) type Registry = pl_studio_session::generation::GenerationRegistry<RuntimeAssembly>;
 
 pub(crate) use crate::session::SessionRuntime;
 

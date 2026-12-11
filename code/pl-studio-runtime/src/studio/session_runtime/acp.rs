@@ -309,6 +309,7 @@ impl SessionRuntime {
                     })
                     .or_else(|| {
                         state
+                            .host
                             .agent_services
                             .as_ref()?
                             .events
@@ -361,6 +362,7 @@ impl SessionRuntime {
         let (parent, native) = {
             let state = self.0.state();
             let services = state
+                .host
                 .agent_services
                 .as_ref()
                 .ok_or(ThreadAssemblyError::Closed)?;
@@ -384,7 +386,7 @@ impl SessionRuntime {
             let generation = generation.clone();
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
-                let services = owner.0.state().agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
+                let services = owner.0.state().host.agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
                 let status_text = match &completed.result {
                     Ok(response) => serde_json::to_value(response.stop_reason)
                         .ok()

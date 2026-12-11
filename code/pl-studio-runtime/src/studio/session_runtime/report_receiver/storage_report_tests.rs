@@ -337,6 +337,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
             .owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("real report services")?;
@@ -853,6 +854,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
             .owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("close services")?;
@@ -970,6 +972,7 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
         .owner
         .0
         .state()
+        .host
         .agent_services
         .clone()
         .context("real report services")?;
