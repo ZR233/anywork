@@ -67,7 +67,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 
 现役目录调用由 Runtime 连接 `pl-studio-session::directory_state`：Session 维护唯一的有序索引、成员/子交互及其修订，使用 Storage 的产品库和原写回队列；Runtime 适配观察作用域，不重做索引。冷读由 Session 判定成员资格并打开历史，在没有活动目录条目时才读取已存目录，不为读请求激活会话。Native 可靠交付由 `pl-studio-session::native_delivery` 消费原 effect，通过窄端口与原执行 owner、Storage writer 和产品观察接线交接。
 
-现役 `SessionRuntime` 在原代次锁内持有具体 `pl-studio-session::SessionService`；成员登记、准备资格、发布、准备结果与失败保留共用该状态。Native 与 ACP 仍各自打开物理资源、验证就绪并执行协议操作。其发送共用直接子成员授权，取消共用后代范围判定，但实际提交仍绑定原 Native execution ID 或 ACP run。Runtime 仍拥有外层 `SessionRuntime`、安装槽、资源工厂、协议操作和部分观察及关闭编排，不能视为已完成全部会话迁出。
+应用级 `pl-studio-session::SessionService` 拥有唯一会话表、目录读写及生命周期协调。每个会话代次由 Session 的具体 owner 在原锁内维护 `SessionState`：成员、准备、发布和关闭共用同一份状态；代次外通过业务命令推进，不直接修改成员表。Native 与 ACP 共用成员发送资格与后代取消范围，分别绑定原 Native execution ID 或 ACP run。Runtime 注入必要的物理资源与协议能力，不再维护一份会话生命周期。
 
 裁剪构建仍使用 `pl-studio-migration` 的基础接口；关闭完整迁移和 Bot 特性时，不启用旧解码或连接器实现。使用统计账本的 Session 链路与只用统计 DTO 的协议链路不同：后者不因依赖 `pl-studio-statistics` 而启用数据库。
 
@@ -107,7 +107,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-studio-connectors` | 拥有 `ConnectorManager`、Bot 现役配置、注册凭据与连接代次、配对和入站准入、唯一会话 lane、发送回执及飞书协议。Runtime 装配历史兼容入口与会话/工具资源能力；连接器不反向依赖 Runtime 或 `pl-studio-migration`。 |
 | `pl-studio-config` | 拥有 `ConfigStore`、`ConfigRuntime`、期望配置和版本、模型目录、Profile/MCP/账号配置及凭据读写。领域只发布快照和作用域 revision；启动维护、实际 Agent/模式注册表及 GUI 观察适配由相应 owner 提供，不反向依赖 Runtime。 |
 | `pl-studio-db-support` | 多个 SQLite 文件家族共用的路径打开选项与错误分类；不执行产品事务，不持有业务状态或写入者。 |
-| `pl-studio-session` | 唯一会话表与代次登记、具体 `SessionService` 的准备与发布、有序目录及子交互索引、成员授权与冷读、首输入去重、Native 驻留、时间线投影与可靠交付 worker；不依赖 Runtime、连接器或 exporter。 |
+| `pl-studio-session` | 应用级 `SessionService`、唯一会话表、代次 owner 与 `SessionState`、会话读写与草稿、成员与资源生命周期、ConversationStore 注册、Native 时间线与可靠交付；不依赖 Runtime、连接器或 exporter。 |
 | `pl-studio-storage` | 现行产品库 Catalog/Settings/Workspace、附件原件和访问 gate、会话目录写回、可靠 History 写入队列和事务、真实回执、固定切点读取与租约，以及关闭记录的持久化格式；不依赖 Runtime 或 Session |
 | `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；`current.json` 旧 schema 1–3 的显式转换；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-runtime` | 实例准入、跨领域组装、恢复和关闭编排、产品目录与观察接线（见 [14](./14-runtime-host.md)）。配置、统计、机器人从各自 owner 取事实；Runtime 仍承载具体会话/执行装配及产品存储接线，目标职责见 §2.1。上层协议转换留给 FRB、CLI 等实际消费者。 |
