@@ -15,7 +15,7 @@ use crate::{
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{AcpDefinitionEntry, AcpDefinitionsSnapshot, ConfigRuntime};
-use crate::studio::{StudioStore, unix_seconds};
+use crate::studio::{paths::StudioPaths, unix_seconds};
 
 use pl_remote_helper::Executor;
 
@@ -285,7 +285,7 @@ impl Registry {
 }
 
 pub(super) struct AcpAccountInner {
-    pub(super) store: StudioStore,
+    pub(super) paths: StudioPaths,
     pub(super) config: ConfigRuntime,
     pub(super) workers: Executor,
     pub(super) mcp_source: crate::host_mcp_assets::HostMcpSource,
@@ -297,13 +297,13 @@ pub(super) struct AcpAccountInner {
 
 impl AcpAccountInner {
     pub(super) fn new(
-        store: StudioStore,
+        paths: StudioPaths,
         config: ConfigRuntime,
         workers: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
         Self {
-            store,
+            paths,
             config,
             workers,
             mcp_source,

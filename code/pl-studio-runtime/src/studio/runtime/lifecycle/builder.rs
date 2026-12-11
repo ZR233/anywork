@@ -73,20 +73,23 @@ impl StudioRuntime {
         let worktrees =
             crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
         let persistence = writer;
-        let account_usage = AccountUsageRuntime::new(store.clone(), config_runtime.clone());
+        let account_usage =
+            AccountUsageRuntime::new(store.product().clone(), config_runtime.clone());
         // ACP 认证 owner 只持有身份与操作事实；构造期不启动任何外部程序，只把当前配置的
         // 连接身份登记为 `Unchecked`。
         let acp_accounts = super::super::acp_accounts::AcpAccountRuntime::new(
-            store.clone(),
+            store.product().paths().clone(),
             config_runtime.clone(),
             local_executor.clone(),
             host_mcp_source.clone(),
         );
         // 官方 server 准备 owner 只持有独立快照与操作槽位；构造期不读取 registry、不写文件。
-        let acp_install =
-            super::super::acp_install::AcpInstallRuntime::new(store.clone(), acp_accounts.clone());
+        let acp_install = super::super::acp_install::AcpInstallRuntime::new(
+            store.product().paths().clone(),
+            acp_accounts.clone(),
+        );
         let acp_detection = super::super::acp_detection::AcpLocalDetectionRuntime::new(
-            store.clone(),
+            store.product().paths().clone(),
             local_executor.clone(),
         );
         let updater = StudioUpdateRuntime::new()?;

@@ -734,7 +734,7 @@ pub(super) async fn spawn_process(
             retryable: true,
         })?;
     let resolved = super::super::acp_launch::resolve_launch(
-        &inner.store,
+        &inner.paths,
         definition,
         &probe_dir,
         cancellation,

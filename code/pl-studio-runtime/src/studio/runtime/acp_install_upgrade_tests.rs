@@ -508,14 +508,25 @@ async fn mock_http_install_and_upgrade_from_1_5_2_to_1_5_3() -> Result<()> {
 #[tokio::test]
 async fn offline_scan_prefers_highest_supported_and_fails_closed_on_corrupt_latest() -> Result<()> {
     let (_home, runtime) = test_runtime(|_| Ok(())).await?;
-    let retired =
-        seed_synthetic_install_version(&runtime.store, "1.4.5", b"#!/bin/sh\necho 1.4.5\n");
-    seed_synthetic_install_version(&runtime.store, "1.5.2", b"#!/bin/sh\necho 1.5.2\n");
-    seed_synthetic_install_version(&runtime.store, "1.5.3", b"#!/bin/sh\necho 1.5.3\n");
+    let retired = seed_synthetic_install_version(
+        runtime.store.product().paths(),
+        "1.4.5",
+        b"#!/bin/sh\necho 1.4.5\n",
+    );
+    seed_synthetic_install_version(
+        runtime.store.product().paths(),
+        "1.5.2",
+        b"#!/bin/sh\necho 1.5.2\n",
+    );
+    seed_synthetic_install_version(
+        runtime.store.product().paths(),
+        "1.5.3",
+        b"#!/bin/sh\necho 1.5.3\n",
+    );
 
     let cancel = CancellationToken::new();
     let verified = super::verified_install(
-        &runtime.store,
+        runtime.store.product().paths(),
         crate::config::AcpProvider::Antigravity,
         &cancel,
     )
@@ -527,7 +538,7 @@ async fn offline_scan_prefers_highest_supported_and_fails_closed_on_corrupt_late
     // Corrupt highest version: must fail closed rather than silently falling back to 1.5.2
     std::fs::write(&verified.program, b"#!/bin/sh\necho x.y.z\n")?;
     let error = super::verified_install(
-        &runtime.store,
+        runtime.store.product().paths(),
         crate::config::AcpProvider::Antigravity,
         &cancel,
     )
@@ -543,14 +554,15 @@ async fn offline_scan_prefers_highest_supported_and_fails_closed_on_corrupt_late
 #[tokio::test]
 async fn offline_scan_distinguishes_unsupported_versions_from_invalid_receipts() -> Result<()> {
     let (_home, runtime) = test_runtime(|_| Ok(())).await?;
-    let retired = seed_synthetic_install_version(&runtime.store, "1.4.5", b"retired");
+    let retired =
+        seed_synthetic_install_version(runtime.store.product().paths(), "1.4.5", b"retired");
     for version in ["0.9.0", "1.5.1", "1.6.0-beta.1", "1.6.0+build.1", "2.0.0"] {
-        seed_synthetic_install_version(&runtime.store, version, b"unsupported");
+        seed_synthetic_install_version(runtime.store.product().paths(), version, b"unsupported");
     }
     let cancel = CancellationToken::new();
     let provider = crate::config::AcpProvider::Antigravity;
 
-    let error = super::verified_install(&runtime.store, provider, &cancel)
+    let error = super::verified_install(runtime.store.product().paths(), provider, &cancel)
         .await
         .expect_err("unsupported versions cannot be started");
     assert_eq!(error, PrepareFailure::PreparationRequired);
@@ -558,14 +570,14 @@ async fn offline_scan_distinguishes_unsupported_versions_from_invalid_receipts()
     let retired_dir = retired.parent().unwrap();
     let mismatched_dir = retired_dir.with_file_name("0".repeat(64));
     std::fs::rename(retired_dir, &mismatched_dir)?;
-    let error = super::verified_install(&runtime.store, provider, &cancel)
+    let error = super::verified_install(runtime.store.product().paths(), provider, &cancel)
         .await
         .expect_err("a retired receipt still has to match its storage key");
     assert_eq!(error, PrepareFailure::InstallationInvalid);
 
     std::fs::rename(mismatched_dir, retired_dir)?;
-    seed_synthetic_install_version(&runtime.store, "malformed", b"invalid");
-    let error = super::verified_install(&runtime.store, provider, &cancel)
+    seed_synthetic_install_version(runtime.store.product().paths(), "malformed", b"invalid");
+    let error = super::verified_install(runtime.store.product().paths(), provider, &cancel)
         .await
         .expect_err("a malformed version still fails verification");
     assert_eq!(error, PrepareFailure::InstallationInvalid);
