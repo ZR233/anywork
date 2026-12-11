@@ -536,18 +536,16 @@ impl StudioThreadFactory {
             tools = tools.with_lsp(lsp_host.registry, paths).await?;
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
-        #[cfg(feature = "bot")]
-        if thread_id == root_thread_id {
-            let bot_tools_enabled = match &preparation {
+        if thread_id == root_thread_id
+            && let Some(provider) = &self.services.bot_tools
+        {
+            let frozen_enabled = match &preparation {
                 CatalogPreparation::Refresh {
-                    bot_tools_enabled: Some(enabled),
-                    ..
-                } => *enabled,
-                _ => self.services.bots.has_authorized_bot(&project.id).await,
+                    bot_tools_enabled, ..
+                } => *bot_tools_enabled,
+                _ => None,
             };
-            if bot_tools_enabled {
-                tools = tools.with_bot_tools(self.services.bots.clone(), project.id.clone())?;
-            }
+            tools = tools.with_tools(provider.registrations(&project.id, frozen_enabled).await?);
         }
         let policies = match &preparation {
             CatalogPreparation::Refresh {

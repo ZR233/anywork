@@ -229,26 +229,6 @@ impl StudioThreadTools {
         Ok(self)
     }
 
-    #[cfg(feature = "bot")]
-    pub fn with_bot_tools(
-        mut self,
-        runtime: pl_studio_connectors::manager::ConnectorManager,
-        workspace_id: String,
-    ) -> Result<Self, ThreadAssemblyError> {
-        let host =
-            std::sync::Arc::new(pl_studio_connectors::manager::StudioBotSessionHost { runtime });
-        for kind in [
-            pl_tool::bots::BotToolKind::ListBots,
-            pl_tool::bots::BotToolKind::ListConversations,
-            pl_tool::bots::BotToolKind::ReadMessages,
-            pl_tool::bots::BotToolKind::SendMessage,
-        ] {
-            let (declaration, tool) = kind.prepare(host.clone(), workspace_id.clone())?;
-            self.registrations.push(declaration.attach(tool));
-        }
-        Ok(self)
-    }
-
     /// Binds language-service tools to the selected physical workspace without rebuilding them each Turn.
     ///
     /// # Errors

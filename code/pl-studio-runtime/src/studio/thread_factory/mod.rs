@@ -65,10 +65,29 @@ pub(in crate::studio) struct StudioThreadServices {
     pub skills: crate::studio::runtime::SkillCatalogRuntime,
     pub thread_modes: crate::mode::ThreadModeManager,
     pub ssh_manager: Arc<pl_tool::remote::SshManager>,
-    #[cfg(feature = "bot")]
-    pub bots: pl_studio_connectors::manager::ConnectorManager,
+    pub bot_tools: Option<Arc<dyn BotToolProvider>>,
     pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
     pub non_interactive: bool,
+}
+
+/// Connector-backed capabilities used during native Thread preparation.
+pub(in crate::studio) trait BotToolProvider: Send + Sync {
+    fn registrations<'a>(
+        &'a self,
+        project_id: &'a str,
+        frozen_enabled: Option<bool>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<
+            Vec<any_agent::tool::opaque::Registration>,
+            crate::thread_assembler::ThreadAssemblyError,
+        >,
+    >;
+
+    fn is_legacy_session<'a>(
+        &'a self,
+        root_thread_id: &'a str,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<bool>>;
 }
 
 /// Assembles fresh model and tool instances from product inputs.

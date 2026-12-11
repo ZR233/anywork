@@ -117,7 +117,9 @@ impl StudioRuntime {
                 thread_modes: thread_modes.clone(),
                 ssh_manager: ssh_manager.clone(),
                 #[cfg(feature = "bot")]
-                bots: bots.clone(),
+                bot_tools: Some(std::sync::Arc::new(bots.clone())),
+                #[cfg(not(feature = "bot"))]
+                bot_tools: None,
                 run_export: run_export.clone(),
                 non_interactive,
                 instructions: builtin.instructions().clone(),

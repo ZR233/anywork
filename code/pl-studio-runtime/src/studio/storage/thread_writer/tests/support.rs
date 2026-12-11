@@ -177,7 +177,9 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         thread_modes,
         ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
         #[cfg(feature = "bot")]
-        bots,
+        bot_tools: Some(Arc::new(bots)),
+        #[cfg(not(feature = "bot"))]
+        bot_tools: None,
         run_export: None,
         non_interactive: false,
     });

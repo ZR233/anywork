@@ -63,3 +63,50 @@ pub(crate) fn verified_bot_owner(
 #[cfg(all(test, feature = "bot"))]
 #[path = "bot_owner_tests.rs"]
 mod tests;
+
+#[cfg(feature = "bot")]
+impl super::thread_factory::BotToolProvider for pl_studio_connectors::manager::ConnectorManager {
+    fn registrations<'a>(
+        &'a self,
+        project_id: &'a str,
+        frozen_enabled: Option<bool>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<
+            Vec<any_agent::tool::opaque::Registration>,
+            crate::thread_assembler::ThreadAssemblyError,
+        >,
+    > {
+        Box::pin(async move {
+            let enabled = match frozen_enabled {
+                Some(enabled) => enabled,
+                None => self.has_authorized_bot(project_id).await,
+            };
+            if !enabled {
+                return Ok(Vec::new());
+            }
+            let host = std::sync::Arc::new(pl_studio_connectors::manager::StudioBotSessionHost {
+                runtime: self.clone(),
+            });
+            [
+                pl_tool::bots::BotToolKind::ListBots,
+                pl_tool::bots::BotToolKind::ListConversations,
+                pl_tool::bots::BotToolKind::ReadMessages,
+                pl_tool::bots::BotToolKind::SendMessage,
+            ]
+            .into_iter()
+            .map(|kind| {
+                let (declaration, tool) = kind.prepare(host.clone(), project_id.to_owned())?;
+                Ok(declaration.attach(tool))
+            })
+            .collect()
+        })
+    }
+
+    fn is_legacy_session<'a>(
+        &'a self,
+        root_thread_id: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { Ok(Self::is_legacy_session(self, root_thread_id).await?) })
+    }
+}

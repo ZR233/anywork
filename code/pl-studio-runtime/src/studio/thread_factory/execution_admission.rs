@@ -86,22 +86,17 @@ impl StudioThreadFactory {
                 .map(crate::studio::bot_owner::bot_owner)
                 .transpose()?
                 .flatten();
-            #[cfg(feature = "bot")]
             let legacy_owner = if frozen_owner.is_none() {
-                self.services
-                    .bots
-                    .is_legacy_session(&thread.root_thread_id)
-                    .await?
-            } else {
-                false
-            };
-            #[cfg(not(feature = "bot"))]
-            let legacy_owner = if frozen_owner.is_none() {
-                pl_studio_migration::legacy_bot_ownership::owns_thread(
-                    &self.services.store.paths().bots_dir(),
-                    &thread.root_thread_id,
-                )
-                .await?
+                match &self.services.bot_tools {
+                    Some(provider) => provider.is_legacy_session(&thread.root_thread_id).await?,
+                    None => {
+                        pl_studio_migration::legacy_bot_ownership::owns_thread(
+                            &self.services.store.paths().bots_dir(),
+                            &thread.root_thread_id,
+                        )
+                        .await?
+                    }
+                }
             } else {
                 false
             };
