@@ -319,7 +319,7 @@ impl SessionRuntime {
         request: &ReviewFeedbackDelivery<'_>,
         target_id: &str,
     ) -> Result<String> {
-        let reviewer = services.record(request.reviewer).await?;
+        let reviewer = services.product.record(request.reviewer)?;
         self.ensure_agent_admission_open(request.reviewer)?;
         let reviewer_thread = self
             .thread(request.reviewer)
@@ -338,10 +338,10 @@ impl SessionRuntime {
         let parent = reviewer
             .parent_thread_id
             .context("reviewer has no parent")?;
-        let target = services.record(target_id).await?;
+        let target = services.product.record(target_id)?;
         ensure!(
             !target.archived
-                && services.direct_child(&parent, target_id)?
+                && services.product.direct_child(&parent, target_id)?
                 && target.root_thread_id == reviewer.root_thread_id
                 && target.workspace_id == reviewer.workspace_id,
             "review relationship is no longer valid"
@@ -576,10 +576,10 @@ impl SessionRuntime {
             .agent_services
             .clone()
             .context("review services unavailable")?;
-        let record = services.record(target).await?;
-        let root = services.record(parent).await?;
+        let record = services.product.record(target)?;
+        let root = services.product.record(parent)?;
         ensure!(
-            services.direct_child(parent, target)?
+            services.product.direct_child(parent, target)?
                 && record.root_thread_id == root.root_thread_id
                 && record.workspace_id == root.workspace_id
                 && !record.archived,
@@ -661,10 +661,10 @@ impl SessionRuntime {
             .agent_services
             .clone()
             .context("review services unavailable")?;
-        let record = services.record(&target.agent_id).await?;
-        let root = services.record(parent).await?;
+        let record = services.product.record(&target.agent_id)?;
+        let root = services.product.record(parent)?;
         if record.archived
-            || !services.direct_child(parent, &target.agent_id)?
+            || !services.product.direct_child(parent, &target.agent_id)?
             || record.root_thread_id != root.root_thread_id
             || record.workspace_id != root.workspace_id
         {

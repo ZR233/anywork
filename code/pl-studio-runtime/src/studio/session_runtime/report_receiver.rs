@@ -494,7 +494,7 @@ impl StudioSessionOwner {
                         owner.drain_observation(parent).await?;
                         owner.join_close_storage(parent).await?;
                     }
-                    let record = self.record(parent).await?;
+                    let record = self.product.record(parent)?;
                     let current =
                         crate::studio::thread_factory::recovery::load_current_for_recovery(
                             &self.store,

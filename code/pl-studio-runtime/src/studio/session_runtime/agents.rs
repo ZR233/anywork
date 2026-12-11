@@ -1068,8 +1068,8 @@ impl AgentControlHost for StudioAgentHost {
         let services = owner.0.state().host.agent_services.clone();
         if let Some(services) = &services {
             services
+                .product
                 .authorize(caller, &message.target)
-                .await
                 .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
         }
         let acp_target = services.as_ref().is_some_and(|services| {

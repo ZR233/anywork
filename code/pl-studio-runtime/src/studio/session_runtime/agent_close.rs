@@ -50,9 +50,9 @@ impl StudioSessionOwner {
     ) -> Result<AgentCloseOutcome> {
         owner.ensure_agent_admission_open(&caller)?;
         ensure!(caller != target, "close target must be a strict descendant");
-        self.authorize(&caller, &target).await?;
-        let root = self.identity(&caller)?;
-        let target_identity = self.identity(&target)?;
+        self.product.authorize(&caller, &target)?;
+        let root = self.product.identity(&caller)?;
+        let target_identity = self.product.identity(&target)?;
         ensure!(
             root.parent_agent_id.is_none(),
             "close caller must be an active root"
@@ -61,7 +61,7 @@ impl StudioSessionOwner {
             CloseEvaluation::Record(evaluation) => {
                 evaluation.validate()?;
                 ensure!(
-                    self.direct_child(&caller, &target)?,
+                    self.product.direct_child(&caller, &target)?,
                     "only direct Native children can be evaluated; set skipEvaluation to close this descendant"
                 );
                 Some(crate::EvaluateAgentRequest {
@@ -72,8 +72,8 @@ impl StudioSessionOwner {
             CloseEvaluation::Skip => None,
         };
         let targets = self
-            .child_close_scope(&caller, &target_identity.agent_id)
-            .await?;
+            .product
+            .child_close_scope(&caller, &target_identity.agent_id)?;
         let target_backend = targets
             .iter()
             .find(|(_, id, _)| id == &target)
@@ -94,8 +94,8 @@ impl StudioSessionOwner {
         ensure!(
             targets
                 == self
-                    .child_close_scope(&caller, &target_identity.agent_id)
-                    .await?,
+                    .product
+                    .child_close_scope(&caller, &target_identity.agent_id)?,
             "child close scope changed during admission; retry"
         );
         let backends = targets
@@ -161,7 +161,7 @@ impl StudioSessionOwner {
         for (member, candidate) in prepared {
             let id = member.id();
             let mut fact = AgentCloseResult {
-                agent_id: self.identity(id)?.agent_id.to_string(),
+                agent_id: self.product.identity(id)?.agent_id.to_string(),
                 execution_closed: false,
                 worktree_cleanup: AgentWorktreeCleanup::Pending,
             };
@@ -220,28 +220,6 @@ impl StudioSessionOwner {
         })
     }
 
-    async fn child_close_scope(
-        &self,
-        caller: &str,
-        target: &crate::AgentId,
-    ) -> Result<Vec<(usize, String, crate::AgentBackendKind)>> {
-        let mut scope = Vec::new();
-        for (member, _) in self.factory.directory_rows_for_root(caller).await? {
-            if member.thread_id != caller {
-                let path = self.authorize(caller, &member.thread_id).await?;
-                if path.contains(target) {
-                    let backend = match member.backend {
-                        crate::AgentBackend::Native { .. } => crate::AgentBackendKind::Native,
-                        crate::AgentBackend::Acp { .. } => crate::AgentBackendKind::Acp,
-                    };
-                    scope.push((path.len(), member.thread_id, backend));
-                }
-            }
-        }
-        scope.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-        Ok(scope)
-    }
-
     async fn prepare_close_member(
         &self,
         owner: &SessionRuntime,
@@ -250,7 +228,7 @@ impl StudioSessionOwner {
     ) -> Result<(CloseMember, PreparedChildClose)> {
         match backend {
             crate::AgentBackendKind::Native => {
-                let record = self.record(&id).await?;
+                let record = self.product.record(&id)?;
                 let snapshot = if self.store.agent_close(&id).await?.is_some() {
                     None
                 } else if let Some(thread) = owner.observed_thread(&id) {

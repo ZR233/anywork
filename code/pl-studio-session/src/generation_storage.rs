@@ -1,4 +1,5 @@
 //! Generation-owned Native installation and private storage acknowledgements.
+mod directory;
 use crate::{
     ThreadAssemblyError,
     close_storage::{

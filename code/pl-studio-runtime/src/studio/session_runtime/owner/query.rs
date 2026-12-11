@@ -20,7 +20,7 @@ impl StudioSessionOwner {
     ) -> Result<SessionQueryResult> {
         let read = async {
             self.recovery
-                .ensure_thread_read_access(&self.record(&resolved_thread).await?)?;
+                .ensure_thread_read_access(&self.product.record(&resolved_thread)?)?;
             let agent_id = self
                 .events
                 .agent_execution_identity(&resolved_thread)
