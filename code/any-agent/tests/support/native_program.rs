@@ -110,7 +110,7 @@ pub fn controls(mut registrations: Vec<Registration>) -> Vec<Registration> {
     }
     registrations.push(any_agent::control::discover_tools::register().unwrap());
     registrations.push(any_agent::control::task_control::register().unwrap());
-    registrations.push(any_agent::control::end_turn::register().unwrap());
+    registrations.push(any_agent::control::return_control_now::register().unwrap());
     registrations.push(any_agent::control::wait::register().unwrap());
     registrations
 }
@@ -125,7 +125,7 @@ pub fn assert_controls(body: &Value) {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["discover_tools", "end_turn", "run_code", "task", "wait"],
+        ["discover_tools", "return_control_now", "run_code", "task", "wait"],
         "{body}"
     );
 }

@@ -1,7 +1,7 @@
 //! Controlled model and author futures around the real serial Thread Owner.
 use super::*;
 use crate::{
-    control::{ProgramTiming, discover_tools, end_turn, register_run_code, task_control, wait},
+    control::{ProgramTiming, discover_tools, register_run_code, return_control_now, task_control, wait},
     model::{ModelSession, ModelToolCall, PreparedModelCall},
     tool::{
         ToolOutput,
@@ -73,7 +73,7 @@ where
         run_code,
         discover_tools::register().unwrap(),
         task_control::register().unwrap(),
-        end_turn::register().unwrap(),
+        return_control_now::register().unwrap(),
         wait::register().unwrap(),
     ];
     thread
@@ -200,7 +200,7 @@ async fn next_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) -> ModelStep 
     names.sort_unstable();
     assert_eq!(
         names,
-        ["discover_tools", "end_turn", "run_code", "task", "wait"]
+        ["discover_tools", "return_control_now", "run_code", "task", "wait"]
     );
     step
 }
@@ -3831,7 +3831,7 @@ async fn raw_args_program_failure_summary_omits_child_dynamic_text_while_get_rea
             run_code,
             discover_tools::register().unwrap(),
             task_control::register().unwrap(),
-            end_turn::register().unwrap(),
+            return_control_now::register().unwrap(),
             wait::register().unwrap(),
             ok_reg,
             err_reg,
@@ -4205,7 +4205,7 @@ async fn ephemeral_wait_timer_fires_at_deadline_when_no_earlier_event_arrives() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn end_turn_finishes_turn_immediately_while_wake_lease_remains_active() {
+async fn return_control_now_finishes_turn_immediately_while_wake_lease_remains_active() {
     let (thread, mut steps) = model_thread();
     install_idle_controls(&thread).await;
     let lease = thread.acquire_wake_lease("child:worker").unwrap();
@@ -4213,7 +4213,7 @@ async fn end_turn_finishes_turn_immediately_while_wake_lease_remains_active() {
     next_step(&mut steps)
         .await
         .respond
-        .send(vec![call("done", "end_turn", json!({}))])
+        .send(vec![call("done", "return_control_now", json!({}))])
         .unwrap();
     assert_eq!(complete(running).await.model_steps, 1);
     assert_no_step(&mut steps);
@@ -4250,7 +4250,7 @@ async fn send_message_wake_if_active_does_not_start_idle_thread() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn end_turn_leaves_later_child_report_silent_until_next_user_turn() {
+async fn return_control_now_leaves_later_child_report_silent_until_next_user_turn() {
     let (thread, mut steps) = model_thread();
     install_idle_controls(&thread).await;
     let lease = thread.acquire_wake_lease("child:worker").unwrap();
@@ -4258,7 +4258,7 @@ async fn end_turn_leaves_later_child_report_silent_until_next_user_turn() {
     next_step(&mut steps)
         .await
         .respond
-        .send(vec![call("done", "end_turn", json!({}))])
+        .send(vec![call("done", "return_control_now", json!({}))])
         .unwrap();
     assert_eq!(complete(running).await.model_steps, 1);
 

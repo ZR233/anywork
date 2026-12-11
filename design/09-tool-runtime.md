@@ -60,7 +60,7 @@ History 的公共工具元信息由原 Thread/runtime 提供。作者可在现�
 
 声明与内部注册身份先准备并校验，再无失败地附着实例。`Registration::prepare` 接收稳定的内部 ID、经过校验的 `ToolDefinition` 和供应商编排资格。`PreparedRegistration::attach` 接管已完成静态适配的 `RuntimeTool`。读回声明时使用与作者构造声明相同的校验。模型适配层在准备请求时将冻结声明转为模型协议所需的形状。后续批量拒绝、目录替换、取消及关闭失败仍由原 Thread 的候选清理、在途租约与同实例重试负责。内部 ID 和模型可见名称各自保有身份。
 
-Native 顶层固定为 `run_code`、`discover_tools`、`task`、`wait` 与 `end_turn`。冻结的业务目录决定 Lua 绑定，业务能力通过 `tools` 或 `mcp` 调用。原租约、执行策略和控制权限仍由作者及宿主边界核验。报告提交、用户交互和扩展更新由所属 Thread 串行提交。`run_code` 声明的内容独立于目录大小和本轮选择。
+Native 顶层固定为 `run_code`、`discover_tools`、`task`、`wait` 与 `return_control_now`。冻结的业务目录决定 Lua 绑定，业务能力通过 `tools` 或 `mcp` 调用。原租约、执行策略和控制权限仍由作者及宿主边界核验。报告提交、用户交互和扩展更新由所属 Thread 串行提交。`run_code` 声明的内容独立于目录大小和本轮选择。
 
 typed 输入 schema 在绑定时按反序列化语义生成一次，保留完整作者文档；动态工具族同样将已准备的 `ToolDefinition` 同时交给模型投影与实例冻结，不在实例构造时再次从 Rust 参数类型生成 schema，也不以全局缓存代替单次绑定准备。执行时直接解码原始字符串，保留上游字段/索引路径、JSON source 及尾部检查，不逐调用生成 schema 或扫描 properties。普通 flatten 与开放 map 遵循 Serde；需要严格未知字段拒绝的共享业务结构通过私有非 flatten wire 参数与无失败转换适配。schema 生成不等于运行全部 JSON Schema 约束，业务校验仍归作者。特殊 exec 诊断、原始补丁、动态 MCP 和角色化 finish 工具保留各自的 raw/dynamic 适配。
 
@@ -114,7 +114,7 @@ MCP 按配置作用域观察有效授权。原 Thread 的 MCP 运行单元在发
 
 ## 9.3 Native 控制工具与授权目录
 
-每次 Native 模型请求仅声明 `run_code`、`discover_tools`、`task`、`wait` 与 `end_turn`。初次调用、恢复、重配、切换模型、子会话及审查会话使用同一准则。Provider hosted tools 不进入 Native 请求。模型猜测业务工具名时得到该调用的未执行错误。业务工具经 Lua Host 调用，外部 ACP 通过 [Host MCP](./28-acp.md#2812-host-mcp-与宿主指令) 接入同一物理能力。
+每次 Native 模型请求仅声明 `run_code`、`discover_tools`、`task`、`wait` 与 `return_control_now`。初次调用、恢复、重配、切换模型、子会话及审查会话使用同一准则。Provider hosted tools 不进入 Native 请求。模型猜测业务工具名时得到该调用的未执行错误。业务工具经 Lua Host 调用，外部 ACP 通过 [Host MCP](./28-acp.md#2812-host-mcp-与宿主指令) 接入同一物理能力。
 
 注册由宿主决定暴露面和执行语义。控制面查询或提交不等待业务终态。普通业务工具暂停原 Lua 协程并等待完成。启动类业务工具经受管任务准入后交付独立句柄。`parallel` 按冻结的并行权限重叠执行，单个脚本中的普通语句按程序顺序履行依赖。Lua 交互继续使用原审批及输入身份，回答恢复原协程。业务状态控制仍需宿主授权并在可靠提交中校验。
 

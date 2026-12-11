@@ -494,7 +494,7 @@ fn assert_native_model_tools(requests: &[RecordedRequest]) {
         names.sort_unstable();
         assert_eq!(
             names,
-            ["discover_tools", "end_turn", "run_code", "task", "wait"]
+            ["discover_tools", "return_control_now", "run_code", "task", "wait"]
         );
     }
 }

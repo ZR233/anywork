@@ -58,7 +58,7 @@ pub mod approval;
 
 pub mod environment;
 
-pub use any_agent::control::{end_turn, task_control, wait};
+pub use any_agent::control::{return_control_now, task_control, wait};
 
 pub mod thread_catalog;
 

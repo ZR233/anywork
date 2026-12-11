@@ -296,7 +296,7 @@ impl AgentBuilder {
             }
             tools.push(crate::control::discover_tools::register()?);
             tools.push(crate::control::task_control::register()?);
-            tools.push(crate::control::end_turn::register()?);
+            tools.push(crate::control::return_control_now::register()?);
             tools.push(crate::control::wait::register()?);
             let model = target.build_runtime_model(compaction, preparation)?;
             let agent = match state {
