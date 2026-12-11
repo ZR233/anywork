@@ -347,6 +347,7 @@ impl SessionRuntime {
         let (thread, binding, identity, completion) = {
             let state = self.0.state();
             let entry = state
+                .session
                 .members
                 .entries
                 .get(id)
@@ -399,6 +400,7 @@ impl SessionRuntime {
             // private token into that slot before polling the operation.
             let mut state = self.0.state();
             let native = state
+                .session
                 .members
                 .entries
                 .get_mut(id)
@@ -472,6 +474,7 @@ impl SessionRuntime {
         let (statistics, service) = {
             let mut state = self.0.state();
             let statistics = state
+                .session
                 .members
                 .entries
                 .get_mut(id)
@@ -567,16 +570,23 @@ impl SessionRuntime {
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
         loop {
-            let owned = self.0.state().members.entries.get(id).and_then(|entry| {
-                let native = entry.native().ok()?;
-                Some({
-                    (
-                        native.incarnation.clone(),
-                        native.thread.clone(),
-                        native.host().close_storage.clone(),
-                    )
-                })
-            });
+            let owned = self
+                .0
+                .state()
+                .session
+                .members
+                .entries
+                .get(id)
+                .and_then(|entry| {
+                    let native = entry.native().ok()?;
+                    Some({
+                        (
+                            native.incarnation.clone(),
+                            native.thread.clone(),
+                            native.host().close_storage.clone(),
+                        )
+                    })
+                });
             let (incarnation, thread, storage) =
                 owned.ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
             if purpose == ClosePurpose::Delete
@@ -639,11 +649,19 @@ impl SessionRuntime {
                     return Ok(());
                 }
                 None => {
-                    if self.0.state().members.entries.get(id).is_some_and(|entry| {
-                        entry
-                            .native()
-                            .is_ok_and(|native| native.purpose == EntryPurpose::Execution)
-                    }) {
+                    if self
+                        .0
+                        .state()
+                        .session
+                        .members
+                        .entries
+                        .get(id)
+                        .is_some_and(|entry| {
+                            entry
+                                .native()
+                                .is_ok_and(|native| native.purpose == EntryPurpose::Execution)
+                        })
+                    {
                         return Ok(());
                     }
                     return Err(ThreadAssemblyError::Identity(id.to_owned()));
@@ -664,6 +682,7 @@ impl SessionRuntime {
                     {
                         let mut state = self.0.state();
                         let entry = state
+                            .session
                             .members
                             .entries
                             .get_mut(id)
@@ -691,6 +710,7 @@ impl SessionRuntime {
                     {
                         let mut state = self.0.state();
                         let entry = state
+                            .session
                             .members
                             .entries
                             .get(id)
@@ -713,6 +733,7 @@ impl SessionRuntime {
                             None,
                         );
                         let entry = state
+                            .session
                             .members
                             .entries
                             .get_mut(id)
@@ -748,6 +769,7 @@ impl SessionRuntime {
                     }
                     let mut state = self.0.state();
                     let entry = state
+                        .session
                         .members
                         .entries
                         .get_mut(id)
@@ -802,6 +824,7 @@ impl SessionRuntime {
     ) -> Result<Option<Arc<ThreadStorageBinding>>, ThreadAssemblyError> {
         let state = self.0.state();
         let entry = state
+            .session
             .members
             .entries
             .get(id)
@@ -824,6 +847,7 @@ impl SessionRuntime {
     ) -> Result<Option<Arc<ThreadStorageBinding>>, ThreadAssemblyError> {
         let state = self.0.state();
         let entry = state
+            .session
             .members
             .entries
             .get(id)
@@ -842,6 +866,7 @@ impl SessionRuntime {
     ) -> Option<Arc<ThreadStorageBinding>> {
         let state = self.0.state();
         match state
+            .session
             .members
             .entries
             .get(id)?
@@ -917,6 +942,7 @@ impl SessionRuntime {
             if let Some(CloseStorage::Execution { joined, .. }) = self
                 .0
                 .state()
+                .session
                 .members
                 .entries
                 .get_mut(id)
@@ -929,6 +955,7 @@ impl SessionRuntime {
         let original = {
             let state = self.0.state();
             match state
+                .session
                 .members
                 .entries
                 .get(id)
@@ -1121,6 +1148,7 @@ impl SessionRuntime {
         if let Some(CloseStorage::Execution { joined, .. }) = self
             .0
             .state()
+            .session
             .members
             .entries
             .get_mut(id)

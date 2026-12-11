@@ -127,16 +127,16 @@ impl std::fmt::Debug for StudioThreadSpec {
     }
 }
 
-pub(crate) use pl_studio_session::session_service::FailedPreparation;
+pub(crate) use pl_studio_session::session_state::FailedPreparation;
 #[cfg(test)]
-pub(crate) use pl_studio_session::session_service::Preparation;
+pub(crate) use pl_studio_session::session_state::Preparation;
 
 /// One transaction boundary for registration, activation publication and close admission.
 /// Sub-owners never acquire independent locks: a commit spanning them remains atomic.
 #[derive(Debug)]
 pub(crate) struct State {
-    pub(crate) service: pl_studio_session::SessionService,
-    unpublished_children: BTreeMap<String, child_resources::UnpublishedChild>,
+    pub(crate) session:
+        pl_studio_session::session_state::SessionState<child_resources::UnpublishedChild>,
     pub(crate) storage_attachment: Arc<dyn close_storage::StorageAttachment>,
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
@@ -146,8 +146,7 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            service: Default::default(),
-            unpublished_children: Default::default(),
+            session: Default::default(),
             storage_attachment: Arc::new(close_storage::NativeStorageAttachment),
             agent_services: None,
             observation: None,
@@ -197,9 +196,9 @@ impl<'a> AssignmentGuard<'a> {
 impl AssignmentGuard<'_> {
     #[cfg(test)]
     pub(crate) fn ensure_pre_assembly(&self) -> Result<(), ThreadAssemblyError> {
-        if self.state.close.closing
-            || !self.state.members.entries.is_empty()
-            || self.state.activation.has_root_preparations()
+        if self.state.session.close.closing
+            || !self.state.session.members.entries.is_empty()
+            || self.state.session.activation.has_root_preparations()
         {
             return Err(ThreadAssemblyError::Closed);
         }
@@ -210,14 +209,18 @@ impl AssignmentGuard<'_> {
         &self,
         assignment: &SessionAssignment,
     ) -> pl_studio_session::AssignmentAdmission<ThreadAssemblyError> {
-        self.state.assignment_admission(self.slots_fit(assignment))
+        self.state
+            .session
+            .assignment_admission(self.slots_fit(assignment))
     }
 
     pub(crate) fn accepts(
         &self,
         assignment: &SessionAssignment,
     ) -> Result<(), ThreadAssemblyError> {
-        self.state.require_assignment(self.slots_fit(assignment))
+        self.state
+            .session
+            .require_assignment(self.slots_fit(assignment))
     }
 
     pub(crate) fn commit(&mut self, assignment: &SessionAssignment) {
@@ -267,62 +270,13 @@ impl AssignmentGuard<'_> {
 pub(crate) type Registry =
     pl_studio_session::generation::GenerationRegistry<State, SessionCloseReport>;
 
-impl std::ops::Deref for State {
-    type Target = pl_studio_session::SessionService;
-
-    fn deref(&self) -> &Self::Target {
-        &self.service
-    }
-}
-impl std::ops::DerefMut for State {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.service
-    }
-}
-
-impl State {
-    // The original map of physical resources not yet transferred to Session membership.
-    pub(crate) fn unpublished_child(&self, id: &str) -> Option<&child_resources::UnpublishedChild> {
-        self.unpublished_children.get(id)
-    }
-
-    pub(crate) fn is_unpublished_child(&self, id: &str) -> bool {
-        self.unpublished_children.contains_key(id)
-    }
-
-    pub(crate) fn unpublished_children(
-        &self,
-    ) -> impl Iterator<Item = (&String, &child_resources::UnpublishedChild)> {
-        self.unpublished_children.iter()
-    }
-
-    fn hold_unpublished_child(&mut self, id: &str, child: child_resources::UnpublishedChild) {
-        self.unpublished_children.insert(id.to_owned(), child);
-    }
-
-    pub(crate) fn take_unpublished_child(
-        &mut self,
-        id: &str,
-    ) -> Option<child_resources::UnpublishedChild> {
-        self.unpublished_children.remove(id)
-    }
-
-    pub(crate) fn is_held(&self, id: &str) -> bool {
-        self.activation.is_held(id) || self.is_unpublished_child(id)
-    }
-
-    pub(crate) fn is_admitted(&self, id: &str) -> bool {
-        self.activation.is_admitted(id) || self.is_unpublished_child(id)
-    }
-}
-
 impl pl_studio_session::generation::GenerationResources for State {
     fn seal(&mut self) {
-        self.close.closing = true;
+        self.session.seal_execution();
     }
 
     fn cancel_on_drop(&mut self) {
-        self.service.cancel_preparations_and_members();
+        self.session.cancel_preparations_and_members();
     }
 }
 

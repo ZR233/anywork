@@ -62,15 +62,17 @@ impl StudioAgentHost {
     pub(crate) fn validate_instance(&self) -> Result<(), ControlError> {
         let owner = self.owner()?;
         let state = owner.0.state();
-        state.require_control_caller(&self.identity, |runtime| match (&self.resources, runtime) {
-            (AgentHostResources::Native(physical), AgentRuntime::Native(native)) => {
-                physical.ptr_eq(&Arc::downgrade(&native.host().resources))
-            }
-            (AgentHostResources::Acp(physical), AgentRuntime::Acp(acp)) => {
-                physical.ptr_eq(&Arc::downgrade(&acp.host_arc()))
-            }
-            _ => false,
-        })
+        state
+            .session
+            .require_control_caller(&self.identity, |runtime| match (&self.resources, runtime) {
+                (AgentHostResources::Native(physical), AgentRuntime::Native(native)) => {
+                    physical.ptr_eq(&Arc::downgrade(&native.host().resources))
+                }
+                (AgentHostResources::Acp(physical), AgentRuntime::Acp(acp)) => {
+                    physical.ptr_eq(&Arc::downgrade(&acp.host_arc()))
+                }
+                _ => false,
+            })
     }
 
     pub(crate) fn caller(&self, context: &AgentCallContext) -> Result<String, ControlError> {
@@ -187,7 +189,7 @@ impl StudioAgentHost {
     ) -> Result<crate::AgentThreadIdentity, ControlError> {
         let owner = self.owner()?;
         let state = owner.0.state();
-        state.control_target_identity(
+        state.session.control_target_identity(
             state
                 .agent_services
                 .as_ref()
@@ -209,6 +211,7 @@ impl StudioAgentHost {
         owner
             .0
             .state()
+            .session
             .members
             .entries
             .get(thread)
@@ -247,17 +250,20 @@ fn push_preparing_row(
         return Ok(());
     };
     if state
+        .session
         .control_ancestry(control_directory(state), parent)?
         .last()
         .is_some_and(|id| id == root)
     {
         let identity = state
+            .session
             .members
             .entries
             .get(id)
             .map(|entry| entry.identity.clone())
             .or_else(|| {
                 state
+                    .session
                     .activation
                     .pending_activation(id)
                     .map(|activation| activation.agent.clone())
@@ -276,6 +282,7 @@ fn push_preparing_row(
             .as_ref()
             .map_or(id, |identity| identity.agent_id.as_str());
         let parent = state
+            .session
             .members
             .entries
             .get(parent)
@@ -530,6 +537,7 @@ impl StudioAgentHost {
         let workspace_owner = owner
             .0
             .state()
+            .session
             .unpublished_child(&reservation.id)
             .expect("a child reservation holds unpublished resources")
             .workspace
@@ -790,6 +798,7 @@ impl StudioAgentHost {
             owner
                 .0
                 .state()
+                .session
                 .unpublished_child(&reservation.id)
                 .ok_or_else(|| ControlError::Missing(reservation.id.clone()))?
                 .workspace
@@ -1026,7 +1035,7 @@ impl AgentControlHost for StudioAgentHost {
         let identity = {
             let owner = self.owner()?;
             let state = owner.0.state();
-            state.direct_message_target(
+            state.session.direct_message_target(
                 control_directory(&state),
                 &self.identity,
                 &context.caller,
@@ -1061,6 +1070,7 @@ impl AgentControlHost for StudioAgentHost {
         }) || owner
             .0
             .state()
+            .session
             .members
             .entries
             .get(&message.target)
@@ -1145,17 +1155,21 @@ impl AgentControlHost for StudioAgentHost {
             .map_err(ControlError::service)?;
         let (target, options) = {
             let state = owner.0.state();
-            if state.close.closing {
+            if state.session.close.closing {
                 return Err(ControlError::Closed);
             }
-            state.require_descendant(control_directory(&state), caller, &message.target)?;
+            state
+                .session
+                .require_descendant(control_directory(&state), caller, &message.target)?;
             let entry = state
+                .session
                 .members
                 .entries
                 .get(&message.target)
                 .filter(|entry| {
                     entry.native().is_ok_and(|native| {
-                        native.ready && state.members.membership_parent(entry) == Some(caller)
+                        native.ready
+                            && state.session.members.membership_parent(entry) == Some(caller)
                     })
                 })
                 .ok_or_else(|| ControlError::Relationship {
@@ -1222,10 +1236,11 @@ impl AgentControlHost for StudioAgentHost {
         let mut acp_members = Vec::new();
         let mut rows = {
             let state = owner.0.state();
-            if state.close.closing {
+            if state.session.close.closing {
                 return Err(ControlError::Closed);
             }
             if !state
+                .session
                 .members
                 .entries
                 .get(caller)
@@ -1233,16 +1248,18 @@ impl AgentControlHost for StudioAgentHost {
             {
                 return Err(ControlError::Missing(caller.into()));
             }
-            let path = state.control_ancestry(control_directory(&state), caller)?;
+            let path = state
+                .session
+                .control_ancestry(control_directory(&state), caller)?;
             let root = path.last().ok_or(ControlError::Ancestry)?;
             // A complete listing also covers in-flight members: reserved spawns and cold
             // activations that already hold tree capacity but are not published yet. They carry
             // no Thread snapshot, so only identity and the explicit preparing fact are projected.
             let mut rows = std::collections::BTreeMap::new();
-            for (id, child) in state.unpublished_children() {
+            for (id, child) in state.session.unpublished_children() {
                 push_preparing_row(&state, root, &mut rows, id, Some(child.parent.as_str()))?;
             }
-            for (id, preparation) in state.activation.preparations() {
+            for (id, preparation) in state.session.activation.preparations() {
                 push_preparing_row(
                     &state,
                     root,
@@ -1251,8 +1268,9 @@ impl AgentControlHost for StudioAgentHost {
                     preparation.parent_id.as_deref(),
                 )?;
             }
-            for (id, entry) in &state.members.entries {
+            for (id, entry) in &state.session.members.entries {
                 if state
+                    .session
                     .control_ancestry(control_directory(&state), id)?
                     .last()
                     != Some(root)
@@ -1274,7 +1292,7 @@ impl AgentControlHost for StudioAgentHost {
                             root,
                             &mut rows,
                             id,
-                            state.members.membership_parent(entry),
+                            state.session.members.membership_parent(entry),
                         )?;
                     }
                     continue;
@@ -1366,6 +1384,7 @@ impl AgentControlHost for StudioAgentHost {
         let acp = {
             let state = owner.0.state();
             state
+                .session
                 .acp_interrupt_target(control_directory(&state), caller, target)?
                 .map(|host| host.host_arc())
         };
@@ -1392,7 +1411,9 @@ impl AgentControlHost for StudioAgentHost {
         // interfaces use. A superseded identity fails instead of cancelling whatever runs now.
         let (thread, execution_id) = {
             let state = owner.0.state();
-            state.native_interrupt_target(control_directory(&state), caller, target)?
+            state
+                .session
+                .native_interrupt_target(control_directory(&state), caller, target)?
         };
         let interrupted = thread
             .interrupt_execution(execution_id.clone())
@@ -1441,6 +1462,7 @@ impl AgentControlHost for StudioAgentHost {
                             admission
                                 .0
                                 .state()
+                                .session
                                 .members
                                 .entries
                                 .get(&root)
@@ -1473,12 +1495,13 @@ impl SessionRuntime {
             let mut any = false;
             let mut native = false;
             if let Some(root_agent) = state
+                .session
                 .members
                 .entries
                 .get(root)
                 .map(|entry| &entry.identity.agent_id)
             {
-                for entry in state.members.entries.values() {
+                for entry in state.session.members.entries.values() {
                     if entry.identity.parent_agent_id.as_ref() == Some(root_agent) {
                         any = true;
                         native |= matches!(entry.runtime, crate::session::AgentRuntime::Native(_));
@@ -1578,6 +1601,7 @@ impl SessionRuntime {
     > {
         let state = self.0.state();
         let entry = state
+            .session
             .members
             .entries
             .get(id)
@@ -1677,7 +1701,7 @@ pub(crate) mod archive_tests {
 
     fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
         let state = owner.0.state();
-        let entry = &state.members.entries[id];
+        let entry = &state.session.members.entries[id];
         StudioAgentHost {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
@@ -1861,9 +1885,16 @@ pub(crate) mod archive_tests {
             })
         ));
         let state = owner.0.state();
-        assert!(state.activation.preparing_children().next().is_none());
-        assert!(state.unpublished_children().next().is_none());
-        assert_eq!(state.members.entries.len(), 1);
+        assert!(
+            state
+                .session
+                .activation
+                .preparing_children()
+                .next()
+                .is_none()
+        );
+        assert!(state.session.unpublished_children().next().is_none());
+        assert_eq!(state.session.members.entries.len(), 1);
     }
 
     #[tokio::test]
@@ -2065,6 +2096,7 @@ pub(crate) mod archive_tests {
             owner
                 .0
                 .state()
+                .session
                 .members
                 .entries
                 .get_mut(&protocol.id)
@@ -2134,7 +2166,7 @@ pub(crate) mod archive_tests {
             if !execution {
                 assert!(
                     matches!(
-                        owner.0.state().members.entries[&protocol.id]
+                        owner.0.state().session.members.entries[&protocol.id]
                             .native()
                             .unwrap()
                             .host()
@@ -2242,7 +2274,7 @@ pub(crate) mod archive_tests {
         {
             let state = owner.0.state();
             assert!(matches!(
-                state.members.entries[&protocol.id]
+                state.session.members.entries[&protocol.id]
                     .native()
                     .unwrap()
                     .host()
@@ -2323,7 +2355,7 @@ mod control_tests {
 
     fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
         let state = owner.0.state();
-        let entry = &state.members.entries[thread];
+        let entry = &state.session.members.entries[thread];
         Arc::new(StudioAgentHost {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
@@ -2399,6 +2431,7 @@ mod control_tests {
             let mut state = owner.0.state();
             // Native binding metadata cannot redefine the product member tree.
             state
+                .session
                 .members
                 .entries
                 .get_mut("native-root")
@@ -2407,6 +2440,7 @@ mod control_tests {
                 .unwrap()
                 .parent_id = Some("irrelevant".into());
             state
+                .session
                 .members
                 .entries
                 .get_mut("native-child")
@@ -2487,11 +2521,18 @@ mod control_tests {
         owner
             .0
             .state()
+            .session
             .close
             .sealed_agents
             .insert("native-root".into(), 1);
         assert!(current.list(call("root-member")).await.is_err());
-        owner.0.state().close.sealed_agents.remove("native-root");
+        owner
+            .0
+            .state()
+            .session
+            .close
+            .sealed_agents
+            .remove("native-root");
         crate::studio::agent_close::commit(&owner.thread("native-root").unwrap())
             .await
             .unwrap();
@@ -2588,7 +2629,7 @@ mod control_tests {
             let owner = SessionRuntime(self.owner.upgrade().unwrap());
             activation.agent.session_id = owner.id().clone();
             activation.agent.parent_agent_id = Some(
-                owner.0.state().members.entries[&request.caller]
+                owner.0.state().session.members.entries[&request.caller]
                     .identity
                     .agent_id
                     .clone(),
@@ -2666,7 +2707,15 @@ mod control_tests {
             error,
             ControlError::Service(source) if matches!(source.downcast_ref::<ThreadAssemblyError>(), Some(ThreadAssemblyError::ReviewTargetInvalid(_)))
         ));
-        assert!(owner.0.state().unpublished_children().next().is_none());
+        assert!(
+            owner
+                .0
+                .state()
+                .session
+                .unpublished_children()
+                .next()
+                .is_none()
+        );
         member(
             &owner,
             dir.path(),
@@ -2678,6 +2727,7 @@ mod control_tests {
         {
             let mut state = owner.0.state();
             state
+                .session
                 .members
                 .entries
                 .get_mut("native-root")
@@ -2686,6 +2736,7 @@ mod control_tests {
                 .unwrap()
                 .parent_id = Some("irrelevant".into());
             state
+                .session
                 .members
                 .entries
                 .get_mut("native-child")
@@ -2738,7 +2789,7 @@ mod control_tests {
         let spawn = host.spawn(context, request);
         tokio::pin!(spawn);
         assert!(futures::poll!(&mut spawn).is_pending());
-        assert_eq!(owner.0.state().unpublished_children().count(), 1);
+        assert_eq!(owner.0.state().session.unpublished_children().count(), 1);
         cancellation.cancel();
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(2), spawn)
@@ -2746,11 +2797,20 @@ mod control_tests {
                 .unwrap()
                 .is_err()
         );
-        assert!(owner.0.state().unpublished_children().next().is_none());
         assert!(
             owner
                 .0
                 .state()
+                .session
+                .unpublished_children()
+                .next()
+                .is_none()
+        );
+        assert!(
+            owner
+                .0
+                .state()
+                .session
                 .activation
                 .preparing_children()
                 .next()
@@ -2976,11 +3036,19 @@ mod control_tests {
                 "{error:?}"
             );
             assert_eq!(
-                owner.0.state().members.entries.len(),
+                owner.0.state().session.members.entries.len(),
                 2,
                 "the child was already published"
             );
-            assert!(owner.0.state().unpublished_children().next().is_none());
+            assert!(
+                owner
+                    .0
+                    .state()
+                    .session
+                    .unpublished_children()
+                    .next()
+                    .is_none()
+            );
             let receipt = delivery.output.data().expect("agent-control receipt data");
             assert_eq!(receipt["messageAccepted"], false);
             assert!(receipt.get("messageSequence").is_none());
@@ -2996,6 +3064,7 @@ mod control_tests {
                 !owner
                     .0
                     .state()
+                    .session
                     .unpublished_children()
                     .any(|(child, _)| child == id)
             );

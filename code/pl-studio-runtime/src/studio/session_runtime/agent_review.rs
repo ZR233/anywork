@@ -453,11 +453,19 @@ impl SessionRuntime {
         };
         let options = {
             let state = self.0.state();
-            let Some(entry) = state.members.entries.get(target_id).filter(|entry| {
-                entry.native().is_ok_and(|native| {
-                    native.ready && state.members.membership_parent(entry) == Some(parent.as_str())
+            let Some(entry) = state
+                .session
+                .members
+                .entries
+                .get(target_id)
+                .filter(|entry| {
+                    entry.native().is_ok_and(|native| {
+                        native.ready
+                            && state.session.members.membership_parent(entry)
+                                == Some(parent.as_str())
+                    })
                 })
-            }) else {
+            else {
                 return reject(ReviewForwardReason::TargetUnavailable);
             };
             let Ok(native) = entry.native() else {

@@ -3,7 +3,7 @@
 //! 应用只持有唯一的 [`SessionTable`]；每个代次实现 [`SessionGeneration`]，表只负责代次
 //! 生命周期、计划登记与「先检查、后提交」的安装顺序，不运行任何回调，也不持有成员资源。
 //! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`members::EntryRegistry`]）、成员操作门
-//! （[`OperationGates`]）与准备事务由 [`SessionService`] 管理，不重复成员表或代次锁。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
+//! （[`OperationGates`]）与准备事务由 [`session_state::SessionState`] 管理，不重复成员表或代次锁。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
 //! 时间线从同一事件契约交付冷读和增量，资源授权由装配方负责。
 //! 本 crate 不依赖 runtime、connectors 或 exporter。
 
@@ -63,8 +63,7 @@ pub mod records;
 pub mod residency;
 pub mod session_data_error;
 pub mod session_reads;
-pub mod session_service;
-pub use session_service::SessionService;
+pub mod session_state;
 pub mod shutdown;
 pub mod user_input;
 pub mod wake_gate;

@@ -287,7 +287,7 @@ impl StudioSessionOwner {
     ) -> Result<()> {
         let state = owner.0.state();
         ensure!(
-            !(state.is_held(id) || state.activation.is_failed(id)),
+            !(state.session.is_held(id) || state.session.activation.is_failed(id)),
             "child worktree preparation is still settling; wait before closing"
         );
         drop(state);
@@ -454,6 +454,7 @@ impl StudioSessionOwner {
         let closing = owner
             .0
             .state()
+            .session
             .members
             .entries
             .get_mut(&record.id)
@@ -472,6 +473,7 @@ impl StudioSessionOwner {
         let receiver = owner
             .0
             .state()
+            .session
             .members
             .entries
             .get(&record.id)
@@ -624,13 +626,14 @@ impl StudioSessionOwner {
             .clone();
         let mut state = owner.0.state();
         if state
+            .session
             .activation
             .preparation(&record.id)
             .is_some_and(|preparation| preparation.settlement.is_none())
         {
             return Err(ThreadAssemblyError::Preparing(record.id.clone()));
         }
-        if let Some(entry) = state.members.entries.get(&record.id)
+        if let Some(entry) = state.session.members.entries.get(&record.id)
             && (purpose == EntryPurpose::ReportReceiver
                 || entry.native()?.thread.snapshot().lifecycle != ThreadLifecycle::Closed
                 || !matches!(
@@ -641,13 +644,13 @@ impl StudioSessionOwner {
         {
             return Err(ThreadAssemblyError::Unpublished(record.id.clone()));
         }
-        let previous = state.members.remove_entry(&record.id);
+        let previous = state.session.members.remove_entry(&record.id);
         let cleanup = previous
             .as_ref()
             .map(|entry| entry.native().map(|native| native.cleanup.clone()))
             .transpose()?
             .unwrap_or_default();
-        state.members.insert_entry(
+        state.session.members.insert_entry(
             record.id.clone(),
             crate::session::AgentInstance {
                 identity,

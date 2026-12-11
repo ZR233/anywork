@@ -3503,7 +3503,7 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
         .get()
         .context("new Program")?
         .acquire_wake_lease("successor wake lease")?;
-    owner.0.state().child_wake_leases.acquire(
+    owner.0.state().session.child_wake_leases.acquire(
         &first.target.thread_id,
         &first.target.thread_id,
         wake_lease,
@@ -3515,6 +3515,7 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
         owner
             .0
             .state()
+            .session
             .child_wake_leases
             .tracks(&first.target.thread_id),
         "late retirement must not erase the replacement's wake lease"

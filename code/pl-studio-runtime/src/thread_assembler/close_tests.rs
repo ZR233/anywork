@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 impl SessionRuntime {
     pub(crate) fn s2_has_failed_preparation(&self, id: &str) -> bool {
-        self.0.state().activation.is_failed(id)
+        self.0.state().session.activation.is_failed(id)
     }
 }
 
@@ -89,10 +89,13 @@ impl StudioActivationFactory for RefusedFactory {
         );
         {
             let mut state = self.owner.0.state();
-            let mut entry = state.members.remove_entry(identity.id()).unwrap();
+            let mut entry = state.session.members.remove_entry(identity.id()).unwrap();
             entry.identity = identity.agent.clone();
             entry.native_mut()?.ready = false;
-            state.members.insert_entry(identity.id().into(), entry);
+            state
+                .session
+                .members
+                .insert_entry(identity.id().into(), entry);
         }
         assert!(
             !self.panic,
@@ -130,6 +133,7 @@ async fn settlement_blocks_close(panic: bool) {
         owner
             .0
             .state()
+            .session
             .activation
             .preparation("settling-root")
             .unwrap()
@@ -161,8 +165,26 @@ async fn settlement_blocks_close(panic: bool) {
     assert!(report.is_empty(), "{report:?}");
     assert!(witness_turn.await.unwrap().is_err());
     assert_eq!(owner.phase(), SessionPhase::Closed);
-    assert!(owner.0.state().activation.preparations().next().is_none());
-    assert!(owner.0.state().activation.failures().next().is_none());
+    assert!(
+        owner
+            .0
+            .state()
+            .session
+            .activation
+            .preparations()
+            .next()
+            .is_none()
+    );
+    assert!(
+        owner
+            .0
+            .state()
+            .session
+            .activation
+            .failures()
+            .next()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -205,7 +227,7 @@ async fn s2_failed_settlement_survives_empty_native_resources_and_retries() {
         .expect("failed close retains the original core");
     {
         let state = owner.0.state();
-        let failed = state.activation.failed(id).unwrap();
+        let failed = state.session.activation.failed(id).unwrap();
         assert!(failed.settlement.is_some());
         assert!(
             !failed.resources.has_obligations(),
@@ -220,7 +242,16 @@ async fn s2_failed_settlement_survives_empty_native_resources_and_retries() {
     control.fail.store(false, Ordering::SeqCst);
     assert!(owner.close_session().await.is_empty());
     assert_eq!(core.snapshot().lifecycle, ThreadLifecycle::Closed);
-    assert!(owner.0.state().activation.failures().next().is_none());
+    assert!(
+        owner
+            .0
+            .state()
+            .session
+            .activation
+            .failures()
+            .next()
+            .is_none()
+    );
     assert_eq!(owner.phase(), SessionPhase::Closed);
 }
 
@@ -248,7 +279,14 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
                 .await
                 .is_err()
         );
-        let old = owner.0.state().activation.failed(id).unwrap().clone();
+        let old = owner
+            .0
+            .state()
+            .session
+            .activation
+            .failed(id)
+            .unwrap()
+            .clone();
         let old_core = owner.observed_thread(id).unwrap();
         control.fail.store(false, Ordering::SeqCst);
         let (paused, release) = control.pause().await;
@@ -267,7 +305,7 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         );
         assert!(Arc::ptr_eq(
             &old,
-            owner.0.state().activation.failed(id).unwrap()
+            owner.0.state().session.activation.failed(id).unwrap()
         ));
         release.send(()).unwrap();
         first.await.unwrap().unwrap();
@@ -290,7 +328,7 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
             .await
             .unwrap();
         assert!(
-            owner.0.state().members.entries[id]
+            owner.0.state().session.members.entries[id]
                 .native()
                 .unwrap()
                 .thread
@@ -332,7 +370,7 @@ pub(crate) fn register_member(
     parent: Option<&str>,
     thread: AgentHost,
 ) {
-    owner.0.state().members.insert_entry(
+    owner.0.state().session.members.insert_entry(
         id.into(),
         AgentInstance {
             identity: crate::AgentThreadIdentity {

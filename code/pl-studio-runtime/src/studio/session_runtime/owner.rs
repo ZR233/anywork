@@ -427,9 +427,9 @@ impl SessionRuntime {
         recovery: crate::studio::StudioRecoveryRegistry,
     ) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        if state.close.closing
-            || !state.members.entries.is_empty()
-            || state.activation.has_root_preparations()
+        if state.session.close.closing
+            || !state.session.members.entries.is_empty()
+            || state.session.activation.has_root_preparations()
             || state.agent_services.is_some()
         {
             return Err(ThreadAssemblyError::Closed);
@@ -515,6 +515,7 @@ mod tests {
         let (identity, resources) = {
             let state = owner.0.state();
             let entry = state
+                .session
                 .members
                 .entries
                 .get(id)
@@ -842,7 +843,7 @@ mod tests {
                     .is_err()
             );
             assert_eq!(
-                owner.0.state().members.entries.len(),
+                owner.0.state().session.members.entries.len(),
                 1,
                 "reading must not activate another execution"
             );

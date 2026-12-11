@@ -43,10 +43,17 @@ impl SessionRuntime {
     /// A saved receipt does not discharge a cancelled/failed receiver cleanup. Both ACK recovery
     /// and normal activation retry this responsibility; neither may return the receiver as ready.
     pub(crate) async fn finish_report_receiver(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let incarnation = self.0.state().members.entries.get(id).and_then(|entry| {
-            (entry.native().ok()?.purpose == EntryPurpose::ReportReceiver)
-                .then_some(entry.native().ok()?.incarnation.clone())
-        });
+        let incarnation = self
+            .0
+            .state()
+            .session
+            .members
+            .entries
+            .get(id)
+            .and_then(|entry| {
+                (entry.native().ok()?.purpose == EntryPurpose::ReportReceiver)
+                    .then_some(entry.native().ok()?.incarnation.clone())
+            });
         if let Some(incarnation) = incarnation {
             let _operation = self.agent_operation(id).await;
             self.release_report_receiver(id, &incarnation).await?;
@@ -61,12 +68,19 @@ impl SessionRuntime {
         id: &str,
         incarnation: &Arc<()>,
     ) -> Result<(), ThreadAssemblyError> {
-        let retained = self.0.state().members.entries.get(id).is_some_and(|entry| {
-            entry.native().is_ok_and(|native| {
-                native.purpose == EntryPurpose::ReportReceiver
-                    && Arc::ptr_eq(&native.incarnation, incarnation)
-            })
-        });
+        let retained = self
+            .0
+            .state()
+            .session
+            .members
+            .entries
+            .get(id)
+            .is_some_and(|entry| {
+                entry.native().is_ok_and(|native| {
+                    native.purpose == EntryPurpose::ReportReceiver
+                        && Arc::ptr_eq(&native.incarnation, incarnation)
+                })
+            });
         if !retained {
             return Ok(());
         }
@@ -79,13 +93,13 @@ impl SessionRuntime {
         self.join_close_storage(id).await?;
         let removed = {
             let mut state = self.0.state();
-            if state.members.entries.get(id).is_some_and(|entry| {
+            if state.session.members.entries.get(id).is_some_and(|entry| {
                 entry.native().is_ok_and(|native| {
                     native.purpose == EntryPurpose::ReportReceiver
                         && Arc::ptr_eq(&native.incarnation, incarnation)
                 })
             }) {
-                state.members.remove_entry(id)
+                state.session.members.remove_entry(id)
             } else {
                 None
             }
@@ -129,6 +143,7 @@ impl StudioSessionOwner {
                 && !owner
                     .0
                     .state()
+                    .session
                     .members
                     .entries
                     .get(parent)
@@ -386,18 +401,20 @@ impl StudioSessionOwner {
                 // Final close rejects new execution but still owns the original
                 // admitted report. This private storage write never resumes it.
                 let closing_inbox = matches!(write, StorageWrite::Pending(_))
-                    && (state.close.sealed_agents.contains_key(parent) || state.close.closing)
-                    && !state.is_unpublished_child(parent)
-                    && !state.activation.is_preparing_child(parent);
+                    && (state.session.close.sealed_agents.contains_key(parent)
+                        || state.session.close.closing)
+                    && !state.session.is_unpublished_child(parent)
+                    && !state.session.activation.is_preparing_child(parent);
                 let source_write = !matches!(write, StorageWrite::Pending(_));
                 if state
+                    .session
                     .activation
                     .preparation(parent)
                     .is_some_and(|preparation| preparation.settlement.is_none())
                 {
                     Recipient::Preparing
                 } else {
-                    match state.members.entries.get(parent) {
+                    match state.session.members.entries.get(parent) {
                         None => Recipient::Cold(EntryPurpose::ReportReceiver),
                         Some(entry) => match entry.native()?.purpose {
                             EntryPurpose::ReportReceiver => {
@@ -496,7 +513,7 @@ impl StudioSessionOwner {
                         Err(error) => return Err(error.into()),
                     };
                     let incarnation = (purpose == EntryPurpose::ReportReceiver).then_some(
-                        owner.0.state().members.entries[parent]
+                        owner.0.state().session.members.entries[parent]
                             .native()?
                             .incarnation
                             .clone(),

@@ -46,9 +46,11 @@ impl ChildWakeGuard {
         };
         let released = {
             let mut state = registry.state();
-            state
-                .child_wake_leases
-                .bind_native(&self.child_thread_id, self.token, message_sequence)
+            state.session.child_wake_leases.bind_native(
+                &self.child_thread_id,
+                self.token,
+                message_sequence,
+            )
         };
         drop(released);
     }
@@ -62,6 +64,7 @@ impl ChildWakeGuard {
         let released = {
             let mut state = registry.state();
             state
+                .session
                 .child_wake_leases
                 .bind_acp(&self.child_thread_id, self.token, run)
         };
@@ -83,6 +86,7 @@ impl Drop for ChildWakeGuard {
         let released = {
             let mut state = registry.state();
             state
+                .session
                 .child_wake_leases
                 .remove(&self.child_thread_id, self.token)
         };
@@ -99,10 +103,11 @@ impl SessionRuntime {
     ) -> ChildWakeGuard {
         let parent_thread = {
             let state = self.0.state();
-            if state.close.closing {
+            if state.session.close.closing {
                 return ChildWakeGuard::detached(child_thread_id);
             }
             state
+                .session
                 .members
                 .entries
                 .get(parent_thread_id)
@@ -132,12 +137,13 @@ impl SessionRuntime {
         };
         let token = {
             let mut state = self.0.state();
-            if state.close.closing {
+            if state.session.close.closing {
                 drop(state);
                 drop(lease);
                 return ChildWakeGuard::detached(child_thread_id);
             }
             state
+                .session
                 .child_wake_leases
                 .acquire(parent_thread_id, child_thread_id, lease)
         };
@@ -158,6 +164,7 @@ impl SessionRuntime {
         let released = {
             let mut state = self.0.state();
             state
+                .session
                 .child_wake_leases
                 .settle_native(child_thread_id, settlement)
         };
@@ -168,7 +175,10 @@ impl SessionRuntime {
     pub(crate) fn settle_acp_child_wake_lease(&self, child_thread_id: &str, run: AcpRunKey) {
         let released = {
             let mut state = self.0.state();
-            state.child_wake_leases.settle_acp(child_thread_id, run)
+            state
+                .session
+                .child_wake_leases
+                .settle_acp(child_thread_id, run)
         };
         drop(released);
     }
@@ -177,10 +187,10 @@ impl SessionRuntime {
     pub(crate) fn release_all_child_wake_leases(&self, child_thread_id: &str) {
         let released = {
             let mut state = self.0.state();
-            let released = state.child_wake_leases.take_all(child_thread_id);
+            let released = state.session.child_wake_leases.take_all(child_thread_id);
             // A child that leaves can never satisfy an `All` barrier again; leaving it listed would
             // hold every later sibling report without waking the parent.
-            forget_gate_child(&mut state.parent_wake_gates, child_thread_id);
+            forget_gate_child(&mut state.session.parent_wake_gates, child_thread_id);
             released
         };
         drop(released);
@@ -191,6 +201,7 @@ impl SessionRuntime {
     pub(crate) fn child_wake_bindings(&self, child_thread_id: &str) -> Vec<ChildWakeBinding> {
         self.0
             .state()
+            .session
             .child_wake_leases
             .outstanding(child_thread_id)
     }
@@ -200,6 +211,7 @@ impl SessionRuntime {
     pub(crate) fn child_wake_recorded_runs(&self, child_thread_id: &str) -> Vec<AcpRunKey> {
         self.0
             .state()
+            .session
             .child_wake_leases
             .recorded_runs(child_thread_id)
     }

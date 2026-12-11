@@ -15,6 +15,7 @@ impl SessionRuntime {
         let thread = self
             .0
             .state()
+            .session
             .members
             .entries
             .get(&thread_id)

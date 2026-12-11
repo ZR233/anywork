@@ -200,9 +200,9 @@ impl SessionRuntime {
         + 'static,
     ) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        if state.close.closing
-            || !state.members.entries.is_empty()
-            || state.activation.has_root_preparations()
+        if state.session.close.closing
+            || !state.session.members.entries.is_empty()
+            || state.session.activation.has_root_preparations()
             || state.observation.is_some()
         {
             return Err(ThreadAssemblyError::Closed);
@@ -217,21 +217,21 @@ impl SessionRuntime {
         Ok(())
     }
     pub(crate) fn publish_observation(&self, id: &str, thread: &AgentHost) {
-        let observer = {
-            let mut state = self.0.state();
-            if let Some(super::CloseStorage::Execution {
-                observation_installed,
-                ..
-            }) = state
-                .members
-                .entries
-                .get_mut(id)
-                .and_then(|entry| entry.native_mut().ok()?.host_mut().close_storage.as_mut())
+        let observer =
             {
-                *observation_installed = true;
-            }
-            state.observation.clone()
-        };
+                let mut state = self.0.state();
+                if let Some(super::CloseStorage::Execution {
+                    observation_installed,
+                    ..
+                }) =
+                    state.session.members.entries.get_mut(id).and_then(|entry| {
+                        entry.native_mut().ok()?.host_mut().close_storage.as_mut()
+                    })
+                {
+                    *observation_installed = true;
+                }
+                state.observation.clone()
+            };
         if let Some(observer) = observer
             && let Ok(resources) = self.native_resources(thread)
         {
@@ -297,7 +297,7 @@ impl SessionRuntime {
     fn execution_observation_was_not_installed(&self, id: &str) -> bool {
         let state = self.0.state();
         matches!(
-            state.members.entries.get(id).and_then(|entry| entry
+            state.session.members.entries.get(id).and_then(|entry| entry
                 .native()
                 .ok()?
                 .host()

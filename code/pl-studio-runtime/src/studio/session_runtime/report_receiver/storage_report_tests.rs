@@ -326,6 +326,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
             .owner
             .0
             .state()
+            .session
             .members
             .entries
             .get_mut("parent")
@@ -354,7 +355,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
                 .is_none()
         );
         let seal = if global_close {
-            fixture.owner.0.state().close.closing = true;
+            fixture.owner.0.state().session.close.closing = true;
             None
         } else {
             Some(fixture.owner.seal_agent_operation("parent"))
@@ -383,7 +384,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
         assert_eq!(repeated_digest, receipt_digest);
         {
             let state = fixture.owner.0.state();
-            let entry = &state.members.entries["parent"];
+            let entry = &state.session.members.entries["parent"];
             assert_eq!(entry.native().unwrap().purpose, EntryPurpose::Execution);
             assert!(!entry.native().unwrap().ready);
             assert!(entry.native().unwrap().thread.same_instance(&active));
@@ -459,7 +460,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
             .await?;
         let fixture = Fixture::new(store.clone())?;
         resources.install(&fixture.owner).await?;
-        assert!(fixture.owner.0.state().members.entries.is_empty());
+        assert!(fixture.owner.0.state().session.members.entries.is_empty());
         assert!(
             current_message_identity(&store, "parent", &message.id)
                 .await?
@@ -495,6 +496,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                     .owner
                     .0
                     .state()
+                    .session
                     .members
                     .entries
                     .get("parent")
@@ -505,7 +507,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                     })
             );
             assert!(
-                !fixture.owner.0.state().members.entries["parent"]
+                !fixture.owner.0.state().session.members.entries["parent"]
                     .native()
                     .unwrap()
                     .ready
@@ -529,6 +531,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                 .owner
                 .0
                 .state()
+                .session
                 .members
                 .entries
                 .contains_key("parent"),
@@ -539,6 +542,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                 .owner
                 .0
                 .state()
+                .session
                 .close
                 .sealed_agents
                 .contains_key("parent")
@@ -586,7 +590,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         };
         assert!(fixture.owner.thread("parent").is_some());
         assert_eq!(
-            fixture.owner.0.state().members.entries["parent"]
+            fixture.owner.0.state().session.members.entries["parent"]
                 .native()
                 .unwrap()
                 .purpose,
@@ -688,6 +692,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
             .owner
             .0
             .state()
+            .session
             .close
             .sealed_agents
             .contains_key("parent")
@@ -697,6 +702,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
             .owner
             .0
             .state()
+            .session
             .members
             .entries
             .contains_key("parent")
@@ -751,7 +757,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
         .await?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner).await?;
-    assert!(fixture.owner.0.state().members.entries.is_empty());
+    assert!(fixture.owner.0.state().session.members.entries.is_empty());
     fixture
         .fail_drain_after_writer
         .store(true, Ordering::SeqCst);
@@ -781,6 +787,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
             .owner
             .0
             .state()
+            .session
             .members
             .entries
             .get("parent")
@@ -838,7 +845,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         .await?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner).await?;
-    assert!(fixture.owner.0.state().members.entries.is_empty());
+    assert!(fixture.owner.0.state().session.members.entries.is_empty());
     // Install only the production cold receiver's retained Pending responsibility. It is not an
     // executable Fixture::add owner; normal activation must settle this very same pending owner.
     {
@@ -863,7 +870,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         )?;
     }
     assert!(matches!(
-        fixture.owner.0.state().members.entries["parent"]
+        fixture.owner.0.state().session.members.entries["parent"]
             .native()
             .unwrap()
             .host()
@@ -892,7 +899,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     tokio::time::timeout(std::time::Duration::from_secs(10), attachment_ack).await??;
     let binding = {
         let state = fixture.owner.0.state();
-        let entry = &state.members.entries["parent"];
+        let entry = &state.session.members.entries["parent"];
         assert!(!entry.native().unwrap().ready);
         assert!(
             entry
@@ -916,7 +923,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     activating.abort();
     assert!(activating.await.unwrap_err().is_cancelled());
     assert!(matches!(
-        fixture.owner.0.state().members.entries["parent"]
+        fixture.owner.0.state().session.members.entries["parent"]
             .native()
             .unwrap()
             .host()

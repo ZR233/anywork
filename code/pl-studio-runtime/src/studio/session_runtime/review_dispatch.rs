@@ -390,6 +390,7 @@ impl SessionRuntime {
             let state = self.0.state();
             (
                 state
+                    .session
                     .members
                     .entries
                     .get(&terminal.thread.id)
@@ -397,7 +398,7 @@ impl SessionRuntime {
                         let native = entry.native().ok()?;
                         Some(native.incarnation.clone())
                     }),
-                state.members.entries.get(parent).and_then(|entry| {
+                state.session.members.entries.get(parent).and_then(|entry| {
                     let native = entry.native().ok()?;
                     Some(native.incarnation.clone())
                 }),

@@ -49,12 +49,17 @@ impl StudioSessionOwner {
         let thread = {
             let state = owner.0.state();
             ensure!(
-                state.close.sealed_agents.contains_key(&request.target)
+                state
+                    .session
+                    .close
+                    .sealed_agents
+                    .contains_key(&request.target)
                     == (admission == EvaluationAdmission::Closing)
                     && !record.archived,
                 "evaluation target is closing or archived"
             );
             let target = state
+                .session
                 .members
                 .entries
                 .get(&request.target)

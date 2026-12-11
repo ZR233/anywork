@@ -430,7 +430,7 @@ impl Fixture {
         conversation.attach_current(thread.clone()).await?;
         let binding = Arc::new(ThreadStorageBinding::new(sink, channel, conversation));
         let activation = self.activation(id, parent);
-        self.owner.0.state().members.insert_entry(
+        self.owner.0.state().session.members.insert_entry(
             id.into(),
             crate::session::AgentInstance {
                 identity: activation.agent,

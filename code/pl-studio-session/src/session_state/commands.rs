@@ -10,9 +10,9 @@ use pl_studio_protocol::AgentThreadIdentity;
 use pl_tool::collaboration::control::ControlError;
 use std::sync::Arc;
 
-use super::SessionService;
+use super::SessionState;
 
-impl SessionService {
+impl<C> SessionState<C> {
     /// The host compares the original physical binding; Session checks the
     /// published identity and backend-specific eligibility under the same lock.
     pub fn require_control_caller(

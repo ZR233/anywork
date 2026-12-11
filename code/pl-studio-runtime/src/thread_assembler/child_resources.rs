@@ -79,11 +79,9 @@ impl WorkspacePreparationOwner {
             .upgrade()
             .ok_or(ThreadAssemblyError::Closed)?;
         let state = registry.state();
-        state.require_workspace_binding(
-            id,
-            &admission.cancellation,
-            state.is_unpublished_child(id),
-        )?;
+        state
+            .session
+            .require_workspace_binding(id, &admission.cancellation)?;
         handoff()
     }
 
@@ -137,9 +135,7 @@ pub(crate) struct UnpublishedChild {
 impl super::SessionRuntime {
     pub(crate) fn publish_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        let unpublished = state.is_unpublished_child(id);
-        state.service.publish_native_child(id, unpublished)?;
-        let unpublished = state.take_unpublished_child(id);
+        let unpublished = state.session.publish_native_child(id)?;
         if let Some(services) = &state.agent_services {
             services.factory.publish_native_tool_admission(id);
         }
@@ -153,7 +149,7 @@ impl super::SessionRuntime {
     /// # Errors
     /// Returns the retained Thread close or product resource cleanup error.
     pub async fn discard_unpublished_child(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        if self.0.state().activation.is_preparing_child(id) {
+        if self.0.state().session.activation.is_preparing_child(id) {
             return Err(ThreadAssemblyError::Preparing(id.into()));
         }
         self.discard_child_resources(id).await
@@ -163,7 +159,7 @@ impl super::SessionRuntime {
         &self,
         id: &str,
     ) -> Result<(), ThreadAssemblyError> {
-        let pending = self.0.state().unpublished_child(id).cloned();
+        let pending = self.0.state().session.unpublished_child(id).cloned();
         let Some(pending) = pending else {
             return Ok(());
         };
@@ -190,7 +186,7 @@ impl super::SessionRuntime {
         id: &str,
         pending: UnpublishedChild,
     ) -> Result<(), ThreadAssemblyError> {
-        if !self.0.state().is_unpublished_child(id) {
+        if !self.0.state().session.is_unpublished_child(id) {
             return Ok(());
         }
         let purpose = if self.review_dispatcher().is_deleting(id) {
@@ -201,6 +197,7 @@ impl super::SessionRuntime {
         let closing = self
             .0
             .state()
+            .session
             .members
             .entries
             .get_mut(id)
@@ -318,7 +315,7 @@ impl super::SessionRuntime {
                 .await
                 .map_err(retirement_error)?;
         }
-        let removed = { self.0.state().take_unpublished_child(id) };
+        let removed = { self.0.state().session.retire_unpublished_child(id) };
         drop(removed);
         Ok(())
     }
