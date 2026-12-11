@@ -261,9 +261,6 @@ void main() {
       lastSeq: 19,
       afterBoundarySeq: 3,
       beforeBoundarySeq: 20,
-      memberCount: 8,
-      summary: 'work',
-      status: WorkGroupStatus.failed,
     );
     expect(group.seq, 19);
     expect(group.afterBoundarySeq, 3);
@@ -344,7 +341,7 @@ void main() {
       final done = Completer<void>();
       final subscription = handle.events.listen((event) {
         received.add(event);
-        if (received.length == 8) done.complete();
+        if (received.length == 7) done.complete();
       });
       addTearDown(subscription.cancel);
       final meta = sessionMetaForWorkspace(
@@ -390,17 +387,6 @@ void main() {
           patch: TimelineReset(items: [], hasMoreOlder: false, revision: 1),
         ),
         ConversationTimeline(patch: TimelineAppend(items: [])),
-        const ConversationTimeline(
-          patch: TimelineUpdate(
-            item: TimelineFallback(
-              id: 'fallback:1',
-              seq: 1,
-              eventId: 'event',
-              eventKind: 'new-kind',
-              reason: 'unknown',
-            ),
-          ),
-        ),
         const ConversationTimeline(patch: TimelineRemove(itemId: 'fallback:1')),
         ConversationLiveStatus(snapshot: status),
         ConversationSessionMeta(snapshot: meta),

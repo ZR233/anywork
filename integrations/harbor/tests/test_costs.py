@@ -30,7 +30,7 @@ def dimension(estimated=(), confirmed=(), *, zeros=0, unknown=0, incomplete=Fals
 
 def test_formal_v4_golden_validates_with_packaged_canonical_schemas():
     golden = (
-        Path(__file__).resolve().parents[3] / "code/pl-studio-runtime/tests/fixtures/run-export/v4"
+        Path(__file__).resolve().parents[3] / "code/pl-studio-run-export/tests/fixtures/run-export/v4"
     )
     validators = _validators()
     for kind, filename in (("run", "run.json"), ("result", "result.json")):

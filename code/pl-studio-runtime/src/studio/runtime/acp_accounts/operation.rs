@@ -40,7 +40,7 @@ pub(super) async fn run(
     let runtime = super::admission::AcpAccountRuntime {
         inner: inner.clone(),
     };
-    let paths = inner.store.paths().clone();
+    let paths = inner.paths.clone();
     let definition = plan.definition.clone();
     let cache_stamp = tokio::task::spawn_blocking(move || {
         super::config_cache::launch_stamp(&paths, &definition).ok()
@@ -146,7 +146,7 @@ pub(super) async fn run(
                                 if !account.cancel.is_cancelled()
                                     && config.definitions.contains_key(&account.account_id)
                                 {
-                                    let _ = super::config_cache::invalidate(owner.store.paths(), &account.account_id);
+                                    let _ = super::config_cache::invalidate(&owner.paths, &account.account_id);
                                 }
                             })
                         }).await;
@@ -241,7 +241,7 @@ pub(super) async fn run(
                     return Ok(());
                 }
                 super::config_cache::record(
-                    owner.store.paths(),
+                    &owner.paths,
                     &definition,
                     cache_stamp,
                     installation_id,

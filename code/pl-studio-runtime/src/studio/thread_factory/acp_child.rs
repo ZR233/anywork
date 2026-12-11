@@ -1,6 +1,7 @@
 //! ACP children use the existing workspace and final-worktree owners, not Native Threads.
 //! Close-intent transitions live in `close_child::ChildCloseCoordinator`.
 use super::{StudioThreadFactory, child_resources::PreparedChildWorkspace, errors::resource_error};
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::thread_assembler::{ChildThreadRequest, ThreadAssemblyError};
 
 impl StudioThreadFactory {

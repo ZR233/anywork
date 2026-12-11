@@ -1,139 +1,80 @@
 //! Product activation follows saved ancestry and shares the single Thread assembler.
 use super::super::StudioRuntime;
-use crate::studio::ThreadRecord;
-use crate::studio::thread_factory::is_workspace_preparation_failure;
-use crate::thread_assembler::ThreadActivation;
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 impl StudioRuntime {
-    #[tracing::instrument(target = "thread_preparation", level = "debug", skip_all, fields(thread_id = id))]
+    /// 激活或恢复 canonical Thread owner；真实实现属于窄交互所有者，Runtime 只组合它。
     pub(in crate::studio) async fn ensure_thread_owner(
         &self,
         id: &str,
     ) -> Result<any_agent::thread::AgentHost> {
-        tracing::debug!(
-            target: "conversation_work",
-            thread_id = id,
-            execution_activation = 1,
-            "execution owner requested"
-        );
-        if let Some(session) = self.session_of(id)
-            && let Some(thread) = session.thread(id)
-        {
-            self.check_thread_execution_access(&self.read_owned_thread(id).await?.into())?;
-            session.ensure_agent_admission_open(id)?;
-            self.residency.touch(id);
-            return Ok(thread);
-        }
-        let requested_activation = self.thread_factory.activation(id)?;
-        // This operation already borrows the runtime. Retain only the residency owner, not
-        // another full StudioRuntime clone, across activation/recovery awaits.
-        let _activation_pin = self.residency.pin_many([id.to_owned()]);
-        let mut ancestry: Vec<(ThreadActivation, ThreadRecord)> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut cursor = id.to_owned();
-        loop {
-            anyhow::ensure!(seen.insert(cursor.clone()), "cyclic Thread ancestry");
-            let member = self
-                .agent_facility
-                .directory_state
-                .directory_member(&cursor)?
-                .or(self.store.directory_member(&cursor)?)
-                .context("activation directory member is missing")?;
-            if !member.is_native() {
-                // Parentage requires its real product identity, not a Native handle,
-                // model route, history or a newly opened ACP connection.
-                let identity = crate::AgentThreadIdentity {
-                    session_id: crate::SessionId::new(member.session.session_id)?,
-                    agent_id: crate::AgentId::new(member.agent.agent_id)?,
-                    parent_agent_id: member
-                        .agent
-                        .parent_agent_id
-                        .map(crate::AgentId::new)
-                        .transpose()?,
-                    thread_id: crate::ThreadId::new(member.agent.thread_id)?,
-                };
-                self.sessions
-                    .materialize(&identity.session_id)?
-                    .retain_directory_identity(&identity)?;
-                if let Some(parent) = member.parent_thread_id {
-                    cursor = parent;
-                    continue;
-                }
-                break;
+        self.session_commands.ensure_thread_owner(id).await
+    }
+}
+
+/// The host adapter contains physical Native construction only and connects existing
+/// observation/recovery publishers to Session's activation decisions.
+pub(in crate::studio::runtime) struct NativeActivationAdapter {
+    pub(in crate::studio::runtime) runtime_state: crate::studio::StudioRuntimeState,
+    pub(in crate::studio::runtime) factory: crate::studio::thread_factory::StudioThreadFactory,
+    pub(in crate::studio::runtime) recovery: std::sync::Arc<super::WorkspaceRecovery>,
+    pub(in crate::studio::runtime) observations:
+        crate::studio::session_runtime::native_delivery::ThreadObservations,
+}
+
+impl pl_studio_session::session_service::NativeSessionHost<crate::session::SessionRuntime>
+    for NativeActivationAdapter
+{
+    fn runtime_is_ready(&self) -> bool {
+        self.runtime_state.snapshot().state.is_ready()
+    }
+
+    fn prepare_input_model<'a>(
+        &'a self,
+        generation: &'a crate::session::SessionRuntime,
+        id: &'a str,
+        thread: &'a any_agent::thread::AgentHost,
+    ) -> futures::future::BoxFuture<'a, Result<pl_model::config::ResolvedModelRoute>> {
+        Box::pin(generation.prepare_native_input(id, thread))
+    }
+
+    fn activate(
+        &self,
+        generation: crate::session::SessionRuntime,
+        identity: crate::thread_assembler::ThreadActivation,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<any_agent::thread::AgentHost, crate::thread_assembler::ThreadAssemblyError>,
+    > {
+        Box::pin(async move { generation.activate(identity, self.factory.clone()).await })
+    }
+
+    fn report_workspace_failure<'a>(
+        &'a self,
+        record: crate::Thread,
+        failure: &'a anyhow::Error,
+    ) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if crate::studio::thread_factory::is_workspace_preparation_failure(failure) {
+                self.recovery
+                    .publish_session_workspace_issue(&record, failure)
+                    .await;
             }
-            if self
-                .session_of(&cursor)
-                .and_then(|session| session.thread(&cursor))
-                .is_some()
-            {
-                break;
-            }
-            let record = self.read_owned_thread(&cursor).await?;
-            // Denied targets must stop before their ancestry is materialized. Each cold
-            // member's workspace and execution access are then checked by its preparation.
-            if cursor == id {
-                self.check_thread_read_access(&crate::Thread::from(record.clone()))?;
-            }
-            anyhow::ensure!(
-                record.visibility == crate::studio::ThreadVisibility::Active,
-                "archived Thread cannot be activated for execution"
-            );
-            let parent = record.parent_thread_id.clone();
-            let activation = if record.id == id {
-                requested_activation.clone()
-            } else {
-                self.thread_factory.activation(&record.id)?
-            };
-            ancestry.push((activation, record));
-            let Some(parent) = parent else {
-                break;
-            };
-            cursor = parent;
-        }
-        for (identity, record) in ancestry.into_iter().rev() {
-            let activated_id = identity.id().to_owned();
-            let session = self.sessions.materialize(&identity.agent.session_id)?;
-            // The assembler owns/coalesces preparation. Its waiter need not inline that
-            // state alongside the runtime's ancestry records and residency protection.
-            let assembler_started = std::time::Instant::now();
-            tracing::debug!(target: "thread_preparation", thread_id = %activated_id, stage = "assembler", "starting");
-            if let Err(error) =
-                Box::pin(session.activate(identity, self.thread_factory.clone())).await
-            {
-                let failure = anyhow::Error::from(error);
-                if record.workspace_mode == crate::ThreadWorkspaceMode::Worktree
-                    && is_workspace_preparation_failure(&failure)
-                {
-                    self.publish_session_workspace_issue(&crate::Thread::from(record), &failure)
-                        .await;
-                }
-                return Err(failure);
-            }
-            tracing::debug!(target: "thread_preparation", thread_id = %activated_id, stage = "assembler", elapsed_ms = assembler_started.elapsed().as_millis() as u64, "completed");
-            self.residency.touch(&activated_id);
-        }
-        // 主会话载入/恢复时就地核对它自己的子成员：中断事实与待决摘要只在各自保存的检查点里
-        // 读取并投影到目录，不激活成员、不重建工作区、不发模型请求（design/17）。
-        let restored_root = self.read_owned_thread(id).await?;
-        if restored_root.parent_thread_id.is_none() {
-            self.thread_observations.reconcile_children(id).await?;
-        }
-        self.residency.touch(id);
-        self.enforce_residency_limit().await;
-        let session = self.require_session(id)?;
-        let thread = session
-            .thread(id)
-            .context("Thread activation did not publish its owner")?;
-        self.check_thread_execution_access(&self.read_owned_thread(id).await?.into())?;
-        session.ensure_agent_admission_open(id)?;
-        Ok(thread)
+        })
+    }
+
+    fn reconcile_saved_children<'a>(
+        &'a self,
+        root: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<()>> {
+        Box::pin(self.observations.reconcile_children(root))
     }
 }
 
 #[cfg(test)]
 mod future_sizes {
     use super::*;
+    use crate::thread_assembler::ThreadActivation;
 
     fn check<Input, F: std::future::Future + Send>(name: &str, _: impl FnOnce(Input) -> F) {
         let bytes = std::mem::size_of::<F>();
@@ -152,7 +93,7 @@ mod future_sizes {
         check(
             "first input admission",
             |(runtime, request): (&'static StudioRuntime, crate::StudioSubmitPromptRequest)| {
-                runtime.submit_prompt(request)
+                runtime.sessions().submit_prompt(request)
             },
         );
         check(
@@ -161,7 +102,11 @@ mod future_sizes {
                 &'static StudioRuntime,
                 &'static crate::Thread,
                 &'static anyhow::Error,
-            )| { runtime.publish_session_workspace_issue(thread, error) },
+            )| {
+                runtime
+                    .workspace_recovery
+                    .publish_session_workspace_issue(thread, error)
+            },
         );
         check(
             "workspace preflight",
@@ -196,7 +141,7 @@ mod future_sizes {
         });
         check(
             "residency enforcement",
-            |runtime: &'static StudioRuntime| runtime.enforce_residency_limit(),
+            |runtime: &'static StudioRuntime| runtime.sessions().enforce_residency_limit(),
         );
         // This continuation also contributes to the real default-stack session-tool flow's
         // inline layout. Bound its admission state, not just the activation waiter above.

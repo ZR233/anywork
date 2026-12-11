@@ -7,10 +7,14 @@ use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, RecordedRequest, Reply, ReplyStage, Step,
     observed_tool_output, responses_tool_calls,
 };
-use pl_studio_runtime::{ConfigPaths, ConfigStore, StudioConfig};
+use pl_studio_runtime::{ConfigPaths, StudioConfig};
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[path = "support/config.rs"]
+mod support_config;
+use support_config::config_store;
 
 const MODEL: &str = "vendor/cli-fixture";
 const PROMPT: &str = "CLI synthetic task";
@@ -116,10 +120,9 @@ async fn direct_connection_ignores_missing_and_broken_user_configuration_and_exp
             // A later desktop/runtime must be able to read this history and select a saved
             // account even though the direct account itself was deliberately never saved.
             let replacement = Environment::new(&server.base_url())?;
-            let config =
-                ConfigStore::new(ConfigPaths::from_config_dir(&replacement.home)).load()?;
-            ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
-            let result: pl_studio_runtime::ResultV4 =
+            let config = config_store(ConfigPaths::from_config_dir(&replacement.home))?.load()?;
+            config_store(ConfigPaths::from_config_dir(&home))?.save(&config)?;
+            let result: pl_studio_run_export::ResultV4 =
                 serde_json::from_slice(&std::fs::read(export.join("result.json"))?)?;
             let id = result.root_thread_id.context("exported root Thread")?;
             let runtime = pl_studio_runtime::StudioRuntime::initialize(
@@ -362,7 +365,7 @@ impl Environment {
         config.skills.auto_learn = false;
         config.skills.system.enabled = false;
         configure(&mut config)?;
-        ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+        config_store(ConfigPaths::from_config_dir(&home))?.save(&config)?;
         std::fs::write(temporary.path().join("prompt.txt"), PROMPT)?;
         Ok(Self {
             temporary,
@@ -809,15 +812,15 @@ async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Re
         );
         assert!(result.stdout.is_empty());
         if expected == 3 {
-            let result: pl_studio_runtime::ResultV4 =
+            let result: pl_studio_run_export::ResultV4 =
                 serde_json::from_slice(&std::fs::read(blocked_export.join("result.json"))?)?;
             assert_eq!(
                 result.outcome,
-                pl_studio_runtime::ResultOutcome::BlockedOnInput
+                pl_studio_run_export::ResultOutcome::BlockedOnInput
             );
             assert_eq!(
                 result.execution_outcome,
-                Some(pl_studio_runtime::ExecutionOutcome::BlockedOnInput)
+                Some(pl_studio_run_export::ExecutionOutcome::BlockedOnInput)
             );
             assert_eq!(result.exit_code, 3);
             assert!(result.error.is_none());
@@ -913,7 +916,7 @@ async fn selected_route_uses_environment_credentials_and_rejects_missing_authent
     )])
     .await?;
     let environment = Environment::new(&server.base_url())?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
+    let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let mut config = store.load()?;
     let mut model = ModelDefinition::compatible(MODEL);
     model
@@ -1010,7 +1013,7 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
             }
             Ok(())
         })?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
+    let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let canonical = std::fs::read_to_string(store.paths().config_file())?;
 
     let root = environment.temporary.path();
@@ -1130,7 +1133,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
     )
     .await?;
     let environment = Environment::new(&format!("{}/openai-second", server.base_url()))?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
+    let store = config_store(ConfigPaths::from_config_dir(&environment.home))?;
     let mut config = store.load()?;
     let discovery_id = AccountId::new(format!("cli-discovery-{}", uuid::Uuid::new_v4()))?;
     let mut discovery = AccountConfig::from_explicit_models(
@@ -1261,9 +1264,12 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
 
 #[tokio::test]
 async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Result<()> {
+    use pl_studio_run_export::{
+        EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4, ExportedContentV4, ResultOutcome,
+        ResultV4, RunManifestV4,
+    };
     use pl_studio_runtime::{
-        ChatTerminalOutcome, EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4,
-        ExportedContentV4, HistoryEntityState, ResultOutcome, ResultV4, RunManifestV4,
+        ChatTerminalOutcome, HistoryEntityState,
         history::{HISTORY_PROTOCOL_VERSION, HistoryDemand},
     };
 
@@ -1287,7 +1293,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "contents manifest length mismatch"
         );
         ensure!(
-            pl_studio_runtime::export_sha256_hex(&bytes) == manifest.sha256,
+            pl_studio_run_export::sha256_hex(&bytes) == manifest.sha256,
             "contents manifest hash mismatch"
         );
         String::from_utf8(bytes)?
@@ -1394,7 +1400,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
     let environment = Environment::new(&root.base_url())?;
     let paths = ConfigPaths::from_config_dir(&environment.home);
-    let store = ConfigStore::new(paths.clone());
+    let store = config_store(paths.clone())?;
     let mut config = store.load()?;
     {
         let fixture_account = config
@@ -1448,6 +1454,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         },
         &config,
         &Default::default(),
+        &pl_studio_runtime::config::BuiltinAgentIds,
     )?;
 
     let collection = environment.temporary.path().join("evaluation-skills");
@@ -1567,7 +1574,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
     let run_bytes = std::fs::read(export_dir.join("run.json"))?;
     let manifest: RunManifestV4 = serde_json::from_slice(&run_bytes)?;
-    let manifest_sha = pl_studio_runtime::export_sha256_hex(&run_bytes);
+    let manifest_sha = pl_studio_run_export::sha256_hex(&run_bytes);
     let manifest_text = String::from_utf8(run_bytes)?;
     assert!(!manifest_text.contains("synthetic-secret-should-not-leak"));
     assert!(
@@ -1580,7 +1587,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     assert_eq!(manifest.schema_version, 4);
 
     let events_bytes = std::fs::read(export_dir.join("events.jsonl"))?;
-    let events_sha = pl_studio_runtime::export_sha256_hex(&events_bytes);
+    let events_sha = pl_studio_run_export::sha256_hex(&events_bytes);
     let events_text = String::from_utf8(events_bytes)?;
     let events: Vec<EventV4> = events_text
         .lines()
@@ -1731,17 +1738,11 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                         tool.name == "spawn_agent" && tool.call_id == spawn_call;
                 }
                 assert_eq!(p_bytes.len() as u64, payload.byte_length);
-                assert_eq!(
-                    pl_studio_runtime::export_sha256_hex(&p_bytes),
-                    payload.sha256
-                );
+                assert_eq!(pl_studio_run_export::sha256_hex(&p_bytes), payload.sha256);
                 for content in contents {
                     let c_bytes = std::fs::read(export_dir.join(&content.path))?;
                     assert_eq!(c_bytes.len() as u64, content.byte_length);
-                    assert_eq!(
-                        pl_studio_runtime::export_sha256_hex(&c_bytes),
-                        content.sha256
-                    );
+                    assert_eq!(pl_studio_run_export::sha256_hex(&c_bytes), content.sha256);
 
                     if !is_child_input
                         && atom.entity_kind == pl_studio_runtime::ChatAtomKind::Text
@@ -1776,11 +1777,15 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             EventBodyV4::ThreadSealed { .. } => sealed_threads += 1,
             EventBodyV4::RunSealed {
                 reconciled,
+                reconcile_error,
                 trace_complete,
                 members,
                 ..
             } => {
-                assert!(*reconciled);
+                assert!(
+                    *reconciled,
+                    "ledger reconciliation failed: {reconcile_error:?}"
+                );
                 assert!(*trace_complete);
                 assert!(members.len() >= 2);
                 seen_run_sealed = true;
@@ -1811,6 +1816,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let committed = async {
         let child_thread = child_thread.as_str();
         let reader = runtime
+            .sessions()
             .open_history_reader(child_thread, HISTORY_PROTOCOL_VERSION)
             .await?;
         let event = reader
@@ -1881,7 +1887,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
 #[tokio::test]
 async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result<()> {
-    use pl_studio_runtime::{ExecutionOutcome, ResultOutcome, ResultV4};
+    use pl_studio_run_export::{ExecutionOutcome, ResultOutcome, ResultV4};
 
     let no_usage_sse = Reply::Sse(vec![
         serde_json::json!({"type":"response.created","response":{"id":"no-usage","model":MODEL}}),
@@ -1995,7 +2001,7 @@ async fn export_preflight_rejects_bad_output_dir_without_modifying_files() -> Re
 #[cfg(unix)]
 #[tokio::test]
 async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> {
-    use pl_studio_runtime::{ResultOutcome, ResultV4};
+    use pl_studio_run_export::{ResultOutcome, ResultV4};
 
     // 1. Corrupt config.toml triggers StartupFailed(2) while still writing run.json + result.json.
     let server = FixtureServer::start(Vec::new()).await?;

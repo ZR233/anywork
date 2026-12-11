@@ -427,6 +427,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("pending delivery services unavailable")?;
@@ -468,6 +469,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("pending delivery services unavailable")?;

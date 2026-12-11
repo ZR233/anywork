@@ -29,8 +29,8 @@ use pl_model::model::{
     ModelMediaInputProfile, ModelModality, ModelTransportProfile,
 };
 use pl_studio_runtime::config::{
-    ConfigPaths, ConfigRuntime, ConfigStore, McpFileV1, McpServerTransport, StudioConfig,
-    StudioMcpServerEntry, canonical_mcp_filename,
+    ConfigPaths, ConfigStore, McpFileV1, McpServerTransport, StudioConfig, StudioMcpServerEntry,
+    canonical_mcp_filename,
 };
 use pl_studio_runtime::mode::ThreadModeId;
 use sea_orm::sqlx::{
@@ -2572,25 +2572,17 @@ fn copy_closed_home(source: &Path, target: &Path) -> Result<()> {
 }
 
 fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
-    // Run the normal protected startup migration on the isolated copy. ConfigStore::new uses an
-    // in-memory credential store, so this does not hydrate or rewrite system credentials.
+    // The copy has its own instance lock and in-memory credentials. Do not start
+    // any services from the copied configuration before disabling its definitions.
+    let lease =
+        pl_studio_runtime::StudioInstance::prepare(pl_studio_runtime::StudioRuntimeOptions {
+            studio_home: Some(home.to_owned()),
+            host: pl_studio_runtime::StudioHostKind::Test,
+            ..pl_studio_runtime::StudioRuntimeOptions::desktop()
+        })?
+        .try_acquire()?;
     {
-        // Prepare the real bundled instruction/skill resources in this isolated home; the
-        // configuration owner never falls back to compiled-in prompt text.
-        let paths = pl_studio_runtime::StudioPaths::resolve(Some(home.to_path_buf()))?;
-        let builtin = pl_studio_runtime::BuiltinResources::prepare(
-            &paths,
-            pl_studio_runtime::BuiltinResourcePolicy::Refresh,
-        )?;
-        let instructions = builtin.instructions().clone();
-        let builtin_agents = std::sync::Arc::new(
-            pl_studio_runtime::BuiltinAgentCatalog::from_instructions(instructions.clone())?,
-        );
-        let runtime = ConfigRuntime::initialize_with_resources(
-            ConfigStore::new(ConfigPaths::from_config_dir(home)),
-            instructions,
-            builtin_agents,
-        )?;
+        let runtime = lease.prepare_fixture_configuration()?;
         // Disable copied executable definitions through their owner. Never launch
         // a source account, and keep its isolated document rather than deleting it.
         let definitions = runtime.read()?.acp.definitions;
@@ -2599,10 +2591,15 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
             definition.enabled = false;
             runtime.save_acp_definition(&definition, Some(entry.document_revision))?;
         }
-        drop(runtime);
     }
-    // Read the migrated desired document strictly; never substitute effective runtime config.
-    let mut config: StudioConfig = toml::from_str(&fs::read_to_string(home.join("config.toml"))?)?;
+    // Re-read the desired document with the current codec, not the effective snapshot.
+    let mut config = ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(std::sync::Arc::new(
+            pl_studio_runtime::config::BuiltinAgentIds,
+        )),
+    )
+    .load()?;
     for account in config.models.accounts.values_mut() {
         let models = account
             .effective_models(None)?
@@ -2714,7 +2711,9 @@ fn write_config_with_mcp_server(
     args: &[String],
 ) -> Result<()> {
     let config = fixture_config(ready, ModelTransportProfile::responses_http())?;
-    config.validate()?;
+    config.validate(|| {
+        pl_studio_runtime::config::system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)
+    })?;
     persist_config(home, &config)?;
 
     let host_mcp_dir = home.join("mcp/host");
@@ -3004,7 +3003,9 @@ fn fixture_config(ready: &FixtureReady, profile: ModelTransportProfile) -> Resul
 
 /// Validates and persists an isolated config document.
 fn persist_config(home: &Path, config: &StudioConfig) -> Result<()> {
-    config.validate()?;
+    config.validate(|| {
+        pl_studio_runtime::config::system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)
+    })?;
     let file = home.join("config.toml");
     fs::write(&file, toml::to_string_pretty(config)?)
         .with_context(|| format!("failed to create isolated config: {}", file.display()))
@@ -6165,14 +6166,15 @@ pub(super) fn history_lock_watermark(database: &Path) -> Result<HistoryLockWater
 
 /// Read one named value from an original in the isolated history fixture.
 async fn history_material_bytes(
-    resources: &pl_studio_runtime::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     value: &serde_json::Value,
 ) -> Result<Vec<u8>> {
     use any_agent::context::ResourceReader as _;
     if let Some(text) = value.as_str() {
         return Ok(text.as_bytes().to_vec());
     }
-    let reference: pl_studio_runtime::ResourceReference = serde_json::from_value(value.clone())?;
+    let reference: pl_studio_storage::resource_store::ResourceReference =
+        serde_json::from_value(value.clone())?;
     Ok(resources
         .read(reference, Default::default())
         .await?
@@ -6181,12 +6183,12 @@ async fn history_material_bytes(
 
 fn history_fixture_resources(
     database: &Path,
-) -> pl_studio_runtime::resource_store::FileResourceStore {
-    pl_studio_runtime::resource_store::FileResourceStore::new(database.with_file_name("resources"))
+) -> pl_studio_storage::resource_store::FileResourceStore {
+    pl_studio_storage::resource_store::FileResourceStore::new(database.with_file_name("resources"))
 }
 
 async fn history_content_contains(
-    resources: &pl_studio_runtime::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     fields: &serde_json::Map<String, serde_json::Value>,
     keys: &[&str],
     needle: &str,

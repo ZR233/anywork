@@ -1,115 +1,15 @@
-//! 用户可见的执行控制命令：精确停止与无内容继续。
-//!
-//! 两条命令都只做产品侧的身份、权限、模型与工作区校验，然后把请求交给同一个 core 执行器：
-//! 停止按执行身份取消，继续消费一次性 token 并预约新执行。回执只表示受理；生效由目标
-//! 执行真正结束或新轮次真正准入决定。
+//! Native context compaction and execution-control integration tests.
 
 use anyhow::Result;
 
-use crate::{
-    CommandEffectPoint, ContinuationOperationState, ContinuationOperationView,
-    ContinueThreadRequest, ContinueThreadResponse, ResourceStamp, StopThreadRequest,
-    StopThreadResponse, StudioError, StudioErrorCode, StudioErrorReason,
-};
-
-use crate::studio::ThreadRecord;
+#[cfg(test)]
+use crate::{ContinueThreadRequest, StopThreadRequest, StudioError};
 
 use super::super::StudioRuntime;
 
-/// 用户公开入口允许的操作种类，只用于错误文案与原因标签。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::studio::runtime) enum UserThreadAction {
-    /// 提交新内容。
-    Submit,
-    /// 无内容继续。
-    Continue,
-    /// 精确停止。
-    Stop,
-    /// 处理该会话的交互决议。
-    Respond,
-}
-
-impl UserThreadAction {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Submit => "send input to",
-            Self::Continue => "continue",
-            Self::Stop => "stop",
-            Self::Respond => "answer",
-        }
-    }
-}
-
-/// Rejects a child Thread reached through a user-facing entry.
-///
-/// The child's execution belongs to its parent agent: the user may stop it from the agent list, but
-/// sending, continuing or answering its questions is the parent's scheduling decision. The check
-/// reads the trusted directory association, so hiding a button or spoofing a caller field cannot
-/// pass it, and it runs before the owner is activated or Composer sources are resolved.
-pub(in crate::studio::runtime) fn ensure_user_root_target(
-    record: &ThreadRecord,
-    action: UserThreadAction,
-) -> Result<()> {
-    if record.parent_thread_id.is_some() {
-        // `anyhow::Error::new` keeps the concrete `StudioError` type, which is what the transport
-        // mapping downcasts; wrapping it in a `Box` would hide that type from the adapter.
-        return Err(anyhow::Error::new(
-            StudioError::new(
-                StudioErrorCode::PermissionDenied,
-                "A child agent is continued and instructed by the main session, not by the user",
-                false,
-            )
-            .with_reason(
-                StudioErrorReason::ChildThreadRequiresParentScheduling,
-                serde_json::json!({
-                    "threadId": record.id,
-                    "action": action.label(),
-                    "parentThreadId": record.parent_thread_id,
-                }),
-            ),
-        ));
-    }
-    ensure_thread_not_archived(record, action)
-}
-
-/// Rejects an archived Thread for every product entry that would decide, run or stop work in it.
-///
-/// Archiving is a product state, so the refusal is a typed `Conflict` with its own reason instead of
-/// a free-form internal failure: a client can tell "this session is archived" apart from a bug and
-/// offer to restore it.
-pub(in crate::studio::runtime) fn ensure_thread_not_archived(
-    record: &ThreadRecord,
-    action: UserThreadAction,
-) -> Result<()> {
-    if record.visibility == crate::studio::ThreadVisibility::Active {
-        return Ok(());
-    }
-    Err(anyhow::Error::new(
-        StudioError::new(
-            StudioErrorCode::Conflict,
-            "An archived session is read-only; restore it before running or deciding work in it",
-            false,
-        )
-        .with_reason(
-            StudioErrorReason::ThreadArchived,
-            serde_json::json!({
-                "threadId": record.id,
-                "action": action.label(),
-            }),
-        ),
-    ))
-}
-
-/// Fails closed when a caller's frozen identity is not the one the Thread currently publishes.
-fn stale_identity(
-    reason: StudioErrorReason,
-    message: &'static str,
-    extra: serde_json::Value,
-) -> anyhow::Error {
-    anyhow::Error::new(
-        StudioError::new(StudioErrorCode::Conflict, message, false).with_reason(reason, extra),
-    )
-}
+pub(in crate::studio::runtime) use pl_studio_session::interaction_command::{
+    UserThreadAction, ensure_thread_not_archived,
+};
 
 impl StudioRuntime {
     /// Explicit user reduction, serialized with prompt admission and normal context preparation.
@@ -130,309 +30,6 @@ impl StudioRuntime {
         thread.flush().await?;
         Ok(())
     }
-
-    /// Stops exactly the observed execution of a Thread the user may access.
-    ///
-    /// The target may be the main session or one member of its agent list: both entries name the
-    /// execution they observed, so this does not stop whatever happens to run now. Accepting the
-    /// stop pauses the queue and forms the continuation point the interruption leaves behind; the
-    /// receipt only proves acceptance, so callers observe the execution leaving the canonical
-    /// snapshot before treating the stop as effective.
-    ///
-    /// # Errors
-    /// Rejects an archived target, a stale execution identity and a closed owner.
-    pub async fn stop_thread(
-        &self,
-        thread_id: String,
-        request: StopThreadRequest,
-    ) -> Result<StopThreadResponse> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let record = self.read_owned_thread(&thread_id).await?;
-        ensure_thread_not_archived(&record, UserThreadAction::Stop)?;
-        let Some(thread) = self
-            .session_of(&thread_id)
-            .and_then(|session| session.thread(&thread_id))
-        else {
-            // A cold Thread owns no execution, so the observed identity cannot be current.
-            return Err(stale_identity(
-                StudioErrorReason::StaleExecution,
-                "The observed execution is no longer current; reload before stopping",
-                serde_json::json!({
-                    "threadId": thread_id,
-                    "expectedExecutionId": request.expected_execution_id,
-                }),
-            ));
-        };
-        let stopped = thread
-            .interrupt_execution(request.expected_execution_id.clone())
-            .await
-            .map_err(|error| match error {
-                any_agent::thread::ThreadError::InvalidIdentity => stale_identity(
-                    StudioErrorReason::StaleExecution,
-                    "The observed execution is no longer current; reload before stopping",
-                    serde_json::json!({
-                        "threadId": thread_id,
-                        "expectedExecutionId": request.expected_execution_id,
-                    }),
-                ),
-                error => anyhow::Error::new(error),
-            })?;
-        let revision = thread.snapshot().commit_sequence;
-        let mut receipt = self.command_receipt(
-            request.operation_id,
-            stopped,
-            vec![self.resource_stamp(format!("thread-execution:{thread_id}"), revision)],
-            CommandEffectPoint::Immediate,
-            false,
-        );
-        // The cancellation request was accepted; the target execution and its cleanup must still
-        // settle before the stop is effective.
-        receipt.effective = false;
-        receipt.requires_identity_observation = true;
-        Ok(StopThreadResponse {
-            thread_id,
-            execution_id: request.expected_execution_id,
-            stopped,
-            receipt,
-        })
-    }
-
-    /// Resume is accepted in RAM; repeated requests read the original bounded owner receipt.
-    pub async fn continue_thread(
-        &self,
-        thread_id: String,
-        request: ContinueThreadRequest,
-    ) -> Result<ContinueThreadResponse> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let record = self.read_owned_thread(&thread_id).await?;
-        ensure_user_root_target(&record, UserThreadAction::Continue)?;
-        let core_request = any_agent::thread::ResumeRequest {
-            operation_id: request.operation_id.clone(),
-            expected_continuation_token: request.expected_continuation_token.clone(),
-            request_digest: Some(resume_request_digest(
-                &thread_id,
-                &request.expected_continuation_token,
-                request.expected_model_route_revision,
-            )),
-        };
-        let saved_epoch = if let Some(thread) = self
-            .session_of(&thread_id)
-            .and_then(|session| session.thread(&thread_id))
-        {
-            if let any_agent::thread::ContinuationRead::Known(operation) = thread
-                .read_resume(core_request.clone())
-                .await
-                .map_err(control_error)?
-            {
-                return Ok(self.continue_response(thread_id, operation));
-            }
-            None
-        } else {
-            let protocol = crate::Thread::from(record);
-            self.check_thread_read_access(&protocol)?;
-            let saved = Box::pin(self.store.load_current_read_only(&protocol))
-                .await?
-                .filter(|saved| {
-                    saved
-                        .recovery_continuation()
-                        .is_some_and(|point| point.id == request.expected_continuation_token)
-                })
-                .ok_or_else(|| control_error(any_agent::thread::ThreadError::StaleContinuation))?;
-            check_route_revision(
-                &saved.state.to_paused_snapshot(),
-                request.expected_model_route_revision,
-            )?;
-            Some(saved.saved_runtime_epoch)
-        };
-        let (record, thread, session, agent_operation) = self
-            .prepare_prompt_admission(
-                &thread_id,
-                UserThreadAction::Continue,
-                &request.operation_id,
-            )
-            .await?;
-        ensure_thread_not_archived(&record, UserThreadAction::Continue)?;
-        // Activation precedes the per-agent operation permit. Recheck after acquiring that permit.
-        match thread.read_resume(core_request.clone()).await {
-            Ok(any_agent::thread::ContinuationRead::Known(operation)) => {
-                return Ok(self.continue_response(thread_id, operation));
-            }
-            Ok(any_agent::thread::ContinuationRead::NotAccepted) => {}
-            // The owner validates this handoff atomically with admission below.
-            Err(any_agent::thread::ThreadError::StaleContinuation) if saved_epoch.is_some() => {}
-            Err(error) => return Err(control_error(error)),
-        }
-        check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
-        let config_revision = self.config_runtime.native_runtime_revision()?;
-        tokio::select! {
-            biased;
-            () = self.shutdown_latch.committed() => anyhow::bail!("Studio is shutting down"),
-            route = session.prepare_native_input(&thread_id, &thread) => { route?; }
-        }
-        self.validate_prompt_owner(&thread_id, &session, &thread)?;
-        check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
-        anyhow::ensure!(
-            config_revision == self.config_runtime.native_runtime_revision()?
-                && !self.shutdown_committed(),
-            "runtime configuration or lifecycle changed during continuation"
-        );
-        let options = any_agent::thread::input::InputDriverOptions {
-            max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
-        };
-        let operation = match saved_epoch {
-            Some(epoch) => {
-                thread
-                    .resume_from_checkpoint(core_request, options, epoch)
-                    .await
-            }
-            None => thread.resume_execution(core_request, options).await,
-        }
-        .map_err(control_error)?;
-        drop(agent_operation);
-        self.residency.touch(&thread_id);
-        Ok(self.continue_response(thread_id, operation))
-    }
-
-    fn continuation_receipt(
-        &self,
-        thread_id: &str,
-        operation: &any_agent::thread::ContinuationOperation,
-    ) -> crate::StudioCommandReceipt {
-        let mut receipt = self.command_receipt(
-            operation.request.operation_id.clone(),
-            true,
-            vec![ResourceStamp {
-                resource_key: format!("thread-execution:{thread_id}"),
-                owner_epoch: operation.acceptance_epoch.to_string(),
-                revision: operation.accepted_revision,
-            }],
-            CommandEffectPoint::Immediate,
-            false,
-        );
-        receipt.effective = false;
-        receipt.requires_identity_observation = true;
-        receipt
-    }
-
-    fn continue_response(
-        &self,
-        thread_id: String,
-        operation: any_agent::thread::ContinuationOperation,
-    ) -> ContinueThreadResponse {
-        let receipt = self.continuation_receipt(&thread_id, &operation);
-        ContinueThreadResponse {
-            thread_id,
-            input_id: operation.request.operation_id,
-            continuation_id: operation.request.expected_continuation_token,
-            cursor: operation.accepted_revision,
-            receipt,
-        }
-    }
-
-    pub async fn read_continuation_operation(
-        &self,
-        thread_id: String,
-        operation_id: String,
-        expected_continuation_token: String,
-    ) -> Result<ContinuationOperationView> {
-        Self::validate_operation_id(&operation_id)?;
-        self.read_owned_thread(&thread_id).await?;
-        // Read-only lookup never activates a cold owner and never consults History for deduplication.
-        let thread = self
-            .session_of(&thread_id)
-            .and_then(|session| session.thread(&thread_id))
-            .ok_or_else(|| control_error(any_agent::thread::ThreadError::StaleContinuation))?;
-        let request = any_agent::thread::ResumeRequest {
-            operation_id: operation_id.clone(),
-            expected_continuation_token: expected_continuation_token.clone(),
-            request_digest: None,
-        };
-        match thread.read_resume(request).await.map_err(control_error)? {
-            any_agent::thread::ContinuationRead::NotAccepted => Ok(ContinuationOperationView {
-                thread_id,
-                operation_id,
-                expected_continuation_token,
-                state: ContinuationOperationState::NotAccepted,
-                acceptance_epoch: None,
-                execution_id: None,
-                turn_id: None,
-                accepted_revision: None,
-                disposition: None,
-                receipt: None,
-            }),
-            any_agent::thread::ContinuationRead::Known(operation) => {
-                let receipt = self.continuation_receipt(&thread_id, &operation);
-                let disposition = match operation.disposition {
-                    any_agent::thread::ContinuationDisposition::Scheduled => {
-                        crate::ContinuationDisposition::Scheduled
-                    }
-                    any_agent::thread::ContinuationDisposition::Effective => {
-                        crate::ContinuationDisposition::Effective
-                    }
-                    any_agent::thread::ContinuationDisposition::NotExecuted(reason) => {
-                        crate::ContinuationDisposition::NotExecuted(format!("{reason:?}"))
-                    }
-                };
-                Ok(ContinuationOperationView {
-                    thread_id,
-                    operation_id,
-                    expected_continuation_token,
-                    state: ContinuationOperationState::Known,
-                    acceptance_epoch: Some(operation.acceptance_epoch.to_string()),
-                    execution_id: Some(operation.execution_id),
-                    turn_id: Some(operation.turn_id),
-                    accepted_revision: Some(operation.accepted_revision),
-                    disposition: Some(disposition),
-                    receipt: Some(receipt),
-                })
-            }
-        }
-    }
-}
-
-/// Freeze the caller's route CAS in the bounded RAM receipt; no persisted identity is consulted.
-fn resume_request_digest(thread_id: &str, token: &str, route_revision: u64) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"pl.studio.continuation-request\0");
-    hasher.update(thread_id.as_bytes());
-    hasher.update([0]);
-    hasher.update(b"continuation");
-    hasher.update([0]);
-    hasher.update(token.as_bytes());
-    hasher.update([0]);
-    hasher.update(route_revision.to_le_bytes());
-    format!("sha256:{}", hex::encode(hasher.finalize()))
-}
-
-fn control_error(error: any_agent::thread::ThreadError) -> anyhow::Error {
-    match error {
-        any_agent::thread::ThreadError::StaleContinuation => stale_identity(
-            StudioErrorReason::StaleContinuation,
-            "The continuation token is no longer current",
-            serde_json::json!({}),
-        ),
-        any_agent::thread::ThreadError::InvalidIdentity => anyhow::Error::new(StudioError::new(
-            StudioErrorCode::Conflict,
-            "Resume operation identity conflicts with its original request",
-            false,
-        )),
-        error => anyhow::Error::new(error),
-    }
-}
-
-/// Compares the caller's frozen route revision with the saved route extension.
-fn check_route_revision(state: &any_agent::thread::ThreadSnapshot, expected: u64) -> Result<()> {
-    let (record, _) = crate::studio::model_route::route_record(state, false)?
-        .ok_or_else(|| anyhow::anyhow!("Thread has no saved model route"))?;
-    if record.revision != expected {
-        return Err(crate::ConfigRuntimeError::StaleRevision {
-            expected,
-            actual: record.revision,
-        }
-        .into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -560,6 +157,7 @@ mod tests {
                 .model_route
                 .context("model route")?;
             env.runtime
+                .sessions()
                 .submit_prompt_command(
                     id.clone(),
                     crate::SubmitPromptRequest {
@@ -580,6 +178,7 @@ mod tests {
             );
             let stale = env
                 .runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -592,6 +191,7 @@ mod tests {
             ensure!(reason(&stale) == Some("staleExecution"));
             let accepted = env
                 .runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -669,6 +269,7 @@ mod tests {
             };
             let error = env
                 .runtime
+                .sessions()
                 .continue_thread(id.clone(), running_request)
                 .await
                 .unwrap_err();
@@ -677,6 +278,7 @@ mod tests {
                 "unexpected running error: {error:#}"
             );
             env.runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -705,6 +307,7 @@ mod tests {
             };
             let error = env
                 .runtime
+                .sessions()
                 .continue_thread(id.clone(), stale.clone())
                 .await
                 .unwrap_err();
@@ -719,6 +322,7 @@ mod tests {
             };
             let error = env
                 .runtime
+                .sessions()
                 .continue_thread(id.clone(), wrong_route)
                 .await
                 .unwrap_err();
@@ -729,7 +333,7 @@ mod tests {
             evict(&env.runtime, &session, &id).await?;
             let error = tokio::time::timeout(
                 support::integration_test_deadline()?,
-                env.runtime.continue_thread(id.clone(), stale),
+                env.runtime.sessions().continue_thread(id.clone(), stale),
             )
             .await
             .context("cold stale continuation did not return")?
@@ -744,7 +348,9 @@ mod tests {
             );
             let accepted = tokio::time::timeout(
                 support::integration_test_deadline()?,
-                env.runtime.continue_thread(id.clone(), request.clone()),
+                env.runtime
+                    .sessions()
+                    .continue_thread(id.clone(), request.clone()),
             )
             .await
             .context("cold continuation did not return")??;
@@ -757,6 +363,7 @@ mod tests {
                 .id;
             let observed = env
                 .runtime
+                .sessions()
                 .read_continuation_operation(
                     id.clone(),
                     request.operation_id.clone(),
@@ -770,16 +377,19 @@ mod tests {
             };
             let stale_error = env
                 .runtime
+                .sessions()
                 .continue_thread(id.clone(), unrelated)
                 .await
                 .unwrap_err();
             ensure!(reason(&stale_error) == Some("staleContinuation"));
             let replay = env
                 .runtime
+                .sessions()
                 .continue_thread(id.clone(), request.clone())
                 .await?;
             ensure!(replay == accepted, "repeat changed the original receipt");
             env.runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -803,10 +413,14 @@ mod tests {
                     .id,
                 expected_model_route_revision: route,
             };
-            env.runtime.continue_thread(id.clone(), hot_request).await?;
+            env.runtime
+                .sessions()
+                .continue_thread(id.clone(), hot_request)
+                .await?;
             support::reached(&third).await?;
             let execution = resumed.snapshot().execution.context("hot execution")?.id;
             env.runtime
+                .sessions()
                 .stop_thread(
                     id.clone(),
                     StopThreadRequest {
@@ -823,6 +437,7 @@ mod tests {
                 .context("hide the workspace for cold receipt replay")?;
             let stale_read = env
                 .runtime
+                .sessions()
                 .read_continuation_operation(
                     id.clone(),
                     request.operation_id,
@@ -876,7 +491,7 @@ mod tests {
                 let execution = snapshot.execution.as_ref().context("initial execution")?.id.clone();
                 let route = crate::studio::model_route::route_record(&snapshot, false)?
                     .context("saved route")?.0.revision;
-                env.runtime.stop_thread(id.clone(), StopThreadRequest {
+                env.runtime.sessions().stop_thread(id.clone(), StopThreadRequest {
                     operation_id: "stop-for-preparation".into(),
                     expected_execution_id: execution,
                 }).await?;
@@ -892,7 +507,7 @@ mod tests {
                 let requested_id = id.clone();
                 let expected_point = point.clone();
                 let mut caller = tokio::spawn(async move {
-                    runtime.continue_thread(requested_id, ContinueThreadRequest {
+                    runtime.sessions().continue_thread(requested_id, ContinueThreadRequest {
                         operation_id: "cancelled-continue".into(),
                         expected_continuation_token: expected_point,
                         expected_model_route_revision: route,
@@ -944,7 +559,7 @@ mod tests {
                     drop(permit);
                     ensure!(env.root_provider.recorded().len() == 1, "cancelled caller admitted model work");
                     env.runtime.archive_thread("archive-after-cancel".into(), id.clone()).await.context("archive restored owner after cancellation")?;
-                    let error = env.runtime.continue_thread(id.clone(), ContinueThreadRequest {
+                    let error = env.runtime.sessions().continue_thread(id.clone(), ContinueThreadRequest {
                         operation_id: "after-archive".into(),
                         expected_continuation_token: point,
                         expected_model_route_revision: route,

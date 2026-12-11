@@ -80,7 +80,8 @@ impl StudioRuntime {
         let Some(encoded) = display_id.strip_prefix(PROGRAM_DISPLAY_PREFIX) else {
             return self
                 .store
-                .load_acp_file_display(thread_id, display_id)
+                .acp_file_displays()
+                .load_receipt(thread_id, display_id)
                 .await;
         };
         ensure!(
@@ -102,7 +103,7 @@ impl StudioRuntime {
         let reader = self.store.open_history_reader(thread_id).await?;
         let delivery = crate::studio::storage::tool_task::read_by_call(
             &reader,
-            &self.store.session_resources(thread_id)?,
+            &self.store.product().session_resources(thread_id)?,
             &call_id,
         )
         .await?
@@ -179,7 +180,7 @@ impl StudioRuntime {
         item_id: &str,
         index: usize,
     ) -> Result<DeferredWorkspaceFile> {
-        use crate::studio::thread_projection::order;
+        use pl_studio_session::thread_projection::order;
         if let Some(display_id) = item_id.strip_prefix("acp-display:") {
             self.ensure_acp_display_read_access(thread_id)?;
             let receipt = self
@@ -235,7 +236,7 @@ impl StudioRuntime {
                         && event.tool_name.as_deref() == Some(TOOL_SHOW_FILES),
                     "Item is not a completed file display"
                 );
-                let resources = self.store.session_resources(thread_id)?;
+                let resources = self.store.product().session_resources(thread_id)?;
                 let details = if let Some(task) =
                     crate::studio::storage::tool_task::read_by_call(&reader, &resources, call_id)
                         .await?
@@ -280,7 +281,8 @@ impl StudioRuntime {
             let session_id = crate::SessionId::new(session.session_id)
                 .map_err(|_| anyhow::anyhow!("Original SSH workspace is unavailable"))?;
             let owner = self
-                .sessions
+                .session_service
+                .table()
                 .get(&session_id)
                 .context("Original SSH workspace is unavailable")?;
             let resources = owner

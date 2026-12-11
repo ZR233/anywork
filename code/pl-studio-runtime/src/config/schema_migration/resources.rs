@@ -12,12 +12,11 @@ use super::{
     validate_profile_resource_path, write_protected,
 };
 use crate::config::credential::CredentialStore;
-use crate::config::current_document::{
-    MainDocumentExt as _, ProfileDocumentExt as _, main_from_config,
-};
+use crate::config::current_document::{MainDocumentExt as _, main_from_config};
 use crate::config::document_migration::{load_main, load_profile};
 use crate::config::{
-    ConfigPaths, STUDIO_CONFIG_FILE_NAME, STUDIO_CONFIG_SCHEMA_VERSION, StudioConfig,
+    AgentDefinitionCatalog, ConfigPaths, STUDIO_CONFIG_FILE_NAME, STUDIO_CONFIG_SCHEMA_VERSION,
+    StudioConfig,
 };
 use crate::toml_schema::{LoadedDocument, migration_error};
 
@@ -58,26 +57,36 @@ fn text<'a>(path: &Path, bytes: &'a [u8], entity: &'static str, target: u32) -> 
         .map_err(|error| migration_error(path, entity, None, target, "UTF-8", error))
 }
 
-pub(super) fn main_document(path: &Path, bytes: &[u8]) -> Result<(StudioConfig, u32, bool)> {
+pub(super) fn main_document(
+    path: &Path,
+    bytes: &[u8],
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<(StudioConfig, u32, bool)> {
     let loaded = load_main(
         path,
         text(path, bytes, "studio-config", STUDIO_CONFIG_SCHEMA_VERSION)?,
     )?;
     let source = loaded.source_version;
-    let config = loaded.document.into_config().map_err(|error| {
-        migration_error(
-            path,
-            "studio-config",
-            Some(source),
-            STUDIO_CONFIG_SCHEMA_VERSION,
-            "validate",
-            error,
-        )
-    })?;
+    let config = loaded
+        .document
+        .into_config(|| crate::config::system_profile_ids(agents))
+        .map_err(|error| {
+            migration_error(
+                path,
+                "studio-config",
+                Some(source),
+                STUDIO_CONFIG_SCHEMA_VERSION,
+                "validate",
+                error,
+            )
+        })?;
     Ok((config, source, loaded.migrated))
 }
 
-fn current_main(paths: &ConfigPaths) -> Result<(StudioConfig, Option<String>)> {
+fn current_main(
+    paths: &ConfigPaths,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<(StudioConfig, Option<String>)> {
     let bytes = match fs::read(paths.config_file()) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -90,7 +99,7 @@ fn current_main(paths: &ConfigPaths) -> Result<(StudioConfig, Option<String>)> {
         }
         Err(error) => return Err(error.into()),
     };
-    let (config, source, migrated) = main_document(paths.config_file(), &bytes)?;
+    let (config, source, migrated) = main_document(paths.config_file(), &bytes, agents)?;
     ensure!(
         !migrated && source == STUDIO_CONFIG_SCHEMA_VERSION,
         "pending Profile operation requires its current main snapshot"
@@ -129,6 +138,7 @@ fn verify_profile_main_guard(paths: &ConfigPaths, expected_hash: Option<&str>) -
 fn unchanged_profile_main(
     paths: &ConfigPaths,
     expected_hash: Option<&str>,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<StudioConfig> {
     let Some(expected_hash) = expected_hash else {
         ensure_main_absent(paths)?;
@@ -139,9 +149,9 @@ fn unchanged_profile_main(
         digest(&bytes) == expected_hash,
         "unchanged main snapshot conflicts with journal"
     );
-    let (config, source, migrated) = main_document(paths.config_file(), &bytes)?;
+    let (config, source, migrated) = main_document(paths.config_file(), &bytes, agents)?;
     if source == STUDIO_CONFIG_SCHEMA_VERSION && !migrated {
-        let (current, hash) = current_main(paths)?;
+        let (current, hash) = current_main(paths, agents)?;
         ensure!(
             hash.as_deref() == Some(expected_hash),
             "unchanged main snapshot conflicts with journal"
@@ -161,7 +171,8 @@ fn validate_profile(
     config: &StudioConfig,
     acp: &crate::config::AcpDefinitionsSnapshot,
     require_current: bool,
-) -> Result<LoadedDocument<crate::config::current_document::ProfileDocument>> {
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<LoadedDocument<pl_studio_config::current_document::ProfileDocument>> {
     let loaded = load_profile(path, text(path, content, "agent-profile", 3)?)?;
     if require_current {
         ensure!(
@@ -177,10 +188,11 @@ fn validate_profile(
         .file_stem()
         .and_then(|name| name.to_str())
         .context("invalid Profile filename")?;
-    crate::config::agent_profile::validate_user_agent_profile_id(profile_id)?;
-    crate::config::agent_profile::validate_user_profile_fields(profile_id, &profile).map_err(
-        |error| migration_error(path, "agent-profile", Some(source), 3, "validate", error),
-    )?;
+    crate::config::validate_user_agent_profile_id(profile_id, agents)?;
+    pl_studio_config::current_document::validate_user_profile_fields(profile_id, &profile)
+        .map_err(|error| {
+            migration_error(path, "agent-profile", Some(source), 3, "validate", error)
+        })?;
     if loaded.migrated || require_current {
         let valid_references = match &profile.binding {
             crate::AgentBinding::Native(native) => {
@@ -200,9 +212,11 @@ fn validate_profile(
                     })
                     .map(|_| ())
             }
-            crate::AgentBinding::Acp(_) => crate::config::agent_profile::validate_user_profile(
-                profile_id, &profile, config, acp,
-            ),
+            crate::AgentBinding::Acp(_) => {
+                pl_studio_config::current_document::validate_user_profile(
+                    profile_id, &profile, config, acp,
+                )
+            }
         };
         valid_references.map_err(|error| {
             migration_error(path, "agent-profile", Some(source), 3, "references", error)
@@ -237,6 +251,7 @@ pub(super) fn prepare(
     _credentials: &dyn CredentialStore,
     original: Option<&[u8]>,
     write: ResourceWriter<'_>,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<StudioConfig> {
     let mut plans = Vec::new();
     let mut resources = Vec::new();
@@ -250,16 +265,19 @@ pub(super) fn prepare(
         let loaded = load_main(paths.config_file(), raw)?;
         let source = loaded.source_version;
         let migrated = loaded.migrated;
-        let config = loaded.document.into_config().map_err(|error| {
-            migration_error(
-                paths.config_file(),
-                "studio-config",
-                Some(source),
-                STUDIO_CONFIG_SCHEMA_VERSION,
-                "validate",
-                error,
-            )
-        })?;
+        let config = loaded
+            .document
+            .into_config(|| crate::config::system_profile_ids(agents))
+            .map_err(|error| {
+                migration_error(
+                    paths.config_file(),
+                    "studio-config",
+                    Some(source),
+                    STUDIO_CONFIG_SCHEMA_VERSION,
+                    "validate",
+                    error,
+                )
+            })?;
         if migrated {
             let candidate = main_from_config(&config)?.encode()?;
             let plan = ResourcePlan {
@@ -298,7 +316,7 @@ pub(super) fn prepare(
     names.sort();
     for path in names {
         let original = fs::read(&path)?;
-        let loaded = validate_profile(&path, &original, &config, &acp, false)?;
+        let loaded = validate_profile(&path, &original, &config, &acp, false, agents)?;
         if !loaded.migrated {
             continue;
         }
@@ -330,14 +348,14 @@ pub(super) fn prepare(
         let path = config_resource_path(paths, &plan.relative_path);
         match entry.document {
             DocumentFamily::Main => {
-                let (_, version, migrated) = main_document(&path, &plan.candidate)?;
+                let (_, version, migrated) = main_document(&path, &plan.candidate, agents)?;
                 ensure!(
                     version == STUDIO_CONFIG_SCHEMA_VERSION && !migrated,
                     "invalid main candidate"
                 );
             }
             DocumentFamily::Profile => {
-                validate_profile(&path, &plan.candidate, &config, &acp, true)?;
+                validate_profile(&path, &plan.candidate, &config, &acp, true, agents)?;
             }
         }
     }
@@ -347,7 +365,7 @@ pub(super) fn prepare(
         "pending configuration migration must be resumed first"
     );
     for plan in &plans {
-        crate::config::store::write_config_backup(
+        pl_studio_config::store::write_config_backup(
             &config_resource_path(paths, &plan.relative_path),
             &plan.original,
             "migrated",
@@ -363,19 +381,20 @@ pub(super) fn prepare(
         resources,
     };
     write_journal(&directory, &journal)?;
-    commit(paths, _credentials, &mut journal, write)
+    commit(paths, _credentials, &mut journal, write, agents)
 }
 
 pub(super) fn resume(
     paths: &ConfigPaths,
     credentials: &dyn CredentialStore,
     bytes: &[u8],
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<StudioConfig> {
     let mut journal: Journal = serde_json::from_slice(bytes)?;
-    commit(paths, credentials, &mut journal, &atomic_write)
+    commit(paths, credentials, &mut journal, &atomic_write, agents)
 }
 
-fn validate_resources(journal: &Journal) -> Result<()> {
+fn validate_resources(journal: &Journal, agents: &dyn AgentDefinitionCatalog) -> Result<()> {
     ensure!(
         journal.version == VERSION,
         "unsupported resource migration journal"
@@ -405,7 +424,7 @@ fn validate_resources(journal: &Journal) -> Result<()> {
                 );
             }
             DocumentFamily::Profile => {
-                validate_profile_resource_path(&resource.relative_path)?;
+                validate_profile_resource_path(&resource.relative_path, agents)?;
                 ensure!(
                     resource.target_version == 3
                         && resource
@@ -434,8 +453,9 @@ fn commit(
     _credentials: &dyn CredentialStore,
     journal: &mut Journal,
     write: ResourceWriter<'_>,
+    agents: &dyn AgentDefinitionCatalog,
 ) -> Result<StudioConfig> {
-    validate_resources(journal)?;
+    validate_resources(journal, agents)?;
     let directory = operation_dir(paths);
     let mut verified = Vec::with_capacity(journal.resources.len());
     for resource in &journal.resources {
@@ -476,12 +496,12 @@ fn commit(
     let (config, main_guard) = if let Some(index) = main {
         let plan = &verified[index];
         let path = paths.config_file();
-        let (_, source, _) = main_document(path, &plan.original)?;
+        let (_, source, _) = main_document(path, &plan.original, agents)?;
         ensure!(
             Some(source) == journal.resources[index].source_version,
             "main source version conflicts with journal"
         );
-        let (config, target, migrated) = main_document(path, &plan.candidate)?;
+        let (config, target, migrated) = main_document(path, &plan.candidate, agents)?;
         ensure!(
             target == journal.resources[index].target_version
                 && migrated == (target != STUDIO_CONFIG_SCHEMA_VERSION),
@@ -491,7 +511,7 @@ fn commit(
     } else {
         let hash = journal.unchanged_main_hash.as_deref();
         (
-            unchanged_profile_main(paths, hash)?,
+            unchanged_profile_main(paths, hash, agents)?,
             hash.map(str::to_owned),
         )
     };
@@ -501,12 +521,12 @@ fn commit(
         match entry.document {
             DocumentFamily::Main => {}
             DocumentFamily::Profile => {
-                let loaded = validate_profile(&path, &plan.original, &config, &acp, false)?;
+                let loaded = validate_profile(&path, &plan.original, &config, &acp, false, agents)?;
                 ensure!(
                     loaded.source_version == entry.source_version.unwrap_or(0) && loaded.migrated,
                     "Profile original contradicts import journal"
                 );
-                validate_profile(&path, &plan.candidate, &config, &acp, true)?;
+                validate_profile(&path, &plan.candidate, &config, &acp, true, agents)?;
             }
         }
     }
@@ -579,7 +599,10 @@ workspace_mode = "directory"
 
     fn fixture() -> (tempfile::TempDir, ConfigStore) {
         let directory = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(directory.path()),
+            crate::config::test_config_environment(),
+        );
         store
             .save(&StudioConfig::default_config().unwrap())
             .unwrap();
@@ -595,13 +618,19 @@ workspace_mode = "directory"
         fs::write(&profile_path, IMPORT).unwrap();
         let main_before = fs::read(paths.config_file()).unwrap();
         let credentials = MemoryCredentialStore::default();
-        let result = prepare(paths, &credentials, Some(&main_before), &|path, bytes| {
-            assert_eq!(path, profile_path);
-            atomic_write(path, bytes)?;
-            Err(PureError::Io(std::io::Error::other(
-                "lost replacement acknowledgement",
-            )))
-        });
+        let result = prepare(
+            paths,
+            &credentials,
+            Some(&main_before),
+            &|path, bytes| {
+                assert_eq!(path, profile_path);
+                atomic_write(path, bytes)?;
+                Err(PureError::Io(std::io::Error::other(
+                    "lost replacement acknowledgement",
+                )))
+            },
+            crate::config::test_builtin_agents().as_ref(),
+        );
         assert!(result.is_err());
         let candidate = fs::read(&profile_path).unwrap();
         let journal_path = operation_dir(paths).join(JOURNAL_FILE_NAME);
@@ -614,7 +643,21 @@ workspace_mode = "directory"
         assert_eq!(journal.resources[0].target_version, 3);
         assert_eq!(journal.unchanged_main_hash, Some(digest(&main_before)));
         assert_eq!(fs::read(paths.config_file()).unwrap(), main_before);
-        let recovered = resume(paths, &credentials, &journal_bytes).unwrap();
+        let error = store.load().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("pending configuration migration journal")
+        );
+        assert!(matches!(
+            crate::config::AgentProfileCatalog::load_validated(
+                paths,
+                crate::config::test_builtin_agents().as_ref()
+            ),
+            Err(crate::config::ConfigRuntimeError::MaintenanceRequired(_))
+        ));
+        assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes);
+        let recovered = store.load_for_startup().unwrap();
         assert_eq!(recovered.schema_version, STUDIO_CONFIG_SCHEMA_VERSION);
         assert_eq!(fs::read(&profile_path).unwrap(), candidate);
         assert_eq!(fs::read(paths.config_file()).unwrap(), main_before);
@@ -675,7 +718,11 @@ workspace_mode = "directory"
             let account = config.models.accounts.values().next().unwrap().clone();
             config.models.accounts.insert(account_id.clone(), account);
             store.save(&config).unwrap();
-            let runtime = crate::config::ConfigRuntime::initialize_for_test(store.clone()).unwrap();
+            let runtime = crate::config::ConfigRuntime::initialize_current_for_test(
+                store.clone(),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
+            .unwrap();
             let mut profile = load_profile(Path::new("saved.toml"), IMPORT)
                 .unwrap()
                 .document
@@ -704,7 +751,12 @@ workspace_mode = "directory"
             );
             let removed = runtime
                 .update(saved.revision, |current| {
-                    crate::config_editor::remove_account(current, "profile-only", None)
+                    crate::config_editor::remove_account(
+                        current,
+                        "profile-only",
+                        None,
+                        crate::config::test_builtin_agents().as_ref(),
+                    )
                 })
                 .unwrap();
             assert!(!removed.config.models.accounts.contains_key(&account_id));
@@ -736,8 +788,9 @@ workspace_mode = "directory"
                         .any(|diagnostic| diagnostic.path == profile_path)
                 );
                 assert!(
-                    !owner
-                        .agent_profiles()
+                    !snapshot
+                        .catalog
+                        .executable(crate::DelegationMode::Profile)
                         .unwrap()
                         .profiles
                         .iter()
@@ -748,8 +801,11 @@ workspace_mode = "directory"
             let main_bytes = fs::read(paths.config_file()).unwrap();
             drop(runtime);
 
-            let restarted = crate::config::ConfigRuntime::initialize_for_test(store.clone())
-                .expect("a current unavailable Profile does not block app startup");
+            let restarted = crate::config::ConfigRuntime::initialize_current_for_test(
+                store.clone(),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
+            .expect("a current unavailable Profile does not block app startup");
             assert_unavailable(&restarted);
             assert_eq!(fs::read(paths.config_file()).unwrap(), main_bytes);
             assert_eq!(fs::read(&profile_path).unwrap(), profile_bytes);
@@ -949,9 +1005,13 @@ workspace_mode = "directory"
             fs::write(&profile_path, IMPORT).unwrap();
             let main = fs::read(paths.config_file()).unwrap();
             let credentials = MemoryCredentialStore::default();
-            prepare(paths, &credentials, Some(&main), &|_, _| {
-                Err(PureError::Io(std::io::Error::other("interrupted")))
-            })
+            prepare(
+                paths,
+                &credentials,
+                Some(&main),
+                &|_, _| Err(PureError::Io(std::io::Error::other("interrupted"))),
+                crate::config::test_builtin_agents().as_ref(),
+            )
             .unwrap_err();
             let journal_path = operation_dir(paths).join(JOURNAL_FILE_NAME);
             let journal = fs::read(&journal_path).unwrap();
@@ -968,7 +1028,15 @@ workspace_mode = "directory"
                 )
                 .unwrap();
             }
-            assert!(resume(paths, &credentials, &journal).is_err());
+            assert!(
+                resume(
+                    paths,
+                    &credentials,
+                    &journal,
+                    crate::config::test_builtin_agents().as_ref()
+                )
+                .is_err()
+            );
             assert_eq!(fs::read(&profile_path).unwrap(), IMPORT.as_bytes());
             assert_eq!(fs::read(&journal_path).unwrap(), journal);
         }

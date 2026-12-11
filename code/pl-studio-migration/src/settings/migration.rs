@@ -163,6 +163,37 @@ pub fn migrate_v1(
         })
 }
 
+pub fn load_document(
+    path: &std::path::Path,
+    content: &str,
+) -> Result<crate::toml_schema::LoadedDocument<SettingsDocument>> {
+    use crate::toml_schema;
+    let target = super::current_version()?;
+    let table = toml_schema::parse(path, content, ENTITY, target)?;
+    let loaded = if toml_schema::integer_header(&table, VERSION_KEY) == Some(target) {
+        toml_schema::LoadedDocument {
+            document: toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?,
+            source_version: target,
+            migrated: false,
+        }
+    } else if toml_schema::integer_header(&table, VERSION_KEY) == Some(1) {
+        toml_schema::LoadedDocument {
+            document: migrate_v1(path, table, target)?,
+            source_version: 1,
+            migrated: true,
+        }
+    } else {
+        toml_schema::load_table::<SettingsV1, SettingsDocument>(
+            path,
+            table,
+            migrator()?,
+            ENTITY,
+            VERSION_KEY,
+        )?
+    };
+    Ok(loaded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

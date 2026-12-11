@@ -45,7 +45,7 @@ mod host_mcp_match {
     use super::{HostBinding, inspect_host_mcp_meta, matches_host_mcp_tool_call, schema};
 
     fn catalog() -> BTreeMap<String, HostBinding> {
-        let mut tools = BTreeMap::new();
+        let mut tools: BTreeMap<String, HostBinding> = BTreeMap::new();
         for name in ["list_agents", "get_agent_detail", "exec_command"] {
             let definition = ToolDefinition::text(name, "match catalog").expect("tool name");
             let projection = pl_studio_mcp::ToolProjection::prepare(
@@ -54,20 +54,14 @@ mod host_mcp_match {
                 false,
             )
             .expect("tool projection");
-            let declaration = projection.declaration().clone();
-            let id = declaration.tool_id.clone();
-            tools.insert(
-                id,
-                HostBinding {
-                    declaration,
-                    projection,
-                    disposition: super::Disposition::Direct,
-                    invoke: std::sync::Arc::new(|_, _, _, _| {
-                        Box::pin(async { unreachable!("matcher catalog is not invoked") })
-                    }),
-                    close: Box::new(|| Box::pin(async { Ok(()) })),
-                    closed: tokio::sync::Mutex::new(false),
-                },
+            pl_studio_mcp::binding::insert_binding(
+                &mut tools,
+                projection,
+                super::Disposition::Direct,
+                std::sync::Arc::new(|_, _, _, _| {
+                    Box::pin(async { unreachable!("matcher catalog is not invoked") })
+                }),
+                Box::new(|| Box::pin(async { Ok(()) })),
             );
         }
         tools

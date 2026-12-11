@@ -30,21 +30,19 @@ fn require_enabled(
     if let Some(account) = config.models.accounts.get(&selector.account_id)
         && let Some(disabled) = account.current_selection_disabled(&selector.model_id)?
     {
-        return Err(super::delegation::disabled_selection_error(disabled).into());
+        return Err(crate::studio::delegation::disabled_selection_error(disabled).into());
     }
     Ok(())
 }
 
-/// Both an already-resident child and a reconstructed child must agree with
-/// the identity that will receive its next final evaluation.
-pub(super) fn resolve_saved_child(
+pub(crate) fn resolve_saved_child(
     snapshot: &ThreadSnapshot,
     config: &crate::StudioConfig,
     profile: &crate::AgentProfileSnapshot,
 ) -> Result<ResolvedModelRoute> {
     use super::evaluation_identity::EvaluationGroup;
-
-    require_enabled(config, &super::model_route::profile_route(profile)?)?;
+    let selector = super::model_route::profile_route(profile)?;
+    require_enabled(config, &selector)?;
     let route = super::delegation::resolve_child_route(config, profile)?;
     if let Some(frozen) = EvaluationGroup::saved(snapshot)? {
         anyhow::ensure!(
@@ -179,7 +177,6 @@ pub(crate) fn bundle_base(
             "studio.mode",
             super::model_route::MODEL_ROUTE_EXTENSION,
             super::model_route::AGENT_PROFILE_EXTENSION,
-            super::evaluation_identity::EXTENSION,
             super::workspace_receipt::EXTENSION,
             super::delegation::EXTENSION,
         ],
@@ -192,6 +189,8 @@ impl NativeModelConfiguration {
         config_owner: &crate::config::ConfigRuntime,
         snapshot: &ThreadSnapshot,
         locations: Arc<dyn pl_model::files::LocationResolver>,
+        thread_modes: &crate::mode::ThreadModeManager,
+        instructions: Arc<crate::InstructionCatalog>,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
         for (index, key) in model_dependency_keys(snapshot)?.into_iter().enumerate() {
@@ -211,9 +210,9 @@ impl NativeModelConfiguration {
         let model = crate::agent_host::configured_model(
             &route,
             &config,
-            Some(config_owner.thread_mode_manager()),
+            Some(thread_modes.clone()),
             Some(locations),
-            config_owner.instructions().clone(),
+            instructions,
             Some(config_owner),
         )?;
         Ok(Self {

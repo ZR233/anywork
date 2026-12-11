@@ -224,7 +224,10 @@ impl Environment {
             .optional(),
         ])
         .await?;
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(&home));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(&home),
+            crate::config::test_config_environment(),
+        );
         let mut config = discovery_fixture::configuration(&provider)
             .context("prepare MCP fixture configuration")?;
         config.skills.enabled = false;
@@ -488,7 +491,7 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
             server.gate.release.cancel();
         }
         let env = Environment::new(&[("required", &server, true, extra)]).await?;
-        let draft = env.runtime.get_or_create_session_draft().await?;
+        let draft = env.runtime.sessions().get_or_create_session_draft().await?;
         let request = request(crate::ThreadWorkspaceMode::Local);
         let error = env
             .runtime
@@ -511,12 +514,17 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
         assert_eq!(thread.visibility, crate::studio::ThreadVisibility::Active);
         let recovered = env
             .runtime
+            .sessions()
             .read_session_retry_input(crate::ThreadId::new(&thread.id)?)
             .await?
             .context("direct start retained its original input")?;
         assert_eq!(recovered.content.text, request.input.text);
         assert_eq!(
-            env.runtime.get_or_create_session_draft().await?.identity,
+            env.runtime
+                .sessions()
+                .get_or_create_session_draft()
+                .await?
+                .identity,
             draft.identity
         );
         assert!(
@@ -533,7 +541,13 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
                 .len(),
             1
         );
-        assert!(env.runtime.sessions.observed_threads().is_empty());
+        assert!(
+            env.runtime
+                .session_service
+                .table()
+                .observed_threads()
+                .is_empty()
+        );
         env.shutdown().await?;
         server.close().await
     })
@@ -575,9 +589,10 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
         "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
     )])
     .await?;
-    let initial = env.runtime.get_or_create_session_draft().await?;
+    let initial = env.runtime.sessions().get_or_create_session_draft().await?;
     let draft = env
         .runtime
+        .sessions()
         .save_session_draft(
             initial.identity.thread_id,
             initial.revision,
@@ -614,6 +629,7 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
     );
     let saved = env
         .runtime
+        .sessions()
         .read_session_retry_input(thread_id.clone())
         .await?
         .context("the published composer can recover the frozen input")?;
@@ -624,6 +640,7 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
     let reopened = StudioRuntime::initialize(options(&env.home)).await?;
     assert!(
         reopened
+            .sessions()
             .read_session_retry_input(thread_id.clone())
             .await?
             .is_some()
@@ -635,6 +652,7 @@ async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input()
     let reopened = StudioRuntime::initialize(options(&env.home)).await?;
     assert!(
         reopened
+            .sessions()
             .read_session_retry_input(thread_id.clone())
             .await?
             .is_none()

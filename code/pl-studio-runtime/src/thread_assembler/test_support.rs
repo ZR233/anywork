@@ -1,6 +1,6 @@
 //! Shared real storage and observation fixture for lifecycle regressions.
 pub(crate) use super::*;
-pub(crate) use crate::studio::{StudioStore, ThreadStorageBinding};
+pub(crate) use crate::studio::StudioStore;
 pub(crate) use crate::test_support::storage::{
     HistoryChannel, ThreadStorageSink, register_test_thread, spawn_live_projection_for_thread,
 };
@@ -10,6 +10,7 @@ pub(crate) use any_agent::{
 };
 use anyhow::Context as _;
 pub(crate) use anyhow::Result;
+use pl_studio_session::conversation_store::ProjectionBinding;
 pub(crate) use pl_tool::collaboration::thread::WorkspaceRelease;
 pub(crate) use std::{
     collections::BTreeMap,
@@ -28,7 +29,7 @@ pub(crate) async fn current_message_identity(
     thread: &str,
     message: &str,
 ) -> Result<Option<SavedMessageIdentity>> {
-    let paths = store.registered_session_paths(thread)?;
+    let paths = store.product().registered_session_paths(thread)?;
     let Some(current) = store
         .state_for(paths.workspace_id(), thread)?
         .load_current()
@@ -75,7 +76,7 @@ impl CorruptCurrentAfterLoad {
     ) -> Result<Self> {
         use any_agent::thread::current::{CurrentModelCall, PendingStepInput, SavedModelPhase};
 
-        let paths = store.registered_session_paths(id)?;
+        let paths = store.product().registered_session_paths(id)?;
         let mut current = store
             .state_for(paths.workspace_id(), id)?
             .load_current()
@@ -152,7 +153,7 @@ impl StudioActivationFactory for CorruptCurrentAfterLoad {
 
 pub(crate) async fn history_parent_report(
     history: &crate::history::HistoryStore,
-    resources: &crate::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     thread: &str,
     terminal: u64,
 ) -> Result<Option<any_agent::thread::inbox::ThreadMessage>> {
@@ -340,7 +341,10 @@ impl Fixture {
         owner.observe_assembly(
             move |id, thread, _| {
                 let projection = spawn_live_projection_for_thread(observing.clone(), &id);
-                let channel = observing.thread_persistence().history_channel(&id);
+                let channel = observing
+                    .product()
+                    .thread_persistence()
+                    .history_channel(&id);
                 observed.lock().unwrap().insert(
                     id,
                     ObservedOwner {
@@ -416,27 +420,36 @@ impl Fixture {
         register_test_thread(&self.store, &protocol).await?;
         let sink = ThreadStorageSink::new(self.store.clone(), protocol.clone()).await?;
         let thread = AgentHost::start_current(id.into(), None)?;
-        thread
-            .attach_history(HistorySinkHandle::new(sink.clone()))
-            .await?;
-        let channel = self.store.thread_persistence().history_channel(id);
+        crate::studio::session_runtime::close_storage::NativeStorageAttachment::attach_history_for_test(
+            thread.clone(),
+            sink.clone().into_storage(),
+        )
+        .await
+        .map_err(anyhow::Error::new)?;
+        let channel = self
+            .store
+            .product()
+            .thread_persistence()
+            .history_channel(id);
         let conversation = self
             .store
             .conversation_store_for(&protocol.workspace_id, id)
             .await?;
         conversation.attach_current(thread.clone()).await?;
-        let binding = Arc::new(ThreadStorageBinding::new(sink, channel, conversation));
+        let binding = ProjectionBinding::new(sink.into_storage(), channel, conversation);
         let activation = self.activation(id, parent);
-        self.owner.0.state().members.insert_entry(
+        self.owner.0.state().session.members.insert_entry(
             id.into(),
             crate::session::AgentInstance {
                 identity: activation.agent,
                 binding: activation.binding,
                 runtime: crate::session::AgentRuntime::Native(Box::new(
                     crate::session::NativeThreadRuntime {
-                        resources: Arc::new(crate::session::NativeResources::default()),
-                        purpose: EntryPurpose::Execution,
-                        workspace_usage: None,
+                        attachment: pl_studio_session::members::NativeMemberAttachment {
+                            resources: Arc::new(crate::session::NativeResources::default()),
+                            workspace_usage: None,
+                            close_storage: Some(CloseStorage::Attached(binding)),
+                        },
                         thread: thread.clone(),
                         parent_id: parent.map(str::to_owned),
                         ready: true,
@@ -447,7 +460,7 @@ impl Fixture {
                             ),
                         },
                         cleanup: Default::default(),
-                        close_storage: Some(CloseStorage::Attached(binding)),
+                        purpose: EntryPurpose::Execution,
                         published_resources_closed: false,
                         workspace_disposition: None,
                     },

@@ -394,10 +394,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RustStreamSink<BridgeAgentStatisticsFeedEvent>
-  dco_decode_StreamSink_bridge_agent_statistics_feed_event_Sse(dynamic raw);
-
-  @protected
   RustStreamSink<BridgeDraftStartEvent>
   dco_decode_StreamSink_bridge_draft_start_event_Sse(dynamic raw);
 
@@ -412,10 +408,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   RustStreamSink<BridgeStartupStage>
   dco_decode_StreamSink_bridge_startup_stage_Sse(dynamic raw);
-
-  @protected
-  RustStreamSink<BridgeStatisticsFeedEvent>
-  dco_decode_StreamSink_bridge_statistics_feed_event_Sse(dynamic raw);
 
   @protected
   String dco_decode_String(dynamic raw);
@@ -926,6 +918,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAgentState dco_decode_box_autoadd_bridge_agent_state(dynamic raw);
+
+  @protected
+  BridgeAgentStatisticsFeedEvent
+  dco_decode_box_autoadd_bridge_agent_statistics_feed_event(dynamic raw);
 
   @protected
   BridgeAgentWorkspaceSummary
@@ -1855,9 +1851,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeSettingsConfigStateSnapshot
   dco_decode_box_bridge_settings_config_state_snapshot(dynamic raw);
-
-  @protected
-  BridgeTimelineItem dco_decode_box_bridge_timeline_item(dynamic raw);
 
   @protected
   BridgeToolExecutionMetadata dco_decode_box_bridge_tool_execution_metadata(
@@ -3736,11 +3729,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeStatisticsEvidence dco_decode_bridge_statistics_evidence(dynamic raw);
 
   @protected
-  BridgeStatisticsFeedEvent dco_decode_bridge_statistics_feed_event(
-    dynamic raw,
-  );
-
-  @protected
   BridgeStatisticsFeedHeader dco_decode_bridge_statistics_feed_header(
     dynamic raw,
   );
@@ -4311,9 +4299,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeWorkGroupMemberPage dco_decode_bridge_work_group_member_page(
     dynamic raw,
   );
-
-  @protected
-  BridgeWorkGroupStatus dco_decode_bridge_work_group_status(dynamic raw);
 
   @protected
   BridgeWorkMemberDetail dco_decode_bridge_work_member_detail(dynamic raw);
@@ -5206,6 +5191,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_agent_runtime_model_summary(dynamic raw);
 
   @protected
+  BridgeAgentStatisticsFeedEvent?
+  dco_decode_opt_box_autoadd_bridge_agent_statistics_feed_event(dynamic raw);
+
+  @protected
   BridgeAgentWorkspaceSummary?
   dco_decode_opt_box_autoadd_bridge_agent_workspace_summary(dynamic raw);
 
@@ -5454,6 +5443,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeStatisticsEvidence?
   dco_decode_opt_box_autoadd_bridge_statistics_evidence(dynamic raw);
+
+  @protected
+  BridgeStatisticsFeedHeader?
+  dco_decode_opt_box_autoadd_bridge_statistics_feed_header(dynamic raw);
 
   @protected
   BridgeStatisticsUnit? dco_decode_opt_box_autoadd_bridge_statistics_unit(
@@ -6038,12 +6031,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RustStreamSink<BridgeAgentStatisticsFeedEvent>
-  sse_decode_StreamSink_bridge_agent_statistics_feed_event_Sse(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   RustStreamSink<BridgeDraftStartEvent>
   sse_decode_StreamSink_bridge_draft_start_event_Sse(
     SseDeserializer deserializer,
@@ -6064,12 +6051,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   RustStreamSink<BridgeStartupStage>
   sse_decode_StreamSink_bridge_startup_stage_Sse(SseDeserializer deserializer);
-
-  @protected
-  RustStreamSink<BridgeStatisticsFeedEvent>
-  sse_decode_StreamSink_bridge_statistics_feed_event_Sse(
-    SseDeserializer deserializer,
-  );
 
   @protected
   String sse_decode_String(SseDeserializer deserializer);
@@ -6674,6 +6655,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAgentState sse_decode_box_autoadd_bridge_agent_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentStatisticsFeedEvent
+  sse_decode_box_autoadd_bridge_agent_statistics_feed_event(
     SseDeserializer deserializer,
   );
 
@@ -7861,11 +7848,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeSettingsConfigStateSnapshot
   sse_decode_box_bridge_settings_config_state_snapshot(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeTimelineItem sse_decode_box_bridge_timeline_item(
     SseDeserializer deserializer,
   );
 
@@ -10330,11 +10312,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeStatisticsFeedEvent sse_decode_bridge_statistics_feed_event(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeStatisticsFeedHeader sse_decode_bridge_statistics_feed_header(
     SseDeserializer deserializer,
   );
@@ -11033,11 +11010,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeWorkGroupMemberPage sse_decode_bridge_work_group_member_page(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeWorkGroupStatus sse_decode_bridge_work_group_status(
     SseDeserializer deserializer,
   );
 
@@ -12144,6 +12116,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAgentStatisticsFeedEvent?
+  sse_decode_opt_box_autoadd_bridge_agent_statistics_feed_event(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentWorkspaceSummary?
   sse_decode_opt_box_autoadd_bridge_agent_workspace_summary(
     SseDeserializer deserializer,
@@ -12456,6 +12434,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeStatisticsEvidence?
   sse_decode_opt_box_autoadd_bridge_statistics_evidence(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsFeedHeader?
+  sse_decode_opt_box_autoadd_bridge_statistics_feed_header(
     SseDeserializer deserializer,
   );
 
@@ -13171,12 +13155,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_StreamSink_bridge_agent_statistics_feed_event_Sse(
-    RustStreamSink<BridgeAgentStatisticsFeedEvent> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_StreamSink_bridge_draft_start_event_Sse(
     RustStreamSink<BridgeDraftStartEvent> self,
     SseSerializer serializer,
@@ -13197,12 +13175,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_bridge_startup_stage_Sse(
     RustStreamSink<BridgeStartupStage> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_StreamSink_bridge_statistics_feed_event_Sse(
-    RustStreamSink<BridgeStatisticsFeedEvent> self,
     SseSerializer serializer,
   );
 
@@ -13893,6 +13865,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_agent_state(
     BridgeAgentState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_agent_statistics_feed_event(
+    BridgeAgentStatisticsFeedEvent self,
     SseSerializer serializer,
   );
 
@@ -15216,12 +15194,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_bridge_settings_config_state_snapshot(
     BridgeSettingsConfigStateSnapshot self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_bridge_timeline_item(
-    BridgeTimelineItem self,
     SseSerializer serializer,
   );
 
@@ -18223,12 +18195,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_bridge_statistics_feed_event(
-    BridgeStatisticsFeedEvent self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_bridge_statistics_feed_header(
     BridgeStatisticsFeedHeader self,
     SseSerializer serializer,
@@ -19083,12 +19049,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_work_group_member_page(
     BridgeWorkGroupMemberPage self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_work_group_status(
-    BridgeWorkGroupStatus self,
     SseSerializer serializer,
   );
 
@@ -20368,6 +20328,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_statistics_feed_event(
+    BridgeAgentStatisticsFeedEvent? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_agent_workspace_summary(
     BridgeAgentWorkspaceSummary? self,
     SseSerializer serializer,
@@ -20707,6 +20673,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_statistics_evidence(
     BridgeStatisticsEvidence? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_statistics_feed_header(
+    BridgeStatisticsFeedHeader? self,
     SseSerializer serializer,
   );
 

@@ -19,18 +19,17 @@ use any_agent::{
 use anyhow::Result;
 use pl_model::runtime::{attachment_content, decode_attachment};
 
-use super::{CurrentFile, VerifiedResources, verify_recovery_resources};
-use crate::{
-    agent_host::current_file::CURRENT_FILE_NAME,
-    resource_store::{FileResourceStore, RESOURCE_ID_PREFIX},
-};
+use super::{CurrentFile, CurrentRead, current_file};
+use crate::agent_host::current_file::CURRENT_FILE_NAME;
+use pl_studio_storage::resource_store::{FileResourceStore, RESOURCE_ID_PREFIX};
 
 const THREAD: &str = "attachment-current";
 const MATERIAL: &[u8] = b"complete retained attachment";
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
-    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use crate::studio::storage::coordinator::new_storage_coordinator;
     use any_agent::context::{ResourceReader, content_hash};
 
     let directory = tempfile::tempdir()?;
@@ -57,11 +56,11 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     let original = serde_json::to_vec_pretty(&document)?;
     std::fs::write(root.join(CURRENT_FILE_NAME), &original)?;
 
-    ThreadPersistenceCoordinator::default()
+    new_storage_coordinator()
         .upgrade_current_for_recovery(THREAD, root.to_owned())
         .await?;
     let current = file(root)
-        .load()
+        .read(CurrentRead::Strict)
         .await?
         .expect("strict reader can open upgraded Current");
     assert_eq!(current.schema_version, 4);
@@ -69,7 +68,7 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     let [ContextContent::Resource { reference }] = contents.as_slice() else {
         anyhow::bail!("expected the restored Current resource");
     };
-    let key = crate::resource_store::resource_key(reference.id())?;
+    let key = pl_studio_storage::resource_store::resource_key(reference.id())?;
     assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
     assert_eq!(
         FileResourceStore::new(resources)
@@ -88,6 +87,61 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     Ok(())
 }
 
+/// A build without the Current migration capability refuses the same real legacy document before
+/// it materializes a resource, publishes a backup or replaces the original bytes.
+#[cfg(not(feature = "current-migration"))]
+#[tokio::test]
+async fn refuses_current_v3_resource_and_preserves_originals() -> Result<()> {
+    use crate::studio::storage::coordinator::new_storage_coordinator;
+    use any_agent::context::content_hash;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    std::fs::create_dir(&resources)?;
+    let digest = content_hash(MATERIAL);
+    let key = digest.strip_prefix("sha256:").unwrap();
+    let legacy_file = resources.join(key);
+    std::fs::write(&legacy_file, MATERIAL)?;
+    let legacy_id = format!("{RESOURCE_ID_PREFIX}{key}");
+    let reference = ResourceReference::new(
+        legacy_id.clone(),
+        MATERIAL.len() as u64,
+        "text/plain".into(),
+    )?;
+    let mut document = serde_json::to_value(current_in(
+        Slot::Context,
+        ContextContent::Resource { reference },
+        RuntimeEpoch::new(),
+    ))?;
+    document["schemaVersion"] = 3.into();
+    document["state"]["context"]["records"][0]["content"][0]["reference"] = serde_json::json!({"id": legacy_id, "contentDigest": digest, "byteLen": MATERIAL.len(), "mediaType": "text/plain"});
+    let original = serde_json::to_vec_pretty(&document)?;
+    std::fs::write(root.join(CURRENT_FILE_NAME), &original)?;
+
+    let error = new_storage_coordinator()
+        .upgrade_current_for_recovery(THREAD, root.to_owned())
+        .await
+        .expect_err("a build without current-migration cannot upgrade a legacy Current");
+    assert!(
+        format!("{error:#}").contains("current-migration"),
+        "the refusal must name the missing capability: {error}"
+    );
+    assert!(
+        file(root).read(CurrentRead::Strict).await.is_err(),
+        "the strict reader must still reject the untouched legacy document"
+    );
+    assert_eq!(std::fs::read(root.join(CURRENT_FILE_NAME))?, original);
+    assert_eq!(std::fs::read(&legacy_file)?, MATERIAL);
+    assert_eq!(
+        std::fs::read_dir(&resources)?.count(),
+        1,
+        "no legacy resource may be materialized before the refusal"
+    );
+    assert!(!root.join("migration-backups").exists());
+    Ok(())
+}
+
 #[tokio::test]
 async fn location_identity_does_not_require_a_resource_file_on_recovery() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -99,7 +153,7 @@ async fn location_identity_does_not_require_a_resource_file_on_recovery() -> Res
     let current = current_in(Slot::OriginalToolContext, location, RuntimeEpoch::new());
     let file = file(directory.path());
     file.save(current).await?;
-    assert!(file.load().await?.is_some());
+    assert!(file.read(CurrentRead::Strict).await?.is_some());
     assert!(!directory.path().join("resources").exists());
     Ok(())
 }
@@ -133,28 +187,29 @@ async fn tool_result_current_verifies_command_detail_resources_without_model_res
         }}));
     let current_file = file(root);
     current_file.save(current.clone()).await?;
-    let loaded = current_file.load().await?.unwrap();
+    let loaded = current_file.read(CurrentRead::Strict).await?.unwrap();
     assert_eq!(
         loaded.state.deliveries[0].output.content(),
         current.state.deliveries[0].output.content()
     );
     let path = asset_path(root, &stderr);
     std::fs::remove_file(&path)?;
-    let error = current_file.load().await.unwrap_err();
+    let error = current_file.read(CurrentRead::Strict).await.unwrap_err();
     assert!(error.to_string().contains(stderr.id()));
     std::fs::write(path, stderr_bytes)?;
-    assert!(current_file.load().await?.is_some());
+    assert!(current_file.read(CurrentRead::Strict).await?.is_some());
     Ok(())
 }
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources() -> Result<()> {
-    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use crate::studio::storage::coordinator::new_storage_coordinator;
     use serde_json::json;
 
     let directory = tempfile::tempdir()?;
     let root = directory.path();
-    let coordinator = ThreadPersistenceCoordinator::default();
+    let coordinator = new_storage_coordinator();
     let store = FileResourceStore::new(root.join("resources"));
     let resource = store
         .retain_bytes(Arc::from(MATERIAL), "application/octet-stream")
@@ -188,7 +243,7 @@ async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources(
     let bytes = serde_json::to_vec_pretty(&current)?;
     let path = root.join(CURRENT_FILE_NAME);
     std::fs::write(&path, &bytes)?;
-    assert!(file(root).load().await.is_err());
+    assert!(file(root).read(CurrentRead::Strict).await.is_err());
 
     let asset = asset_path(root, &resource);
     std::fs::write(&asset, b"corrupt resource")?;
@@ -227,7 +282,7 @@ async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources(
         .upgrade_current_for_recovery(THREAD, root.to_owned())
         .await?;
     assert_eq!(std::fs::read(backup)?, bytes);
-    let mut saved = file(root).load().await?.unwrap();
+    let mut saved = file(root).read(CurrentRead::Strict).await?.unwrap();
     assert_eq!(saved.snapshot_revision, 7);
     let delivery = &saved.state.deliveries[0];
     assert_eq!(delivery.output.data(), None);
@@ -358,7 +413,7 @@ fn current_in(slot: Slot, content: ContextContent, epoch: RuntimeEpoch) -> Threa
 }
 
 fn file(directory: &std::path::Path) -> CurrentFile {
-    CurrentFile::new(directory.into(), THREAD.into())
+    current_file(directory.into(), THREAD.into())
 }
 
 fn asset_path(directory: &std::path::Path, reference: &ResourceReference) -> std::path::PathBuf {
@@ -368,78 +423,6 @@ fn asset_path(directory: &std::path::Path, reference: &ResourceReference) -> std
             .strip_prefix(RESOURCE_ID_PREFIX)
             .expect("FileResourceStore identity"),
     )
-}
-
-#[tokio::test]
-async fn verified_resources_are_reused_only_for_the_same_reference_and_owner() -> Result<()> {
-    use tokio_util::sync::CancellationToken;
-
-    let directory = tempfile::tempdir()?;
-    let store = FileResourceStore::new(directory.path().join("resources"));
-    let reference = store
-        .retain_bytes(Arc::from(MATERIAL), "application/octet-stream")
-        .await?;
-    let projected = attachment_content(reference.clone(), AttachmentModality::File)?;
-    let mut current = current_in(
-        Slot::PendingDelivery,
-        projected.clone(),
-        RuntimeEpoch::new(),
-    );
-    current.state.context = current_in(
-        Slot::Context,
-        ContextContent::Resource {
-            reference: reference.clone(),
-        },
-        current.saved_runtime_epoch,
-    )
-    .state
-    .context;
-    current.state.runtime_facts = vec![RuntimeFact {
-        source_id: "same-attachment".into(),
-        content: vec![projected],
-    }]
-    .into();
-    let mut verified = VerifiedResources::new();
-    verify_recovery_resources(&current, &store, &mut verified, CancellationToken::new()).await?;
-    assert_eq!(verified.len(), 1, "aliases use the same verified identity");
-    std::fs::remove_file(asset_path(directory.path(), &reference))?;
-    verify_recovery_resources(&current, &store, &mut verified, CancellationToken::new()).await?;
-    assert!(
-        verify_recovery_resources(
-            &current,
-            &store,
-            &mut VerifiedResources::new(),
-            CancellationToken::new()
-        )
-        .await
-        .is_err(),
-        "a fresh owner must verify the resource again"
-    );
-
-    let invalid = ResourceReference::new(
-        reference.id().into(),
-        reference.byte_len() + 1,
-        reference.media_type().into(),
-    )?;
-    current.state.runtime_facts = vec![RuntimeFact {
-        source_id: "different-length".into(),
-        content: vec![attachment_content(invalid, AttachmentModality::File)?],
-    }]
-    .into();
-    assert!(
-        verify_recovery_resources(&current, &store, &mut verified, CancellationToken::new())
-            .await
-            .is_err()
-    );
-    current.state.context.records = Arc::from([]);
-    current.state.runtime_facts = Arc::from([]);
-    current.state.deliveries = Arc::from([]);
-    verify_recovery_resources(&current, &store, &mut verified, CancellationToken::new()).await?;
-    assert!(
-        verified.is_empty(),
-        "unreferenced identities must be evicted"
-    );
-    Ok(())
 }
 
 #[tokio::test]
@@ -464,7 +447,7 @@ async fn opaque_attachments_require_retained_bytes_in_all_recovery_contents() ->
         let expected = serde_json::to_value(&current)?;
         file.save(current).await?;
         assert_eq!(
-            serde_json::to_value(file.load().await?.unwrap())?,
+            serde_json::to_value(file.read(CurrentRead::Strict).await?.unwrap())?,
             expected,
             "{slot:?}: intact attachment must round-trip"
         );
@@ -472,7 +455,7 @@ async fn opaque_attachments_require_retained_bytes_in_all_recovery_contents() ->
         let original = std::fs::read(&path)?;
         std::fs::remove_file(asset_path(directory.path(), &reference))?;
         assert!(
-            file.load().await.is_err(),
+            file.read(CurrentRead::Strict).await.is_err(),
             "{slot:?}: missing opaque attachment must fail recovery"
         );
         assert_eq!(
@@ -512,7 +495,7 @@ async fn opaque_attachment_load_rejects_wrong_length_missing_identity_and_trunca
         .await?;
         let path = directory.path().join(CURRENT_FILE_NAME);
         let original = std::fs::read(&path)?;
-        assert!(file.load().await.is_err());
+        assert!(file.read(CurrentRead::Strict).await.is_err());
         assert_eq!(std::fs::read(path)?, original);
     }
     file.save(current_in(
@@ -528,7 +511,7 @@ async fn opaque_attachment_load_rejects_wrong_length_missing_identity_and_trunca
         asset_path(directory.path(), &reference),
         vec![b'x'; MATERIAL.len() - 1],
     )?;
-    assert!(file.load().await.is_err());
+    assert!(file.read(CurrentRead::Strict).await.is_err());
     assert_eq!(std::fs::read(path)?, original);
     Ok(())
 }
@@ -559,7 +542,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
         let path = directory.path().join(CURRENT_FILE_NAME);
         let original = std::fs::read(&path)?;
         assert!(
-            file.load().await.is_err(),
+            file.read(CurrentRead::Strict).await.is_err(),
             "a recognized but undecodable attachment is not recoverable"
         );
         assert_eq!(std::fs::read(path)?, original);
@@ -574,7 +557,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
     let expected = current_in(Slot::Context, unrelated, RuntimeEpoch::new());
     file.save(expected.clone()).await?;
     assert_eq!(
-        serde_json::to_value(file.load().await?.unwrap())?,
+        serde_json::to_value(file.read(CurrentRead::Strict).await?.unwrap())?,
         serde_json::to_value(expected)?
     );
     let same_format = ContextContent::Opaque {
@@ -583,7 +566,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
     let expected = current_in(Slot::Context, same_format, RuntimeEpoch::new());
     file.save(expected.clone()).await?;
     assert_eq!(
-        file.load().await?.unwrap().state.context,
+        file.read(CurrentRead::Strict).await?.unwrap().state.context,
         expected.state.context,
     );
     Ok(())
@@ -592,7 +575,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
 #[tokio::test(start_paused = true)]
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     use crate::agent_host::current_writer::CurrentSource;
-    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
+    use crate::studio::storage::{coordinator::new_storage_coordinator, state::state_store};
     use any_agent::context::ResourceReader as _;
     use std::sync::Mutex;
     let directory = tempfile::tempdir()?;
@@ -631,9 +614,9 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
             Box::pin(async move { Ok(current) })
         },
     );
-    let mut store = StateStore::new(directory.path().into(), THREAD);
+    let mut store = state_store(directory.path().into(), THREAD);
     store
-        .attach_current(ThreadPersistenceCoordinator::default(), None, epoch, source)
+        .attach_current(new_storage_coordinator(), None, epoch, source)
         .await?;
     let receipt = store.flush_current(epoch).await?;
     let path = directory.path().join(CURRENT_FILE_NAME);

@@ -1,176 +1,17 @@
-//! `workspaces.toml`: Project/Workspace 目录事实的 canonical TOML 存储。
-//!
-//! 旧 `projects` 表属于旧会话版本，v2 不导入；普通目录读取只访问本文件。
-//! 写路径与 catalog 一样使用单锁读取-修改-原子替换，`revision` 单调递增并保证同内容幂等。
-
-use anyhow::{Result, bail, ensure};
-use std::path::PathBuf;
-
-use crate::WorkspaceKind;
-use crate::studio::store::StudioStore;
-use crate::studio::store::directory::DirectoryDelta;
-use crate::studio::toml_store::{self, RevisionedTomlStore};
-pub(in crate::studio) use pl_studio_migration::workspaces::WorkspaceEntry;
-use pl_studio_migration::workspaces::{WorkspacesDocument, schema};
-
-#[derive(Clone)]
-pub(in crate::studio) struct WorkspaceStore {
-    store: RevisionedTomlStore<WorkspacesDocument>,
-}
-
-impl WorkspaceStore {
-    pub(in crate::studio) async fn load(path: PathBuf) -> Result<Self> {
-        let document = toml_store::load_document(
-            path.clone(),
-            || WorkspacesDocument {
-                revision: 1,
-                workspaces: Vec::new(),
-            },
-            |path, content| async move {
-                let loaded = schema::load_document(&path, &content)?;
-                toml_store::persist_migrated(&path, loaded).await
-            },
-        )
-        .await?;
-        Ok(Self {
-            store: RevisionedTomlStore::new(path, document),
-        })
-    }
-
-    pub(in crate::studio) fn entries(&self) -> Vec<WorkspaceEntry> {
-        self.store.lock().workspaces.clone()
-    }
-
-    pub(in crate::studio) fn get(&self, id: &str) -> Option<WorkspaceEntry> {
-        self.store
-            .lock()
-            .workspaces
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned()
-    }
-
-    pub(in crate::studio) fn find_by_path(
-        &self,
-        path: &str,
-        ssh_alias: Option<&str>,
-    ) -> Option<WorkspaceEntry> {
-        self.store
-            .lock()
-            .workspaces
-            .iter()
-            .find(|entry| entry.path == path && entry.ssh_alias.as_deref() == ssh_alias)
-            .cloned()
-    }
-
-    pub(in crate::studio) async fn apply_delta(&self, delta: &DirectoryDelta) -> Result<()> {
-        if delta.project_upserts.is_empty() && delta.project_removals.is_empty() {
-            return Ok(());
-        }
-        let upserts = delta
-            .project_upserts
-            .iter()
-            .map(|record| WorkspaceEntry {
-                id: record.id.clone(),
-                kind: record.kind,
-                name: record.name.clone(),
-                path: record.path.clone(),
-                ssh_alias: record.ssh_alias.clone(),
-                created_at: record.created_at,
-                updated_at: record.updated_at,
-                last_opened_at: record.last_opened_at,
-                closed: record.closed,
-            })
-            .collect::<Vec<_>>();
-        let removals = delta
-            .project_removals
-            .iter()
-            .map(|removal| (removal.workspace_id.clone(), removal.closed_at))
-            .collect::<Vec<_>>();
-        self.mutate(move |document| {
-            let mut changed = false;
-            for entry in upserts {
-                if let Some(existing) = document
-                    .workspaces
-                    .iter_mut()
-                    .find(|existing| existing.id == entry.id)
-                {
-                    ensure_identity_stable(existing, &entry)?;
-                    let next = WorkspaceEntry {
-                        created_at: existing.created_at,
-                        ..entry
-                    };
-                    if *existing != next {
-                        *existing = next;
-                        changed = true;
-                    }
-                } else {
-                    document.workspaces.push(entry);
-                    changed = true;
-                }
-            }
-            for (id, closed_at) in removals {
-                if let Some(existing) = document.workspaces.iter_mut().find(|entry| entry.id == id)
-                {
-                    ensure!(
-                        existing.kind != WorkspaceKind::Standalone,
-                        "the standalone workspace cannot be archived"
-                    );
-                    if !existing.closed || existing.updated_at < closed_at {
-                        existing.closed = true;
-                        existing.updated_at = existing.updated_at.max(closed_at);
-                        changed = true;
-                    }
-                }
-            }
-            schema::validate(document)?;
-            Ok(changed)
-        })
-        .await
-    }
-
-    /// 把当前内存文档写入 canonical 文件；文件已存在时不覆盖。
-    /// 只有 migration 边界使用，用来补齐旧发布遗留的空缺文档；正常运行写入都经 apply_delta。
-    pub(in crate::studio) async fn persist_if_absent(&self) -> Result<()> {
-        self.store.persist_if_absent().await
-    }
-
-    async fn mutate(
-        &self,
-        change: impl FnOnce(&mut WorkspacesDocument) -> Result<bool> + Send + 'static,
-    ) -> Result<()> {
-        self.store.mutate(change).await
-    }
-}
-
-impl StudioStore {
-    pub(in crate::studio) fn workspaces(&self) -> &WorkspaceStore {
-        &self.workspaces
-    }
-}
-
-fn ensure_identity_stable(existing: &WorkspaceEntry, next: &WorkspaceEntry) -> Result<()> {
-    if existing.path != next.path
-        || existing.ssh_alias != next.ssh_alias
-        || existing.kind != next.kind
-    {
-        bail!(
-            "Project {} directory identity changed: persisted path {}, delta path {}",
-            existing.id,
-            existing.path,
-            next.path
-        );
-    }
-    Ok(())
-}
+#[cfg(test)]
+use pl_studio_storage::workspaces::{WorkspaceEntry, WorkspaceStore};
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::studio::store::directory::{ProjectDirectoryRecord, ProjectRemoval};
+    use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord, ProjectRemoval};
     use crate::toml_schema::{self, DocumentMigrationFailed};
+    use anyhow::Result;
+    use pl_studio_migration::workspaces::schema;
+    use pl_studio_protocol::WorkspaceKind;
+    use pl_studio_storage::workspaces::WorkspacesDocument;
 
     fn current_entry() -> WorkspaceEntry {
         WorkspaceEntry {
@@ -221,10 +62,10 @@ mod tests {
         };
         let encoded = toml_schema::encode(&document, schema::SCHEMA_KEY).expect("encode");
         tokio::fs::write(&path, &encoded).await.expect("write");
-        let store = WorkspaceStore::load(path.clone())
+        let store = WorkspaceStore::load(path.clone(), schema::load_document)
             .await
             .expect("load current");
-        assert_eq!(store.store.lock().revision, 5);
+        assert_eq!(store.revision_for_test(), 5);
         assert_eq!(
             tokio::fs::read_to_string(&path).await.expect("read"),
             encoded
@@ -237,7 +78,7 @@ mod tests {
         let path = dir.path().join("workspaces.toml");
         let raw = "schemaVersion = 1\nrevision = 1\n\n[[workspaces]]\nid = \"\"\nname = \"A\"\npath = \"/tmp/a\"\ncreatedAt = 1\nupdatedAt = 1\n";
         tokio::fs::write(&path, raw).await.expect("write");
-        let error = WorkspaceStore::load(path.clone())
+        let error = WorkspaceStore::load(path.clone(), schema::load_document)
             .await
             .err()
             .expect("invalid identity");
@@ -276,8 +117,8 @@ lastOpenedAt = 9
 closed = true
 "#;
         tokio::fs::write(&path, old).await?;
-        let store = WorkspaceStore::load(path.clone()).await?;
-        assert_eq!(store.store.lock().revision, 17);
+        let store = WorkspaceStore::load(path.clone(), schema::load_document).await?;
+        assert_eq!(store.revision_for_test(), 17);
         assert_eq!(store.entries().len(), 2);
         let entries = store.entries();
         assert_eq!(entries[0].kind, WorkspaceKind::Project);
@@ -306,10 +147,37 @@ closed = true
                 .insert("kind".into(), toml::Value::String("project".into()));
         }
         assert_eq!(migrated, expected);
-        let reopened = WorkspaceStore::load(path.clone()).await?;
+        let reopened = WorkspaceStore::load(path.clone(), schema::load_document).await?;
         assert_eq!(reopened.entries(), entries);
         assert_eq!(tokio::fs::read(&path).await?, migrated_bytes);
         Ok(())
+    }
+
+    async fn apply_workspace_delta(store: &WorkspaceStore, delta: DirectoryDelta) -> Result<()> {
+        store
+            .apply_delta(
+                delta
+                    .project_upserts
+                    .into_iter()
+                    .map(|row| WorkspaceEntry {
+                        id: row.id,
+                        kind: row.kind,
+                        name: row.name,
+                        path: row.path,
+                        ssh_alias: row.ssh_alias,
+                        created_at: row.created_at,
+                        updated_at: row.updated_at,
+                        last_opened_at: row.last_opened_at,
+                        closed: row.closed,
+                    })
+                    .collect(),
+                delta
+                    .project_removals
+                    .into_iter()
+                    .map(|row| (row.workspace_id, row.closed_at))
+                    .collect(),
+            )
+            .await
     }
 
     #[tokio::test]
@@ -348,11 +216,11 @@ closed = true
             let path = dir.path().join("workspaces.toml");
             let original = empty_store_bytes(9);
             tokio::fs::write(&path, &original).await?;
-            let store = WorkspaceStore::load(path.clone()).await?;
+            let store = WorkspaceStore::load(path.clone(), schema::load_document).await?;
 
-            assert!(store.apply_delta(&delta).await.is_err());
+            assert!(apply_workspace_delta(&store, delta).await.is_err());
             assert!(store.entries().is_empty());
-            assert_eq!(store.store.lock().revision, 9);
+            assert_eq!(store.revision_for_test(), 9);
             assert_eq!(tokio::fs::read_to_string(path).await?, original);
         }
         Ok(())
@@ -363,7 +231,7 @@ closed = true
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("workspaces.toml");
         tokio::fs::write(&path, empty_store_bytes(1)).await?;
-        let store = WorkspaceStore::load(path.clone()).await?;
+        let store = WorkspaceStore::load(path.clone(), schema::load_document).await?;
         let barrier = Arc::new(tokio::sync::Barrier::new(3));
 
         let first = {
@@ -371,15 +239,17 @@ closed = true
             let barrier = barrier.clone();
             tokio::spawn(async move {
                 barrier.wait().await;
-                store
-                    .apply_delta(&DirectoryDelta {
+                apply_workspace_delta(
+                    &store,
+                    DirectoryDelta {
                         project_upserts: vec![project_upsert(
                             "standalone-a",
                             WorkspaceKind::Standalone,
                         )],
                         ..Default::default()
-                    })
-                    .await
+                    },
+                )
+                .await
             })
         };
         let second = {
@@ -387,15 +257,17 @@ closed = true
             let barrier = barrier.clone();
             tokio::spawn(async move {
                 barrier.wait().await;
-                store
-                    .apply_delta(&DirectoryDelta {
+                apply_workspace_delta(
+                    &store,
+                    DirectoryDelta {
                         project_upserts: vec![project_upsert(
                             "standalone-b",
                             WorkspaceKind::Standalone,
                         )],
                         ..Default::default()
-                    })
-                    .await
+                    },
+                )
+                .await
             })
         };
 
@@ -410,7 +282,7 @@ closed = true
                 .count(),
             1
         );
-        let reopened = WorkspaceStore::load(path.clone()).await?;
+        let reopened = WorkspaceStore::load(path.clone(), schema::load_document).await?;
         assert_eq!(reopened.entries(), entries);
         Ok(())
     }

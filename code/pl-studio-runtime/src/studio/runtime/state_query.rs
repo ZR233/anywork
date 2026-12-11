@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::{StudioBootstrapSnapshot, StudioSkillsStateSnapshot, StudioThreadDirectoryPage};
+use crate::{StudioBootstrapSnapshot, StudioSkillsStateSnapshot};
 
 use super::StudioRuntime;
 
@@ -16,7 +16,7 @@ impl StudioRuntime {
                 super::settings_api::read_settings_config_state(
                     &self.acp_accounts,
                     settings,
-                    self.builtin_agents(),
+                    &**self.builtin_agents(),
                 )
             })??;
         Ok(StudioBootstrapSnapshot {
@@ -32,35 +32,6 @@ impl StudioRuntime {
             },
             persistence: self.read_persistence_state(),
         })
-    }
-
-    /// Reads a keyset-paginated Thread directory page from the canonical in-memory index.
-    pub async fn list_threads_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<StudioThreadDirectoryPage> {
-        self.agent_facility
-            .directory_state
-            .read_thread_directory_page(cursor, limit)
-            .await
-    }
-
-    pub async fn query_threads(
-        &self,
-        query: &crate::ThreadDirectoryQuery,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<StudioThreadDirectoryPage> {
-        self.agent_facility
-            .directory_state
-            .query_threads(query, cursor, limit)
-            .await
-    }
-
-    /// Reads one canonical Thread without activating its actor.
-    pub async fn read_thread(&self, thread_id: &str) -> Result<crate::Thread> {
-        self.read_protocol_thread(thread_id).await
     }
 
     /// Reads a Project Skills owner snapshot without scanning the filesystem.

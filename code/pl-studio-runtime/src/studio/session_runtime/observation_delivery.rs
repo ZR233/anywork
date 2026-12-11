@@ -33,10 +33,11 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
-        let parent_record = services.record(parent).await.map_err(failure)?;
+        let parent_record = services.product.record(parent).map_err(failure)?;
         let source_pending = !self
             .saved_native_terminal_obligations(child)
             .await
@@ -127,11 +128,12 @@ impl SessionRuntime {
         }
         let target = {
             let state = self.0.state();
-            if state.close.closing {
+            if state.session.close.closing {
                 return Ok(ParentMessageDelivery::Skipped(ParentMessageSkip::Closing));
             }
             Some(
                 state
+                    .session
                     .members
                     .entries
                     .get(id)
@@ -187,11 +189,12 @@ impl SessionRuntime {
     pub(crate) fn parent_is_acp(&self, parent: &str) -> bool {
         let state = self.0.state();
         state
+            .session
             .members
             .entries
             .get(parent)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)))
-            || state.agent_services.as_ref().is_some_and(|services| {
+            || state.host.agent_services.as_ref().is_some_and(|services| {
                 services
                     .events
                     .agent_execution_identity(parent)

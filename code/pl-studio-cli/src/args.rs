@@ -216,7 +216,7 @@ impl ExecArgs {
             .map(|path| pl_tool::workspace::resolve_absolute_path(startup_cwd, path))
             .transpose()?;
         if let Some(dir) = &output_dir {
-            pl_studio_runtime::validate_export_output_dir_preflight(dir)
+            pl_studio_run_export::validate_output_dir_preflight(dir)
                 .context("输出目录必须不存在或为空可写非符号链接目录")?;
         }
         runtime.skill_search =
@@ -231,7 +231,7 @@ impl ExecArgs {
             reasoning_effort: self.reasoning_effort.clone(),
             mode: Some(self.mode.clone()),
             max_model_steps: self.max_model_steps.map(NonZeroU32::get),
-            prompt_sha256: pl_studio_runtime::export_sha256_hex(prompt.as_bytes()),
+            prompt_sha256: pl_studio_run_export::sha256_hex(prompt.as_bytes()),
             skill_search: runtime.skill_search.clone(),
         });
         Ok(PreparedExec {

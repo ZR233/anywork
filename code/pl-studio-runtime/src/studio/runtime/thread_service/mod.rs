@@ -4,6 +4,7 @@ mod model_route;
 
 mod archive;
 mod archive_freeze;
+mod archive_host;
 mod archive_worktrees;
 mod delete;
 mod projects;
@@ -19,16 +20,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn thread_lifecycle_admission(
         &self,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        // A bot operation can be awaited by shutdown while it is still queued for this lock.
-        // The existing one-way latch wakes that unadmitted operation instead of creating a
-        // lifecycle -> bot join -> lifecycle cycle. No accepted worker is cancelled here.
-        let guard = tokio::select! {
-            biased;
-            () = self.shutdown_latch.committed() => anyhow::bail!("Studio runtime is closing"),
-            guard = self.lifecycle_lock.clone().lock_owned() => guard,
-        };
-        anyhow::ensure!(!self.shutdown_committed(), "Studio runtime is closing");
-        Ok(guard)
+        self.session_commands.thread_lifecycle_admission().await
     }
 
     pub(in crate::studio::runtime) fn run_thread_lifecycle_operation<T: Send + 'static>(
@@ -100,3 +92,23 @@ mod delete_tests;
 mod process_close_tests;
 #[cfg(test)]
 pub(super) mod test_support;
+
+impl super::SessionCommandOwner {
+    pub(in crate::studio::runtime) async fn thread_lifecycle_admission(
+        &self,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        // A bot operation can be awaited by shutdown while it is still queued for this lock.
+        // The existing one-way latch wakes that unadmitted operation instead of creating a
+        // lifecycle -> bot join -> lifecycle cycle. No accepted worker is cancelled here.
+        let guard = tokio::select! {
+            biased;
+            () = self.shutdown_latch.committed() => anyhow::bail!("Studio runtime is closing"),
+            guard = self.lifecycle_lock.clone().lock_owned() => guard,
+        };
+        anyhow::ensure!(
+            !self.shutdown_latch.is_committed(),
+            "Studio runtime is closing"
+        );
+        Ok(guard)
+    }
+}

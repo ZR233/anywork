@@ -8,6 +8,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{ResourceStamp, StudioCommandReceipt};
 
+/// A frozen bot identity is also used to recognize legacy Studio workspaces in products
+/// that do not enable any connector platform.
+pub fn is_bot_id(id: &str) -> bool {
+    (8..=80).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// 飞书中国版自建应用。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

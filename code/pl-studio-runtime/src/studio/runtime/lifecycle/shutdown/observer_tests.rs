@@ -400,7 +400,7 @@ async fn exit_retains_the_instance_lock_until_the_original_writer_confirms() -> 
 
     let path = tempfile::tempdir()?;
     let runtime = runtime_with_fresh_observer(path.path()).await?;
-    let lock_path = runtime.store.paths().runtime_lock();
+    let lock_path = runtime.store.product().paths().runtime_lock();
     let (release, held) = oneshot::channel();
     let waiting = run_stage_owned(
         runtime.clone(),

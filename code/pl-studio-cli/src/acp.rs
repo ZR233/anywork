@@ -176,7 +176,7 @@ pub async fn execute_acp(
         runtime_started: false,
     };
     let runtime = match latch_during(
-        StudioRuntime::initialize_acp_cli(request.runtime),
+        Box::pin(StudioRuntime::initialize_acp_cli(request.runtime)),
         signal.as_mut(),
         &mut report.signal,
     )
@@ -212,7 +212,7 @@ pub async fn execute_acp(
         report.error = Some(error.message);
     }
     report.shutdown = latch_during(
-        runtime.shutdown_runtime_for_exit(SHUTDOWN_BUDGET_MS, Vec::new()),
+        Box::pin(runtime.shutdown_runtime_for_exit(SHUTDOWN_BUDGET_MS, Vec::new())),
         signal.as_mut(),
         &mut report.signal,
     )
@@ -332,7 +332,7 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
         .await;
     };
     let project = latch_during(
-        runtime.open_project(&cwd),
+        Box::pin(runtime.open_project(&cwd)),
         signal.as_mut(),
         &mut report.signal,
     )

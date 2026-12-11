@@ -2,46 +2,16 @@
 
 use anyhow::{Context, Result, bail};
 
-use crate::studio::records::DirectoryMember;
 use crate::studio::records::ThreadRecord;
 use crate::studio::store::directory::DirectoryDelta;
-use crate::studio::store::thread_archive::ArchiveScope;
 
 use super::super::session_draft::{DraftStart, DraftStartState};
 use super::super::thread_title::{ThreadTitleCancellationCause, manual_title, provisional_title};
 use super::super::{ARCHIVE_TREE_SETTLE_TIMEOUT, StudioRuntime};
 use super::super::{
-    ArchiveThreadCommandReply, RenameThreadCommandReply, StudioArchiveThreadResult,
-    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioSubmitPromptRequest,
+    ArchiveThreadCommandReply, RenameThreadCommandReply, StudioStartNewThreadRequest,
+    StudioStartNewThreadResponse, StudioSubmitPromptRequest,
 };
-
-/// 归档收束轮询间隔：既避免忙等，又让正常收束延迟保持在可忽略范围。
-const ARCHIVE_TREE_SETTLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
-
-pub(super) fn sort_project_roots(roots: &mut [crate::SessionDirectoryRow]) {
-    roots.sort_by(|left, right| {
-        right
-            .last_user_message_at
-            .unwrap_or(right.created_at)
-            .cmp(&left.last_user_message_at.unwrap_or(left.created_at))
-            .then_with(|| right.session_id.cmp(&left.session_id))
-    });
-}
-
-pub(super) fn next_project_root(
-    roots: &[crate::SessionDirectoryRow],
-    root_id: &str,
-) -> Option<crate::SessionDirectoryRow> {
-    match roots.iter().position(|row| row.thread_id == root_id) {
-        Some(index) => roots.get(index + 1).or_else(|| {
-            index
-                .checked_sub(1)
-                .and_then(|previous| roots.get(previous))
-        }),
-        None => roots.first(),
-    }
-    .cloned()
-}
 
 impl StudioRuntime {
     pub async fn create_thread(&self, workspace_id: &str, title: &str) -> Result<ThreadRecord> {
@@ -164,7 +134,7 @@ impl StudioRuntime {
             }
         };
         use super::super::ThreadPreparationStage;
-        super::super::prompt_runner::validate_prompt_content(&request.input)?;
+        pl_studio_session::prompt_input::validate_prompt_content(&request.input)?;
         let auto_title = request.title.is_none() && !request.input.text.trim().is_empty();
         let provisional = request
             .title
@@ -178,7 +148,7 @@ impl StudioRuntime {
         report(ThreadPreparationStage::CheckingProject, None, None);
         let ready_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", stage = "runtime_ready", "starting");
-        self.ensure_prompt_runtime_ready()?;
+        self.sessions().require_prompt_runtime_ready()?;
         tracing::debug!(target: "thread_preparation", stage = "runtime_ready", elapsed_ms = ready_started.elapsed().as_millis() as u64, "completed");
         let config = self.config_runtime.read()?;
         let model = super::super::settings_api::validated_route(
@@ -266,7 +236,7 @@ impl StudioRuntime {
         )?;
         session.delegation_mode = root.delegation.mode;
         session.delegation_preference = root.delegation.preference;
-        if let Err(error) = root.prepare_manifest(&self.store, &session).await {
+        if let Err(error) = root.prepare_manifest(self.store.product(), &session).await {
             self.settle_session_worktree_failure(
                 &agent.thread_id,
                 Some("the session manifest could not be saved"),
@@ -330,7 +300,10 @@ impl StudioRuntime {
             input: request.input,
             options: request.options,
         };
-        let submission = self.submit_native_draft_input(prompt, &draft_start).await;
+        let submission = self
+            .sessions()
+            .submit_native_draft_input(prompt, &draft_start)
+            .await;
         self.thread_factory.clear_initial_route(&thread.id);
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", elapsed_ms = submission_started.elapsed().as_millis() as u64, success = submission.is_ok(), total_elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         let submission = match submission {
@@ -482,7 +455,7 @@ impl StudioRuntime {
         Self::validate_operation_id(&operation_id)?;
         let title = manual_title(&title)?;
         let _lifecycle_guard = self.lifecycle_lock.lock().await;
-        self.ensure_prompt_runtime_ready()?;
+        self.sessions().require_prompt_runtime_ready()?;
         let (mut session, agent) = self
             .agent_facility
             .directory_state
@@ -574,105 +547,20 @@ impl StudioRuntime {
         thread_id: String,
     ) -> Result<Option<ArchiveThreadCommandReply>> {
         Self::validate_operation_id(&operation_id)?;
-        let runtime = self.clone();
+        let sessions = self.session_service.clone();
+        let host = self.archive_host();
         self.run_thread_lifecycle_operation(async move {
-            runtime.archive_thread_owned(operation_id, thread_id).await
+            sessions
+                .archive_thread(
+                    operation_id,
+                    thread_id,
+                    &host.domain(),
+                    &host,
+                    ARCHIVE_TREE_SETTLE_TIMEOUT,
+                )
+                .await
         })
         .await
-    }
-
-    async fn archive_thread_owned(
-        &self,
-        operation_id: String,
-        thread_id: String,
-    ) -> Result<Option<ArchiveThreadCommandReply>> {
-        let Some((thread, roots, thread_tree)) = self.load_thread_archive_scope(&thread_id).await?
-        else {
-            return Ok(None);
-        };
-        let session = self.session_for_roots(std::slice::from_ref(&thread_id))?;
-        let scope = session.seal_archive_scope(std::slice::from_ref(&thread_id))?;
-        let admitted = scope.preparation_identities(&thread.session.workspace_id);
-        let mut pipeline = super::settlement::TreeSettlementPipeline::pin(
-            self,
-            scope.thread_ids().into_iter().chain(
-                thread_tree
-                    .iter()
-                    .map(|thread| thread.agent.thread_id.clone()),
-            ),
-        );
-        let next_root = next_project_root(&roots, &thread_id);
-        let frozen = self
-            .freeze_thread_archive(
-                ArchiveScope::Thread(thread_id.clone()),
-                &thread_tree,
-                &admitted,
-            )
-            .await?;
-        pipeline.extend_ids(frozen.thread_ids());
-        scope.cancel_preparations();
-        pipeline
-            .cancel_titles(self, ThreadTitleCancellationCause::ThreadArchive)
-            .await;
-        // 归档先结束整棵树的活动工作（design/01 §1.4）：中断当前 Turn、丢弃未消费输入，
-        // 再有界等待收束；无法结束时返回类型化失败并保留会话现场。
-        self.end_thread_tree_work(pipeline.ids()).await?;
-        pipeline
-            .join_scope(&session, &scope, "archive preparations did not join")
-            .await?;
-        let (_, _, settled_tree) = self
-            .load_thread_archive_scope(&thread_id)
-            .await?
-            .context("sealed archive root disappeared")?;
-        pipeline.ensure_frozen(
-            settled_tree
-                .iter()
-                .map(|thread| thread.agent.thread_id.as_str()),
-            "archive member has no frozen preparation responsibility",
-        )?;
-        // A preparation may have durably published just before the registry seal. Preserve its
-        // original physical binding before any deletion; unpublished failures were joined above.
-        let mut archive = self
-            .freeze_thread_archive(
-                ArchiveScope::Thread(thread_id.clone()),
-                &settled_tree,
-                &admitted,
-            )
-            .await?;
-        let removed_thread_ids = settled_tree
-            .iter()
-            .map(|thread| thread.agent.thread_id.clone())
-            .collect::<Vec<_>>();
-        // 关闭与保存不得探测或清理物理工作树；目录归档只在整棵树关闭成功后发布。
-        // Saved/Cleaned already own the durable stop/save/retirement ACKs. Reopening a cold
-        // writer on retry would recreate temp through directory projection after its cleanup ACK.
-        self.finish_sealed_archive(&mut archive, &removed_thread_ids)
-            .await?;
-        let committed = self
-            .agent_facility
-            .directory_state
-            .commit_directory(DirectoryDelta::archive_sessions(vec![
-                thread.session.session_id.clone(),
-            ]))
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!("archive did not publish its thread directory result")
-            })?;
-        self.archive_published(&mut archive).await?;
-        Ok(Some(ArchiveThreadCommandReply {
-            result: StudioArchiveThreadResult {
-                archived_root_id: thread.agent.thread_id,
-                removed_thread_ids,
-                next_root,
-            },
-            receipt: self.command_receipt(
-                operation_id,
-                true,
-                vec![self.thread_directory_stamp(committed.revision)],
-                crate::CommandEffectPoint::Immediate,
-                false,
-            ),
-        }))
     }
 
     /// Restores an archived root and its descendants without executing historical work.
@@ -696,7 +584,10 @@ impl StudioRuntime {
             "open the original Project before restoring its Threads"
         );
         if !root.session.archived {
-            return Ok(root.row());
+            return Ok(crate::studio::records::row_projection(
+                &root.session,
+                &root.agent,
+            ));
         }
         // 取消归档只改变目录可见性，不检查、重建或授权重建原工作区。
         // 归档是会话级事实：恢复只更新会话记录，成员可见性随会话派生。
@@ -713,7 +604,10 @@ impl StudioRuntime {
             .directory_state
             .directory_member(&thread_id)?
             .context("committed restored root is missing")?;
-        Ok(restored.row())
+        Ok(crate::studio::records::row_projection(
+            &restored.session,
+            &restored.agent,
+        ))
     }
 
     /// 会话自身 worktree 从不随 Thread 生命周期删除：失败路径只把它收束为 `preserved`，
@@ -748,15 +642,9 @@ impl StudioRuntime {
         thread_id: &str,
         reason: Option<&str>,
     ) {
-        use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
-        self.agent_facility.worktrees.clear_creating(thread_id);
-        let Some(lease) = self.agent_facility.worktrees.get(thread_id) else {
-            return;
-        };
-        if lease.state != WorktreeLeaseState::Preserved {
-            return;
-        }
-        self.publish_worktree_recovery(reason, &lease).await;
+        self.workspace_recovery
+            .settle_session_worktree_failure(thread_id, reason)
+            .await;
     }
 
     /// 会话 worktree 的创建窗口结束：owner Thread 目录事实已提交（或失败路径已自行清除）。
@@ -772,103 +660,9 @@ impl StudioRuntime {
     }
 
     pub(super) async fn retire_archived_thread_tree(&self, thread_ids: &[String]) -> Result<()> {
-        for id in thread_ids {
-            let member = self
-                .store
-                .directory_member(id)?
-                .context("archive directory member is missing")?;
-            if !member.is_native() {
-                continue;
-            }
-            if self
-                .session_of(id)
-                .and_then(|session| session.observed_thread(id))
-                .is_none()
-            {
-                if self
-                    .store
-                    .thread_preparation(id)
-                    .await?
-                    .is_some_and(|record| !record.published)
-                {
-                    continue;
-                }
-                let record = self.read_protocol_thread(id).await?;
-                self.session_for_roots(std::slice::from_ref(id))?
-                    .ensure_archive_storage_owner(&record)
-                    .await?;
-            }
-        }
-        self.close_project_agent_trees(thread_ids).await?;
-        for thread_id in thread_ids {
-            self.residency.remove(thread_id);
-            self.recovery.retire_thread(thread_id);
-        }
-        Ok(())
-    }
-
-    pub(super) async fn load_thread_archive_scope(
-        &self,
-        root_thread_id: &str,
-    ) -> Result<
-        Option<(
-            DirectoryMember,
-            Vec<crate::SessionDirectoryRow>,
-            Vec<DirectoryMember>,
-        )>,
-    > {
-        let mut tree = self.store.read_directory_tree(root_thread_id).await?;
-        for hot in self
-            .agent_facility
-            .directory_state
-            .members_for_root(root_thread_id)?
-        {
-            tree.retain(|candidate| candidate.agent.thread_id != hot.agent.thread_id);
-            tree.push(hot);
-        }
-        let Some(root) = tree
-            .iter()
-            .find(|thread| thread.agent.thread_id == root_thread_id && thread.agent.is_root_agent())
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let mut roots = self
-            .active_project_roots(&root.session.workspace_id)
-            .await?;
-        sort_project_roots(&mut roots);
-        Ok(Some((root, roots, tree)))
-    }
-
-    pub(super) async fn active_project_roots(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Vec<crate::SessionDirectoryRow>> {
-        let mut roots = self
-            .store
-            .directory_members_for_project(workspace_id)?
-            .into_iter()
-            .filter(|member| member.agent.is_root_agent() && !member.session.archived)
-            .map(|member| member.row())
-            .collect::<Vec<_>>();
-        // A newly created root may not yet be in SQLite. Archive selection must
-        // use the same canonical hot facts as the tree itself.
-        let hot = self
-            .agent_facility
-            .directory_state
-            .read_thread_directory()
-            .await?;
-        if let Some(directory) = hot.state.value() {
-            for row in &directory.rows {
-                if row.workspace_id == workspace_id && row.is_root_row() {
-                    roots.retain(|entry| entry.thread_id != row.thread_id);
-                    if !row.archived {
-                        roots.push(row.clone());
-                    }
-                }
-            }
-        }
-        Ok(roots)
+        self.session_service
+            .retire_archived_thread_tree(thread_ids, &self.archive_host())
+            .await
     }
 
     /// 未驻留即不 busy：钉住集合恢复保证有 pending 工作的 Thread 会被恢复，
@@ -896,107 +690,7 @@ impl StudioRuntime {
         else {
             return Ok(false);
         };
-        let snapshot = thread.snapshot();
-        Ok(snapshot
-            .turns
-            .iter()
-            .any(|turn| turn.state == any_agent::thread::TurnState::Running)
-            || snapshot
-                .inputs
-                .iter()
-                .any(|input| input.state == any_agent::thread::input::InputState::Pending)
-            || snapshot
-                .tasks
-                .values()
-                .any(|task| task.status == any_agent::thread::task::TaskStatus::Running))
-    }
-
-    /// 结束会话树的活动工作并有界等待收束，供 `archive_thread` 在 `lifecycle_lock` 下调用。
-    ///
-    /// 只复用既有能力：`AgentHost::interrupt_turn(None)` 停止当前正在执行的那个 Turn
-    /// （不指定预期身份），`AgentHost::discard_input(id)` 逐条丢弃尚未消费的输入。
-    /// 此处只收束可见工作，不是准备资源、工具生产者或 writer 的最终 ACK；后续仍必须
-    /// drain_archive_preparations 与 close_tree 成功，才能清理 temp。
-    ///
-    /// 归档先封闭本树准入，再通过各成员的操作许可结算已经越过准入点的输入，
-    /// 确保停止命令排在这些输入之后。
-    pub(super) async fn end_thread_tree_work(&self, thread_ids: &[String]) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + ARCHIVE_TREE_SETTLE_TIMEOUT;
-        for thread_id in thread_ids {
-            let Some(session) = self.session_of(thread_id) else {
-                continue;
-            };
-            let _operation = tokio::time::timeout_at(deadline, session.agent_operation(thread_id))
-                .await
-                .context("Thread inputs did not settle before archive")?;
-            let Some(thread) = session.observed_thread(thread_id) else {
-                // Cold history has no active work and must not be activated for archiving.
-                continue;
-            };
-            match thread.interrupt_turn(None).await {
-                // owner 已关闭表示它不再运行新工作，按非 busy 处理而非失败。
-                Ok(_) | Err(any_agent::thread::ThreadError::Closed) => {}
-                Err(error) => return Err(anyhow::Error::new(error)),
-            }
-        }
-        loop {
-            let mut still_busy = None;
-            for thread_id in thread_ids {
-                if self
-                    .session_of(thread_id)
-                    .and_then(|session| session.observed_thread(thread_id))
-                    .is_none()
-                {
-                    continue;
-                }
-                self.discard_pending_inputs(thread_id).await?;
-                if still_busy.is_none() && self.thread_is_busy(thread_id).await? {
-                    still_busy = Some(thread_id.clone());
-                }
-            }
-            let Some(thread_id) = still_busy else {
-                return Ok(());
-            };
-            if tokio::time::Instant::now() >= deadline {
-                return Err(anyhow::Error::new(
-                    crate::StudioError::new(
-                        crate::StudioErrorCode::Busy,
-                        "The session could not be ended before archiving",
-                        true,
-                    )
-                    .with_details(serde_json::json!({ "threadId": thread_id })),
-                ));
-            }
-            tokio::time::sleep(ARCHIVE_TREE_SETTLE_POLL_INTERVAL).await;
-        }
-    }
-
-    /// 丢弃该 Thread 当前 canonical 快照里仍未消费的输入，不改写已消费/已丢弃的记录。
-    async fn discard_pending_inputs(&self, thread_id: &str) -> Result<()> {
-        let Some(thread) = self
-            .session_of(thread_id)
-            .and_then(|session| session.observed_thread(thread_id))
-        else {
-            return Ok(());
-        };
-        let snapshot = thread.snapshot();
-        let pending = snapshot
-            .inputs
-            .iter()
-            .filter(|record| record.state == any_agent::thread::input::InputState::Pending)
-            .map(|record| record.input.id.clone())
-            .collect::<Vec<_>>();
-        for input_id in pending {
-            match thread.discard_input(input_id).await {
-                // 已消费：保持原样；正在被驱动：交由中断收束后的下一轮重试。
-                Ok(_)
-                | Err(any_agent::thread::ThreadError::InputConsumed)
-                | Err(any_agent::thread::ThreadError::InputInUse)
-                | Err(any_agent::thread::ThreadError::Closed) => {}
-                Err(error) => return Err(anyhow::Error::new(error)),
-            }
-        }
-        Ok(())
+        Ok(pl_studio_session::session_service::archive_native_work_busy(&thread))
     }
 }
 

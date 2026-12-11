@@ -1,7 +1,8 @@
 //! Physical cleanup stays in WorktreeManager; this record only retains the original operation.
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use anyhow::{Context, Result, ensure};
 
-use super::super::StudioRuntime;
+use super::archive_host::ArchivePhysical;
 use crate::{
     agent::worktree::{WorktreeCleanupPolicy, WorktreeHandle},
     studio::{
@@ -13,38 +14,8 @@ use crate::{
     },
 };
 
-impl StudioRuntime {
-    pub(super) async fn clean_archive_worktrees(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        for index in 0..operation.worktrees.len() {
-            self.clean_archive_worktree(operation, index, false).await?;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn clean_deleted_worktrees(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        let mut failures = super::delete::DeletionFailures::default();
-        for index in 0..operation.worktrees.len() {
-            let member = operation.worktrees[index].lease.owner_thread_id.clone();
-            failures.record(
-                "删除专属工作树",
-                super::delete::deletion_step(
-                    &member,
-                    "删除专属工作树",
-                    self.clean_archive_worktree(operation, index, true),
-                )
-                .await,
-            );
-        }
-        failures.finish()
-    }
-
-    async fn clean_archive_worktree(
+impl ArchivePhysical {
+    pub(super) async fn clean_archive_worktree(
         &self,
         operation: &mut ThreadArchiveOperation,
         index: usize,
@@ -52,7 +23,7 @@ impl StudioRuntime {
     ) -> Result<()> {
         let entry = operation.worktrees[index].clone();
         let owner = &entry.lease.owner_thread_id;
-        let leases = &self.agent_facility.worktrees;
+        let leases = &self.bindings.worktrees;
         let current = leases
             .get(owner)
             .context("archive worktree lease disappeared")?;
@@ -71,7 +42,7 @@ impl StudioRuntime {
         if entry.identity.endpoint
             == crate::studio::worktree::worktree_lease::WorkspaceEndpoint::Local
         {
-            let home = self.store.paths().home().to_owned();
+            let home = self.store.product().paths().home().to_owned();
             let home = tokio::task::spawn_blocking(move || dunce::canonicalize(home)).await??;
             ensure!(
                 !home.starts_with(&entry.identity.root),

@@ -45,7 +45,7 @@ fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
 fn project_settings_config(
     acp: &super::acp_accounts::AcpAccountRuntime,
     state: &crate::ConfigRuntimeSnapshot,
-    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
+    builtin_agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> Result<crate::SettingsConfigSnapshot> {
     let acp_accounts = acp.settings_view(state.revision, &state.acp)?;
     settings_config_snapshot(state, acp_accounts, builtin_agents)
@@ -54,7 +54,7 @@ fn project_settings_config(
 pub(crate) fn read_settings_config_state(
     acp: &super::acp_accounts::AcpAccountRuntime,
     state: &crate::ConfigRuntimeSnapshot,
-    builtin_agents: &crate::agent::catalog::BuiltinAgentCatalog,
+    builtin_agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> Result<crate::StudioSettingsConfigStateSnapshot> {
     let config = project_settings_config(acp, state, builtin_agents)?;
     Ok(crate::StudioSettingsConfigStateSnapshot {
@@ -85,7 +85,7 @@ impl StudioRuntime {
                     config: project_settings_config(
                         &self.acp_accounts,
                         state,
-                        self.config_runtime.builtin_agents(),
+                        self.config_runtime.agents(),
                     )?,
                     catalog: model_catalog_snapshot(state, catalog)?,
                 })
@@ -149,7 +149,7 @@ impl StudioRuntime {
         };
         let mut changed = false;
         let update = request.update;
-        let builtin_agents = self.config_runtime.builtin_agents().clone();
+        let builtin_agents = self.config_runtime.agent_catalog();
         let state = self
             .config_runtime
             .update_with_effective(None, |desired, effective| {
@@ -345,7 +345,7 @@ impl StudioRuntime {
                         let current = crate::config::effective_system_profile_route(
                             &config,
                             role_key,
-                            &builtin_agents,
+                            builtin_agents.as_ref(),
                         )?;
                         let effort = (current.account_id.as_str() == account_id.trim()
                             && current.model_id == model_id.trim())
@@ -373,7 +373,7 @@ impl StudioRuntime {
                         let current = crate::config::effective_system_profile_route(
                             &config,
                             role_key,
-                            &builtin_agents,
+                            builtin_agents.as_ref(),
                         )?;
                         let route = validated_route(
                             route_validation_config,
@@ -386,7 +386,9 @@ impl StudioRuntime {
                         config.models.routes.insert(role_id, route);
                     }
                 }
-                config.validate_declarations()?;
+                config.validate_declarations(|| {
+                    crate::config::system_profile_ids(builtin_agents.as_ref())
+                })?;
                 changed = desired != &config;
                 Ok(config)
             })?;
@@ -613,6 +615,7 @@ impl StudioRuntime {
             ));
         }
         let mut changed = false;
+        let agents = self.config_runtime.agent_catalog();
         let state = self.config_runtime.update_with_effective(
             request.expected_revision,
             |desired, _effective| {
@@ -621,7 +624,7 @@ impl StudioRuntime {
                     crate::PureError::ConfigError(format!("account does not exist: {account_id}"))
                 })?;
                 account.remove_manual_model(model_id)?;
-                next.validate_declarations()?;
+                next.validate_declarations(|| crate::config::system_profile_ids(agents.as_ref()))?;
                 changed = desired != &next;
                 Ok(next)
             },
@@ -644,6 +647,7 @@ impl StudioRuntime {
             &current.config,
             &request.account_id,
             request.replacement_account_id.as_deref(),
+            self.config_runtime.agents(),
         )?;
         let state = self
             .config_runtime
@@ -848,7 +852,10 @@ mod tests {
     #[tokio::test]
     async fn ui_language_commands_publish_persist_and_survive_restart() -> Result<()> {
         let home = tempfile::tempdir()?;
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(home.path()));
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(home.path()),
+            crate::config::test_config_environment(),
+        );
         let mut config = StudioConfig::default_config()?;
         config.ui.compact_timeline = true;
         config.ui.sidebar_width = Some(400);

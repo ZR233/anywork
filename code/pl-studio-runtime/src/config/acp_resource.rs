@@ -1,370 +1,24 @@
-//! ConfigRuntime-owned ACP resource. Queries are cache-only; mutations are serialized by its command lock.
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "config-document-migration"))]
+use super::ConfigPaths;
 
-use tokio::sync::watch;
-
-use super::acp::{AcpServiceDefinition, validate_acp_account_id};
-use super::fs_util::{
-    DirectoryError, DocumentReadError, RevisionedState, WatchedResource, ensure_regular_dir,
-    read_document_revision, read_regular_file, write_document_revision,
+pub use pl_studio_config::acp_resource::{
+    AcpDefinitionDiagnostic, AcpDefinitionEntry, AcpDefinitionError, AcpDefinitionsResource,
+    AcpDefinitionsSnapshot,
 };
-use super::{ConfigPaths, document_revision};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcpDefinitionEntry {
-    pub definition: AcpServiceDefinition,
-    pub document_revision: u64,
-    pub connection_revision: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcpDefinitionDiagnostic {
-    pub path: PathBuf,
-    pub id: Option<String>,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AcpDefinitionsSnapshot {
-    pub revision: u64,
-    pub definitions: BTreeMap<String, AcpDefinitionEntry>,
-    pub diagnostics: Vec<AcpDefinitionDiagnostic>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AcpDefinitionError {
-    #[error("ACP definition is unavailable")]
-    Unavailable,
-    #[error("ACP connection revision is stale")]
-    StaleConnection,
-    #[error("ACP document revision is stale")]
-    StaleDocument,
-    #[error("invalid ACP definition: {0}")]
-    Invalid(String),
-    #[error("ACP file operation failed ({0})")]
-    Io(#[source] std::io::Error),
-}
-
-impl From<std::io::Error> for AcpDefinitionError {
-    fn from(error: std::io::Error) -> Self {
-        // Preserve the typed OS cause and code, never a caller-supplied error payload.
-        Self::Io(error.raw_os_error().map_or_else(
-            || std::io::Error::from(error.kind()),
-            std::io::Error::from_raw_os_error,
-        ))
-    }
-}
-
-impl AcpDefinitionsSnapshot {
-    /// Clone at admission to freeze the definition for the full lifetime of a business instance.
-    /// Later reload, disable or delete does not mutate this value or terminate its consumer.
-    pub fn resolve(
-        &self,
-        id: &str,
-        expected_connection_revision: u64,
-    ) -> Result<AcpServiceDefinition, AcpDefinitionError> {
-        let entry = self
-            .definitions
-            .get(id)
-            .ok_or(AcpDefinitionError::Unavailable)?;
-        if !entry.definition.enabled {
-            return Err(AcpDefinitionError::Unavailable);
-        }
-        if entry.connection_revision != expected_connection_revision {
-            return Err(AcpDefinitionError::StaleConnection);
-        }
-        Ok(entry.definition.clone())
-    }
-}
-
-#[derive(Clone)]
-struct State {
-    snapshot: AcpDefinitionsSnapshot,
-    // Kept after deletion: re-adding an id cannot revive a previously admitted revision.
-    next_connection_revision: u64,
-}
-
-impl RevisionedState for State {
-    fn revision(&self) -> u64 {
-        self.snapshot.revision
-    }
-
-    fn revision_mut(&mut self) -> &mut u64 {
-        &mut self.snapshot.revision
-    }
-}
-
-#[derive(Clone)]
-pub struct AcpDefinitionsResource {
-    resource: WatchedResource<State>,
-}
-
-impl AcpDefinitionsResource {
-    pub(crate) fn new(paths: &ConfigPaths) -> Self {
-        let resource = Self {
-            resource: WatchedResource::new(State {
-                snapshot: AcpDefinitionsSnapshot::default(),
-                next_connection_revision: 0,
-            }),
-        };
-        resource.reload(paths);
-        resource
-    }
-
-    pub fn read(&self) -> AcpDefinitionsSnapshot {
-        self.resource.read().snapshot
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.resource.subscribe()
-    }
-
-    pub fn resolve(
-        &self,
-        id: &str,
-        expected_connection_revision: u64,
-    ) -> Result<AcpServiceDefinition, AcpDefinitionError> {
-        self.read().resolve(id, expected_connection_revision)
-    }
-
-    pub(crate) fn reload(&self, paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
-        self.adopt_snapshot(scan(paths))
-    }
-
-    fn adopt_snapshot(&self, mut scanned: AcpDefinitionsSnapshot) -> AcpDefinitionsSnapshot {
-        self.resource
-            .publish(|state| {
-                for (id, entry) in &mut scanned.definitions {
-                    if let Some(previous) = state.snapshot.definitions.get(id)
-                        && previous.definition.same_connection(&entry.definition)
-                    {
-                        entry.connection_revision = previous.connection_revision;
-                    } else {
-                        state.next_connection_revision = state
-                            .next_connection_revision
-                            .checked_add(1)
-                            .expect("ACP connection revision exhausted");
-                        entry.connection_revision = state.next_connection_revision;
-                    }
-                }
-                // The first publication always advances so revision 0 never
-                // describes a real directory.
-                scanned.revision = state.snapshot.revision;
-                let changed = scanned != state.snapshot || scanned.revision == 0;
-                if changed {
-                    state.snapshot = scanned;
-                }
-                changed
-            })
-            .0
-            .snapshot
-    }
-
-    pub(crate) fn save(
-        &self,
-        paths: &ConfigPaths,
-        definition: &AcpServiceDefinition,
-        expected: Option<u64>,
-    ) -> Result<AcpDefinitionsSnapshot, AcpDefinitionError> {
-        definition
-            .validate()
-            .map_err(|error| AcpDefinitionError::Invalid(error.to_string()))?;
-        let name = format!("{}.toml", definition.id);
-        let path = paths.acp_dir().join(&name);
-        ensure_regular_directory(&paths.acp_dir())?;
-        check_revision(&path, &definition.id, expected)?;
-        let content = definition
-            .encode()
-            .map_err(|error| AcpDefinitionError::Invalid(error.to_string()))?;
-        let revision = write_document_revision(&path, &format!("acp/{name}"), content.as_bytes())?;
-        // A single-document command adopts only its own durable bytes. Unrelated external
-        // edits, additions and diagnostics remain unpublished until explicit reload.
-        let mut next = self.read();
-        next.diagnostics
-            .retain(|diagnostic| diagnostic.path != path);
-        if next
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.id.as_deref() == Some(definition.id.as_str()))
-        {
-            // A previously published foreign file still claims this id. Saving the target
-            // must not silently give it precedence over that cached conflict.
-            next.definitions.remove(&definition.id);
-            next.diagnostics.push(AcpDefinitionDiagnostic {
-                path,
-                id: Some(definition.id.clone()),
-                message: "conflicting ACP definition id; no file takes precedence".into(),
-            });
-        } else {
-            next.definitions.insert(
-                definition.id.clone(),
-                AcpDefinitionEntry {
-                    definition: definition.clone(),
-                    document_revision: revision,
-                    connection_revision: 0,
-                },
-            );
-        }
-        Ok(self.adopt_snapshot(next))
-    }
-
-    pub(crate) fn delete(
-        &self,
-        paths: &ConfigPaths,
-        id: &str,
-        expected: u64,
-    ) -> Result<AcpDefinitionsSnapshot, AcpDefinitionError> {
-        validate_acp_account_id(id)
-            .map_err(|error| AcpDefinitionError::Invalid(error.to_string()))?;
-        ensure_regular_directory(&paths.acp_dir())?;
-        let path = paths.acp_dir().join(format!("{id}.toml"));
-        check_revision(&path, id, Some(expected))?;
-        fs::remove_file(&path)?;
-        let mut next = self.read();
-        next.definitions.remove(id);
-        next.diagnostics
-            .retain(|diagnostic| diagnostic.path != path);
-        Ok(self.adopt_snapshot(next))
-    }
-}
-
-/// Commands never write through a symlinked or non-directory `acp/`.
-fn ensure_regular_directory(path: &Path) -> Result<(), AcpDefinitionError> {
-    ensure_regular_dir(path)
-        .map(|_| ())
-        .map_err(|error| match error {
-            DirectoryError::Io(error) => AcpDefinitionError::from(error),
-            DirectoryError::Symlink | DirectoryError::NotDirectory => {
-                AcpDefinitionError::Invalid("ACP directory must be a regular directory".into())
-            }
-        })
-}
-
-/// A refused document shape is one command-level contract; IO causes keep
-/// their typed OS source.
-fn read_error(error: DocumentReadError) -> AcpDefinitionError {
-    match error {
-        DocumentReadError::NotFound(error) | DocumentReadError::Io(error) => error.into(),
-        DocumentReadError::Symlink
-        | DocumentReadError::NotRegularFile
-        | DocumentReadError::TooLarge { .. } => {
-            AcpDefinitionError::Invalid("ACP document must be a regular file".into())
-        }
-    }
-}
-
-fn check_revision(path: &Path, id: &str, expected: Option<u64>) -> Result<(), AcpDefinitionError> {
-    let actual = match read_document_revision(path, &format!("acp/{id}.toml"), u64::MAX) {
-        Ok((_, revision)) => Some(revision),
-        Err(DocumentReadError::NotFound(_)) => None,
-        Err(error) => return Err(read_error(error)),
-    };
-    if actual != expected {
-        return Err(AcpDefinitionError::StaleDocument);
-    }
-    Ok(())
-}
-
-/// Startup/reload scanner. No recursion, workspace search or implicit command preparation.
+#[cfg(any(test, feature = "config-document-migration"))]
 pub(crate) fn scan(paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
-    let mut snapshot = AcpDefinitionsSnapshot::default();
-    if !paths.reads_user_configuration() {
-        return snapshot;
-    }
-    let directory = paths.acp_dir();
-    let mut diagnose = |path, id, message| {
-        snapshot
-            .diagnostics
-            .push(AcpDefinitionDiagnostic { path, id, message });
-    };
-    if let Err(error) = ensure_regular_directory(&directory) {
-        diagnose(directory, None, error.to_string());
-        return snapshot;
-    }
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return snapshot,
-        Err(error) => {
-            diagnose(directory, None, AcpDefinitionError::from(error).to_string());
-            return snapshot;
-        }
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => paths.push(entry.path()),
-            Err(error) => diagnose(
-                directory.clone(),
-                None,
-                AcpDefinitionError::from(error).to_string(),
-            ),
-        }
-    }
-    paths.sort();
-    let mut claims: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for path in paths {
-        if path.extension().and_then(|s| s.to_str()) != Some("toml") {
-            continue;
-        }
-        let id = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
-        let parsed = (|| -> Result<_, AcpDefinitionError> {
-            let id = id
-                .as_deref()
-                .ok_or_else(|| AcpDefinitionError::Invalid("non-UTF-8 ACP filename".into()))?;
-            validate_acp_account_id(id).map_err(|e| AcpDefinitionError::Invalid(e.to_string()))?;
-            let bytes = read_regular_file(&path).map_err(read_error)?;
-            let content = std::str::from_utf8(&bytes)
-                .map_err(|_| AcpDefinitionError::Invalid("ACP document is not UTF-8".into()))?;
-            if let Ok(raw) = toml::from_str::<toml::Value>(content)
-                && let Some(claim) = raw.get("id").and_then(toml::Value::as_str)
-                && validate_acp_account_id(claim).is_ok()
-            {
-                claims.entry(claim.into()).or_default().push(path.clone());
-            }
-            let definition = AcpServiceDefinition::decode(content, id)
-                .map_err(|e| AcpDefinitionError::Invalid(e.to_string()))?;
-            Ok((
-                id.to_owned(),
-                AcpDefinitionEntry {
-                    definition,
-                    document_revision: document_revision(&format!("acp/{id}.toml"), &bytes),
-                    connection_revision: 0,
-                },
-            ))
-        })();
-        match parsed {
-            Ok((id, entry)) => {
-                snapshot.definitions.insert(id, entry);
-            }
-            Err(error) => snapshot.diagnostics.push(AcpDefinitionDiagnostic {
-                path,
-                id: id.filter(|value| validate_acp_account_id(value).is_ok()),
-                message: error.to_string(),
-            }),
-        }
-    }
-    for (id, paths) in claims {
-        if paths.len() < 2 {
-            continue;
-        }
-        snapshot.definitions.remove(&id);
-        for path in paths {
-            snapshot.diagnostics.push(AcpDefinitionDiagnostic {
-                path,
-                id: Some(id.clone()),
-                message: "conflicting ACP definition id; no file takes precedence".into(),
-            });
-        }
-    }
-    snapshot
+    pl_studio_config::acp_resource::scan(&paths.acp_dir(), paths.reads_user_configuration())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AcpLaunch, ConfigRuntime, ConfigRuntimeError, ConfigStore};
+    use crate::config::{
+        AcpLaunch, AcpServiceDefinition, ConfigRuntime, ConfigRuntimeError, ConfigStore,
+    };
+    use pl_studio_config::acp::validate_acp_account_id;
+    use std::{collections::BTreeMap, fs};
 
     fn command(id: &str) -> AcpServiceDefinition {
         AcpServiceDefinition {
@@ -427,11 +81,15 @@ mod tests {
     fn queries_are_pure_and_only_explicit_reload_reads_user_directory() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
-        let runtime = ConfigRuntime::initialize_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(&home),
-        ))
+        let runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(&home),
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .unwrap();
-        let mut changes = runtime.subscribe_acp_definitions();
+        let mut changes = runtime.subscribe_settings();
         let initial = runtime.read_acp_definitions();
         assert!(initial.definitions.is_empty());
         assert!(!home.join("acp").exists());
@@ -467,9 +125,13 @@ mod tests {
     #[test]
     fn document_cas_connection_identity_and_frozen_admission_are_independent() {
         let temp = tempfile::tempdir().unwrap();
-        let runtime = ConfigRuntime::initialize_for_test(ConfigStore::new(
-            ConfigPaths::from_config_dir(temp.path()),
-        ))
+        let runtime = ConfigRuntime::initialize_current_for_test(
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(temp.path()),
+                crate::config::test_config_environment(),
+            ),
+            crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+        )
         .unwrap();
         let first = command("stable");
         let saved = runtime.save_acp_definition(&first, None).unwrap();
@@ -545,7 +207,8 @@ mod tests {
             command("independent").encode().unwrap(),
         )
         .unwrap();
-        let snapshot = AcpDefinitionsResource::new(&paths).read();
+        let snapshot =
+            AcpDefinitionsResource::new(paths.acp_dir(), paths.reads_user_configuration()).read();
         assert!(!snapshot.definitions.contains_key("healthy"));
         assert!(snapshot.definitions.contains_key("independent"));
         assert!(
@@ -601,8 +264,11 @@ mod tests {
             fs::write(&b_path, b.encode().unwrap()).unwrap();
             let diagnostic_path = paths.acp_dir().join("repair-later.toml");
             fs::write(&diagnostic_path, "invalid TOML [").unwrap();
-            let runtime =
-                ConfigRuntime::initialize_for_test(ConfigStore::new(paths.clone())).unwrap();
+            let runtime = ConfigRuntime::initialize_current_for_test(
+                ConfigStore::new(paths.clone(), crate::config::test_config_environment()),
+                crate::config::test_thread_mode_registry(crate::mode::ThreadModeManager::default()),
+            )
+            .unwrap();
             let original = runtime.read_acp_definitions();
             let b_entry = original.definitions["b"].clone();
             assert_eq!(original.diagnostics.len(), 1);
@@ -656,20 +322,8 @@ mod tests {
             assert!(readded.acp.definitions["a"].connection_revision > old_a_connection);
             assert_eq!(readded.acp.definitions["b"], b_entry, "{external_change}");
             assert_eq!(readded.acp.diagnostics, original.diagnostics);
-            let repaired = runtime
-                .save_acp_definition(
-                    &command("repair-later"),
-                    Some(document_revision(
-                        "acp/repair-later.toml",
-                        &fs::read(&diagnostic_path).unwrap(),
-                    )),
-                )
-                .unwrap();
-            assert_eq!(repaired.acp.definitions["b"], b_entry, "{external_change}");
-            assert!(repaired.acp.diagnostics.is_empty());
-            assert!(repaired.acp.definitions.contains_key("repair-later"));
-            assert!(!repaired.acp.definitions.contains_key("new"));
-
+            let reloaded = runtime.reload_acp_definitions().unwrap().acp;
+            assert!(reloaded.definitions.contains_key("repair-later"));
             let reloaded = runtime.reload_acp_definitions().unwrap();
             assert!(reloaded.acp.definitions.contains_key("new"));
             assert!(reloaded.acp.definitions.contains_key("repair-later"));

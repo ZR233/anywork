@@ -7,11 +7,8 @@ pub use pl_studio_protocol::plan_types as types;
 pub use types::*;
 
 pub use context::plan_model_context_section;
-pub(crate) use dynamic::PlanConfirmationPrompt;
+#[cfg(feature = "current-migration")]
 pub(crate) use dynamic::migrate_plan_payload;
 pub use dynamic::{PLAN_EXTENSION, decode_plan_state, encode_plan_state, plan_registrations};
 pub const PLAN_CONTEXT_SECTION_ID: &str = "pl.plan";
-/// Format identifier for Plan confirmation requests, shared across interaction and timeline projections.
-pub(crate) const PLAN_CONFIRMATION_FORMAT: &str = "pl.studio.plan-confirmation";
-/// Format identifier for Plan confirmation answers.
-pub(crate) const PLAN_ANSWER_FORMAT: &str = "pl.studio.plan-answer";
+pub(crate) use pl_studio_session::plan_confirmation::PLAN_ANSWER_FORMAT;

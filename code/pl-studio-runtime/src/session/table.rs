@@ -1,173 +1,84 @@
 //! 应用拥有活动会话代次；成员资源只由各自会话登记。
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+//!
+//! 唯一的 [`SessionTable`] 属于 `pl-studio-session`：代次生命周期、计划登记与「先检查后
+//! 提交」的安装顺序都在那里。本模块只把 Runtime 的会话代次接到该表的窄合同上，不复制表，
+//! 也不新增第二份代次状态。
+use std::sync::Arc;
 
 use crate::SessionId;
 use any_agent::thread::AgentHost;
 
 use super::{SessionPhase, SessionRuntime};
-use crate::thread_assembler::{
-    AssignmentAdmission, SessionAssignment, ThreadAssemblyError, WorkspaceRecoveryPublisher,
-};
+use crate::thread_assembler::{AssignmentGuard, SessionAssignment, ThreadAssemblyError};
+use pl_studio_session::SessionGeneration;
 
-#[derive(Clone, Default)]
-pub(crate) struct SessionTable(Arc<Mutex<TableState>>);
-#[derive(Clone, Default)]
-pub(crate) struct WeakSessionTable(std::sync::Weak<Mutex<TableState>>);
-impl WeakSessionTable {
-    pub(crate) fn upgrade(&self) -> Option<SessionTable> {
-        self.0.upgrade().map(SessionTable)
-    }
-}
+pub(crate) type SessionTable = pl_studio_session::SessionTable<SessionRuntime>;
+pub(crate) type WeakSessionTable = pl_studio_session::WeakSessionTable<SessionRuntime>;
 
-#[derive(Default)]
-struct TableState {
-    sessions: BTreeMap<SessionId, SessionRuntime>,
-    plans: Vec<SessionAssignment>,
-    closing: bool,
-}
+impl SessionGeneration for SessionRuntime {
+    type Assignment = SessionAssignment;
+    type Slot<'a> = AssignmentGuard<'a>;
 
-impl SessionTable {
-    pub(crate) fn downgrade(&self) -> WeakSessionTable {
-        WeakSessionTable(Arc::downgrade(&self.0))
-    }
-    pub(crate) fn new() -> Self {
-        Self::default()
+    fn open(id: SessionId) -> Self {
+        SessionRuntime::open(id)
     }
 
-    pub(crate) fn get(&self, id: &SessionId) -> Option<SessionRuntime> {
-        self.state().sessions.get(id).cloned()
+    fn incarnation(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
     }
 
-    /// 代次安装与应用关闭共用这把锁。已登记计划在插入前应用到新代次，发布后才可见。
-    ///
-    /// `Closing` 拒绝复用；只有 `Closed` 能被新代次替换。替换看的是 `Arc<Registry>` 身份，不是 `SessionId`。
-    pub(crate) fn materialize(
+    fn phase(&self) -> SessionPhase {
+        SessionRuntime::phase(self)
+    }
+
+    fn slot(&self) -> Self::Slot<'_> {
+        self.lock_assignment()
+    }
+
+    fn hosts(&self, thread_id: &str) -> bool {
+        SessionRuntime::hosts(self, thread_id)
+    }
+
+    fn observed_threads(&self) -> Vec<(String, AgentHost)> {
+        SessionRuntime::observed_threads(self)
+    }
+
+    fn close(
         &self,
-        id: &SessionId,
-    ) -> Result<SessionRuntime, ThreadAssemblyError> {
-        let mut state = self.state();
-        if state.closing {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        if let Some(existing) = state.sessions.get(id) {
-            match existing.phase() {
-                SessionPhase::Open => return Ok(existing.clone()),
-                SessionPhase::Closing => return Err(ThreadAssemblyError::Closed),
-                SessionPhase::Closed => {}
-            }
-        }
-        let created = SessionRuntime::open(id.clone());
-        {
-            let mut guard = created.lock_assignment();
-            for plan in &state.plans {
-                guard.accepts(plan)?;
-                guard.commit(plan);
-            }
-        }
-        state.sessions.insert(id.clone(), created.clone());
-        Ok(created)
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<(String, Arc<ThreadAssemblyError>)>> + Send + '_>,
+    > {
+        Box::pin(async move { self.close_session().await.iter().cloned().collect() })
     }
 
-    /// 先检查全部当前代次，再一次提交槽位，最后才登记计划。任何检查失败都不写会话。
-    pub(crate) fn push_assignment(
+    fn native_thread(&self, id: &str) -> Option<AgentHost> {
+        self.0.native_thread(id)
+    }
+
+    fn retain_directory_identity(
         &self,
-        assignment: SessionAssignment,
+        identity: &pl_studio_protocol::AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.state();
-        if state.closing {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        assignment_fits(&state.plans, &assignment)?;
-        let mut targets = state
-            .sessions
-            .values()
-            .filter(|session| session.phase() == SessionPhase::Open)
-            .cloned()
-            .collect::<Vec<_>>();
-        targets.sort_by_key(|session| Arc::as_ptr(&session.0) as usize);
-        let mut guards = targets
-            .iter()
-            .map(|session| session.lock_assignment())
-            .collect::<Vec<_>>();
-        let mut ready = Vec::new();
-        for (index, guard) in guards.iter().enumerate() {
-            match guard.admission(&assignment) {
-                AssignmentAdmission::Ready => ready.push(index),
-                AssignmentAdmission::Skipping => {}
-                AssignmentAdmission::Rejected(error) => return Err(error),
-            }
-        }
-        for index in ready {
-            guards[index].commit(&assignment);
-        }
-        state.plans.push(assignment);
-        Ok(())
+        self.0.retain_directory_identity(identity)
     }
 
-    pub(crate) fn install_workspace_recovery(
-        &self,
-        publisher: WorkspaceRecoveryPublisher,
-    ) -> Result<(), ThreadAssemblyError> {
-        self.push_assignment(SessionAssignment::workspace_recovery(publisher))
+    fn member_operation<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, tokio::sync::OwnedMutexGuard<()>> {
+        Box::pin(self.0.agent_operation(id))
     }
 
-    pub(crate) fn holding(&self, thread_id: &str) -> Option<SessionRuntime> {
-        self.resident_sessions()
-            .into_iter()
-            .find(|session| session.hosts(thread_id))
+    fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        self.0.require_member_execution_open(id)
     }
 
-    pub(crate) fn observed_threads(&self) -> Vec<(String, AgentHost)> {
-        self.resident_sessions()
-            .into_iter()
-            .flat_map(|session| session.observed_threads())
-            .collect()
+    fn evict_idle_native<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, ThreadAssemblyError>> {
+        Box::pin(self.evict_idle(id))
     }
-
-    /// 短持锁标记关闭并收集已发布代次，然后等待各会话自己的关闭任务。
-    pub(crate) async fn join_closes(&self) -> Vec<(String, Arc<ThreadAssemblyError>)> {
-        let sessions = self.begin_close();
-        futures::future::join_all(
-            sessions
-                .into_iter()
-                .map(|session| async move { session.close_session().await }),
-        )
-        .await
-        .iter()
-        .flat_map(|group| group.iter())
-        .cloned()
-        .collect()
-    }
-
-    fn begin_close(&self) -> Vec<SessionRuntime> {
-        let mut state = self.state();
-        state.closing = true;
-        state.sessions.values().cloned().collect()
-    }
-
-    pub(crate) fn resident_sessions(&self) -> Vec<SessionRuntime> {
-        self.state().sessions.values().cloned().collect()
-    }
-
-    fn state(&self) -> std::sync::MutexGuard<'_, TableState> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-fn assignment_fits(
-    plans: &[SessionAssignment],
-    next: &SessionAssignment,
-) -> Result<(), ThreadAssemblyError> {
-    let scratch = SessionRuntime::open(SessionId::new("plan-fit").expect("static session id"));
-    let mut guard = scratch.lock_assignment();
-    for plan in plans {
-        guard.accepts(plan)?;
-        guard.commit(plan);
-    }
-    guard.accepts(next)
 }
 
 #[cfg(test)]

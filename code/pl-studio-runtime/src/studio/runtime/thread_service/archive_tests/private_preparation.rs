@@ -356,7 +356,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
         .state_for(&protocol.workspace_id, &protocol.id)?;
     current_store
         .attach_current(
-            runtime.store.thread_persistence().clone(),
+            runtime.store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(previous.clone()),
@@ -396,7 +396,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
         .await?
         .flush()
         .await?;
-    let catalog = runtime.store.catalog();
+    let catalog = runtime.store.product().catalog();
     let private_agent = catalog
         .get_agent("required-private")
         .context("seeded required-private catalog row")?;
@@ -456,6 +456,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
     if !receipt {
         let path = runtime
             .store
+            .product()
             .registered_session_paths(&protocol.id)?
             .current_file();
         tokio::fs::write(
@@ -471,7 +472,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
         protocol.parent_thread_id.clone(),
         &workspace,
     );
-    spec.history_sink = Some(sink);
+    spec.history_sink = Some(sink.binding());
     spec.initial_extensions.insert(
         "fixture.private-initialization".into(),
         any_agent::context::OpaquePayload::text("valid initialization"),
@@ -756,7 +757,7 @@ async fn reject_changed_saved_projection(
     }
     // A filtered projection can lose P precisely because its canonical ownership changed.
     // Its absence must not be mistaken for a private identity that never had a catalog row.
-    let catalog = runtime.store.catalog();
+    let catalog = runtime.store.product().catalog();
     let canonical_agent = catalog.get_agent("required-private").unwrap();
     let canonical_session = catalog.get_session(&canonical_agent.session_id).unwrap();
     let canonical_sessions = catalog.sessions();
@@ -767,34 +768,44 @@ async fn reject_changed_saved_projection(
         .cloned()
         .collect::<Vec<_>>();
     for field in ["workspace", "root", "parent"] {
-        // 保持 read_thread 仍能定位该成员，仅替换身份事实，模拟另一份目录写入。
+        use pl_studio_storage::catalog::test_support::replace_records_unchecked;
+        // Keep read_thread able to find this member, but replace the persisted identity
+        // to simulate a conflicting directory. Two variants intentionally violate topology.
+        let mut sessions = canonical_sessions.clone();
+        let mut agents = canonical_agents.clone();
+        let agent = agents
+            .iter_mut()
+            .find(|agent| agent.agent_id == canonical_agent.agent_id)
+            .expect("canonical private agent");
         match field {
             "workspace" => {
-                let mut shifted = canonical_session.clone();
-                shifted.workspace_id = "different-workspace".into();
-                catalog.upsert_session(shifted).await?;
+                let session = sessions
+                    .iter_mut()
+                    .find(|session| session.session_id == canonical_session.session_id)
+                    .expect("canonical root session");
+                session.workspace_id = "different-workspace".into();
             }
             "root" => {
                 let mut shifted = canonical_session.clone();
                 shifted.session_id = "different-root".into();
-                catalog.upsert_session(shifted).await?;
-                let mut shifted_agent = canonical_agent.clone();
-                shifted_agent.session_id = "different-root".into();
-                catalog.upsert_agent(shifted_agent).await?;
+                sessions.push(shifted);
+                agent.session_id = "different-root".into();
             }
             "parent" => {
-                let mut shifted = canonical_agent.clone();
-                shifted.parent_agent_id = Some("different-parent".into());
-                catalog.upsert_agent(shifted).await?;
+                agent.parent_agent_id = Some("different-parent".into());
             }
             _ => unreachable!(),
         }
+        replace_records_unchecked(catalog, sessions, agents).await?;
         let outcome = runtime
             .freeze_thread_archive(scope.clone(), &without_private, &[])
             .await;
-        catalog
-            .test_restore_records(canonical_sessions.clone(), canonical_agents.clone())
-            .await?;
+        replace_records_unchecked(
+            catalog,
+            canonical_sessions.clone(),
+            canonical_agents.clone(),
+        )
+        .await?;
         let Err(error) = outcome else {
             anyhow::bail!("filtered archive accepted a changed {field}");
         };
@@ -997,6 +1008,7 @@ async fn archive_private_catalog_projection_retries_saved_cleaned_and_published_
                 assert!(
                     !runtime
                         .store
+                        .product()
                         .registered_session_paths(id)?
                         .temp_dir()
                         .exists(),

@@ -1,112 +1,26 @@
 //! Self-contained execution snapshots. Execution recovery requires a full definition; passive reads preserve old run facts.
 use super::{RegisteredThreadMode, ThreadModeManager};
 use crate::PureError;
+#[cfg(feature = "current-migration")]
 use crate::instruction::INSTRUCTIONS_EXTENSION;
-use crate::mode::{MODE_EXTENSION, ThreadModeDefinition, ThreadModeId};
-use crate::workflow_tool::{WorkflowBinding, WorkflowRuntimeSnapshot, WorkflowSessionState};
-use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
-use serde::{Deserialize, Serialize};
+use crate::mode::{MODE_EXTENSION, ThreadModeId};
+use crate::workflow_tool::WorkflowBinding;
+use any_agent::thread::ThreadSnapshot;
+use pl_studio_session::mode::FORMAT;
 use std::sync::Arc;
 
-const FORMAT: &str = "pl.studio.mode";
-const VERSION: u32 = 2;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SavedThreadMode {
-    pub definition: ThreadModeDefinition,
-    pub graph_revision: u64,
-    pub frozen_turn_id: Option<String>,
-}
-impl SavedThreadMode {
-    pub fn capture(mode: &RegisteredThreadMode, turn_id: Option<String>) -> Self {
-        Self {
-            definition: mode.definition(),
-            graph_revision: mode.graph_revision(),
-            frozen_turn_id: turn_id,
-        }
-    }
-    /// Catalog revisions belong to a process incarnation. An unchanged graph keeps the
-    /// recovered session's graph revision so Prompt-only updates cannot relabel its run.
-    pub fn updated_for_turn(
-        &self,
-        mode: &RegisteredThreadMode,
-        turn_id: String,
-    ) -> Result<Self, PureError> {
-        let mut next = Self::capture(mode, Some(turn_id));
-        if mode.graph_hash() == self.registered()?.graph_hash() {
-            next.graph_revision = self.graph_revision;
-        }
-        Ok(next)
-    }
-
-    pub fn registered(&self) -> Result<Arc<RegisteredThreadMode>, PureError> {
-        RegisteredThreadMode::from_definition(self.definition.clone(), self.graph_revision)
-            .map_err(|error| PureError::ConfigError(error.to_string()))
-    }
-
-    pub(crate) fn project_workflow_state(
-        &self,
-        state: &WorkflowSessionState,
-        mode_deleted: bool,
-    ) -> WorkflowRuntimeSnapshot {
-        // Passive readers use saved metadata without recompiling the executable graph.
-        let current_state_title = state
-            .current_run
-            .as_ref()
-            .and_then(|run| {
-                self.definition
-                    .workflow
-                    .as_ref()?
-                    .states
-                    .iter()
-                    .find(|stage| stage.id == run.current_state_id)
-            })
-            .map_or("", |stage| stage.title.as_str());
-        WorkflowRuntimeSnapshot::from_state(
-            state,
-            current_state_title,
-            &self.definition.display_name,
-            mode_deleted,
-        )
-    }
-}
-pub(crate) fn encode_mode_snapshot(snapshot: &SavedThreadMode) -> Result<OpaquePayload, PureError> {
-    OpaquePayload::new(FORMAT, VERSION, serde_json::to_string(snapshot)?)
-        .map_err(|error| PureError::ConfigError(error.to_string()))
-}
-pub(crate) fn decode_mode_snapshot(payload: &OpaquePayload) -> Result<SavedThreadMode, PureError> {
-    if payload.format() != FORMAT || payload.version() != VERSION {
-        return Err(PureError::ConfigError(
-            "unsupported saved Mode; explicit recovery migration required".into(),
-        ));
-    }
-    Ok(serde_json::from_str(payload.content())?)
-}
-pub(crate) fn decode_saved_mode(payload: &OpaquePayload) -> Result<ThreadModeId, PureError> {
-    Ok(decode_mode_snapshot(payload)?.definition.id)
-}
+pub(crate) use pl_studio_session::mode::{
+    SavedThreadMode, decode_mode_snapshot, encode_mode_snapshot, presentation_mode,
+};
 
 pub(crate) fn workflow_binding_from_snapshot(
-    payload: &OpaquePayload,
+    payload: &any_agent::context::OpaquePayload,
 ) -> Result<Option<WorkflowBinding>, PureError> {
     Ok(decode_mode_snapshot(payload)?
         .registered()?
         .workflow_binding())
 }
 
-/// A passive presentation can retain an old run even when its original executable graph is no
-/// longer available. Validate the published ID-only envelope but leave missing labels unknown;
-/// never rebuild execution metadata from the current catalog or rewrite the saved checkpoint.
-pub(crate) fn presentation_mode(
-    payload: &OpaquePayload,
-) -> Result<Option<SavedThreadMode>, PureError> {
-    if payload.format() == FORMAT && payload.version() == 1 {
-        let _: ThreadModeId = serde_json::from_str(payload.content())?;
-        return Ok(None);
-    }
-    decode_mode_snapshot(payload).map(Some)
-}
 pub(crate) fn saved_registered_mode(
     state: &ThreadSnapshot,
 ) -> Result<Option<Arc<RegisteredThreadMode>>, PureError> {
@@ -140,7 +54,26 @@ pub(crate) fn migrate_mode_snapshot(
         decode_mode_snapshot(&record.payload)?.registered()?;
         return Ok(());
     }
-    let id: ThreadModeId = serde_json::from_str(record.payload.content())?;
+    #[cfg(not(feature = "current-migration"))]
+    {
+        let _ = modes;
+        Err(PureError::ConfigError(
+            "saved Mode version 1 requires maintenance with a migration-enabled build; checkpoint and history preserved".into(),
+        ))
+    }
+    #[cfg(feature = "current-migration")]
+    {
+        let id = pl_studio_migration::instruction::decode_legacy_mode_id(record.payload.content())?;
+        upgrade_mode_snapshot(state, modes, id)
+    }
+}
+
+#[cfg(feature = "current-migration")]
+fn upgrade_mode_snapshot(
+    state: &mut ThreadSnapshot,
+    modes: &ThreadModeManager,
+    id: ThreadModeId,
+) -> Result<(), PureError> {
     let catalog = modes.snapshot();
     let registered = catalog.mode(&id)
         .or_else(|| {
@@ -192,4 +125,43 @@ pub(crate) fn migrate_mode_snapshot(
         .expect("checked saved Mode")
         .payload = payload;
     Ok(())
+}
+
+/// Runtime-only graph compilation and recovery operations on the frozen Mode.
+pub(crate) trait SavedThreadModeExt: Sized {
+    fn capture(mode: &RegisteredThreadMode, turn_id: Option<String>) -> Self;
+    fn updated_for_turn(
+        &self,
+        mode: &RegisteredThreadMode,
+        turn_id: String,
+    ) -> Result<Self, PureError>;
+    fn registered(&self) -> Result<Arc<RegisteredThreadMode>, PureError>;
+}
+
+impl SavedThreadModeExt for SavedThreadMode {
+    fn capture(mode: &RegisteredThreadMode, turn_id: Option<String>) -> Self {
+        Self {
+            definition: mode.definition(),
+            graph_revision: mode.graph_revision(),
+            frozen_turn_id: turn_id,
+        }
+    }
+    /// Catalog revisions belong to a process incarnation. An unchanged graph keeps the
+    /// recovered session's graph revision so Prompt-only updates cannot relabel its run.
+    fn updated_for_turn(
+        &self,
+        mode: &RegisteredThreadMode,
+        turn_id: String,
+    ) -> Result<Self, PureError> {
+        let mut next = Self::capture(mode, Some(turn_id));
+        if mode.graph_hash() == self.registered()?.graph_hash() {
+            next.graph_revision = self.graph_revision;
+        }
+        Ok(next)
+    }
+
+    fn registered(&self) -> Result<Arc<RegisteredThreadMode>, PureError> {
+        RegisteredThreadMode::from_definition(self.definition.clone(), self.graph_revision)
+            .map_err(|error| PureError::ConfigError(error.to_string()))
+    }
 }

@@ -377,7 +377,7 @@ impl StudioThreadFactory {
 
     async fn ensure_close_storage_outside(&self, identity: &WorkspaceIdentity) -> Result<()> {
         if identity.endpoint == WorkspaceEndpoint::Local {
-            let home = self.services.store.paths().home().to_owned();
+            let home = self.services.store.product().paths().home().to_owned();
             let home = tokio::task::spawn_blocking(move || dunce::canonicalize(home)).await??;
             ensure!(
                 !home.starts_with(&identity.root),

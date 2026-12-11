@@ -1,0 +1,399 @@
+//! Native／ACP 输入与跨会话交互的命令所有者。
+//!
+//! 交互决议只需要目录、存储、会话表、激活工厂、驻留、恢复与生命周期闩锁；它们都是
+//! Runtime 已经组合的同一批 owner 的句柄。本类型不持有 `StudioRuntime`，也不复制任何
+//! 交互状态：桌面入口与 Bot 的跨会话工具经由同一个实例决议交互，Runtime 只保留组合与
+//! 关闭顺序。
+
+use std::sync::Arc;
+
+use anyhow::Result;
+
+use super::SessionReadOwner;
+use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
+use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord};
+use crate::thread_assembler::ThreadAssemblyError;
+use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
+
+/// Holds the existing admission, staging and storage owners shared by GUI and Bot.
+#[derive(Clone)]
+pub(crate) struct SessionCommandOwner {
+    pub(in crate::studio::runtime) owner_epoch: String,
+    pub(in crate::studio::runtime) domain:
+        Arc<pl_studio_session::SessionService<crate::session::SessionRuntime>>,
+    pub(in crate::studio::runtime) reads: Arc<SessionReadOwner>,
+    pub(in crate::studio::runtime) directory: StudioDirectoryState,
+    pub(in crate::studio::runtime) store: StudioStore,
+    pub(in crate::studio::runtime) thread_factory:
+        crate::studio::thread_factory::StudioThreadFactory,
+    pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,
+    pub(in crate::studio::runtime) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
+    pub(in crate::studio::runtime) composer_staging: super::composer::AttachmentStaging,
+    pub(in crate::studio::runtime) lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl SessionCommandOwner {
+    /// 已驻留的会话代次；冷会话不会被物化。
+    pub(in crate::studio::runtime) fn session_of(
+        &self,
+        thread_id: &str,
+    ) -> Option<crate::session::SessionRuntime> {
+        self.reads.session_of(thread_id)
+    }
+
+    pub(in crate::studio::runtime) fn require_session(
+        &self,
+        thread_id: &str,
+    ) -> Result<crate::session::SessionRuntime, ThreadAssemblyError> {
+        self.session_of(thread_id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(thread_id.to_owned()))
+    }
+
+    pub(in crate::studio::runtime) fn check_thread_read_access(
+        &self,
+        thread: &crate::Thread,
+    ) -> Result<()> {
+        self.reads
+            .ensure_member_read_access(&thread.id, &thread.workspace_id)
+    }
+
+    pub(in crate::studio::runtime) fn check_thread_execution_access(
+        &self,
+        thread: &crate::Thread,
+    ) -> Result<()> {
+        self.domain
+            .read_lease()
+            .canonical()
+            .require_member_execution(&thread.id, &thread.workspace_id)
+    }
+
+    pub(in crate::studio::runtime) async fn read_owned_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<ThreadRecord> {
+        self.reads.canonical().require_directory_thread(thread_id)
+    }
+
+    pub(in crate::studio::runtime) fn find_owned_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<ThreadRecord>> {
+        self.reads.canonical().find_directory_thread(thread_id)
+    }
+
+    pub(in crate::studio::runtime) async fn ensure_thread_owner(
+        &self,
+        id: &str,
+    ) -> Result<any_agent::thread::AgentHost> {
+        self.domain.ensure_thread_owner(id).await
+    }
+
+    /// Decide the interaction currently held by its owner. A consumed decision is no longer
+    /// actionable; operation IDs correlate commands and do not promise permanent replay.
+    pub(in crate::studio::runtime) async fn resolve_interaction(
+        &self,
+        operation_id: String,
+        host_thread_id: String,
+        expected_revision: u64,
+        interaction_id: String,
+        resolution: InteractionResolution,
+    ) -> Result<super::StudioResolveInteractionResponse> {
+        pl_studio_session::interaction_command::resolve_native_interaction(
+            self,
+            &self.owner_epoch,
+            operation_id,
+            host_thread_id,
+            expected_revision,
+            interaction_id,
+            resolution,
+        )
+        .await
+    }
+
+    pub(in crate::studio::runtime) fn current_interaction(
+        &self,
+        interaction_id: &str,
+    ) -> Result<Option<InteractionRequest>> {
+        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
+        self.session_of(thread_id)
+            .map(|session| {
+                session
+                    .read_product_interaction(interaction_id)
+                    .map_err(anyhow::Error::from)
+            })
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    /// Requires `host_thread_id` to be a main session the user may access.
+    ///
+    /// The child interaction projection and the decision entry share this single check, so a child id
+    /// can neither decide nor list interactions of its own subtree.
+    pub(in crate::studio::runtime) async fn ensure_root_host(
+        &self,
+        host_thread_id: &str,
+    ) -> Result<ThreadRecord> {
+        self.reads
+            .canonical()
+            .require_interaction_root(host_thread_id)
+    }
+
+    /// The session authorized to decide the interactions of `thread_id`.
+    ///
+    /// A main session decides its own questions; a child's questions are decided through its direct
+    /// parent. Callers use this to name the hosting session instead of guessing it from a chat body.
+    pub(in crate::studio::runtime) async fn interaction_host_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<String> {
+        let record = self.read_owned_thread(thread_id).await?;
+        Ok(record.parent_thread_id.unwrap_or(record.id))
+    }
+
+    /// Tells the main session that a child interaction reached a decision.
+    ///
+    /// The decision itself stays the child's only decision fact; this is a durable message under an
+    /// identity derived from the child, the interaction and the decision revision. Delivery never
+    /// wakes a paused main session: the notice is a fact consumed by the next explicit turn.
+    async fn notify_host_interaction_decided(
+        &self,
+        interaction: &InteractionRequest,
+    ) -> anyhow::Result<()> {
+        if interaction.status() == InteractionStatus::Pending {
+            return Ok(());
+        }
+        let owner = self.read_owned_thread(&interaction.scope.thread_id).await?;
+        let Some(parent) = owner.parent_thread_id.clone() else {
+            // A main session answers its own question in place; nothing is handed over.
+            return Ok(());
+        };
+        if matches!(
+            interaction.scope.purpose,
+            crate::InteractionPurpose::AgentSessionPlanConfirmation(_)
+        ) {
+            return Ok(());
+        }
+        self.deliver_child_interaction_notice(&owner.id, &parent, interaction)
+            .await
+    }
+
+    async fn deliver_child_interaction_notice(
+        &self,
+        child_thread_id: &str,
+        host_thread_id: &str,
+        interaction: &InteractionRequest,
+    ) -> Result<()> {
+        let (status, decision) = interaction_outcome(interaction)?;
+        let body = serde_json::json!({
+            "childThreadId": child_thread_id,
+            "interactionId": interaction.interaction_id,
+            "kind": interaction.kind().as_str(),
+            "revision": interaction.revision,
+            "status": status,
+            "decision": decision,
+        });
+        let message_id = format!(
+            "studio.child.interaction.{}:{}:{}:{}",
+            child_thread_id.len(),
+            child_thread_id,
+            interaction.interaction_id,
+            interaction.revision
+        );
+        let content = serde_json::to_string(&body)?;
+        let session = self.require_session(host_thread_id)?;
+        session.break_parent_wake_gate(host_thread_id);
+        session
+            .notify_parent(
+                host_thread_id,
+                any_agent::thread::inbox::ThreadMessage {
+                    kind: any_agent::context::AgentMessageKind::Report,
+                    id: message_id,
+                    source_id: format!("studio.child-interaction:{child_thread_id}"),
+                    payload: any_agent::context::OpaquePayload::new(
+                        "pl.studio.child-interaction-decision",
+                        1,
+                        content.clone(),
+                    )?,
+                    context: vec![any_agent::context::ContextContent::Text {
+                        text: notice_text(child_thread_id, interaction, status, &content).into(),
+                    }],
+                },
+                // Wake an active/parked main Turn, while a paused main session consumes on next turn.
+                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
+            )
+            .await?;
+        // Answering an interaction is not a child settlement: its own Turn stays alive and its
+        // wake lease is settled by the terminal delivery of that very Turn. Releasing it here
+        // would end the child's parked Turn (and any newer one) without the report it is waiting for.
+        Ok(())
+    }
+}
+
+impl pl_studio_session::interaction_command::NativeInteractionEffects for SessionCommandOwner {
+    fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.lifecycle_lock
+    }
+
+    async fn activate_owner(&self, interaction_id: &str) -> Result<()> {
+        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
+        Box::pin(self.ensure_thread_owner(thread_id)).await?;
+        Ok(())
+    }
+
+    fn current_interaction(&self, interaction_id: &str) -> Result<Option<InteractionRequest>> {
+        SessionCommandOwner::current_interaction(self, interaction_id)
+    }
+
+    async fn authorize(
+        &self,
+        hosting: &str,
+        interaction: &InteractionRequest,
+    ) -> Result<pl_studio_session::interaction_command::InteractionTarget> {
+        let owner = self
+            .reads
+            .canonical()
+            .require_interaction_owner(hosting, interaction)?;
+        ensure_thread_not_archived(&owner, UserThreadAction::Respond)?;
+        Ok(pl_studio_session::interaction_command::InteractionTarget {
+            id: owner.id,
+            is_child: owner.parent_thread_id.is_some(),
+        })
+    }
+
+    async fn commit(
+        &self,
+        target: &str,
+        interaction_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+        resolution: InteractionResolution,
+    ) -> Result<InteractionRequest> {
+        self.require_session(target)?
+            .resolve_product_interaction(
+                interaction_id,
+                expected_revision,
+                operation_id,
+                resolution,
+            )
+            .await
+            .map_err(interaction_error)
+    }
+
+    fn record_answer(&self, target: &str) {
+        self.directory
+            .record_user_message(target, crate::studio::unix_seconds());
+    }
+
+    async fn notify_host(&self, interaction: &InteractionRequest) -> Result<()> {
+        self.notify_host_interaction_decided(interaction).await
+    }
+}
+
+/// Maps a product interaction failure onto the typed Studio error the transports expose.
+///
+/// Every rejection a caller can provoke becomes a 4xx-worthy typed reason instead of a redacted
+/// internal failure: a missing owner, a stale record, a wrong kind and a child Plan record are
+/// distinct, actionable outcomes.
+fn interaction_error(error: crate::thread_assembler::StudioInteractionError) -> anyhow::Error {
+    use crate::thread_assembler::StudioInteractionError as Source;
+    use crate::{StudioError, StudioErrorCode, StudioErrorReason};
+    match error {
+        Source::Identity => anyhow::Error::new(
+            StudioError::new(
+                StudioErrorCode::Conflict,
+                "The interaction identity, revision or kind does not match its record",
+                false,
+            )
+            .with_reason(StudioErrorReason::StaleInteraction, serde_json::json!({})),
+        ),
+        Source::Plan(pl_studio_session::plan_confirmation::PlanInteractionError::NotRoot) => {
+            pl_studio_session::interaction_command::child_plan_not_decidable()
+        }
+        other => anyhow::Error::new(other),
+    }
+}
+
+/// The main-session-facing decision derived from the original interaction.
+fn interaction_outcome(
+    interaction: &InteractionRequest,
+) -> Result<(&'static str, serde_json::Value)> {
+    Ok(match (interaction.status(), interaction.resolution()) {
+        // A cancelled or expired request produced no user decision at all; the notice must not imply
+        // that the child has an answer or a permission it never received.
+        (crate::InteractionStatus::Cancelled, _) => ("cancelled", serde_json::Value::Null),
+        (crate::InteractionStatus::Expired, _) => ("expired", serde_json::Value::Null),
+        (crate::InteractionStatus::Pending, _) => ("pending", serde_json::Value::Null),
+        (
+            crate::InteractionStatus::Resolved,
+            Some(InteractionResolution::UserInput(resolution)),
+        ) => {
+            let questions = match &interaction.content {
+                crate::InteractionContent::UserInput(value) => value.questions(),
+                crate::InteractionContent::ToolApproval(_) => &[],
+            };
+            let answers = pl_studio_session::thread_projection::project_question_answers(
+                questions,
+                &resolution.answers,
+            )?;
+            (
+                "resolved",
+                serde_json::json!({
+                    "answers": answers,
+                    "answered": !answers.is_empty(),
+                }),
+            )
+        }
+        // A permission decision carries no user content of its own; the decision itself is the fact
+        // the main session needs, never the tool arguments.
+        (
+            crate::InteractionStatus::Resolved,
+            Some(InteractionResolution::ToolApproval(resolution)),
+        ) => (
+            "resolved",
+            serde_json::json!({
+                "decision": match resolution.decision {
+                    crate::ToolApprovalResolution::Approved => "approved",
+                    crate::ToolApprovalResolution::Denied => "denied",
+                },
+            }),
+        ),
+        // A terminal record without a stored resolution cannot claim any decision.
+        (_, None) => ("unrecorded", serde_json::Value::Null),
+    })
+}
+
+/// Wording that matches what the decision actually means for the child.
+fn notice_text(
+    child_thread_id: &str,
+    interaction: &InteractionRequest,
+    status: &str,
+    content: &str,
+) -> String {
+    let id = &interaction.interaction_id;
+    let revision = interaction.revision;
+    match (status, interaction.kind()) {
+        // A cancelled or expired request never produced a user decision; saying "answered" would
+        // let the main session believe a question or a permission was settled.
+        ("cancelled", _) => format!(
+            "The child session {child_thread_id} had its pending request cancelled \
+             (interaction {id}, revision {revision}); no user decision was recorded. Decide whether \
+             and how to schedule that member again.\n{content}"
+        ),
+        ("expired", _) => format!(
+            "The pending request of the child session {child_thread_id} expired without a user \
+             decision (interaction {id}, revision {revision}). Decide whether and how to schedule \
+             that member again.\n{content}"
+        ),
+        (_, crate::InteractionKind::ToolApproval) => format!(
+            "The child session {child_thread_id} recorded the user's permission decision for its \
+             pending call (interaction {id}, revision {revision}). The decision only releases that \
+             exact call while it is still live; an approval never revives a call that was stopped, \
+             cancelled, revoked or lost with an earlier process.\n{content}"
+        ),
+        _ => format!(
+            "The child session {child_thread_id} answered its pending question \
+             (interaction {id}, revision {revision}). Its own execution did not resume: decide \
+             whether and how to schedule that member again.\n{content}"
+        ),
+    }
+}

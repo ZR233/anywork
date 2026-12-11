@@ -60,6 +60,43 @@ impl StudioInstance {
     }
 }
 
+impl StudioInstanceLease {
+    /// Prepare configuration on an isolated acceptance fixture without opening its
+    /// databases or accessing system credentials. The fixture caller owns this lease
+    /// throughout preparation, just as desktop startup does.
+    pub fn prepare_fixture_configuration(
+        &self,
+    ) -> Result<crate::config::ConfigRuntime, crate::ConfigRuntimeError> {
+        if self.resolved.host != crate::StudioHostKind::Test {
+            return Err(crate::PureError::ConfigError(
+                "isolated fixture configuration requires a test host lease".into(),
+            )
+            .into());
+        }
+        // 配置 owner 不持有任何编译期正文后备：夹具先按产品路径发布内置资源，
+        // 再由同一份指令资源构建内置 Agent 目录与 Mode 注册表端口。
+        let builtin = crate::builtin_resources::BuiltinResources::prepare(
+            &self.resolved.paths,
+            crate::builtin_resources::BuiltinResourcePolicy::Refresh,
+        )
+        .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
+        let instructions = builtin.instructions().clone();
+        let builtin_agents = std::sync::Arc::new(
+            crate::agent::catalog::BuiltinAgentCatalog::from_instructions(instructions.clone())
+                .map_err(|error| crate::PureError::ConfigError(error.to_string()))?,
+        );
+        let agents: std::sync::Arc<dyn crate::config::AgentDefinitionCatalog> = builtin_agents;
+        let store = crate::config::ConfigStore::new(
+            self.resolved.paths.config_paths(),
+            crate::config::config_environment(agents),
+        )
+        .require_existing();
+        let thread_modes = crate::mode::ThreadModeManager::default();
+        let mode_registry = crate::config::thread_mode_registry(thread_modes, instructions);
+        crate::config::ConfigRuntime::initialize_for_startup(store, false, mode_registry)
+    }
+}
+
 fn identity_error(error: std::io::Error) -> StudioError {
     tracing::error!(error = %error, "failed to identify Studio home directory");
     StudioError::storage()

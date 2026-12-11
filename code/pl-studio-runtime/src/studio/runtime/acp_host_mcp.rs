@@ -16,7 +16,7 @@ use pl_acp::session::{AllowOnceForTool, PermissionToolCall, PrepareOpen, schema}
 use pl_agent_tool::{ToolData, ToolDefinition, ToolResult};
 use pl_studio_mcp::{
     HostCall, HostCallOutcome, HostCallState, HostCatalog, HostContent, HostError, HostInvocation,
-    HostMcpService, HostResult, HostTool, HostTools, ipc::IpcServer,
+    HostMcpService, HostResult, HostTools, ipc::IpcServer,
 };
 use pl_tool::collaboration::control::{AgentCallContext, ControlError};
 use rmcp::transport::streamable_http_server::{
@@ -58,16 +58,26 @@ pub(crate) struct HostMcpLaunch {
     pub(crate) catalog: Arc<InstructionCatalog>,
 }
 
+pub(crate) struct HostMcpServices<'a> {
+    pub(crate) config: &'a ConfigRuntime,
+    pub(crate) store: &'a crate::studio::StudioStore,
+    pub(crate) instructions: &'a Arc<InstructionCatalog>,
+}
+
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
     identity: &crate::AgentThreadIdentity,
     resources: &Arc<AcpResources>,
-    config: &ConfigRuntime,
-    store: &crate::studio::StudioStore,
     cwd: &str,
     selection: crate::DelegationSettings,
+    services: HostMcpServices<'_>,
 ) -> Result<PrepareOpen> {
-    let catalog = Arc::clone(config.instructions());
+    let HostMcpServices {
+        config,
+        store,
+        instructions: catalog,
+    } = services;
+    let catalog = Arc::clone(catalog);
     let snapshot = config.read()?;
     let profiles = config.agent_profiles_snapshot()?;
     let host = owner.acp_agent_host(identity, resources, &profiles, selection)?;
@@ -407,16 +417,12 @@ pub(super) async fn program_catalog(
         registration
             .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
     }));
-    let allow_spawn = host.spawn_enabled()?;
-    let has_native_profile = host
-        .spawn_profiles()
-        .iter()
-        .any(|profile| profile.backend == crate::AgentBackendKind::Native);
-    if has_native_child || (allow_spawn && has_native_profile) {
+    if let Some(evaluation) = host
+        .owner()?
+        .evaluation_registration(host, has_native_child, true)?
+    {
         registrations.push(
-            host.owner()?
-                .evaluate_agent_tool(host.clone())
-                .map_err(anyhow::Error::from)?
+            evaluation
                 .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false }),
         );
     }
@@ -465,7 +471,7 @@ pub(crate) struct HostMcp {
     host: Arc<StudioAgentHost>,
     caller: crate::AgentId,
     domain_closed: CancellationToken,
-    pub(super) tools: Arc<BTreeMap<String, HostBinding>>,
+    tools: Arc<BTreeMap<String, HostBinding>>,
     interactions: Arc<InteractionCalls>,
     /// 本进程已安装的指令资源；Host 工具说明与委派偏好正文只从它渲染。
     instructions: Arc<InstructionCatalog>,
@@ -733,7 +739,9 @@ impl HostMcp {
             );
         }
         if let Some(preference) =
-            crate::studio::delegation::preference_prompt(&self.instructions, self.host.delegation())
+            crate::studio::delegation::preference_prompt(self.host.delegation(), |preference| {
+                self.instructions.delegation_preference(preference)
+            })
         {
             append_instruction(instructions, &preference);
         }
@@ -763,8 +771,22 @@ impl HostMcp {
         Self::close_attached_tools(&self.tools).await
     }
 
-    /// The owning resources call this only after accepted business tasks have joined.
-    pub(super) async fn close_attached_tools(tools: &BTreeMap<String, HostBinding>) -> Result<()> {
+    /// Split the independently closed resources without exposing the tool protocol.
+    pub(super) fn close_parts(
+        &mut self,
+    ) -> (
+        &mut HostTransport,
+        &mut HostProgram,
+        impl std::future::Future<Output = Result<()>> + Send + '_,
+    ) {
+        (
+            &mut self.transport,
+            &mut self.program,
+            Self::close_attached_tools(&self.tools),
+        )
+    }
+
+    async fn close_attached_tools(tools: &BTreeMap<String, HostBinding>) -> Result<()> {
         let mut failure = None;
         for binding in tools.values() {
             if let Err(error) = binding.close().await {
@@ -946,9 +968,6 @@ type DomainInvocation = dyn Fn(
     ) -> futures::future::BoxFuture<'static, InvocationResult>
     + Send
     + Sync;
-type CloseInvocation = dyn Fn() -> futures::future::BoxFuture<'static, Result<(), any_agent::tool::opaque::ToolError>>
-    + Send
-    + Sync;
 pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::ToolHandle<
     any_agent::context::OpaquePayload,
     C,
@@ -956,28 +975,14 @@ pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::
     any_agent::tool::opaque::ToolError,
 >;
 
-/// Declaration, input codec and the original instance are admitted together.
-pub(super) struct HostBinding {
-    declaration: HostTool,
-    projection: pl_studio_mcp::ToolProjection,
-    disposition: Disposition,
-    invoke: Arc<DomainInvocation>,
-    close: Box<CloseInvocation>,
-    closed: tokio::sync::Mutex<bool>,
-}
+type HostBinding = pl_studio_mcp::binding::HostBinding<
+    DomainInvocation,
+    Disposition,
+    any_agent::tool::opaque::ToolError,
+>;
+use pl_studio_mcp::binding::insert_binding;
 
-impl HostBinding {
-    async fn close(&self) -> Result<(), any_agent::tool::opaque::ToolError> {
-        let mut closed = self.closed.lock().await;
-        if !*closed {
-            (self.close)().await?;
-            *closed = true;
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn prepare_binding(
+fn prepare_binding(
     tools: &BTreeMap<String, HostBinding>,
     definition: &ToolDefinition,
     input: pl_studio_mcp::JsonInput,
@@ -992,7 +997,7 @@ pub(super) fn prepare_binding(
     Ok(projection)
 }
 
-pub(super) fn attach_binding<C, O, T, F>(
+fn attach_binding<C, O, T, F>(
     tools: &mut BTreeMap<String, HostBinding>,
     projection: pl_studio_mcp::ToolProjection,
     tool: T,
@@ -1025,46 +1030,6 @@ pub(super) fn attach_binding<C, O, T, F>(
             Box::pin(async move { invoked.await.map(BindingReply::Tool) })
         },
         Disposition::Direct,
-    );
-}
-
-type HostBindingInvoke = Arc<
-    dyn Fn(
-            Arc<StudioAgentHost>,
-            any_agent::context::OpaquePayload,
-            AgentCallContext,
-            InvocationMode,
-        ) -> futures::future::BoxFuture<'static, InvocationResult>
-        + Send
-        + Sync,
->;
-
-type HostBindingClose = Box<
-    dyn Fn() -> futures::future::BoxFuture<'static, Result<(), any_agent::tool::opaque::ToolError>>
-        + Send
-        + Sync,
->;
-
-fn insert_binding(
-    tools: &mut BTreeMap<String, HostBinding>,
-    projection: pl_studio_mcp::ToolProjection,
-    disposition: Disposition,
-    invoke: HostBindingInvoke,
-    close: HostBindingClose,
-) {
-    let declaration = projection.declaration().clone();
-    let id = declaration.tool_id.clone();
-    let binding = HostBinding {
-        declaration,
-        projection,
-        disposition,
-        invoke,
-        close,
-        closed: tokio::sync::Mutex::new(false),
-    };
-    assert!(
-        tools.insert(id, binding).is_none(),
-        "prepared Host MCP identity changed"
     );
 }
 
@@ -1204,7 +1169,7 @@ fn control_result(error: ControlError) -> HostResult {
     host_result(Err(any_agent::tool::opaque::ToolError::new(error)))
 }
 
-pub(super) fn attach_direct<T>(
+fn attach_direct<T>(
     tools: &mut BTreeMap<String, HostBinding>,
     projection: pl_studio_mcp::ToolProjection,
     tool: T,
@@ -1571,11 +1536,8 @@ fn attach_workflow_and_plan_tools(
     is_root: bool,
     allow_interaction: bool,
 ) -> Result<()> {
-    use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
-    use pl_tool_plan::{
-        PlanCurrentTool, PlanEmptyArgs, PlanHistoryArgs, PlanHistoryTool, PlanNextTool,
-        PlanTransitionTool,
-    };
+    use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for, prepare_json};
+    use pl_tool_plan::{PlanCurrentTool, PlanHistoryTool, PlanNextTool, PlanTransitionTool};
 
     type Owner = super::acp_business::AcpWorkflowPlanOwner;
     let mut interactions = Vec::new();
@@ -1617,30 +1579,24 @@ fn attach_workflow_and_plan_tools(
     let plan_defs = [
         (
             AcpPlanToolKind::Current,
-            ToolDefinition::json(
-                PlanCurrentTool::<Owner>::NAME,
-                PlanCurrentTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanEmptyArgs>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanSnapshot>())?,
+            prepare_json::<PlanCurrentTool<Owner>>()?
+                .with_output_schema()?
+                .definition()
+                .clone(),
         ),
         (
             AcpPlanToolKind::Next,
-            ToolDefinition::json(
-                PlanNextTool::<Owner>::NAME,
-                PlanNextTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanEmptyArgs>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanNextResponse>())?,
+            prepare_json::<PlanNextTool<Owner>>()?
+                .with_output_schema()?
+                .definition()
+                .clone(),
         ),
         (
             AcpPlanToolKind::History,
-            ToolDefinition::json(
-                PlanHistoryTool::<Owner>::NAME,
-                PlanHistoryTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanHistoryArgs>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanHistoryResponse>())?,
+            prepare_json::<PlanHistoryTool<Owner>>()?
+                .with_output_schema()?
+                .definition()
+                .clone(),
         ),
         (
             AcpPlanToolKind::Transition {
@@ -1727,9 +1683,9 @@ impl HostTools for Handler {
                 .values()
                 .map(|tool| {
                     serde_json::json!({
-                        "name": tool.declaration.tool_id,
-                        "inputSchema": tool.declaration.input_schema,
-                        "outputSchema": tool.declaration.output_schema,
+                        "name": tool.declaration().tool_id,
+                        "inputSchema": tool.declaration().input_schema,
+                        "outputSchema": tool.declaration().output_schema,
                     })
                 })
                 .collect();
@@ -1748,7 +1704,7 @@ impl HostTools for Handler {
         Ok(self
             .tools
             .values()
-            .map(|tool| tool.declaration.clone())
+            .map(|tool| tool.declaration().clone())
             .collect())
     }
 
@@ -1975,12 +1931,12 @@ impl Handler {
         let Value::Object(arguments) = arguments else {
             return Err(HostError::InvalidRequest);
         };
-        let input = binding.projection.decode(arguments)?;
+        let input = binding.projection().decode(arguments)?;
         if let Err(error) = self.host.authorize_workspace_call(&context).await {
             return Ok(HostCallOutcome::Direct(control_result(error)));
         }
         let input = projected_input(input);
-        let mode = match (request_state, binding.disposition) {
+        let mode = match (request_state, *binding.disposition()) {
             (Some(state), Disposition::PromptBound { may_interact: true }) => {
                 InvocationMode::Resume(state)
             }
@@ -2002,7 +1958,7 @@ impl Handler {
             }
             (None, Disposition::Direct | Disposition::ProgramControl) => InvocationMode::Call,
         };
-        match (binding.invoke)(self.host.clone(), input, context, mode).await {
+        match (binding.invocation())(self.host.clone(), input, context, mode).await {
             Ok(BindingReply::Tool(result)) => Ok(HostCallOutcome::Direct(result)),
             Ok(BindingReply::Interaction {
                 id,
@@ -2376,6 +2332,7 @@ mod tests {
                         .fixture
                         .runtime
                         .store
+                        .product()
                         .paths()
                         .home()
                         .join("transfer-host"),
@@ -2591,7 +2548,8 @@ mod tests {
             target = Some(open.target.clone());
             let owner = fixture
                 .runtime
-                .sessions
+                .session_service
+                .table()
                 .get(&crate::SessionId::new(open.target.session_id.clone())?)
                 .context("session owner")?;
             let resources = owner
@@ -2654,15 +2612,17 @@ mod tests {
                         "/bin/bash",
                     ),
                 }),
-                store: crate::resource_store::FileResourceStore::new(
+                store: pl_studio_storage::resource_store::FileResourceStore::new(
                     fixture
                         .runtime
                         .store
+                        .product()
                         .session_resources_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
                 ),
                 host_scratch: fixture
                     .runtime
                     .store
+                    .product()
                     .session_scratch_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
                 transfer: None,
             };
@@ -2950,7 +2910,7 @@ return tools.transfer_file({
                             matches!(result.outcome, any_agent::thread::ToolOutcome::Succeeded),
                             "image transfer Program failed: {:?}", result.outcome
                         );
-                        let uploads = workspace.fixture.runtime.store.paths().home()
+                        let uploads = workspace.fixture.runtime.store.product().paths().home()
                             .join("transfer-host")
                             .join(SessionFiles::flat(&workspace.target.thread_id).uploads());
                         assert_eq!(tokio::fs::read(uploads.join("capture.png")).await?, png);
@@ -3482,7 +3442,8 @@ return proc.wait(pid)"#;
         let target = open.target.clone();
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("session owner")?;
         let resources = owner
@@ -3559,7 +3520,8 @@ return proc.wait(pid)"#;
             );
             let owner = fixture
                 .runtime
-                .sessions
+                .session_service
+                .table()
                 .get(&crate::SessionId::new(open.target.session_id.clone())?)
                 .context("published ACP owner")?;
             let resources = owner

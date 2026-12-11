@@ -103,7 +103,8 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
         let pid = fixture.pid("pid")?;
         let first_owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(first.target.session_id.clone())?)
             .expect("first session is resident");
         let first_resources = first_owner
@@ -159,7 +160,8 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
         .await?;
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(anchor.target.session_id.clone())?)
             .expect("anchor session is resident");
         let resources = owner
@@ -642,7 +644,7 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
     with_cleanup(&fixture.runtime, async {
         let script = format!("#!/usr/bin/python3\n{}", crate::acp_transport_fixture::PEER);
         crate::studio::runtime::acp_install::seed_synthetic_install(
-            &fixture.runtime.store,
+            fixture.runtime.store.product().paths(),
             script.as_bytes(),
         );
         let entry = fixture
@@ -1224,7 +1226,7 @@ async fn exit_reclaims_demanded_acp_peer_with_unanswered_initialize() -> Result<
     std::fs::write(&mode, "replay")?;
     let reopened = StudioRuntime::initialize(options()).await?;
     with_cleanup(&reopened, async {
-        let directory = reopened.list_threads_page(None, 1).await?;
+        let directory = reopened.sessions().list_threads_page(None, 1).await?;
         assert!(
             directory
                 .state
@@ -1284,7 +1286,7 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
     with_cleanup(&fixture.runtime, async {
         let script = format!("#!/usr/bin/python3\n{}", crate::acp_transport_fixture::PEER);
         crate::studio::runtime::acp_install::seed_synthetic_install(
-            &fixture.runtime.store,
+            fixture.runtime.store.product().paths(),
             script.as_bytes(),
         );
         let entry = fixture
@@ -1498,7 +1500,8 @@ async fn account_resumes_after_unobserved_program_close() -> Result<()> {
         let target = open.target.clone();
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("Session owner")?;
         let member = owner
@@ -1588,7 +1591,7 @@ async fn preserve_close_upgrades_to_deletion_in_the_same_program_join() -> Resul
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
-        let owner = fixture.runtime.sessions.get(&crate::SessionId::new(open.target.session_id.clone())?)
+        let owner = fixture.runtime.session_service.table().get(&crate::SessionId::new(open.target.session_id.clone())?)
             .context("Session owner")?;
         let member = owner.resident_acp(&open.target.thread_id)?.context("resident ACP")?;
         let history = member.program_history_for_test().context("real History writer")?;
@@ -1610,7 +1613,7 @@ async fn preserve_close_upgrades_to_deletion_in_the_same_program_join() -> Resul
         let (preserve, delete) = tokio::join!(preserve, delete);
         preserve.require_complete()?;
         delete.require_complete()?;
-        assert!(history.deletion_joined(), "the not-yet-started History stage must use Delete");
+        assert!(history.deletion_joined_for_test(), "the not-yet-started History stage must use Delete");
         assert!(member.close().await.local_complete());
         assert_eq!(resource.releases.load(Ordering::Acquire), 1);
         Ok(())
@@ -1635,7 +1638,7 @@ async fn recover_interleaved_with_session_close(already_admitted: bool) -> Resul
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
         let target = open.target;
-        let session = fixture.runtime.sessions.get(&crate::SessionId::new(target.session_id)?)
+        let session = fixture.runtime.session_service.table().get(&crate::SessionId::new(target.session_id)?)
             .context("Session owner")?;
         let member = session.resident_acp(&target.thread_id)?.context("ACP member")?;
         let ProgramClosePause { resource, entered, release } = pause_program_close(&member)?;

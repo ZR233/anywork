@@ -234,7 +234,7 @@ pub(super) async fn prepare_probe_dir(
     account_id: &str,
 ) -> Result<PathBuf, String> {
     let directory = inner
-        .store
+        .paths
         .acp_probe_dir(account_id)
         .map_err(|error| error.to_string())?;
     match tokio::fs::remove_dir_all(&directory).await {

@@ -5,9 +5,10 @@ pub(super) mod source;
 pub(super) mod staging;
 #[cfg(test)]
 mod tests;
-use crate::{StudioRuntime, resource_store::RESOURCE_ID_PREFIX};
+use crate::StudioRuntime;
 use any_agent::context::ResourceReader;
 use anyhow::Result;
+use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 
 impl StudioRuntime {
     fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
@@ -63,9 +64,9 @@ impl StudioRuntime {
             }
             Err(error) => return Err(error),
         };
-        let result = crate::timeline::TimelineDataLayer::resolve_resource(
+        let result = crate::timeline::resolve_resource(
             &self.store,
-            &self.sessions.downgrade(),
+            &self.session_service.table().downgrade(),
             reader.as_ref(),
             &thread_id,
             &attachment_id,

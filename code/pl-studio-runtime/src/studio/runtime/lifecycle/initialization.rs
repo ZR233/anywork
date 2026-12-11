@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{ConfigRuntime, ConfigStore};
 use crate::studio::runtime_lock::{RuntimeLock, RuntimeLockOwner};
 use crate::studio::runtime_options::ResolvedRuntimeOptions;
-use crate::studio::startup::{StartupBackup, input_error};
+use crate::studio::startup::{PendingStartupRecovery, StartupBackup, input_error};
 use crate::{StudioStartupError, StudioStartupErrorKind, StudioStartupStage, StudioStore};
 
 use super::super::StudioRuntime;
@@ -151,23 +151,40 @@ impl StudioRuntime {
             .map_err(|error| environment("prepare_builtin_agents", error))?,
         );
         let home = resolved.paths.home().to_owned();
-        let policy = resolved.startup_policy;
-        let mut backup = tokio::task::spawn_blocking(move || match policy {
-            crate::StudioStartupPolicy::Strict => {
+        // StartupBackup operates on the whole home, including configuration. A build
+        // without configuration maintenance must neither resume nor begin that reset.
+        let interactive_recovery = resolved.startup_policy
+            == crate::StudioStartupPolicy::InteractiveRecovery
+            && cfg!(feature = "config-document-migration");
+        #[cfg(not(feature = "config-document-migration"))]
+        if matches!(
+            resolved.configuration,
+            crate::StudioConfigurationSource::User
+        ) {
+            let paths = resolved.paths.config_paths();
+            let agents = builtin_agents.clone();
+            tokio::task::spawn_blocking(move || {
+                ConfigStore::check_current_startup(paths, crate::config::config_environment(agents))
+            })
+            .await
+            .map_err(|error| internal("prepare_configuration", error))?
+            .map_err(|error| {
+                StudioStartupError::input("prepare_configuration", input_error(error))
+            })?;
+        }
+        let mut backup = tokio::task::spawn_blocking(move || {
+            if !interactive_recovery {
                 if StartupBackup::recovery_required(&home)
                     .map_err(|error| environment("inspect_recovery", error))?
                 {
                     return Err(StudioStartupError::new(
                         "inspect_recovery",
                         StudioStartupErrorKind::RecoveryRequired,
-                        anyhow::anyhow!(
-                            "recoveryRequired: unfinished startup recovery; original materials preserved"
-                        ),
+                        PendingStartupRecovery,
                     ));
                 }
                 Ok(None)
-            }
-            crate::StudioStartupPolicy::InteractiveRecovery => {
+            } else {
                 StartupBackup::resume(&home).map_err(|error| environment("resume_backup", error))
             }
         })
@@ -226,8 +243,7 @@ impl StudioRuntime {
                         error.kind,
                         StudioStartupErrorKind::PersistentData | StudioStartupErrorKind::Migration
                     ) && backup.is_none()
-                        && resolved.startup_policy
-                            == crate::StudioStartupPolicy::InteractiveRecovery =>
+                        && interactive_recovery =>
                 {
                     check_cancelled(&cancellation)?;
                     observer(StudioStartupStage::BackingUp);
@@ -264,13 +280,30 @@ impl StudioRuntime {
         builtin_agents: &Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     ) -> Result<Self, StudioStartupError> {
         observer(StudioStartupStage::Preparing);
+        // 实例级 Thread Mode 注册表：注册表由工作模式领域持有，配置域只经端口发布。
+        let thread_modes = crate::mode::ThreadModeManager::default();
+        let mode_registry = crate::config::thread_mode_registry(
+            thread_modes.clone(),
+            builtin.instructions().clone(),
+        );
+        // 内置 Agent 目录端口：目录由本进程已安装的指令资源构建。
+        let agents: std::sync::Arc<dyn pl_studio_config::ports::AgentDefinitionCatalog> =
+            builtin_agents.clone();
         let config_store = match &resolved.configuration {
-            crate::StudioConfigurationSource::Transient(config) => {
-                ConfigStore::transient(resolved.paths.config_paths(), (**config).clone())
-            }
+            crate::StudioConfigurationSource::Transient(config) => ConfigStore::transient(
+                resolved.paths.config_paths(),
+                (**config).clone(),
+                crate::config::config_environment(agents.clone()),
+            ),
             crate::StudioConfigurationSource::User => match resolved.host {
-                crate::StudioHostKind::Test => ConfigStore::new(resolved.paths.config_paths()),
-                _ => ConfigStore::for_studio_home(resolved.paths.home().to_owned()),
+                crate::StudioHostKind::Test => ConfigStore::new(
+                    resolved.paths.config_paths(),
+                    crate::config::config_environment(agents.clone()),
+                ),
+                _ => ConfigStore::for_studio_home(
+                    resolved.paths.home().to_owned(),
+                    crate::config::config_environment(agents),
+                ),
             },
         };
         let config_store = if resolved.startup_policy == crate::StudioStartupPolicy::Strict {
@@ -280,30 +313,37 @@ impl StudioRuntime {
         };
         observer(StudioStartupStage::WaitingForSteps);
         // join! deliberately waits for both results: a failing config cannot detach a database open.
-        let (store, config) = tokio::join!(
+        let (storage, config) = tokio::join!(
             async {
                 let _timing = crate::startup_timing::Stage::new("prepare_storage");
-                StudioStore::prepare_database(&resolved.paths.database())
+                let store = StudioStore::prepare_database(&resolved.paths.database())
                     .await
-                    .map_err(|error| StudioStartupError::input("prepare_storage", error))
+                    .map_err(|error| StudioStartupError::input("prepare_storage", error))?;
+                match crate::studio::storage::calls::CallsStore::prepare(
+                    &resolved.paths.calls_database(),
+                )
+                .await
+                {
+                    Ok(calls) => Ok((store, calls)),
+                    Err(error) => {
+                        let error = StudioStartupError::input("prepare_storage", error);
+                        store
+                            .product()
+                            .close()
+                            .await
+                            .map_err(|close| environment("close_storage", close))?;
+                        Err(error)
+                    }
+                }
             },
             async {
                 let _timing = crate::startup_timing::Stage::new("prepare_configuration");
-                let instructions = builtin.instructions().clone();
-                let agents = builtin_agents.clone();
                 tokio::task::spawn_blocking(move || {
-                    let runtime = match purpose {
-                        StartupPurpose::AcpCli => ConfigRuntime::initialize_for_acp_with_resources(
-                            config_store.clone(),
-                            instructions,
-                            agents,
-                        ),
-                        StartupPurpose::Standard => ConfigRuntime::initialize_with_resources(
-                            config_store.clone(),
-                            instructions,
-                            agents,
-                        ),
-                    }?;
+                    let runtime = ConfigRuntime::initialize_for_startup(
+                        config_store.clone(),
+                        purpose == StartupPurpose::AcpCli,
+                        mode_registry,
+                    )?;
                     if recovering {
                         config_store.save(runtime.read()?.canonical_config())?;
                     }
@@ -316,22 +356,21 @@ impl StudioRuntime {
                 })
             }
         );
-        let (store, config) = match (store, config) {
-            (Ok(store), Ok(config)) => (store, config),
-            (Ok(store), Err(error)) => {
+        let ((store, calls), config) = match (storage, config) {
+            (Ok(storage), Ok(config)) => (storage, config),
+            (Ok((store, calls)), Err(error)) => {
                 observer(StudioStartupStage::ClosingResources);
-                store
-                    .close()
-                    .await
-                    .map_err(|error| environment("close_storage", error))?;
-                return Err(error);
+                return Err(close_startup_resources(&calls, &store, error).await);
             }
             (Err(storage), Err(config)) => return Err(prefer_environment(storage, config)),
             (Err(error), Ok(_)) => return Err(error),
         };
+        let calls_for_cleanup = calls.clone();
         let assembled = Self::assemble(super::builder::RuntimeAssemblyParts {
             store: store.clone(),
+            calls,
             config_runtime: config,
+            thread_modes,
             builtin: builtin.clone(),
             builtin_agents: builtin_agents.clone(),
             helper_source: resolved.helper_source.clone(),
@@ -345,11 +384,8 @@ impl StudioRuntime {
         let runtime = match assembled {
             Ok(runtime) => runtime,
             Err(error) => {
-                store
-                    .close()
-                    .await
-                    .map_err(|error| environment("close_storage", error))?;
-                return Err(StudioStartupError::input("assemble", error));
+                let error = StudioStartupError::input("assemble", error);
+                return Err(close_startup_resources(&calls_for_cleanup, &store, error).await);
             }
         };
         let prepared = runtime
@@ -423,7 +459,7 @@ impl StudioRuntime {
         if let Err(error) = self.statistics.backfill_agent_identity().await {
             tracing::warn!(%error, "agent statistics identity backfill incomplete");
         }
-        self.store.start_background_services().await;
+        self.statistics.calls().start().await;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
             self.start_model_catalog_probes()
                 .await
@@ -455,6 +491,7 @@ impl StudioRuntime {
                 at: crate::studio::unix_seconds(),
             })
             .map_err(|error| internal("finish_initialize", error))?;
+        #[cfg(feature = "bot")]
         if host != crate::StudioHostKind::Cli {
             self.bots.load().await.map_err(|error| {
                 internal("prepare_bots", anyhow::Error::from(error.studio_error()))
@@ -521,9 +558,10 @@ impl StudioRuntime {
             )),
             None => Ok(()),
         };
+        #[cfg(feature = "bot")]
         let bots = self.bots.shutdown().await;
         let storage = if sessions.is_ok() {
-            self.store.close().await
+            self.store.product().close().await
         } else {
             Err(anyhow::anyhow!(
                 "Session resources have not closed; storage retained"
@@ -541,6 +579,7 @@ impl StudioRuntime {
         lsp.map_err(|error| internal("close_lsp", error))?;
         ssh.map_err(|error| environment("close_ssh", error))?;
         persistence.map_err(|error| environment("close_writer", error))?;
+        #[cfg(feature = "bot")]
         bots.map_err(|error| environment("close_bots", anyhow::Error::from(error.studio_error())))?;
         storage.map_err(|error| environment("close_storage", error))?;
         self.instance_lock.release();
@@ -561,6 +600,32 @@ fn prefer_environment(first: StudioStartupError, second: StudioStartupError) -> 
     } else {
         first
     }
+}
+
+async fn close_startup_resources(
+    calls: &crate::studio::storage::calls::CallsStore,
+    store: &StudioStore,
+    startup_error: StudioStartupError,
+) -> StudioStartupError {
+    let calls_close = calls.close().await;
+    let store_close = store.product().close().await;
+    let mut cleanup_errors = Vec::new();
+    if let Err(close_error) = calls_close {
+        cleanup_errors.push(("close_calls_storage", close_error));
+    }
+    if let Err(close_error) = store_close {
+        cleanup_errors.push(("close_storage", close_error));
+    }
+    if cleanup_errors.is_empty() {
+        return startup_error;
+    }
+
+    let (step, combined) = cleanup_errors.remove(0);
+    let mut combined = combined.context(startup_error);
+    for (_, cleanup_error) in cleanup_errors {
+        combined = cleanup_error.context(combined);
+    }
+    environment(step, combined)
 }
 
 fn internal(step: &'static str, source: impl Into<anyhow::Error>) -> StudioStartupError {

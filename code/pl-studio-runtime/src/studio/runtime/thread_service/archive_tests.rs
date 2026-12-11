@@ -262,10 +262,13 @@ async fn archive_temp_removes_only_bound_disposable_directories_and_restores_laz
         .await?;
     let files = SessionFiles::new(&thread.id);
     let neighbor_files = SessionFiles::new(&neighbor.id);
-    let session = runtime.store.registered_session_paths(&thread.id)?;
+    let session = runtime
+        .store
+        .product()
+        .registered_session_paths(&thread.id)?;
     tokio::fs::create_dir_all(session.temp_dir()).await?;
     tokio::fs::write(session.temp_dir().join("transfer"), b"disposable").await?;
-    let resources = runtime.store.session_resources_dir(&thread.id)?;
+    let resources = runtime.store.product().session_resources_dir(&thread.id)?;
     tokio::fs::create_dir_all(&resources).await?;
     tokio::fs::write(resources.join("reliable"), b"keep reliable").await?;
     tokio::fs::write(workspace.join(files.temp()).join("probe"), b"disposable").await?;
@@ -332,7 +335,10 @@ async fn archive_temp_failure_survives_restart_and_cold_reads_do_not_recreate_te
         .create_thread_with_id("retry-temp", &project.id, "retry")
         .await?;
     let files = SessionFiles::new(&thread.id);
-    let session = runtime.store.registered_session_paths(&thread.id)?;
+    let session = runtime
+        .store
+        .product()
+        .registered_session_paths(&thread.id)?;
     tokio::fs::create_dir_all(session.temp_dir()).await?;
     tokio::fs::write(session.temp_dir().join("transfer"), b"disposable").await?;
     // Catalog refresh also prepares temp directories. Hold its gate only while
@@ -541,6 +547,7 @@ mod worktree_settlement {
                     crate::studio::records::thread_projection(&session, &agent, |id| {
                         runtime
                             .store
+                            .product()
                             .catalog()
                             .get_agent(id)
                             .map(|agent| agent.thread_id)
@@ -573,6 +580,7 @@ mod worktree_settlement {
             runtime.ensure_thread_owner(&root.id).await?.flush().await?;
             let reliable = runtime
                 .store
+                .product()
                 .registered_session_paths(&root.id)?
                 .history_database();
             tokio::fs::write(handle.path.join(".gitignore"), b"ignored\n").await?;

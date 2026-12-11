@@ -4,16 +4,23 @@ import 'package:anywork_client/models.dart';
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 
 import 'chat_item_presentation.dart';
+import 'timeline_connection_pairing.dart';
 import 'timeline_display_unit.dart';
 
 const _feedItemKey = 'timelineFeedItem';
+const _connectionIncidentKey = 'timelineConnectionIncident';
 
 TimelineItem? timelineFeedItemOf(Message message) =>
     message.metadata?[_feedItemKey] as TimelineItem?;
 
+/// 该行是否已折叠一条相邻的恢复事实；未折叠的连接行保持单条事实呈现。
+TimelineConnectionIncident? timelineConnectionIncidentOf(Message message) =>
+    message.metadata?[_connectionIncidentKey] as TimelineConnectionIncident?;
+
 Message timelineFeedMessage(
   TimelineItem item, {
   TimelineExpansionIntent? expansion,
+  TimelineConnectionIncident? incident,
 }) {
   final presentation = switch (item) {
     TimelineUserMessage(
@@ -103,77 +110,10 @@ Message timelineFeedMessage(
             _text('plan.feedback', feedback),
         ],
       ),
-    TimelineConnectionNotice(
-      :final entityId,
-      :final scope,
-      :final state,
-      :final transport,
-      :final fallbackTransport,
-      :final target,
-      :final code,
-      :final attempt,
-      :final maxAttempts,
-      :final recoverable,
-      :final reasonKind,
-      :final reason,
-      :final reasonRef,
-      :final durationMs,
-      :final incidentResolved,
-      :final disconnectedAtMs,
-      :final disconnectAttempt,
-      :final reconnectedAtMs,
-      :final occurredAtMs,
-    ) =>
-      _item(
-        item.id,
-        'connection',
-        occurredAtMs,
-        data: {
-          'entityId': entityId,
-          'scope': scope,
-          'state': state,
-          'transport': transport,
-          'fallbackTransport': fallbackTransport,
-          'target': target,
-          'code': code,
-          'attempt': attempt,
-          'maxAttempts': maxAttempts,
-          'recoverable': recoverable,
-          'reasonKind': reasonKind,
-          'reason': reason,
-          'durationMs': durationMs,
-          'incidentResolved': incidentResolved,
-          if (incidentResolved)
-            'events': [
-              {
-                'state': 'disconnected',
-                'scope': scope,
-                'transport': transport,
-                'target': target,
-                'code': code,
-                'attempt': disconnectAttempt ?? attempt,
-                'maxAttempts': maxAttempts,
-                'recoverable': true,
-                'reasonKind': reasonKind,
-                'reason': reason,
-                'timestampMs': disconnectedAtMs,
-              },
-              {
-                'state': 'reconnected',
-                'scope': scope,
-                'transport': transport,
-                'fallbackTransport': fallbackTransport,
-                'target': target,
-                'attempt': attempt,
-                'maxAttempts': maxAttempts,
-                'recoverable': true,
-                'durationMs': durationMs,
-                'timestampMs': reconnectedAtMs ?? occurredAtMs,
-              },
-            ],
-        },
-        bodies: [if (reasonRef != null) _resource(reasonRef, key: 'reason')],
-      ),
+    final TimelineConnectionNotice notice => _connection(
+      notice,
+      incident?.reconnected,
+    ),
     TimelineTurnOutcome(
       :final outcome,
       :final message,
@@ -224,9 +164,109 @@ Message timelineFeedMessage(
       _feedItemKey: item,
       chatItemPresentationKey: presentation,
       timelineDisplayUnitKey: ?presentation.displayUnit,
+      _connectionIncidentKey: ?incident,
     },
   );
 }
+
+/// 呈现一条连接边界；`reconnected` 非空时折叠同一次故障的相邻恢复事实。
+ChatItemPresentation _connection(
+  TimelineConnectionNotice disconnected,
+  TimelineConnectionNotice? reconnected,
+) {
+  if (reconnected == null) {
+    return _item(
+      disconnected.id,
+      'connection',
+      disconnected.occurredAtMs,
+      data: {
+        'entityId': disconnected.entityId,
+        'scope': disconnected.scope,
+        'state': disconnected.state,
+        'transport': disconnected.transport,
+        'fallbackTransport': disconnected.fallbackTransport,
+        'target': disconnected.target,
+        'code': disconnected.code,
+        'attempt': disconnected.attempt,
+        'maxAttempts': disconnected.maxAttempts,
+        'recoverable': disconnected.recoverable,
+        'reasonKind': disconnected.reasonKind,
+        'reason': disconnected.reason,
+        'durationMs': disconnected.durationMs,
+      },
+      bodies: [
+        if (disconnected.reasonRef != null)
+          _resource(disconnected.reasonRef!, key: 'reason'),
+      ],
+    );
+  }
+  final reconnectedAt = reconnected.occurredAtMs;
+  final disconnectedAt = disconnected.occurredAtMs;
+  final reasonRef = disconnected.reasonRef ?? reconnected.reasonRef;
+  return _item(
+    disconnected.id,
+    'connection',
+    reconnectedAt ?? disconnectedAt,
+    data: {
+      'entityId': disconnected.entityId,
+      'scope': disconnected.scope,
+      'state': 'reconnected',
+      'transport': disconnected.transport.isEmpty
+          ? reconnected.transport
+          : disconnected.transport,
+      'fallbackTransport':
+          reconnected.fallbackTransport ?? disconnected.fallbackTransport,
+      'target': disconnected.target ?? reconnected.target,
+      'code': disconnected.code ?? reconnected.code,
+      'attempt': _max(reconnected.attempt, disconnected.attempt),
+      'maxAttempts': _max(reconnected.maxAttempts, disconnected.maxAttempts),
+      'recoverable': true,
+      'reasonKind': disconnected.reasonKind ?? reconnected.reasonKind,
+      'reason': disconnected.reason ?? reconnected.reason,
+      'durationMs':
+          reconnected.durationMs ??
+          disconnected.durationMs ??
+          _elapsed(disconnectedAt, reconnectedAt),
+      'incidentResolved': true,
+      'events': [
+        {
+          'state': 'disconnected',
+          'scope': disconnected.scope,
+          'transport': disconnected.transport,
+          'target': disconnected.target,
+          'code': disconnected.code,
+          'attempt': disconnected.attempt,
+          'maxAttempts': disconnected.maxAttempts,
+          'recoverable': true,
+          'reasonKind': disconnected.reasonKind,
+          'reason': disconnected.reason,
+          'timestampMs': disconnectedAt,
+        },
+        {
+          'state': 'reconnected',
+          'scope': reconnected.scope,
+          'transport': reconnected.transport,
+          'fallbackTransport': reconnected.fallbackTransport,
+          'target': reconnected.target,
+          'code': reconnected.code,
+          'attempt': reconnected.attempt,
+          'maxAttempts': reconnected.maxAttempts,
+          'recoverable': true,
+          'reasonKind': reconnected.reasonKind,
+          'reason': reconnected.reason,
+          'durationMs': reconnected.durationMs,
+          'timestampMs': reconnectedAt,
+        },
+      ],
+    },
+    bodies: [if (reasonRef != null) _resource(reasonRef, key: 'reason')],
+  );
+}
+
+int _max(int a, int b) => a > b ? a : b;
+
+int? _elapsed(int? from, int? to) =>
+    (from != null && to != null && to >= from) ? to - from : null;
 
 ChatItemPresentation timelineFeedMember(WorkGroupMember member) =>
     switch (member) {
@@ -298,7 +338,6 @@ ChatItemPresentation _workGroup(
   TimelineWorkGroup group,
   TimelineExpansionIntent? expansion,
 ) {
-  final active = group.status == WorkGroupStatus.active;
   final unit = TimelineDisplayUnit(
     expansion: expansion,
     block: DisplayBlock(
@@ -307,14 +346,9 @@ ChatItemPresentation _workGroup(
       body: WorkDisplayBlock(
         feedGroup: group,
         timing: WorkTiming(
-          startedAtMillis: group.startedAtMs,
-          finishedAtMillis: group.finishedAtMs,
+          startedAtMillis: group.firstEventAtMs,
+          finishedAtMillis: group.lastEventAtMs,
         ),
-        executionPresent: active,
-        memberCount: group.memberCount,
-        unfinishedCount: active ? 1 : 0,
-        groupClosed: !active,
-        summary: group.summary,
       ),
     ),
   );

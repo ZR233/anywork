@@ -1,9 +1,7 @@
-use crate::InteractionRequest;
 use anyhow::Result;
 
 use crate::StudioPromptInput;
 use crate::config::ConfigRuntime;
-use crate::studio::records::ThreadRecord;
 use crate::studio::{StudioActiveTurn, StudioDirectoryState, StudioRuntimeState, StudioStore};
 
 pub use crate::{ThreadPreparationProgress, ThreadPreparationStage};
@@ -34,8 +32,10 @@ mod background_task;
 pub(in crate::studio) mod composer;
 mod task_registry;
 
+#[cfg(feature = "bot")]
 mod bots_api;
-pub(crate) mod chat_item;
+#[cfg(feature = "bot")]
+pub(crate) use bots_api::ConnectorTurnResources;
 mod chatgpt_auth;
 mod command_receipts;
 mod conversation_feed_api;
@@ -43,10 +43,10 @@ mod delegation_models;
 mod directory_observation;
 #[cfg(test)]
 mod discovery_fixture;
+#[cfg(test)]
+pub(in crate::studio) use discovery_fixture::configuration as test_native_configuration;
 mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
-mod history;
-pub(crate) use history::history_turn;
 pub(crate) mod latest_observation;
 mod lifecycle;
 pub(in crate::studio) mod lsp;
@@ -58,46 +58,41 @@ mod observation_lifecycle;
 mod owner_observation_tests;
 mod prompt_runner;
 pub(crate) mod rejected_tools;
-mod residency;
-pub(in crate::studio) mod run_export;
+mod session_command;
 mod session_draft;
 mod session_entry;
-pub(crate) mod thread_directory_observation;
+mod session_read;
 use latest_observation::{LatestObservation, validate_scope};
 pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
     SessionDraft, SessionDraftContent,
 };
+#[cfg(feature = "bot")]
 pub(crate) mod session_tools;
 pub(crate) mod settings_api;
 mod shutdown_progress;
 mod skill_catalog;
 mod ssh;
 mod state_query;
-mod statistics;
+pub(in crate::studio) mod statistics;
+#[cfg(test)]
+pub(crate) use statistics::open_statistics_service;
 mod thread_mode;
 mod thread_service;
+#[cfg(test)]
+pub(in crate::studio) use thread_service::test_support::{configure, options as test_options};
 mod thread_snapshot_api;
 
 mod tool_refresh;
 pub use directory_observation::{ThreadMetadataObservation, ThreadsObservation};
-pub use run_export::{
-    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
-    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
-    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
-    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
-    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
-    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
-    format_utc_rfc3339 as format_export_utc_rfc3339, sha256_hex as export_sha256_hex,
-    validate_output_dir_preflight as validate_export_output_dir_preflight,
-};
 pub(crate) mod thread_observation;
 mod thread_title;
 mod updater;
 
 pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
+pub(crate) use session_command::SessionCommandOwner;
+pub(crate) use session_read::SessionReadOwner;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
@@ -119,15 +114,7 @@ pub use updater::{
     StudioUpdateStateSnapshot,
 };
 
-/// Studio UI 提交 prompt 的请求。
-///
-/// runtime 只负责产品投影；Turn ID、FIFO、取消与 canonical Thread 全部由
-/// `any_agent::thread::AgentHost` 对应的 owner 管理。
-pub struct StudioSubmitPromptRequest {
-    pub thread_id: String,
-    pub input: StudioPromptInput,
-    pub options: StudioSubmitPromptOptions,
-}
+pub use pl_studio_session::prompt_input::{StudioSubmitPromptOptions, StudioSubmitPromptRequest};
 
 /// Creates a root Thread with the requested mode and submits its first prompt as one product command.
 pub struct StudioStartNewThreadRequest {
@@ -155,44 +142,11 @@ pub struct StudioStartAcpThreadRequest {
     pub cancellation: tokio_util::sync::CancellationToken,
 }
 
-/// Studio UI 提交 prompt 的附加选项。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StudioSubmitPromptOptions {
-    pub presentation: crate::MessagePresentation,
-    /// Existing-Thread user submissions carry the route revision observed by
-    /// their caller. Initial submission of an explicitly routed new Thread has
-    /// no prior Client mirror and remains in the same lifecycle transaction.
-    pub expected_model_route_revision: Option<u64>,
-    /// Tightens this input's model-step budget without changing the Thread default.
-    /// Child submissions remain bounded by the existing child policy.
-    pub max_model_steps: Option<std::num::NonZeroU32>,
-}
+pub use pl_studio_session::session_draft::{
+    StudioStartNewThreadResponse, StudioSubmitPromptResponse,
+};
 
-/// Studio 输入受理回执；实际 Turn 关联由 Thread 事实流提供。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioSubmitPromptResponse {
-    pub thread_id: String,
-    pub input_id: String,
-    pub cursor: u64,
-}
-
-/// Result of creating a root Thread and accepting its first Turn.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioStartNewThreadResponse {
-    pub thread: ThreadRecord,
-    pub submission: StudioSubmitPromptResponse,
-}
-
-/// Result of archiving a root Thread tree.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioArchiveThreadResult {
-    pub archived_root_id: String,
-    pub removed_thread_ids: Vec<String>,
-    pub next_root: Option<crate::SessionDirectoryRow>,
-}
+pub use pl_studio_session::session_service::ArchiveThreadCommandReply;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,37 +155,9 @@ pub struct RenameThreadCommandReply {
     pub receipt: crate::StudioCommandReceipt,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArchiveThreadCommandReply {
-    pub result: StudioArchiveThreadResult,
-    pub receipt: crate::StudioCommandReceipt,
-}
+pub use pl_studio_session::session_service::DeleteThreadCommandReply;
 
-/// Result of permanently deleting a root Thread and all its descendants.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioDeleteThreadResult {
-    pub deleted_root_id: String,
-    pub deleted_thread_ids: Vec<String>,
-    pub next_root: Option<crate::SessionDirectoryRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteThreadCommandReply {
-    pub result: StudioDeleteThreadResult,
-    pub receipt: crate::StudioCommandReceipt,
-}
-
-/// Studio UI resolve interaction 后的核心响应。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioResolveInteractionResponse {
-    pub thread_id: String,
-    pub interaction: InteractionRequest,
-    pub receipt: crate::StudioCommandReceipt,
-}
+pub use pl_studio_protocol::StudioResolveInteractionResponse;
 
 /// 归档前「结束会话树活动工作」的有界等待上界。
 ///
@@ -246,15 +172,17 @@ pub struct StudioRuntime {
     owner_epoch: String,
     startup_recovery: Option<crate::StudioStartupRecovery>,
     observations: std::sync::Arc<observation_lifecycle::RuntimeObservationOwner>,
-    thread_observations: thread_observation::ThreadObservations,
+    thread_observations: super::session_runtime::native_delivery::ThreadObservations,
     model_catalog_tasks: model_catalog::ModelCatalogTasks,
     tool_refresh: tool_refresh::ToolRefresh,
     rejected_tools: rejected_tools::RejectedToolOwners,
-    sessions: crate::session::SessionTable,
+    session_service:
+        std::sync::Arc<pl_studio_session::SessionService<crate::session::SessionRuntime>>,
     thread_factory: crate::studio::thread_factory::StudioThreadFactory,
     instance_lock: super::runtime_lock::RuntimeLockOwner,
     store: StudioStore,
-    bots: crate::connectors::manager::ConnectorManager,
+    #[cfg(feature = "bot")]
+    bots: pl_studio_connectors::manager::ConnectorManager,
     config_runtime: ConfigRuntime,
     /// 本进程已发布并校验的内置资源；指令与技能目录的唯一事实源。
     builtin_resources: std::sync::Arc<crate::builtin_resources::BuiltinResources>,
@@ -262,10 +190,10 @@ pub struct StudioRuntime {
     builtin_agents: std::sync::Arc<crate::agent::catalog::BuiltinAgentCatalog>,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
-    residency: residency::ThreadResidency,
     shutdown_progress: ShutdownProgressBus,
     runtime_state: StudioRuntimeState,
     recovery: crate::studio::StudioRecoveryRegistry,
+    workspace_recovery: std::sync::Arc<lifecycle::WorkspaceRecovery>,
     recovery_task: background_task::BackgroundTaskSlot,
     skills: SkillCatalogRuntime,
     thread_modes: crate::mode::ThreadModeManager,
@@ -282,7 +210,6 @@ pub struct StudioRuntime {
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
-    draft_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     draft_start: session_draft::RunningStarts,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
@@ -299,8 +226,14 @@ pub struct StudioRuntime {
     /// 播种为成功前置条件，不吞、不伪成功。std `Mutex`，只在无 await 的短临界区内持有。
     early_exit_issues: std::sync::Arc<std::sync::Mutex<Vec<crate::StudioShutdownIssue>>>,
     title_tasks: ThreadTitleTasks,
-    /// 仅用于把 Weak 宿主租约交给 bots；bots 不持有 StudioRuntime 强引用。
-    bot_host: Option<std::sync::Arc<StudioRuntime>>,
+    // The manager holds a weak lease to the resources for its isolated native turn.
+    #[cfg(feature = "bot")]
+    connector_turn_backend:
+        std::sync::Arc<crate::connectors::turn_backend::StudioConnectorTurnBackend>,
+    // Cross-session reads take these owner leases; the manager holds them weakly with the host.
+    session_reads: std::sync::Arc<SessionReadOwner>,
+    // Desktop and Bot share one owner for input and interaction commands.
+    session_commands: std::sync::Arc<SessionCommandOwner>,
 }
 
 #[derive(Clone)]
@@ -315,9 +248,9 @@ struct StudioAgentFacility {
     directory_state: StudioDirectoryState,
     /// agent framework 的 write-behind writer 句柄；framework 被 take 后关机仍能排空。
     persistence: std::sync::Arc<
-        tokio::sync::Mutex<Option<crate::studio::storage::write_behind::ThreadWriteBehindWriter>>,
+        tokio::sync::Mutex<Option<pl_studio_storage::write_behind::ThreadWriteBehindWriter>>,
     >,
-    run_export: Option<std::sync::Arc<run_export::RunExportCoordinator>>,
+    run_export: Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
 
 #[derive(Clone, Default)]
@@ -333,6 +266,20 @@ struct ProjectActivation {
 }
 
 impl StudioRuntime {
+    /// Application session operations. The hosted generation implementation is private.
+    pub fn sessions(
+        &self,
+    ) -> &pl_studio_session::SessionService<impl pl_studio_session::SessionGeneration> {
+        &self.session_service
+    }
+
+    /// The narrow cross-session read owner shared with external readers; it exposes none of
+    /// this runtime's command surface.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::studio::runtime) fn session_reads(&self) -> &SessionReadOwner {
+        &self.session_reads
+    }
+
     /// 本进程已发布并校验的内置资源。
     pub fn builtin_resources(&self) -> &std::sync::Arc<crate::builtin_resources::BuiltinResources> {
         &self.builtin_resources
@@ -351,18 +298,6 @@ impl StudioRuntime {
     /// Refreshes committed performance materials and opens the native statistics feed.
     pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
         self.statistics.subscribe_global().await
-    }
-
-    /// Upgrades a connector-owned Current through the shared explicit maintenance boundary.
-    pub(crate) async fn prepare_connector_current(
-        &self,
-        thread_id: &str,
-        directory: std::path::PathBuf,
-    ) -> Result<()> {
-        self.store
-            .thread_persistence()
-            .upgrade_current_for_recovery(thread_id, directory)
-            .await
     }
 
     /// 打开 `statistics.token_speed.v1` 的 owner-backed latest 观察（key = `AgentKey`）。
@@ -399,7 +334,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
-        self.config_runtime.observe_settings_config(
+        crate::config::observation::observe_settings_config(
+            &self.config_runtime,
             self.acp_accounts.clone(),
             &self.owner_epoch,
             cancellation,
@@ -411,7 +347,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
-        self.config_runtime.observe_model_catalog(
+        crate::config::observation::observe_model_catalog(
+            &self.config_runtime,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -422,7 +359,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
-        self.config_runtime.observe_agent_profiles(
+        crate::config::observation::observe_agent_profiles(
+            &self.config_runtime,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -445,7 +383,8 @@ impl StudioRuntime {
         scope: crate::McpScope,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> crate::StudioResult<LatestObservation<crate::McpCatalogSnapshot>> {
-        self.config_runtime.observe_mcp_catalog(
+        crate::config::observation::observe_mcp_catalog(
+            &self.config_runtime,
             scope,
             &self.owner_epoch,
             cancellation,
@@ -512,7 +451,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::mode::ThreadModeCatalogSnapshot> {
-        self.config_runtime.observe_thread_mode_catalog(
+        crate::config::observation::observe_thread_mode_catalog(
+            &self.config_runtime,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -614,18 +554,21 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
-        self.statistics.global().observe_model_performance(
+        statistics::observe_global_model_performance(
+            self.statistics.global(),
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
         )
     }
 
+    #[cfg(feature = "bot")]
     pub fn open_bots_observation(
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::BotsStateSnapshot> {
-        self.bots.observe_bots(
+        bots_api::observe_bots(
+            &self.bots,
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -636,7 +579,8 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::PersistenceStateSnapshot> {
-        self.store.thread_persistence().observe_persistence(
+        super::storage::coordinator::projection::observe_persistence(
+            self.store.product().thread_persistence(),
             self.agent_facility
                 .directory_state
                 .persistence_writer()
@@ -651,8 +595,9 @@ impl StudioRuntime {
         &self,
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioPersistenceQueueStateSnapshot> {
-        self.store.thread_persistence().observe_persistence_queue(
-            self.store.calls().clone(),
+        super::storage::coordinator::projection::observe_persistence_queue(
+            self.store.product().thread_persistence(),
+            self.statistics.calls().clone(),
             &self.owner_epoch,
             cancellation,
             self.observations.readers_cancellation(),
@@ -665,7 +610,7 @@ impl StudioRuntime {
             return Ok(self.read_persistence_state());
         };
         persistence.retry_now();
-        self.store.thread_persistence().retry_now();
+        self.store.product().thread_persistence().retry_now();
         Ok(self.read_persistence_state())
     }
 
@@ -676,6 +621,7 @@ impl StudioRuntime {
         fault_generation: u64,
     ) -> Result<crate::PersistenceQueueSnapshot> {
         self.store
+            .product()
             .thread_persistence()
             .retry_history(thread_id, fault_generation)
             .await?;
@@ -721,15 +667,18 @@ impl StudioRuntime {
     pub(super) fn read_persistence_state(&self) -> crate::PersistenceStateSnapshot {
         super::storage::coordinator::projection::read_persistence_state(
             self.agent_facility.directory_state.persistence_writer(),
-            self.store.thread_persistence(),
+            self.store.product().thread_persistence(),
         )
     }
 
     /// Read the current queue, including its owners' revision and change time.
     pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
-        self.store
-            .thread_persistence()
-            .queue_state(self.store.calls())
+        super::storage::coordinator::projection::queue_state_if_changed(
+            self.store.product().thread_persistence(),
+            self.statistics.calls(),
+            None,
+        )
+        .expect("no prior queue revision")
     }
 
     /// Process-wide persistence pressure and per-Thread watermarks.
@@ -744,7 +693,8 @@ impl StudioRuntime {
     /// 用于 idle 判断。UI 不消费此列表（它从 per-thread 流读取 busy 状态）。
     async fn derive_active_turns(&self) -> Result<Vec<StudioActiveTurn>> {
         Ok(self
-            .sessions
+            .session_service
+            .table()
             .observed_threads()
             .into_iter()
             .flat_map(|(thread_id, handle)| {
@@ -760,45 +710,6 @@ impl StudioRuntime {
                     .collect::<Vec<_>>()
             })
             .collect())
-    }
-
-    async fn close_project_agent_trees(&self, thread_ids: &[String]) -> Result<()> {
-        let mut roots = std::collections::BTreeSet::new();
-        for id in thread_ids {
-            let member = self
-                .agent_facility
-                .directory_state
-                .directory_member(id)?
-                .or(self.store.directory_member(id)?)
-                .ok_or_else(|| anyhow::anyhow!("close directory member is missing"))?;
-            roots.insert(member.root_thread_id);
-        }
-        for root in roots {
-            let mut members = self.store.read_directory_tree(&root).await?;
-            for hot in self
-                .agent_facility
-                .directory_state
-                .members_for_root(&root)?
-            {
-                members.retain(|member| member.agent.thread_id != hot.agent.thread_id);
-                members.push(hot);
-            }
-            let identities = members
-                .into_iter()
-                .map(
-                    |member| crate::studio::store::thread_preparation::PreparationIdentity {
-                        thread_id: member.agent.thread_id,
-                        workspace_id: member.session.workspace_id,
-                        parent_id: member.parent_thread_id,
-                        root_id: member.root_thread_id,
-                    },
-                )
-                .collect::<Vec<_>>();
-            self.require_session(&root)?
-                .close_tree(&root, &identities)
-                .await?;
-        }
-        Ok(())
     }
 }
 
@@ -853,12 +764,12 @@ pub(crate) mod bot_archive_test_host {
             {
                 *selected = route.clone();
             }
-            ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+            ConfigStore::new(
+                ConfigPaths::from_config_dir(home),
+                crate::config::test_config_environment(),
+            )
+            .save(&config)?;
             Self::start(home, endpoint).await
-        }
-
-        pub(crate) async fn reopen(&self, home: &Path) -> Result<Self> {
-            Self::start(home, self._endpoint.try_clone()?).await
         }
 
         async fn start(home: &Path, endpoint: std::net::TcpListener) -> Result<Self> {
@@ -878,8 +789,18 @@ pub(crate) mod bot_archive_test_host {
             })
         }
 
-        pub(crate) fn bots(&self) -> crate::connectors::manager::ConnectorManager {
+        #[cfg(feature = "bot")]
+        pub(crate) fn connector_resources_for_test(&self) -> &Arc<super::ConnectorTurnResources> {
+            self.runtime.connector_turn_backend.resources_for_test()
+        }
+
+        #[cfg(feature = "bot")]
+        pub(crate) fn bots(&self) -> pl_studio_connectors::manager::ConnectorManager {
             self.runtime.bots.clone()
         }
     }
 }
+
+#[cfg(test)]
+#[path = "thread_observation/registry/tests.rs"]
+mod thread_observation_tests;

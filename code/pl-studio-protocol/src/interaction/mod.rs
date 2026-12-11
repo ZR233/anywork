@@ -454,6 +454,20 @@ pub struct ToolApprovalResolutionPayload {
     pub reason: Option<String>,
 }
 
+pub const APPROVAL_RESPONSE_FORMAT: &str = "pl.studio.tool-approval-response";
+
+/// The canonical decision stored with a permission record. Storage normalizes legacy responses
+/// before starting a recovered Thread.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredApprovalDecision {
+    /// The decision itself, kept as the shared protocol shape so the transport needs no new DTO.
+    pub decision: ToolApprovalResolutionPayload,
+    /// The operation identity the decision was accepted under; absent on legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolApprovalResolution {
@@ -472,3 +486,12 @@ pl_protocol::impl_labeled_enum!(InteractionStatus, "InteractionStatus", [
     InteractionStatus::Cancelled => "cancelled",
     InteractionStatus::Expired => "expired",
 ]);
+
+/// Studio UI resolve interaction 后的核心响应。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioResolveInteractionResponse {
+    pub thread_id: String,
+    pub interaction: InteractionRequest,
+    pub receipt: crate::StudioCommandReceipt,
+}

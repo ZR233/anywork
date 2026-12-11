@@ -1,92 +1,28 @@
-//! Drive and publish one Native turn over a source-selected platform conversation.
-use any_agent::{
-    context::ContextContent,
-    thread::{ModelStepLimit, RuntimeFact, RuntimeModel},
-};
+use super::ResidentSession;
+use crate::thread_assembler::StudioThreadTools;
 use anyhow::Result;
-use std::num::NonZeroU32;
+use pl_studio_connectors::{
+    native_turn::{NativeTurn, execute as execute_turn},
+    port::{PlatformConversation, ReplyStream},
+};
+use pl_studio_storage::resource_store::FileResourceStore;
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    ResidentSession, files,
-    reply::{ReplyStream, observe_turn},
-};
-use crate::{
-    connectors::port::PlatformConversation, resource_store::FileResourceStore,
-    thread_assembler::StudioThreadTools,
-};
-
-pub(crate) struct NativeTurn {
-    pub(crate) input_id: String,
-    pub(crate) content: Vec<ContextContent>,
-    pub(crate) model: RuntimeModel,
-    pub(crate) tools: StudioThreadTools,
-    pub(crate) facts: Vec<RuntimeFact>,
-}
-
-pub(crate) async fn execute(
+async fn execute(
     resident: &mut ResidentSession,
     platform: &impl PlatformConversation,
     resources: &FileResourceStore,
-    turn: NativeTurn,
+    turn: NativeTurn<StudioThreadTools>,
     cancel: &CancellationToken,
 ) -> Result<()> {
-    let mut reply = platform.begin_reply().await?;
-    let file_binding = platform.file_output();
-    while resident.files.try_recv().is_ok() {}
-    let session = &mut resident.agent;
-    let NativeTurn {
-        input_id,
-        content,
-        model,
-        tools,
-        facts,
-    } = turn;
-    let output = async {
-        session.configure(model, tools, facts).await?;
-        let previews = session.subscribe();
-        observe_turn(
-            session.run(
-                input_id.clone(),
-                content,
-                ModelStepLimit::Limited(NonZeroU32::new(32).expect("positive turn limit")),
-                cancel.clone(),
-            ),
-            previews,
-            &mut reply,
-        )
-        .await
-    }
-    .await;
-    let flushed = session.flush_turn().await;
-    let result = async {
-        flushed?;
-        let Some(mut text) = output? else {
-            return Ok(());
-        };
-        let mut file_failed = false;
-        while let Ok(file) = resident.files.try_recv() {
-            let operation = format!(
-                "{input_id}:file:{}",
-                crate::canonical_content_hash(file.call_id.as_bytes())
-            );
-            if let Err(error) =
-                files::deliver(&file_binding, resources, file, &operation, cancel).await
-            {
-                tracing::warn!(%error, "connector file delivery failed");
-                file_failed = true;
-            }
-        }
-        if file_failed {
-            text.push_str("\n\n部分附件发送失败。");
-        }
-        reply.finish(&text).await
-    }
-    .await;
-    if result.is_err() {
-        let _ = reply.fail().await;
-    }
-    result
+    let ResidentSession { agent, files } = resident;
+    execute_turn(agent, platform, resources, turn, cancel, || {
+        files
+            .try_recv()
+            .ok()
+            .map(|file| (file.call_id, file.receipt))
+    })
+    .await
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -94,17 +30,17 @@ mod tests {
     use super::*;
     use crate::{
         agent_host::{configured_model, session::ComposedAgentSession},
-        channel_output::{
-            ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget,
-            FileDelivery,
-        },
-        studio::{StudioStore, runtime::StatisticsService},
+        studio::StudioStore,
     };
+    use any_agent::context::ContextContent;
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
         model::{ModelDefinition, ModelTransportProfile},
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+    use pl_studio_connectors::channel_output::{
+        ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget, FileDelivery,
+    };
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex, atomic::AtomicU64},
@@ -233,7 +169,11 @@ mod tests {
             },
         )?;
         let studio = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
-        let statistics = StatisticsService::open(studio.clone(), "connector-runner-test".into());
+        let statistics = crate::studio::runtime::open_statistics_service(
+            &studio,
+            "connector-runner-test".into(),
+        )
+        .await?;
         let session_dir = dir.path().join("session");
         tokio::fs::create_dir_all(&session_dir).await?;
         let store = FileResourceStore::new(session_dir.join("resources"));
@@ -292,7 +232,7 @@ mod tests {
             resident.agent.close().await?;
         }
         statistics.close().await?;
-        studio.close().await?;
+        studio.product().close().await?;
         assert_eq!(*platform.0.lock().unwrap(), ["first reply", "next reply"]);
         let requests = provider.finish().await?;
         assert_eq!(

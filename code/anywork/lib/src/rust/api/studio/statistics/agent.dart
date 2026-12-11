@@ -13,9 +13,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types/agent.dart';
 
-// These functions are ignored because they are not marked as `pub`: `agent_statistics_sink_stopped`, `ensure_event_admission`, `open_agent_statistics_feed_on`, `open_agent_statistics`, `query_agent_cost_on`, `query_agent_statistics_history_on`, `query_agent_statistics_on`, `reserve_event_slots`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeAgentStatisticsFeedInner`, `EventSlots`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `close`, `request_close`
+// These functions are ignored because they are not marked as `pub`: `open_agent_statistics_feed_on`, `open_agent_statistics`, `query_agent_cost_on`, `query_agent_statistics_history_on`, `query_agent_statistics_on`
+// These functions are ignored (category: IgnoreBecauseNotAllowedOwner): `close`, `next`, `request_close`
 
 /// 按 Agent 的统计快照：已提交材料加可选的最新实时观测，同版本发布。
 ///
@@ -58,13 +57,12 @@ abstract class BridgeAgentStatisticsFeed implements RustOpaqueInterface {
   /// 本订阅观察的 Agent。
   Future<BridgeAgentKey> agent();
 
-  /// 封闭准入、取消等待、join 在途任务，再释放受管 owner。失败时保留原句柄以供重试。
+  /// Seals admission, joins the in-flight read and releases this exact subscription.
   Future<void> close();
 
-  /// 打开该订阅的有序推送流；每个订阅只能打开一次。producer 与 sink 由观察作用域保留，
-  /// 直到 close 确认两个任务都已结束。
-  Stream<BridgeAgentStatisticsFeedEvent> events();
+  /// Pulls the next snapshot or explicit deletion event.
+  Future<BridgeAgentStatisticsFeedEvent?> next();
 
-  /// 同步封闭本订阅，随后由 `close` 等待任务结束并释放受管 owner。
-  Future<void> requestClose();
+  /// Synchronously seals this feed before asynchronous close begins.
+  void requestClose();
 }

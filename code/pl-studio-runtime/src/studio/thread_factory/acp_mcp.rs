@@ -78,7 +78,7 @@ impl StudioThreadFactory {
             .resolve_thread_mcp_snapshot(
                 &scope,
                 tools.workspace().root(),
-                self.services.store.paths().home(),
+                self.services.store.product().paths().home(),
                 remote_binding.clone(),
             )
             .map_err(|error| resource_error("resolve ACP member MCP servers", error))?;

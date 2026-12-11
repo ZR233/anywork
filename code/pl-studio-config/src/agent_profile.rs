@@ -1,0 +1,619 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pl_protocol::{AgentWorkspaceMode, PureError, Result};
+use pl_studio_protocol::prelude::{
+    AgentBinding, AgentDefinitionSnapshot, AgentProfile, AgentProfileSnapshot,
+};
+use serde::{Deserialize, Serialize};
+
+pub use crate::current_document::UserAgentProfile;
+use crate::current_document::{
+    ProfileStoreError, ProfileTarget, SaveProfileError, UserProfileDocument, validate_profile_id,
+};
+use crate::ports::{AgentDefinitionCatalog, BuiltinChildAgent};
+
+use super::{
+    AccountId, AgentRoleId, ConfigPaths, ConfigRuntimeError, ModelRouteConfig, ReasoningEffort,
+    StudioConfig,
+};
+
+pub use crate::current_document::ProfileSave;
+
+impl From<ProfileStoreError> for ConfigRuntimeError {
+    fn from(error: ProfileStoreError) -> Self {
+        match error {
+            ProfileStoreError::Conflict(profile_id) => Self::ProfileConflict(profile_id),
+            ProfileStoreError::Legacy(source) => Self::MaintenanceRequired(source.into()),
+            ProfileStoreError::Decode(source) => Self::Migration(source),
+            ProfileStoreError::Invalid(source) => Self::Core(source),
+            ProfileStoreError::Io(source) => Self::Core(PureError::Io(source)),
+            ProfileStoreError::NotRegularFile(_) => {
+                Self::Core(PureError::ConfigError(error.to_string()))
+            }
+        }
+    }
+}
+
+impl From<SaveProfileError<ConfigRuntimeError>> for ConfigRuntimeError {
+    fn from(error: SaveProfileError<ConfigRuntimeError>) -> Self {
+        match error {
+            SaveProfileError::Store(source) => source.into(),
+            SaveProfileError::Prepare(error) => error,
+        }
+    }
+}
+
+/// 单文件诊断只排除对应 Profile，不阻断其余系统或用户 Profile。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProfileDiagnostic {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// 一次已发布扫描的 Profile 配置与诊断；派发视图还需排除禁用和不可执行项。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentProfileCatalog {
+    pub profiles: Vec<AgentProfile>,
+    pub diagnostics: Vec<AgentProfileDiagnostic>,
+    unavailable_profiles: BTreeSet<String>,
+    /// Indices of Native preset-route diagnostics, inapplicable to automatic dispatch.
+    native_route_diagnostics: BTreeSet<usize>,
+    directory_error: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub enum NativeProfileCheck {
+    OnScan,
+    OnDispatch,
+}
+
+impl AgentProfileCatalog {
+    /// Startup and explicit settings reload prepare checked profiles from one scan.
+    pub fn load_validated(
+        paths: &ConfigPaths,
+        agents: &dyn AgentDefinitionCatalog,
+    ) -> std::result::Result<Vec<AgentProfile>, super::ConfigRuntimeError> {
+        let mut profiles = Vec::new();
+        if !paths.reads_user_configuration() {
+            return Ok(profiles);
+        }
+        super::ConfigStore::check_schema_journal(paths)?;
+        let entries = match fs::read_dir(paths.agents_dir()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(profiles),
+            Err(error) => return Err(PureError::from(error).into()),
+        };
+        for entry in entries {
+            let path = entry.map_err(PureError::from)?.path();
+            if path.extension().and_then(|value| value.to_str()) == Some("toml") {
+                let document = read_user_profile(&path, agents)?.ok_or_else(|| {
+                    PureError::from(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("Agent Profile disappeared: {}", path.display()),
+                    ))
+                })?;
+                profiles.push(materialize_user_profile(&path, document)?);
+            }
+        }
+        profiles.sort_by(|a, b| a.definition.source.cmp(&b.definition.source));
+        Ok(profiles)
+    }
+
+    pub fn from_validated(
+        profiles: Vec<AgentProfile>,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+        native_check: NativeProfileCheck,
+        agents: &dyn AgentDefinitionCatalog,
+    ) -> Self {
+        let mut catalog = system_profiles(config, true, native_check, agents);
+        for profile in profiles {
+            catalog.push_profile(profile, config, acp, native_check);
+        }
+        catalog
+    }
+
+    /// 只保留启用 Profile 的执行视图；诊断保持原样。
+    pub fn enabled_only(mut self) -> Self {
+        self.profiles.retain(|profile| profile.enabled);
+        self
+    }
+
+    /// Enabled role declarations for host admission; model qualification is checked separately.
+    pub fn enabled_for_dispatch(&self) -> Result<Self> {
+        if let Some(error) = &self.directory_error {
+            return Err(PureError::ConfigError(error.clone()));
+        }
+        Ok(self.clone().enabled_only())
+    }
+
+    /// Derives the model-visible view from this scan, never a newer configuration read.
+    /// Automatic mode needs enabled roles, not the availability of their fixed model routes.
+    /// Deferred Native routes still require execution qualification at dispatch.
+    pub fn executable(&self, mode: crate::DelegationMode) -> Result<Self> {
+        let mut catalog = self.enabled_for_dispatch()?;
+        catalog.profiles.retain(|profile| {
+            if matches!(profile.binding, AgentBinding::Acp(_))
+                && profile.workspace_mode == AgentWorkspaceMode::Review
+            {
+                return false;
+            }
+            // Automatic may replace a Native model route, never an ACP account definition.
+            (mode == crate::DelegationMode::Automatic
+                && matches!(profile.binding, AgentBinding::Native(_)))
+                || !self
+                    .unavailable_profiles
+                    .contains(&profile.definition.definition_id)
+        });
+        if mode == crate::DelegationMode::Automatic {
+            catalog.diagnostics = self
+                .diagnostics
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !self.native_route_diagnostics.contains(index))
+                .map(|(_, diagnostic)| diagnostic.clone())
+                .collect();
+            catalog.native_route_diagnostics.clear();
+        }
+        Ok(catalog)
+    }
+
+    fn push_profile(
+        &mut self,
+        profile: AgentProfile,
+        config: &StudioConfig,
+        acp_definitions: &super::AcpDefinitionsSnapshot,
+        native_check: NativeProfileCheck,
+    ) {
+        let availability = match &profile.binding {
+            AgentBinding::Acp(acp) => acp_definitions
+                .definitions
+                .get(&acp.account_id)
+                .ok_or_else(|| {
+                    PureError::ConfigError(format!("unknown ACP account `{}`", acp.account_id))
+                })
+                .and_then(|entry| {
+                    if entry.definition.enabled {
+                        Ok(())
+                    } else {
+                        Err(PureError::ConfigError("ACP definition is disabled".into()))
+                    }
+                }),
+            AgentBinding::Native(_) => match native_check {
+                NativeProfileCheck::OnScan => {
+                    crate::delegation::resolve_current_child_route(config, &profile).map(|_| ())
+                }
+                NativeProfileCheck::OnDispatch => {
+                    validate_native_profile_declaration(config, &profile)
+                }
+            },
+        };
+        if let Err(error) = availability {
+            self.unavailable_profiles
+                .insert(profile.definition.definition_id.clone());
+            if matches!(profile.binding, AgentBinding::Native(_)) {
+                self.native_route_diagnostics.insert(self.diagnostics.len());
+            }
+            self.diagnostics.push(AgentProfileDiagnostic {
+                path: PathBuf::from(&profile.definition.source),
+                message: format!(
+                    "Agent Profile `{}` is unavailable: {error}",
+                    profile.definition.definition_id
+                ),
+            });
+        }
+        self.profiles.push(profile);
+    }
+
+    /// 设置页保留被禁用的系统与用户 Profile；执行目录仍只返回启用项。
+    pub fn discover_for_settings(
+        paths: &ConfigPaths,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+        agents: &dyn AgentDefinitionCatalog,
+    ) -> Self {
+        Self::discover_for_settings_with_check(
+            paths,
+            config,
+            acp,
+            NativeProfileCheck::OnScan,
+            None,
+            agents,
+        )
+    }
+
+    pub fn discover_for_settings_with_check(
+        paths: &ConfigPaths,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+        native_check: NativeProfileCheck,
+        committed: Option<AgentProfile>,
+        agents: &dyn AgentDefinitionCatalog,
+    ) -> Self {
+        Self::discover_with_disabled(paths, config, acp, true, native_check, committed, agents)
+    }
+
+    fn discover_with_disabled(
+        paths: &ConfigPaths,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+        include_disabled: bool,
+        native_check: NativeProfileCheck,
+        committed: Option<AgentProfile>,
+        agents: &dyn AgentDefinitionCatalog,
+    ) -> Self {
+        let mut catalog = system_profiles(config, include_disabled, native_check, agents);
+        if !paths.reads_user_configuration() {
+            return catalog;
+        }
+        let agents_dir = paths.agents_dir();
+        if let Err(error) = super::ConfigStore::check_schema_journal(paths) {
+            let message = error.to_string();
+            catalog.directory_error = Some(message.clone());
+            catalog.diagnostics.push(AgentProfileDiagnostic {
+                path: agents_dir,
+                message,
+            });
+            return catalog;
+        }
+        let entries = match fs::read_dir(&agents_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog,
+            Err(error) => {
+                let message = format!("failed to read Agent Profile directory: {error}");
+                catalog.directory_error = Some(message.clone());
+                catalog.diagnostics.push(AgentProfileDiagnostic {
+                    path: agents_dir,
+                    message,
+                });
+                return catalog;
+            }
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => {
+                    let path = entry.path();
+                    if path.extension().and_then(|value| value.to_str()) == Some("toml") {
+                        paths.push(path);
+                    }
+                }
+                Err(error) => {
+                    let message = format!("failed to enumerate Agent Profile directory: {error}");
+                    catalog.directory_error = Some(message.clone());
+                    catalog.diagnostics.push(AgentProfileDiagnostic {
+                        path: agents_dir.clone(),
+                        message,
+                    });
+                }
+            }
+        }
+        paths.sort();
+        let mut committed = committed;
+        for path in paths {
+            let loaded = if committed
+                .as_ref()
+                .is_some_and(|profile| path == Path::new(&profile.definition.source))
+            {
+                Ok(committed.take())
+            } else {
+                read_user_profile(&path, agents).and_then(|document| {
+                    document
+                        .filter(|document| include_disabled || document.profile.enabled)
+                        .map(|document| materialize_user_profile(&path, document))
+                        .transpose()
+                        .map_err(Into::into)
+                })
+            };
+            match loaded {
+                Ok(Some(profile)) => catalog.push_profile(profile, config, acp, native_check),
+                Ok(None) => {}
+                Err(error) => catalog.diagnostics.push(AgentProfileDiagnostic {
+                    path,
+                    message: error.to_string(),
+                }),
+            }
+        }
+        catalog
+    }
+}
+
+/// Resolves a current Native Profile against one configuration snapshot.
+///
+/// # Errors
+/// Returns missing account/model bindings or invalid route parameters.
+pub fn resolve_profile_route(
+    config: &StudioConfig,
+    profile: &AgentProfile,
+) -> Result<pl_model::config::ResolvedModelRoute> {
+    let role = AgentRoleId::new(profile.definition.definition_id.clone())?;
+    config
+        .models
+        .resolve_route(role, &native_profile_selector(profile)?)
+}
+
+pub fn validate_native_profile_declaration(
+    config: &StudioConfig,
+    profile: &AgentProfile,
+) -> Result<()> {
+    config
+        .models
+        .route_availability(&native_profile_selector(profile)?)?;
+    Ok(())
+}
+
+pub(super) fn native_profile_selector(profile: &AgentProfile) -> Result<ModelRouteConfig> {
+    let AgentBinding::Native(native) = &profile.binding else {
+        return Err(PureError::ConfigError(
+            "ACP Profile has no Native model route".into(),
+        ));
+    };
+    let route = native
+        .route
+        .as_ref()
+        .ok_or_else(|| PureError::ConfigError("child Native Profile has no model route".into()))?;
+    Ok(ModelRouteConfig {
+        account_id: AccountId::new(route.account_id.clone())?,
+        model_id: route.model_id.clone(),
+        effort: route.effort.clone().map(ReasoningEffort::new),
+    })
+}
+
+/// 原子创建或保存单个用户 Agent 文件；系统 Profile ID 永远不可写。
+pub fn save_user_agent_profile(
+    paths: &ConfigPaths,
+    profile_id: &str,
+    profile: &UserAgentProfile,
+    config: &StudioConfig,
+    acp: &super::AcpDefinitionsSnapshot,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<bool> {
+    Ok(save_profile(
+        paths,
+        profile_id,
+        profile,
+        config,
+        acp,
+        ProfileSave::OfflineRepair,
+        agents,
+    )
+    .map_err(PureError::from)?
+    .is_some())
+}
+
+/// 文档读写、修订核对与落盘前物化由配置所有者在一次提交内完成；宿主只补用户
+/// 配置准入与保留 ID 判定（先按原样校验调用方 ID）。物化失败时文件保持原样。
+pub fn save_profile(
+    paths: &ConfigPaths,
+    profile_id: &str,
+    profile: &UserAgentProfile,
+    config: &StudioConfig,
+    acp: &super::AcpDefinitionsSnapshot,
+    save: ProfileSave<'_>,
+    agents: &dyn AgentDefinitionCatalog,
+) -> ResultWithConfig<Option<AgentProfile>> {
+    paths.ensure_user_configuration()?;
+    let agents_dir = paths.agents_dir();
+    Ok(crate::current_document::save_profile(
+        ProfileTarget {
+            agents_dir: &agents_dir,
+            profile_id,
+        },
+        profile,
+        config,
+        acp,
+        save,
+        &|profile_id| validate_user_agent_profile_id(profile_id, agents),
+        |path, document| -> ResultWithConfig<AgentProfile> {
+            materialize_user_profile(path, document).map_err(Into::into)
+        },
+    )?)
+}
+
+pub fn is_system_profile_id(profile_id: &str, agents: &dyn AgentDefinitionCatalog) -> Result<bool> {
+    Ok(system_profile_ids(agents)?.contains(profile_id))
+}
+
+fn system_profiles(
+    config: &StudioConfig,
+    include_disabled: bool,
+    native_check: NativeProfileCheck,
+    agents: &dyn AgentDefinitionCatalog,
+) -> AgentProfileCatalog {
+    let mut catalog = AgentProfileCatalog::default();
+    let definitions = match agents.children() {
+        Ok(definitions) => definitions,
+        Err(error) => {
+            let message = format!("bundled Agent catalog is unavailable: {error}");
+            catalog.directory_error = Some(message.clone());
+            catalog.diagnostics.push(AgentProfileDiagnostic {
+                path: PathBuf::from("studio-builtin"),
+                message,
+            });
+            return catalog;
+        }
+    };
+    for definition in definitions.iter().filter(|definition| {
+        include_disabled || !config.disabled_system_agents.contains(&definition.id)
+    }) {
+        match system_profile(definition, config, agents) {
+            Ok(profile) => catalog.push_profile(
+                profile,
+                config,
+                &super::AcpDefinitionsSnapshot::default(),
+                native_check,
+            ),
+            Err(error) => {
+                tracing::warn!(profile_id = %definition.id, %error, "system Agent Profile is unavailable");
+                catalog.diagnostics.push(AgentProfileDiagnostic {
+                    path: PathBuf::from(format!("studio-builtin:{}", definition.id)),
+                    message: format!("Agent Profile `{}` is unavailable: {error}", definition.id),
+                });
+            }
+        }
+    }
+    catalog
+}
+
+fn system_profile(
+    definition: &BuiltinChildAgent,
+    config: &StudioConfig,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<AgentProfile> {
+    let route = effective_system_profile_route(config, &definition.id, agents)?;
+    let snapshot = AgentProfileSnapshot {
+        profile_id: definition.id.clone(),
+        display_name: definition.display_name.clone(),
+        description: definition.description.clone(),
+        when_to_use: definition.when_to_use.clone(),
+        system_instructions: definition.system_instructions.clone(),
+        account_id: route.account_id.as_str().to_string(),
+        model_id: route.model_id.clone(),
+        effort: route
+            .effort
+            .as_ref()
+            .map(|effort| effort.as_str().to_string()),
+        source: "studio-builtin".to_string(),
+        revision: definition.revision.clone(),
+        content_hash: String::new(),
+        system: true,
+        enabled: !config.disabled_system_agents.contains(&definition.id),
+        workspace_mode: definition.workspace_mode.ok_or_else(|| {
+            PureError::ConfigError(format!(
+                "child Agent `{}` has no workspace mode",
+                definition.id
+            ))
+        })?,
+    };
+    Ok(with_content_hash(snapshot).into())
+}
+
+pub fn system_agent_profile(
+    config: &StudioConfig,
+    profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<AgentProfile> {
+    if agents.is_root_definition_id(profile_id) {
+        return Err(PureError::ConfigError(format!(
+            "root Agent `{profile_id}` is not a configurable child Profile"
+        )));
+    }
+    let definition = agents
+        .child(profile_id)?
+        .ok_or_else(|| PureError::ConfigError(format!("unknown bundled Agent `{profile_id}`")))?;
+    system_profile(&definition, config, agents)
+}
+
+pub fn system_agent_profiles(
+    config: &StudioConfig,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<Vec<AgentProfile>> {
+    agents
+        .children()?
+        .iter()
+        .map(|definition| system_profile(definition, config, agents))
+        .collect()
+}
+
+/// Resolves a builtin child selector without persisting an inherited value. An explicit invalid
+/// selector remains authoritative; only an absent key inherits the current simple Mode route.
+pub fn effective_system_profile_route(
+    config: &StudioConfig,
+    profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<ModelRouteConfig> {
+    if agents.child(profile_id)?.is_none() {
+        if !agents.is_root_definition_id(profile_id) {
+            return Err(PureError::ConfigError(format!(
+                "unknown bundled Agent `{profile_id}`"
+            )));
+        }
+        return Err(PureError::ConfigError(format!(
+            "root Agent `{profile_id}` has no child model route"
+        )));
+    }
+    let role = AgentRoleId::new(profile_id.to_owned())?;
+    Ok(config.models.routes.get(&role).cloned().unwrap_or(
+        config
+            .mode_model_route(&pl_studio_protocol::thread_mode_id::ThreadModeId::auto())?
+            .clone(),
+    ))
+}
+
+type ResultWithConfig<T> = std::result::Result<T, ConfigRuntimeError>;
+
+/// 读取一份已校验的用户 Profile 文档；解码、修订与字段规则由配置所有者持有，
+/// 保留 ID 仍由内置目录判定。
+fn read_user_profile(
+    path: &Path,
+    agents: &dyn AgentDefinitionCatalog,
+) -> ResultWithConfig<Option<UserProfileDocument>> {
+    Ok(crate::current_document::read_user_profile(
+        path,
+        &|profile_id| validate_user_agent_profile_id(profile_id, agents),
+    )?)
+}
+
+fn materialize_user_profile(path: &Path, document: UserProfileDocument) -> Result<AgentProfile> {
+    let UserProfileDocument { profile, revision } = document;
+    let profile_id = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| PureError::ConfigError("Agent Profile filename is not UTF-8".into()))?;
+    let mut current = AgentProfile {
+        definition: AgentDefinitionSnapshot {
+            definition_id: profile_id.to_string(),
+            display_name: profile.display_name,
+            description: profile.description,
+            when_to_use: profile.when_to_use,
+            source: path.to_string_lossy().into_owned(),
+            revision,
+            content_hash: String::new(),
+        },
+        binding: profile.binding,
+        system: false,
+        enabled: profile.enabled,
+        workspace_mode: profile.workspace_mode,
+    };
+    current.definition.content_hash = match &current.binding {
+        AgentBinding::Native(_) => with_content_hash(current.freeze_native()?).content_hash,
+        AgentBinding::Acp(_) => any_agent::context::content_hash(
+            &serde_json::to_vec(&current).expect("Agent Profile must serialize"),
+        ),
+    };
+    Ok(current)
+}
+
+fn with_content_hash(mut snapshot: AgentProfileSnapshot) -> AgentProfileSnapshot {
+    let mut hashable = snapshot.clone();
+    hashable.content_hash.clear();
+    snapshot.content_hash = any_agent::context::content_hash(
+        &serde_json::to_vec(&hashable).expect("Agent Profile snapshot must serialize"),
+    );
+    snapshot
+}
+
+/// Returns the child-only view of the validated builtin declaration catalog.
+pub fn system_profile_ids(agents: &dyn AgentDefinitionCatalog) -> Result<BTreeSet<String>> {
+    agents.child_ids()
+}
+
+/// 可写的用户 Profile ID：格式规则由配置所有者持有，内置与根 ID 由本目录排除。
+pub fn validate_user_agent_profile_id(
+    profile_id: &str,
+    agents: &dyn AgentDefinitionCatalog,
+) -> Result<()> {
+    validate_profile_id(profile_id)?;
+    if profile_id == crate::desired::ROOT_AGENT_ROUTE_KEY
+        || agents.is_root_definition_id(profile_id)
+        || is_system_profile_id(profile_id, agents)?
+    {
+        return Err(PureError::ConfigError(format!(
+            "Agent Profile id `{profile_id}` is reserved"
+        )));
+    }
+    Ok(())
+}

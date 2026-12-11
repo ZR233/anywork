@@ -33,7 +33,7 @@ impl StudioSessionOwner {
         admission: EvaluationAdmission,
     ) -> Result<EvaluateAgentReceipt> {
         let _operation = owner.agent_operation(&request.target).await;
-        let record = self.record(&request.target).await?;
+        let record = self.product.record(&request.target)?;
         let caller_archived = self
             .store
             .directory_member(caller)?
@@ -43,18 +43,23 @@ impl StudioSessionOwner {
         ensure!(!caller_archived, "evaluation caller is archived");
         owner.ensure_agent_admission_open(caller)?;
         ensure!(
-            self.direct_child(caller, &request.target)?,
+            self.product.direct_child(caller, &request.target)?,
             "evaluate_agent target must be the caller's direct child"
         );
         let thread = {
             let state = owner.0.state();
             ensure!(
-                state.close.sealed_agents.contains_key(&request.target)
+                state
+                    .session
+                    .close
+                    .sealed_agents
+                    .contains_key(&request.target)
                     == (admission == EvaluationAdmission::Closing)
                     && !record.archived,
                 "evaluation target is closing or archived"
             );
             let target = state
+                .session
                 .members
                 .entries
                 .get(&request.target)
@@ -107,7 +112,9 @@ impl StudioSessionOwner {
             EvaluationGroup::legacy(&candidate.model.account_id, &candidate.model.model_id)
         });
         self.store
-            .write_agent_evaluation(&request, candidate, &group)
+            .product()
+            .evaluations()
+            .write(&request, candidate, &group.storage_group())
             .await
     }
 }
@@ -199,6 +206,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("evaluation services are unavailable")?;

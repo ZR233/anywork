@@ -1,3 +1,7 @@
+mod config;
+
+pub(crate) use config::config_store;
+
 use anyhow::{Context, Result, ensure};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
@@ -7,7 +11,7 @@ use pl_provider_fixture::{FixtureServer, Protocol, RealtimeToolCall, Reply, Repl
 use pl_studio_runtime::{
     AgentWorkspaceMode, CreateThreadRequest, NewThreadModelRoute, StudioHostKind,
     StudioPromptInput, StudioRuntime, StudioRuntimeOptions, ThreadWorkspaceMode,
-    config::{ConfigPaths, ConfigStore, StudioConfig, UserAgentProfile, save_user_agent_profile},
+    config::{ConfigPaths, StudioConfig, UserAgentProfile, save_user_agent_profile},
 };
 use std::{
     path::{Path, PathBuf},
@@ -154,6 +158,7 @@ pub(super) async fn submit_turn(
         .context("frozen model route")?
         .revision;
     env.runtime
+        .sessions()
         .submit_prompt_command(
             id.to_owned(),
             pl_studio_runtime::SubmitPromptRequest {
@@ -210,6 +215,7 @@ pub async fn terminal(
 ) -> Result<pl_studio_runtime::Turn> {
     use pl_studio_runtime::history::{HistoryBusinessRowHead, HistoryDemand, HistoryTurnState};
     let reader = runtime
+        .sessions()
         .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let demand = HistoryDemand {
@@ -240,7 +246,7 @@ pub async fn terminal(
                         continue;
                     }
                     let turn_id = head.turn_id.clone();
-                    let turn = runtime.read_history_turn(id, head).await?;
+                    let turn = runtime.sessions().read_history_turn(id, head).await?;
                     ensure!(
                         turn.id == turn_id
                             && turn.thread_id == id
@@ -341,7 +347,7 @@ impl Environment {
             *selected = route.clone();
         }
         let paths = ConfigPaths::from_config_dir(&home);
-        ConfigStore::new(paths.clone()).save(&config)?;
+        config_store(paths.clone()).save(&config)?;
         save_user_agent_profile(
             &paths,
             EXECUTOR,
@@ -364,6 +370,7 @@ impl Environment {
             },
             &config,
             &Default::default(),
+            &pl_studio_runtime::config::BuiltinAgentIds,
         )?;
         let runtime = Box::pin(StudioRuntime::initialize(Self::options(&home))).await?;
         let project = runtime.open_project(&repo).await?;
@@ -552,7 +559,7 @@ pub async fn public_event_material(
         return Ok(Some(text.as_bytes().to_vec()));
     }
     use base64::Engine as _;
-    let reference: pl_studio_runtime::resource_store::ResourceReference =
+    let reference: pl_studio_storage::resource_store::ResourceReference =
         serde_json::from_value(field.clone())?;
     let mut bytes = Vec::new();
     loop {

@@ -56,10 +56,10 @@ impl Drop for AgentOperationSeal {
         };
         let mut state = registry.state();
         for id in &self.ids {
-            if let Some(count) = state.close.sealed_agents.get_mut(id) {
+            if let Some(count) = state.session.close.sealed_agents.get_mut(id) {
                 *count -= 1;
                 if *count == 0 {
-                    state.close.sealed_agents.remove(id);
+                    state.session.close.sealed_agents.remove(id);
                 }
             }
         }
@@ -68,7 +68,12 @@ impl Drop for AgentOperationSeal {
 
 fn seal(registry: &Arc<Registry>, state: &mut State, ids: Vec<String>) -> AgentOperationSeal {
     for id in &ids {
-        *state.close.sealed_agents.entry(id.clone()).or_default() += 1;
+        *state
+            .session
+            .close
+            .sealed_agents
+            .entry(id.clone())
+            .or_default() += 1;
     }
     AgentOperationSeal {
         registry: Arc::downgrade(registry),
@@ -96,19 +101,16 @@ impl SessionRuntime {
                 }
                 Ok(())
             };
-            for (id, entry) in &state.members.entries {
-                observe(
-                    id,
-                    super::EntryRegistry::membership_parent(&state.members.by_agent, entry),
-                )?;
+            for (id, entry) in &state.session.members.entries {
+                observe(id, state.session.members.membership_parent(entry))?;
             }
-            for (id, entry) in &state.activation.creating {
+            for (id, entry) in state.session.activation.preparations() {
                 observe(id, entry.parent_id.as_deref())?;
             }
-            for (id, entry) in &state.activation.preparing_children {
+            for (id, entry) in state.session.activation.preparing_children() {
                 observe(id, Some(&entry.parent))?;
             }
-            for (id, entry) in &state.activation.unpublished_children {
+            for (id, entry) in state.session.unpublished_children() {
                 observe(id, Some(&entry.parent))?;
             }
             let roots = roots.iter().cloned().collect::<BTreeSet<_>>();
@@ -145,17 +147,17 @@ impl SessionRuntime {
                 .iter()
                 .filter(|id| {
                     state
+                        .session
                         .activation
-                        .creating
-                        .get(*id)
+                        .preparation(id)
                         .is_some_and(|preparation| {
                             matches!(
                                 preparation.resources,
                                 crate::session::PreparedResources::Native(_)
                             )
                         })
-                        || state.activation.preparing_children.contains_key(*id)
-                        || state.activation.unpublished_children.contains_key(*id)
+                        || state.session.activation.is_preparing_child(id)
+                        || state.session.is_unpublished_child(id)
                 })
                 .cloned()
                 .collect();
@@ -171,36 +173,28 @@ impl SessionRuntime {
                 identities.push((id.clone(), parents.get(id).cloned().flatten(), root.clone()));
             }
             for id in &ids {
-                if let Some(pending) = state.activation.unpublished_children.get(id)
-                    && *pending
-                        .retirement
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        == Some(WorkspaceRelease::Cleanup)
+                if let Some(pending) = state.session.unpublished_child(id)
+                    && pending.is_cleanup_selected()
                 {
                     return Err(ThreadAssemblyError::Preparing(id.clone()));
                 }
             }
             for id in &ids {
-                if let Some(pending) = state.activation.unpublished_children.get(id) {
-                    *pending
-                        .retirement
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(WorkspaceRelease::Preserve);
+                if let Some(pending) = state.session.unpublished_child(id) {
+                    pending.retain_for_archive();
                 }
             }
             let cancellation = state
+                .session
                 .activation
-                .creating
-                .iter()
+                .preparations()
                 .filter(|(id, _)| depths.contains_key(*id))
                 .map(|(_, entry)| entry.cancellation.clone())
                 .chain(
                     state
+                        .session
                         .activation
-                        .preparing_children
-                        .iter()
+                        .preparing_children()
                         .filter(|(id, _)| depths.contains_key(*id))
                         .map(|(_, entry)| entry.cancellation.clone()),
                 )
@@ -249,8 +243,8 @@ impl SessionRuntime {
             let preparing = {
                 let state = self.0.state();
                 scope.members.iter().any(|(_, id)| {
-                    state.activation.creating.contains_key(id)
-                        || state.activation.preparing_children.contains_key(id)
+                    state.session.activation.is_creating(id)
+                        || state.session.activation.is_preparing_child(id)
                 })
             };
             if !preparing {
@@ -263,9 +257,9 @@ impl SessionRuntime {
             let acp = self
                 .0
                 .state()
+                .session
                 .activation
-                .failed_preparations
-                .get(id)
+                .failed(id)
                 .is_some_and(|failed| {
                     matches!(failed.resources, crate::session::PreparedResources::Acp(_))
                 });
@@ -305,7 +299,7 @@ impl SessionRuntime {
             let mut state = self.0.state();
             if let Some(id) = ids
                 .iter()
-                .find(|id| state.close.sealed_agents.contains_key(id.as_str()))
+                .find(|id| state.session.close.sealed_agents.contains_key(id.as_str()))
             {
                 return Err(ThreadAssemblyError::CloseDisposition((*id).clone()));
             }
@@ -321,7 +315,7 @@ impl SessionRuntime {
         }
         let mut state = self.0.state();
         for (_, id) in targets {
-            if let Some(entry) = state.members.entries.get(id)
+            if let Some(entry) = state.session.members.entries.get(id)
                 && entry.native().is_ok_and(|native| {
                     native
                         .workspace_disposition
@@ -331,9 +325,9 @@ impl SessionRuntime {
                 return Err(ThreadAssemblyError::CloseDisposition(id.clone()));
             }
         }
-        let standalone = state.agent_services.is_none();
+        let standalone = state.host.agent_services.is_none();
         for (_, id) in targets {
-            if let Some(entry) = state.members.entries.get_mut(id) {
+            if let Some(entry) = state.session.members.entries.get_mut(id) {
                 // Standalone assemblers have no Studio persistence contract. Studio seals only
                 // admission here: publishing Cleanup before a successful flush would let ordinary
                 // shutdown consume an uncommitted request after the owned close fails.
@@ -358,6 +352,7 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
         let entry = state
+            .session
             .members
             .entries
             .get_mut(id)
@@ -380,63 +375,7 @@ impl SessionRuntime {
         id: &str,
         incarnation: &Arc<()>,
     ) -> Result<(), ThreadAssemblyError> {
-        let cleanup = {
-            let state = self.0.state();
-            if state.activation.unpublished_children.contains_key(id) {
-                return Ok(());
-            }
-            state
-                .members
-                .entries
-                .get(id)
-                .filter(|entry| {
-                    entry.native().is_ok_and(|native| {
-                        entry.identity.parent_agent_id.is_some()
-                            && Arc::ptr_eq(&native.incarnation, incarnation)
-                    })
-                })
-                .and_then(|entry| {
-                    let native = entry.native().ok()?;
-                    Some(native.cleanup.clone())
-                })
-        };
-        let Some(cleanup) = cleanup else {
-            return Ok(());
-        };
-        let _permit = cleanup.acquire().await;
-        let resource = {
-            let state = self.0.state();
-            state
-                .members
-                .entries
-                .get(id)
-                .filter(|entry| {
-                    entry.native().is_ok_and(|native| {
-                        !native.published_resources_closed
-                            && Arc::ptr_eq(&native.incarnation, incarnation)
-                    })
-                })
-                .and_then(|entry| {
-                    let disposition = entry
-                        .native()
-                        .ok()?
-                        .workspace_disposition
-                        .unwrap_or_default();
-                    state
-                        .child_factory
-                        .clone()
-                        .map(|factory| (factory, disposition))
-                })
-        };
-        if let Some((factory, disposition)) = resource {
-            factory.close_published(id, disposition).await?;
-            if let Some(entry) = self.0.state().members.entries.get_mut(id)
-                && Arc::ptr_eq(&entry.native()?.incarnation, incarnation)
-            {
-                entry.native_mut()?.published_resources_closed = true;
-            }
-        }
-        Ok(())
+        self.0.close_published_resources(id, incarnation).await
     }
 }
 
@@ -446,7 +385,7 @@ mod archive_scope_tests {
     use super::*;
     use crate::thread_assembler::{
         ChildThreadRequest, EntryPurpose, Preparation, StudioChildFactory, StudioThreadSpec,
-        child_resources::{UnpublishedChild, WorkspacePreparationOwner},
+        child_resources::unpublished_child,
         children::{ChildFactory, PreparingChild},
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -458,8 +397,8 @@ mod archive_scope_tests {
         let cancellation = CancellationToken::new();
         {
             let mut state = owner.0.state();
-            state.activation.creating.insert(
-                "child".into(),
+            state.session.activation.reserve(
+                "child",
                 Preparation {
                     resources: crate::session::PreparedResources::Native(Arc::new(
                         crate::session::NativeResources::default(),
@@ -471,8 +410,8 @@ mod archive_scope_tests {
                     result: None,
                 },
             );
-            state.activation.preparing_children.insert(
-                "child".into(),
+            state.session.activation.admit_child(
+                "child",
                 PreparingChild {
                     parent: "another-root".into(),
                     cancellation: cancellation.clone(),
@@ -484,7 +423,7 @@ mod archive_scope_tests {
             Err(ThreadAssemblyError::Identity(_))
         ));
         assert!(!cancellation.is_cancelled());
-        assert!(owner.0.state().close.sealed_agents.is_empty());
+        assert!(owner.0.state().session.close.sealed_agents.is_empty());
     }
 
     #[tokio::test]
@@ -492,10 +431,22 @@ mod archive_scope_tests {
         let owner = SessionRuntime::default();
         let reservation = owner.reserve("root", None).unwrap();
         let unrelated = owner.reserve("unrelated", None).unwrap();
-        let root_cancel = owner.0.state().activation.creating["root"]
+        let root_cancel = owner
+            .0
+            .state()
+            .session
+            .activation
+            .preparation("root")
+            .unwrap()
             .cancellation
             .clone();
-        let unrelated_cancel = owner.0.state().activation.creating["unrelated"]
+        let unrelated_cancel = owner
+            .0
+            .state()
+            .session
+            .activation
+            .preparation("unrelated")
+            .unwrap()
             .cancellation
             .clone();
         let permit = owner.agent_operation("root").await;
@@ -605,8 +556,8 @@ mod archive_scope_tests {
         let child_cancel = CancellationToken::new();
         {
             let mut state = owner.0.state();
-            state.activation.creating.insert(
-                "creating-child".into(),
+            state.session.activation.reserve(
+                "creating-child",
                 Preparation {
                     resources: crate::session::PreparedResources::Native(Arc::new(
                         crate::session::NativeResources::default(),
@@ -618,28 +569,25 @@ mod archive_scope_tests {
                     result: None,
                 },
             );
-            state.activation.preparing_children.insert(
-                "unpublished-grandchild".into(),
+            state.session.activation.admit_child(
+                "unpublished-grandchild",
                 PreparingChild {
                     parent: "creating-child".into(),
                     cancellation: child_cancel.clone(),
                 },
             );
-            state.activation.unpublished_children.insert(
+            state.session.insert_unpublished_child_for_test(
                 "unpublished-grandchild".into(),
-                UnpublishedChild {
-                    retirement: Default::default(),
-                    workspace: WorkspacePreparationOwner::default(),
-                    parent: "creating-child".into(),
-                    cleanup: Default::default(),
-                    disposal: Default::default(),
-                    factory: ChildFactory::new(Disposal {
+                unpublished_child(
+                    "creating-child".into(),
+                    crate::thread_assembler::child_resources::new_workspace_preparation(),
+                    ChildFactory::new(Disposal {
                         fail: fail.clone(),
                         calls: calls.clone(),
                         resource: resource.clone(),
                         gate: None,
                     }),
-                },
+                ),
             );
         }
         let scope = owner.seal_archive_scope(&["root".into()]).unwrap();
@@ -654,11 +602,14 @@ mod archive_scope_tests {
         assert!(futures::poll!(&mut drain).is_pending());
         {
             let mut state = owner.0.state();
-            state.activation.creating.remove("creating-child");
             state
+                .session
                 .activation
-                .preparing_children
-                .remove("unpublished-grandchild");
+                .release_reservation_for_test("creating-child");
+            state
+                .session
+                .activation
+                .take_child("unpublished-grandchild");
         }
         owner.0.changed.notify_waiters();
         assert!(drain.await.is_err());
@@ -667,9 +618,8 @@ mod archive_scope_tests {
             owner
                 .0
                 .state()
-                .activation
-                .unpublished_children
-                .contains_key("unpublished-grandchild")
+                .session
+                .is_unpublished_child("unpublished-grandchild")
         );
         fail.store(false, Ordering::SeqCst);
         owner.drain_archive_preparations(&scope).await.unwrap();
@@ -678,9 +628,8 @@ mod archive_scope_tests {
             !owner
                 .0
                 .state()
-                .activation
-                .unpublished_children
-                .contains_key("unpublished-grandchild")
+                .session
+                .is_unpublished_child("unpublished-grandchild")
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
@@ -708,17 +657,19 @@ mod archive_scope_tests {
             crate::thread_assembler::ThreadActivation::native_test("child", Some("root"));
         {
             let mut state = owner.0.state();
-            state.members.insert_entry(
+            state.session.members.insert_entry(
                 "child".into(),
                 crate::session::AgentInstance {
                     identity: activation.agent,
                     binding: activation.binding,
                     runtime: crate::session::AgentRuntime::Native(Box::new(
                         crate::session::NativeThreadRuntime {
-                            resources: Arc::new(crate::session::NativeResources::default()),
+                            attachment: pl_studio_session::members::NativeMemberAttachment {
+                                resources: Arc::new(crate::session::NativeResources::default()),
+                                workspace_usage: None,
+                                close_storage: None,
+                            },
                             purpose: EntryPurpose::Execution,
-                            workspace_usage: None,
-                            close_storage: None,
                             published_resources_closed: false,
                             workspace_disposition: None,
                             cleanup: Default::default(),
@@ -735,21 +686,18 @@ mod archive_scope_tests {
                     )),
                 },
             );
-            state.activation.unpublished_children.insert(
+            state.session.insert_unpublished_child_for_test(
                 "child".into(),
-                UnpublishedChild {
-                    retirement: Default::default(),
-                    workspace: Default::default(),
-                    parent: "root".into(),
-                    cleanup: Default::default(),
-                    disposal: Default::default(),
-                    factory: ChildFactory::new(Disposal {
+                unpublished_child(
+                    "root".into(),
+                    crate::thread_assembler::child_resources::new_workspace_preparation(),
+                    ChildFactory::new(Disposal {
                         fail: Arc::new(AtomicBool::new(false)),
                         calls: calls.clone(),
                         resource: resource.clone(),
                         gate: None,
                     }),
-                },
+                ),
             );
         }
         let scope = owner.seal_archive_scope(&["root".into()]).unwrap();
@@ -757,16 +705,17 @@ mod archive_scope_tests {
             owner.publish_child_resources("child"),
             Err(ThreadAssemblyError::Closed)
         ));
+        assert!(owner.0.state().session.is_unpublished_child("child"));
+        owner.drain_archive_preparations(&scope).await.unwrap();
         assert!(
-            owner
+            !owner
                 .0
                 .state()
-                .activation
-                .unpublished_children
+                .session
+                .members
+                .entries
                 .contains_key("child")
         );
-        owner.drain_archive_preparations(&scope).await.unwrap();
-        assert!(!owner.0.state().members.entries.contains_key("child"));
         assert!(!resource.exists());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         drop(scope);
@@ -782,21 +731,18 @@ mod archive_scope_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let (entered, mut observed) = tokio::sync::watch::channel(false);
         let release = Arc::new(tokio::sync::Semaphore::new(0));
-        owner.0.state().activation.unpublished_children.insert(
+        owner.0.state().session.insert_unpublished_child_for_test(
             "child".into(),
-            UnpublishedChild {
-                retirement: Default::default(),
-                workspace: Default::default(),
-                parent: "root".into(),
-                cleanup: Default::default(),
-                disposal: Default::default(),
-                factory: ChildFactory::new(Disposal {
+            unpublished_child(
+                "root".into(),
+                crate::thread_assembler::child_resources::new_workspace_preparation(),
+                ChildFactory::new(Disposal {
                     fail: Arc::new(AtomicBool::new(false)),
                     calls: calls.clone(),
                     resource: resource.clone(),
                     gate: Some((entered, release.clone())),
                 }),
-            },
+            ),
         );
         let scope = owner.seal_archive_scope(&["root".into()]).unwrap();
         let caller = owner.clone();
@@ -807,14 +753,7 @@ mod archive_scope_tests {
         waiter.abort();
         assert!(waiter.await.unwrap_err().is_cancelled());
         assert!(resource.exists());
-        assert!(
-            owner
-                .0
-                .state()
-                .activation
-                .unpublished_children
-                .contains_key("child")
-        );
+        assert!(owner.0.state().session.is_unpublished_child("child"));
         let retry_scope = owner.seal_archive_scope(&["root".into()]).unwrap();
         let retry = owner.drain_archive_preparations(&retry_scope);
         tokio::pin!(retry);

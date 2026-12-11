@@ -45,14 +45,19 @@ members = [
     "code/pl-remote-helper",
     "code/pl-acp-install",
     "code/pl-studio-connectors",
+    "code/pl-studio-config",
+    "code/pl-studio-db-support",
     "code/pl-studio-migration",
     "code/pl-studio-protocol",
     "code/pl-studio-runtime",
+    "code/pl-studio-session",
+    "code/pl-studio-storage",
     "code/pl-studio-update",
     "code/pl-studio-statistics",
     "code/pl-studio-mcp",
     "code/pl-studio-acceptance",
     "code/pl-studio-cli",
+    "code/pl-studio-run-export",
     "code/anywork/rust",
     "xtask",
 ]
@@ -203,9 +208,14 @@ pl-tool-media-support = { path = "code/tools/support/media" }
 pl-remote-helper = { path = "code/pl-remote-helper" }
 pl-acp-install = { path = "code/pl-acp-install" }
 pl-studio-connectors = { path = "code/pl-studio-connectors" }
-pl-studio-migration = { path = "code/pl-studio-migration" }
+pl-studio-config = { path = "code/pl-studio-config" }
+pl-studio-db-support = { path = "code/pl-studio-db-support" }
+pl-studio-migration = { path = "code/pl-studio-migration", default-features = false }
+pl-studio-run-export = { path = "code/pl-studio-run-export" }
 pl-studio-protocol = { path = "code/pl-studio-protocol" }
-pl-studio-runtime = { path = "code/pl-studio-runtime" }
+pl-studio-runtime = { path = "code/pl-studio-runtime", default-features = false }
+pl-studio-session = { path = "code/pl-studio-session" }
+pl-studio-storage = { path = "code/pl-studio-storage" }
 pl-studio-update = { path = "code/pl-studio-update" }
 pl-studio-statistics = { path = "code/pl-studio-statistics" }
 pl-studio-mcp = { path = "code/pl-studio-mcp" }

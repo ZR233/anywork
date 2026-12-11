@@ -19,6 +19,7 @@ mod resources;
 pub(super) fn resume_for_startup(
     paths: &ConfigPaths,
     credentials: &dyn CredentialStore,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> anyhow::Result<()> {
     let journal_path = operation_dir(paths).join(JOURNAL_FILE_NAME);
     let bytes = match fs::read(&journal_path) {
@@ -35,7 +36,7 @@ pub(super) fn resume_for_startup(
         header.version == resources::VERSION,
         "unsupported configuration migration journal version"
     );
-    resources::resume(paths, credentials, &bytes)?;
+    resources::resume(paths, credentials, &bytes, agents)?;
     Ok(())
 }
 
@@ -44,12 +45,14 @@ pub(super) fn prepare_for_startup(
     credentials: &dyn CredentialStore,
     original: Option<&[u8]>,
     write: ResourceWriter<'_>,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> anyhow::Result<StudioConfig> {
-    resources::prepare(paths, credentials, original, write)
+    resources::prepare(paths, credentials, original, write, agents)
 }
 
-const JOURNAL_DIR_NAME: &str = "schema-migration";
-const JOURNAL_FILE_NAME: &str = "journal.json";
+use pl_studio_config::store::{
+    SCHEMA_MIGRATION_DIR as JOURNAL_DIR_NAME, SCHEMA_MIGRATION_JOURNAL as JOURNAL_FILE_NAME,
+};
 const ORIGINAL_DIR_NAME: &str = "original";
 const CANDIDATE_DIR_NAME: &str = "candidate";
 
@@ -84,7 +87,10 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
 }
 
 /// 迁移 journal 中用户 Profile 资源的唯一合法形状：`agents/<profile_id>.toml`。
-fn validate_profile_resource_path(relative_path: &str) -> Result<()> {
+fn validate_profile_resource_path(
+    relative_path: &str,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
+) -> Result<()> {
     let rejected = || {
         PureError::ConfigError(format!(
             "Studio config migration resource `{relative_path}` is not a user Agent Profile; existing files preserved"
@@ -99,7 +105,7 @@ fn validate_profile_resource_path(relative_path: &str) -> Result<()> {
     if profile_id.is_empty() || profile_id.contains('/') || profile_id.contains('\\') {
         return Err(rejected());
     }
-    validate_user_agent_profile_id(profile_id).map_err(|_| rejected())?;
+    validate_user_agent_profile_id(profile_id, agents).map_err(|_| rejected())?;
     Ok(())
 }
 
@@ -142,7 +148,8 @@ mod tests {
         let paths = ConfigPaths::from_config_dir(directory.path());
         fs::create_dir_all(paths.config_dir()).unwrap();
         fs::write(paths.config_file(), config).unwrap();
-        let store = crate::config::ConfigStore::new(paths);
+        let store =
+            crate::config::ConfigStore::new(paths, crate::config::test_config_environment());
         (directory, store)
     }
 
@@ -165,7 +172,8 @@ mod tests {
     #[test]
     fn current_schema_without_new_optional_fields_loads_without_migration() {
         let config = StudioConfig::default_config().expect("default config");
-        let base = crate::config::store::serialize_persisted_config(&config).expect("encode");
+        let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)
+            .expect("encode");
         let mut document: toml::Value = toml::from_str(&base).expect("parse");
         let table = document.as_table_mut().expect("document table");
         table.remove("delegation");
@@ -204,7 +212,8 @@ mod tests {
     #[test]
     fn schema_34_upgrades_to_current_preserving_backup_and_idempotence() {
         let config = StudioConfig::default_config().expect("default config");
-        let base = crate::config::store::serialize_persisted_config(&config).expect("encode");
+        let base = pl_studio_config::current_document::main::serialize_persisted_config(&config)
+            .expect("encode");
         let mut document: toml::Value = toml::from_str(&base).expect("parse");
         document["schema_version"] = toml::Value::Integer(34);
         let legacy_34 = toml::to_string(&document).expect("encode v34");
@@ -230,7 +239,8 @@ mod tests {
     #[test]
     fn pre_cutoff_main_and_v1_journal_fail_closed_preserving_originals() {
         let config = StudioConfig::default_config().expect("default config");
-        let current = crate::config::store::serialize_persisted_config(&config).expect("encode");
+        let current = pl_studio_config::current_document::main::serialize_persisted_config(&config)
+            .expect("encode");
         let mut document: toml::Value = toml::from_str(&current).expect("parse");
         document["schema_version"] = toml::Value::Integer(33);
         let legacy_33 = toml::to_string(&document).expect("encode v33");

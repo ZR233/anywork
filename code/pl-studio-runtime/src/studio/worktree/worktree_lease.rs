@@ -1,18 +1,17 @@
 use crate::agent::worktree::git_path::workspace_path_text;
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 
 use crate::studio::StudioStore;
-use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-use crate::studio::store::object::PersistedStudioObject;
+use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 mod identity;
 mod usage;
-pub(in crate::studio) use identity::resolve_physical_workspace;
 pub(crate) use identity::{WorkspaceEndpoint, WorkspaceIdentity};
+pub(in crate::studio) use identity::{resolve_physical_workspace, workspace_execution_key};
 pub(crate) use usage::WeakWorkspaceUsageLease;
 pub(in crate::studio) use usage::WorkspaceCloseSeal;
 pub use usage::WorkspaceUsageLease;
 
+#[cfg(test)]
 mod migration;
 
 #[cfg(test)]
@@ -22,70 +21,23 @@ mod binding_tests;
 #[cfg(test)]
 pub(in crate::studio) mod test_support;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::studio) enum WorktreeLeaseState {
-    Prepared,
-    Active,
-    Preserved,
-    CleanupRequested,
-    Cleaned,
-}
+/// 已保存的 lease 事实归 Storage 拥有；物理生命周期仍由本模块的 worktree owner 负责。
+pub(in crate::studio) use pl_studio_storage::worktree_lease::{
+    WorktreeLease, WorktreeLeaseOwnerKind, WorktreeLeaseState,
+};
 
-impl WorktreeLeaseState {
-    pub(in crate::studio) const fn label(self) -> &'static str {
-        match self {
-            Self::Prepared => "prepared",
-            Self::Active => "active",
-            Self::Preserved => "preserved",
-            Self::CleanupRequested => "cleanupRequested",
-            Self::Cleaned => "cleaned",
-        }
-    }
-}
-
-/// worktree lease 的归属类型：根会话自身工作区，或子智能体工作区。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::studio) enum WorktreeLeaseOwnerKind {
-    Session,
-    Child,
-}
-
-impl WorktreeLeaseOwnerKind {
-    pub(in crate::studio) const fn label(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Child => "child",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct WorktreeLease {
-    pub revision: u64,
-    pub state: WorktreeLeaseState,
-    pub owner_kind: WorktreeLeaseOwnerKind,
-    /// 归属 Thread id：`session` 为根会话自身，`child` 为子智能体 Thread。
-    pub owner_thread_id: String,
-    pub root_thread_id: String,
-    pub workspace_id: String,
-    pub ssh_alias: Option<String>,
-    pub repository_root: String,
-    pub path: String,
-    pub base_commit: String,
-}
-
-impl WorktreeLease {
-    /// Moves the lease to `state` and bumps its revision.
-    pub fn transition(&mut self, state: WorktreeLeaseState) {
-        self.revision = self.revision.saturating_add(1);
-        self.state = state;
-    }
-
+/// Physical lifecycle of a persisted lease: managed leaf allocation and Git registration stay
+/// with the worktree owner, so they are never part of the saved fact.
+pub(in crate::studio) trait WorktreeLeasePhysical {
     /// 该 lease 的稳定归属；不约束可变的 Git 分支或 HEAD。
-    pub(in crate::studio) fn ownership(&self) -> crate::agent::worktree::WorktreeOwnership {
+    fn ownership(&self) -> crate::agent::worktree::WorktreeOwnership;
+
+    /// 按稳定归属校验受管路径，Git 注册与仓库检查由物理边界负责。
+    fn validate_identity(&self) -> Result<(), crate::agent::worktree::WorktreeError>;
+}
+
+impl WorktreeLeasePhysical for WorktreeLease {
+    fn ownership(&self) -> crate::agent::worktree::WorktreeOwnership {
         use crate::agent::worktree::WorktreeOwnership;
         match self.owner_kind {
             WorktreeLeaseOwnerKind::Session => WorktreeOwnership::Session {
@@ -97,10 +49,7 @@ impl WorktreeLease {
         }
     }
 
-    /// 按稳定归属校验受管路径，Git 注册与仓库检查由物理边界负责。
-    pub(in crate::studio) fn validate_identity(
-        &self,
-    ) -> Result<(), crate::agent::worktree::WorktreeError> {
+    fn validate_identity(&self) -> Result<(), crate::agent::worktree::WorktreeError> {
         use crate::agent::worktree::{WorktreeError, WorktreeManager};
         let mismatch = |reason: &str| WorktreeError::IdentityMismatch(reason.to_owned());
         let repository_root = std::path::Path::new(&self.repository_root);
@@ -129,42 +78,15 @@ impl WorktreeLease {
     }
 }
 
-impl PersistedStudioObject for WorktreeLease {
-    type PersistenceDto = Self;
-
-    const OWNER_KIND: &'static str = "agent";
-    const OBJECT_KIND: &'static str = "worktreeLease";
-    const SCHEMA_VERSION: i64 = 5;
-
-    fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    fn to_persistence_dto(&self) -> Self::PersistenceDto {
-        self.clone()
-    }
-
-    fn from_persistence_dto(mut dto: Self::PersistenceDto) -> Result<Self> {
-        if dto.ssh_alias.is_some() {
-            dto.repository_root =
-                workspace_path_text(std::path::Path::new(&dto.repository_root), true)?;
-            dto.path = workspace_path_text(std::path::Path::new(&dto.path), true)?;
-        }
-        dto.validate_identity()?;
-        Ok(dto)
-    }
-
-    fn validate_owner(&self, owner_id: &str) -> Result<()> {
-        anyhow::ensure!(
-            owner_id == self.owner_thread_id,
-            "worktree lease owner identity mismatch"
-        );
-        Ok(())
-    }
-}
-
 pub(in crate::studio) async fn load_leases(store: &StudioStore) -> Result<Vec<WorktreeLease>> {
-    migration::load(store.database())
+    store
+        .product()
+        .load_worktree_leases(
+            pl_studio_migration::worktree_lease::normalize_historical_row::<WorktreeLease>,
+            // Physical identity runs inside the same startup transaction, so one rejected row
+            // rolls back every preceding upgrade instead of publishing a half-upgraded set.
+            |lease: &WorktreeLease| Ok(lease.validate_identity()?),
+        )
         .await
         .map_err(|error| error.context(WorktreeLeaseMigrationFailed))
 }

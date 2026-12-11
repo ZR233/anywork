@@ -657,6 +657,7 @@ fn metadata_less_payload(
     )?)
 }
 
+#[cfg(feature = "current-migration")]
 #[test]
 fn v4_migration_freezes_only_explicit_base_metadata_and_preserves_role_and_user_bytes() -> Result<()>
 {

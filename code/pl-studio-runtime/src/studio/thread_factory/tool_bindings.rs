@@ -207,14 +207,14 @@ impl StudioThreadFactory {
     pub(crate) fn revoke_tool_binding(&self, id: &str, binding: &ToolBinding) {
         binding.authorization.revoke();
         if let Some(scope) = self.resource_scope(id) {
-            scope.authorization_changed();
+            scope.tool_binding.authorization_changed();
         }
     }
 
     fn revoke_workspace_binding(&self, id: &str, binding: &ToolBinding) {
         binding.workspace_authorization.revoke();
         if let Some(scope) = self.resource_scope(id) {
-            scope.authorization_changed();
+            scope.tool_binding.authorization_changed();
         }
     }
 
@@ -257,7 +257,7 @@ impl StudioThreadFactory {
             {
                 binding.workspace_authorization.revoke();
                 binding.lifetime.invalidate_target();
-                scope.authorization_changed();
+                scope.tool_binding.authorization_changed();
                 if let Some(lease) = binding.lsp_lease {
                     drop(lease.close());
                 }
@@ -270,8 +270,11 @@ impl StudioThreadFactory {
         id: &str,
         scope: &std::sync::Arc<crate::session::NativeResources>,
     ) -> anyhow::Result<()> {
-        let lifetime =
-            scope.with_binding(|binding| binding.map(|binding| binding.lifetime.clone()));
+        let lifetime = scope.tool_binding.with_binding(
+            |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
+                binding.map(|binding| binding.lifetime.clone())
+            },
+        );
         if let Some(lifetime) = &lifetime {
             lifetime.cancel();
         }
@@ -279,8 +282,11 @@ impl StudioThreadFactory {
             Some(lifetime) => Some(lifetime.gate.lock().await),
             None => None,
         };
-        let lsp_lease =
-            scope.with_binding(|binding| binding.and_then(|binding| binding.lsp_lease.clone()));
+        let lsp_lease = scope.tool_binding.with_binding(
+            |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
+                binding.and_then(|binding| binding.lsp_lease.clone())
+            },
+        );
         let (mcp_result, lsp_result) = tokio::join!(self.shutdown_scope_mcp(scope), async {
             match lsp_lease {
                 Some(lease) => lease.close().await.map_err(anyhow::Error::from),
@@ -290,7 +296,7 @@ impl StudioThreadFactory {
         // Preserve the binding when either owner failed, so close can be retried.
         mcp_result?;
         lsp_result?;
-        scope.release_binding();
+        scope.tool_binding.release_binding();
         if lifetime.is_some() {
             self.notify_lsp_binding_changed();
         }
@@ -436,9 +442,10 @@ impl StudioThreadFactory {
                 ));
             }
         }
-        let resources = self.services.store.resources_at(
+        let resources = self.services.store.product().resources_at(
             self.services
                 .store
+                .product()
                 .session_resources_dir_for(&thread.workspace_id, &thread.id)
                 .map_err(|error| resource_error("resolve refreshed session resources", error))?,
         );

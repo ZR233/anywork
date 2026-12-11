@@ -257,11 +257,14 @@ impl StudioRuntime {
             Some(alias) => Some(self.ssh_manager.subscribe_executor(alias).await),
             None => None,
         };
+        #[cfg(feature = "bot")]
         let bot_config = if child {
             None
         } else {
             Some(self.bots.subscribe_tool_scope(&project.id).await)
         };
+        #[cfg(not(feature = "bot"))]
+        let bot_config = None;
         let mut subscriptions = SourceSubscriptions {
             native,
             models: [None, None],
@@ -279,7 +282,10 @@ impl StudioRuntime {
         let mut attempted = None;
         let mut observed_ssh_loss = None;
         let mut lsp_bundle_revision = None;
+        #[cfg(feature = "bot")]
         let mut bot_tools = None;
+        #[cfg(not(feature = "bot"))]
+        let bot_tools = None;
         let mut child_tools = None;
         let mut model_keys = [None, None];
         let mut model_context = None;
@@ -302,6 +308,7 @@ impl StudioRuntime {
                     .map(|lease| lease.subscribe_tool_readiness());
                 lsp_bundle_revision = Some(snapshot.runtime_bundle.revision);
             }
+            #[cfg(feature = "bot")]
             if let Some(updates) = subscriptions.bot_config.as_mut() {
                 let revision = *updates.borrow_and_update();
                 if !bot_tools.is_some_and(|(previous, _)| previous == revision) {
@@ -460,6 +467,8 @@ impl StudioRuntime {
                     &self.config_runtime,
                     &snapshot,
                     self.store.location_resolver(id),
+                    &self.thread_modes,
+                    self.thread_factory.instructions().clone(),
                 )?;
                 let attempt_id = uuid::Uuid::new_v4();
                 let identity = format!("{}:{attempt_id}", configuration.desired()).into();

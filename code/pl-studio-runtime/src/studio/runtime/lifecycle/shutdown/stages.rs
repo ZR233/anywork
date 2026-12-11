@@ -318,6 +318,7 @@ pub(super) mod stage_order {
     pub(in crate::studio::runtime::lifecycle::shutdown) const SSH: usize = 15;
     pub(in crate::studio::runtime::lifecycle::shutdown) const CHATGPT_AUTH: usize = 17;
     pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_AUTH: usize = 18;
+    #[cfg(feature = "bot")]
     pub(in crate::studio::runtime::lifecycle::shutdown) const BOTS: usize = 19;
     pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_INSTALL: usize = 20;
     pub(in crate::studio::runtime::lifecycle::shutdown) const ACCOUNT_USAGE: usize = 21;

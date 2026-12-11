@@ -11,6 +11,7 @@ import '../../domain/models/timeline_commands.dart';
 import '../../features/conversation/timeline/live_status/live_status_state.dart'
     show LiveStatusView;
 import '../../features/conversation/timeline/state/timeline_display_diagnostics.dart';
+import '../../features/conversation/timeline/state/timeline_connection_pairing.dart';
 import '../../features/conversation/timeline/state/timeline_display_unit.dart';
 import '../../features/conversation/timeline/state/timeline_feed_projection.dart';
 import '../../features/conversation/timeline/state/timeline_image_resources.dart';
@@ -21,6 +22,12 @@ import '../../features/conversation/timeline/state/timeline_view_state.dart';
 export '../../features/conversation/timeline/state/timeline_view_state.dart';
 
 const _maxPausedItems = 64;
+
+/// One displayed row: the fact it renders plus an optional folded recovery.
+typedef _DisplayRow = ({
+  TimelineItem item,
+  TimelineConnectionIncident? incident,
+});
 
 ClientResourceId _resourceId() {
   final random = Random.secure();
@@ -200,12 +207,14 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   Message? _message(String id) =>
       _controller.messages.where((message) => message.id == id).firstOrNull;
 
-  Message _project(TimelineItem item) => timelineFeedMessage(
-    item,
-    expansion: item is TimelineWorkGroup
-        ? _expansions.putIfAbsent(item.id, TimelineExpansionIntent.new)
-        : null,
-  );
+  Message _project(TimelineItem item, {TimelineConnectionIncident? incident}) =>
+      timelineFeedMessage(
+        item,
+        expansion: item is TimelineWorkGroup
+            ? _expansions.putIfAbsent(item.id, TimelineExpansionIntent.new)
+            : null,
+        incident: incident,
+      );
 
   void _bindExpansion(Message message) {
     final unit = message.metadata?[timelineDisplayUnitKey];
@@ -232,8 +241,11 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   }
 
   Future<void> _reset(TimelineReset patch) => _mutate(() async {
-    final retained = {for (final item in patch.items) item.id};
-    final messages = patch.items.map(_project).toList();
+    final rows = _foldWithin(patch.items);
+    final retained = {for (final row in rows) row.item.id};
+    final messages = [
+      for (final row in rows) _project(row.item, incident: row.incident),
+    ];
     await _controller.setMessages(messages, animated: false);
     if (!canRead) return;
     for (final id in _expansions.keys.toList()) {
@@ -249,21 +261,75 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   Future<void> _insert(List<TimelineItem> items, {bool prepend = false}) =>
       _mutate(() async {
         if (items.isEmpty) return;
-        final messages = items.map(_project).toList();
-        await _controller.insertAllMessages(
-          messages,
-          index: prepend ? 0 : null,
-          animated: false,
-        );
+        final rows = _foldWithin(items);
+        final folded = <Message>[];
+        if (!prepend) await _foldAcrossAppend(rows, folded);
+        final messages = [
+          for (final row in rows) _project(row.item, incident: row.incident),
+        ];
+        if (messages.isNotEmpty) {
+          await _controller.insertAllMessages(
+            messages,
+            index: prepend ? 0 : null,
+            animated: false,
+          );
+        }
         if (!canRead) return;
-        messages.forEach(_bindExpansion);
+        for (final message in [...folded, ...messages]) {
+          _bindExpansion(message);
+        }
         if (prepend) {
           appliedPrepends++;
         } else {
           appliedAppends++;
         }
-        _recordApplied(prepend ? 'prepend' : 'append', messages.length);
+        _recordApplied(
+          prepend ? 'prepend' : 'append',
+          folded.length + messages.length,
+        );
       });
+
+  /// Folds the adjacent connection facts of one contiguous batch into one row.
+  ///
+  /// Only rows inside the delivered batch are compared, so a fact whose
+  /// neighbour lies beyond an unloaded page edge stays on its own.
+  List<_DisplayRow> _foldWithin(List<TimelineItem> items) {
+    final rows = <_DisplayRow>[];
+    for (final item in items) {
+      final previous = rows.isEmpty ? null : rows.last;
+      if (previous != null && previous.incident == null) {
+        final incident = pairTimelineConnection(previous.item, item);
+        if (incident != null) {
+          rows[rows.length - 1] = (item: previous.item, incident: incident);
+          continue;
+        }
+      }
+      rows.add((item: item, incident: null));
+    }
+    return rows;
+  }
+
+  /// Collapses a live append onto the displayed tail when both facts are
+  /// adjacent in the current window.
+  Future<void> _foldAcrossAppend(
+    List<_DisplayRow> rows,
+    List<Message> folded,
+  ) async {
+    final tail = _controller.messages.lastOrNull;
+    if (tail == null || rows.isEmpty) return;
+    final first = rows.first;
+    if (first.incident != null) return;
+    if (timelineConnectionIncidentOf(tail) != null) return;
+    final incident = pairTimelineConnection(
+      timelineFeedItemOf(tail),
+      first.item,
+    );
+    if (incident == null) return;
+    rows.removeAt(0);
+    final message = _project(incident.disconnected, incident: incident);
+    await _controller.updateMessage(tail, message);
+    folded.add(message);
+  }
 
   void _recordApplied(String placement, int count) {
     developer.Timeline.instantSync(
@@ -276,18 +342,6 @@ final class TimelineDisplayLease implements TimelineUiControllers {
       },
     );
   }
-
-  Future<void> _update(TimelineItem item) => _mutate(() async {
-    if (_pausedItems.containsKey(item.id)) {
-      _pausedItems[item.id] = item;
-      return;
-    }
-    final previous = _message(item.id);
-    if (previous == null || timelineFeedItemOf(previous) == item) return;
-    final message = _project(item);
-    await _controller.updateMessage(previous, message);
-    if (canRead) _bindExpansion(message);
-  });
 
   Future<void> _remove(String id) => _mutate(() async {
     if (_pausedItems.remove(id) != null) {
@@ -631,8 +685,6 @@ final class TimelineSessionOwner {
           } else {
             await display._insert(items);
           }
-        case TimelineUpdate(:final item):
-          await display._update(item);
         case TimelineRemove(:final itemId):
           await display._remove(itemId);
       }

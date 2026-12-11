@@ -192,26 +192,46 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
   ),
 );
 
-/// One bridge feed whose producer keeps emitting until the test ends it.
+/// One bridge feed whose pull frames remain available until the test closes it.
 final class _FakeBridgeFeed
     implements frb_statistics.BridgeAgentStatisticsFeed {
   final _events = StreamController<frb.BridgeAgentStatisticsFeedEvent>();
+  late final _frames = StreamIterator(_events.stream);
+  final secondPullStarted = Completer<void>();
+  Completer<frb.BridgeAgentStatisticsFeedEvent?>? secondPullResponse;
+  int _pulls = 0;
   int requestCloseCalls = 0;
   int closeCalls = 0;
   int closeFailures = 0;
   bool _disposed = false;
+  Object? nextError;
 
   void emit(frb.BridgeAgentStatisticsFeedEvent event) => _events.add(event);
+
+  void fail(Object error) => nextError = error;
 
   @override
   Future<frb.BridgeAgentKey> agent() async => _bridgeAgent;
 
   @override
-  Stream<frb.BridgeAgentStatisticsFeedEvent> events() => _events.stream;
+  Future<frb.BridgeAgentStatisticsFeedEvent?> next() async {
+    if (_events.isClosed) return null;
+    final error = nextError;
+    nextError = null;
+    if (error != null) throw error;
+    if (++_pulls == 2) {
+      secondPullStarted.complete();
+      final response = secondPullResponse;
+      if (response != null) return response.future;
+    }
+    return await _frames.moveNext() ? _frames.current : null;
+  }
 
   @override
-  Future<void> requestClose() async {
+  void requestClose() {
     requestCloseCalls++;
+    unawaited(_frames.cancel());
+    unawaited(_events.close());
   }
 
   @override
@@ -398,9 +418,13 @@ void main() {
       feed = FrbAgentStatisticsFeed(bridge);
     });
 
-    test('maps snapshots and deletions and ends on Closed', () async {
+    test('maps snapshots and deletions and ends after close', () async {
       final received = <AgentStatisticsEvent>[];
-      final done = feed.events().forEach(received.add);
+      final deletion = Completer<void>();
+      final done = feed.events().forEach((event) {
+        received.add(event);
+        if (event is AgentStatisticsDeletedEvent) deletion.complete();
+      });
       bridge.emit(
         frb.BridgeAgentStatisticsFeedEvent.snapshot(snapshot: _bridgeSnapshot),
       );
@@ -410,7 +434,8 @@ void main() {
           revision: BigInt.from(9),
         ),
       );
-      bridge.emit(const frb.BridgeAgentStatisticsFeedEvent.closed());
+      await deletion.future;
+      feed.requestClose();
       await done;
       expect(received, hasLength(2));
       expect(
@@ -425,18 +450,16 @@ void main() {
             .having((event) => event.agent, 'agent', _agent)
             .having((event) => event.revision, 'revision', 9),
       );
-      expect(bridge.requestCloseCalls, 0);
+      expect(bridge.requestCloseCalls, 1);
     });
 
-    test('a failure event surfaces as the mapped StatisticsFailure', () async {
-      bridge.emit(
-        const frb.BridgeAgentStatisticsFeedEvent.failure(
-          error: frb_error.BridgeError(
-            code: frb_error.BridgeErrorCode.protocol,
-            message: 'bad frame',
-            retryable: false,
-            correlationId: 'correlation-1',
-          ),
+    test('a pull failure surfaces as the mapped StatisticsFailure', () async {
+      bridge.fail(
+        const frb_error.BridgeError(
+          code: frb_error.BridgeErrorCode.protocol,
+          message: 'bad frame',
+          retryable: false,
+          correlationId: 'correlation-1',
         ),
       );
       await expectLater(
@@ -459,21 +482,48 @@ void main() {
     });
 
     test(
+      'a second listen fails without restarting the pull baseline',
+      () async {
+        final first = feed.events().listen((_) {});
+        await expectLater(
+          feed.events().toList(),
+          throwsA(
+            isA<StatisticsFailure>()
+                .having(
+                  (failure) => failure.code,
+                  'code',
+                  StudioFailureCode.invalidArgument,
+                )
+                .having(
+                  (failure) => failure.category,
+                  'category',
+                  StatisticsFailureCategory.protocol,
+                ),
+          ),
+        );
+        feed.requestClose();
+        await first.cancel();
+      },
+    );
+
+    test(
       'requestClose seals admission: a late event is not delivered',
       () async {
         final received = <AgentStatisticsEvent>[];
+        final inFlight = Completer<frb.BridgeAgentStatisticsFeedEvent?>();
+        bridge.secondPullResponse = inFlight;
         final done = feed.events().forEach(received.add);
         bridge.emit(
           frb.BridgeAgentStatisticsFeedEvent.snapshot(
             snapshot: _bridgeSnapshot,
           ),
         );
-        await Future<void>.delayed(Duration.zero);
+        await bridge.secondPullStarted.future;
         expect(received, hasLength(1));
 
         feed.requestClose();
         feed.requestClose();
-        bridge.emit(
+        inFlight.complete(
           frb.BridgeAgentStatisticsFeedEvent.snapshot(
             snapshot: frb.BridgeAgentStatisticsSnapshot(
               agent: _bridgeAgent,

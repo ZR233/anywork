@@ -8,9 +8,11 @@ use super::{
     SNAPSHOT_FORMAT, SNAPSHOT_VERSION,
 };
 use crate::agent::definition::{
-    AgentDefinitionOrigin, AgentDefinitionScope, AgentUsageBinding, FEISHU_ROOT_ID,
-    usage_binding_matches_scope,
+    AgentDefinitionOrigin, AgentDefinitionScope, AgentUsageBinding, usage_binding_matches_scope,
 };
+
+#[cfg(feature = "current-migration")]
+use crate::agent::definition::FEISHU_ROOT_ID;
 
 /// Decodes the current instruction snapshot.
 ///
@@ -151,8 +153,11 @@ impl InstructionSnapshot {
             protocol,
             capabilities.delegation_available,
         );
-        let preference = delegation
-            .and_then(|selection| crate::studio::delegation::preference_prompt(catalog, selection));
+        let preference = delegation.and_then(|selection| {
+            crate::studio::delegation::preference_prompt(selection, |preference| {
+                catalog.delegation_preference(preference)
+            })
+        });
         self.apply_capability_instructions(catalog, capabilities, preference.as_deref());
     }
 }
@@ -227,6 +232,7 @@ pub(super) fn validate(snapshot: &InstructionSnapshot) -> Result<()> {
 
 /// Version-2 shape validation is migration-only: validate the old root-ID rule before deriving
 /// the generic Agent block shape carried by the current representation.
+#[cfg(feature = "current-migration")]
 pub(super) fn validate_v2(snapshot: &InstructionSnapshot) -> Result<()> {
     reject_misplaced_role_sources(snapshot)?;
     let agents = role_blocks(snapshot, InstructionSourceKind::AgentDefinition)?;

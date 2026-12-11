@@ -3,7 +3,6 @@ use crate::studio::session_runtime::pending_delivery::{
     PENDING_NATIVE_DELIVERY_FORMAT, PENDING_NATIVE_DELIVERY_VERSION, PendingNativeDelivery,
 };
 use any_agent::thread::extensions::ExtensionMutation;
-use any_agent::thread::history_sink::HistorySink;
 
 fn report(evidence: &str) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let child = Fixture::protocol("child", Some("parent"));
@@ -118,7 +117,7 @@ async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Re
 
         let resources = close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         fixture
             .owner
             .acknowledge_review_exception(&parent.id, exception.clone(), false)
@@ -187,8 +186,8 @@ async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() 
     save_cold_thread(&store, &parent).await?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
-    let services = fixture.owner.0.state().agent_services.clone().unwrap();
+    resources.install(&fixture.owner).await?;
+    let services = fixture.owner.0.state().host.agent_services.clone().unwrap();
     let source_thread = fixture.add("child", Some("parent")).await?;
     source_thread
         .send_message(any_agent::thread::inbox::ThreadMessage {
@@ -212,7 +211,10 @@ async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() 
             },
         )
         .await?;
-    let channel = store.thread_persistence().history_channel(&child.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&child.id);
     let through = channel.handoff_ticket();
     channel.await_handoff_durable(&child.id, through).await?;
 
@@ -308,7 +310,7 @@ async fn save_accepted_marker(
     let epoch = thread.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread.clone()),
@@ -349,7 +351,7 @@ async fn accepted_pending_replay_rejects_conflicting_resident_body_without_wakin
         save_accepted_marker(&store, &parent, &original, &pending, false).await?;
         let resources = close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         let result = fixture
             .owner
             .recover_pending_native_deliveries(&parent)
@@ -388,7 +390,7 @@ async fn accepted_pending_replay_cleans_up_without_readmitting_even_after_identi
         save_accepted_marker(&store, &parent, &original, &pending, pruned).await?;
         let resources = close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         for _ in 0..2 {
             fixture
                 .owner
@@ -462,6 +464,12 @@ fn pending_protocol_preserves_original_identity_and_rejects_tampering() -> Resul
 async fn durable_terminal_recovers_before_first_recipient_pending_flush() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+    // The reopen below restores an existing installation, which requires both databases.
+    let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
+    crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+        .await?
+        .close()
+        .await?;
     let parent = Fixture::protocol("parent", None);
     let child = Fixture::protocol("child", Some("parent"));
     save_cold_thread(&store, &parent).await?;
@@ -473,7 +481,7 @@ async fn durable_terminal_recovers_before_first_recipient_pending_flush() -> Res
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     assert_eq!(
         fixture.owner.acknowledge_parent_reports(&child).await?,
         ParentReportAcknowledgement::Proven
@@ -536,9 +544,9 @@ async fn replay_after_recipient_acceptance(before_source_ack: bool) -> Result<()
     {
         let resources = close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         // Recipient acceptance/cleanup completes, but the terminal operation has not yet settled.
-        let services = fixture.owner.0.state().agent_services.clone().unwrap();
+        let services = fixture.owner.0.state().host.agent_services.clone().unwrap();
         if !before_source_ack {
             services
                 .redeliver_parent_report(&fixture.owner, &parent.id, original.clone())
@@ -584,7 +592,7 @@ async fn replay_after_recipient_acceptance(before_source_ack: bool) -> Result<()
     let epoch = thread.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread),
@@ -598,7 +606,7 @@ async fn replay_after_recipient_acceptance(before_source_ack: bool) -> Result<()
     let store = StudioStore::open(path).await?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     assert_eq!(
         fixture.owner.acknowledge_parent_reports(&child).await?,
         ParentReportAcknowledgement::Proven
@@ -631,6 +639,12 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("data/studio.sqlite");
     let store = StudioStore::open(path.clone()).await?;
+    // The reopen below reads an existing installation, which requires both databases.
+    let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
+    crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+        .await?
+        .close()
+        .await?;
     let parent = Fixture::protocol("parent", None);
     let child = Fixture::protocol("child", Some("parent"));
     save_cold_thread(&store, &parent).await?;
@@ -663,7 +677,7 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     let epoch = thread.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread),
@@ -684,8 +698,9 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
         .await?;
     reader.close().await;
     let envelope: serde_json::Value = serde_json::from_str(&event.payload_json)?;
-    let resources =
-        crate::resource_store::FileResourceStore::new(store.session_resources_dir(&child.id)?);
+    let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+        store.product().session_resources_dir(&child.id)?,
+    );
     let bytes = crate::studio::history_resources::read_material(
         &resources,
         &envelope["content"]["obligation"],
@@ -741,10 +756,14 @@ async fn live_terminal_waits_for_exact_source_history_handoff_before_recipient_a
             None,
         )
         .await?;
-    let channel = store.thread_persistence().history_channel(&child.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&child.id);
     let authority = Arc::new(TerminalAuthority::capture(&write.state)?);
-    sink.admit(&child.id, write)?;
+    sink.admit_export(&child.id, write.clone())?;
     let database = store
+        .product()
         .session_paths(&child.workspace_id, &child.id)?
         .history_database();
     let blocker = sea_orm::Database::connect(
@@ -763,10 +782,10 @@ async fn live_terminal_waits_for_exact_source_history_handoff_before_recipient_a
         })
         .await?;
     // The reliable handoff is accepted, but its actual source SQLite transaction cannot commit.
-    channel.accept_prepared(None, prepared)?;
+    channel.accept_prepared(&write, prepared)?;
     let resources = close_factory(&store)?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
+    resources.install(&fixture.owner).await?;
     fixture
         .owner
         .start_terminal_delivery(Arc::new(TerminalDelivery {

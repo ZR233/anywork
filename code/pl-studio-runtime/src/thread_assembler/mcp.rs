@@ -1,6 +1,7 @@
 //! MCP tools and resource façades share the Thread's persistent media host.
-use super::{StudioThreadTools, ThreadAssemblyError, media::MediaHost};
+use super::{StudioThreadTools, ThreadAssemblyError};
 use any_agent::tool::opaque::{Registration, ToolExposure};
+use pl_studio_session::MediaHost;
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 use pl_tool::mcp::{McpTurnLease, thread::ThreadMcpTool};
 use std::sync::Arc;
@@ -132,7 +133,9 @@ mod tests {
             })
             .await??;
             let mut tools = StudioThreadTools::selected(
-                crate::resource_store::FileResourceStore::new(root.path().join("resources")),
+                pl_studio_storage::resource_store::FileResourceStore::new(
+                    root.path().join("resources"),
+                ),
                 Vec::new(),
             );
             tools.capabilities.mcp = true;

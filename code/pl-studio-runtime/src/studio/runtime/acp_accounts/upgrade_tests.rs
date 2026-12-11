@@ -29,7 +29,7 @@ fn peer_wrapper_script(version: &str) -> Vec<u8> {
 async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() -> Result<()> {
     let fixture = Fixture::disabled("replay").await?;
     seed_synthetic_install_version(
-        &fixture.runtime.store,
+        fixture.runtime.store.product().paths(),
         "1.5.2",
         &peer_wrapper_script("1.5.2"),
     );
@@ -65,7 +65,7 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
 
         // Upgrade installation on disk and notify accounts owner.
         seed_synthetic_install_version(
-            &fixture.runtime.store,
+            fixture.runtime.store.product().paths(),
             "1.5.3",
             &peer_wrapper_script("1.5.3"),
         );
@@ -120,7 +120,7 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
 async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close() -> Result<()> {
     let fixture = Fixture::disabled("replay").await?;
     seed_synthetic_install_version(
-        &fixture.runtime.store,
+        fixture.runtime.store.product().paths(),
         "1.5.2",
         &peer_wrapper_script("1.5.2"),
     );
@@ -169,7 +169,7 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
 
         // Upgrade installation while active session is open: connection must NOT switch yet.
         seed_synthetic_install_version(
-            &fixture.runtime.store,
+            fixture.runtime.store.product().paths(),
             "1.5.3",
             &peer_wrapper_script("1.5.3"),
         );

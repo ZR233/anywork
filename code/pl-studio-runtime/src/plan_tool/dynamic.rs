@@ -1,6 +1,7 @@
 //! Studio adapter bridging the standalone `pl-tool-plan` tool family onto `CallContext`.
 
-use super::types::{AgentSessionPlanState, LegacyAgentSessionPlanState};
+pub use super::types::PLAN_EXTENSION;
+use super::types::{AgentSessionPlanState, PLAN_PAYLOAD_FORMAT as FORMAT, PLAN_PAYLOAD_VERSION};
 use crate::plan_tool::state::AgentSessionPlanOptions;
 use crate::thread_assembler::ThreadAssemblyError;
 use crate::tool_json::{JsonToolInput, json_output, put_extension};
@@ -25,14 +26,8 @@ use pl_tool_plan::{
 use schemars::JsonSchema;
 use std::sync::{Arc, Mutex};
 
-pub const PLAN_EXTENSION: &str = "studio.plan";
-const FORMAT: &str = "pl.studio.plan";
-const PLAN_PAYLOAD_VERSION: u32 = 2;
-
 #[derive(Debug, thiserror::Error)]
 enum PlanPayloadError {
-    #[error("unsupported plan payload {format} version {version}")]
-    Unsupported { format: String, version: u32 },
     #[error("invalid plan host context")]
     Context,
 }
@@ -51,77 +46,16 @@ pub fn encode_plan_state(state: &AgentSessionPlanState) -> Result<OpaquePayload,
     .map_err(ToolError::new)
 }
 
-/// Decodes the current `pl.studio.plan` payload.
-///
-/// Version 1, including the pre-unification shape, is accepted only by [`migrate_plan_payload`].
-///
-/// # Errors
-/// Rejects unknown payload formats, obsolete versions, corrupt plan state, and excessive content.
-pub fn decode_plan_state(payload: &OpaquePayload) -> Result<AgentSessionPlanState, ToolError> {
-    if payload.format() != FORMAT || payload.version() != PLAN_PAYLOAD_VERSION {
-        return Err(ToolError::new(PlanPayloadError::Unsupported {
-            format: payload.format().into(),
-            version: payload.version(),
-        }));
-    }
-    let state = serde_json::from_str(payload.content()).map_err(ToolError::new)?;
-    crate::plan_tool::state::validate_session_state_size(&state).map_err(ToolError::new)?;
-    Ok(state)
+#[cfg(feature = "current-migration")]
+pub(crate) fn migrate_plan_payload(
+    payload: &OpaquePayload,
+) -> anyhow::Result<Option<OpaquePayload>> {
+    pl_studio_migration::current::plan::upgrade(payload, encode_plan_state)
 }
 
-/// Upgrades a saved version-1 plan payload at the recovery migration boundary.
-///
-/// Current payloads are returned unchanged. A version-1 payload is re-encoded as version 2;
-/// the pre-unification shape is converted only here.
-///
-/// # Errors
-/// Rejects an unsupported plan version or a payload that cannot be converted.
-pub fn migrate_plan_payload(payload: &OpaquePayload) -> anyhow::Result<Option<OpaquePayload>> {
-    if payload.format() != FORMAT {
-        return Ok(None);
-    }
-    if payload.version() == PLAN_PAYLOAD_VERSION {
-        return Ok(None);
-    }
-    anyhow::ensure!(
-        payload.version() == 1,
-        "unsupported plan payload {} version {}",
-        payload.format(),
-        payload.version()
-    );
-    let state = decode_saved_v1(payload)?;
-    Ok(Some(encode_plan_state(&state)?))
-}
+pub use pl_studio_session::plan_projection::decode_plan_state;
 
-fn decode_saved_v1(payload: &OpaquePayload) -> Result<AgentSessionPlanState, ToolError> {
-    let state = if let Ok(value) = serde_json::from_str::<serde_json::Value>(payload.content())
-        && value.get("plan").is_none()
-        && (value.get("state").is_some()
-            || value.get("revision").is_some()
-            || value.get("historyTail").is_some())
-    {
-        let legacy: LegacyAgentSessionPlanState =
-            serde_json::from_value(value).map_err(ToolError::new)?;
-        legacy.into()
-    } else {
-        serde_json::from_str(payload.content()).map_err(ToolError::new)?
-    };
-    crate::plan_tool::state::validate_session_state_size(&state).map_err(ToolError::new)?;
-    Ok(state)
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PlanConfirmationPrompt {
-    pub question: crate::UserQuestion,
-    pub expected_plan_revision: u64,
-    pub plan_hash: String,
-    /// Preserved inside the confirmation prompt itself so history reads remain self-contained.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_version: Option<u64>,
-    pub created_at: i64,
-    pub presentation: crate::MessagePresentation,
-}
+pub(crate) use pl_studio_session::plan_confirmation::PlanConfirmationPrompt;
 
 pub(crate) fn confirmation_question(plan: String) -> UserQuestion {
     UserQuestion {
@@ -594,6 +528,7 @@ mod migration_tests {
     use super::*;
     use any_agent::context::OpaquePayload;
 
+    #[cfg(feature = "current-migration")]
     #[test]
     fn version_one_legacy_shape_migrates_once_and_hot_decode_rejects_it() {
         let hash = any_agent::context::content_hash(b"keep");
@@ -626,6 +561,7 @@ mod migration_tests {
         assert!(migrate_plan_payload(&current).unwrap().is_none());
     }
 
+    #[cfg(feature = "current-migration")]
     #[test]
     fn version_one_current_shape_is_rewrapped_without_changing_fields() {
         let state = AgentSessionPlanState::with_document(PlanState::Drafting, 3, "body", 1_000);

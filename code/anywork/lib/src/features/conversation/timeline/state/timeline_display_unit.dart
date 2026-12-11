@@ -64,11 +64,6 @@ final class TimelineDisplayUnit {
   final int blockOrder;
   final WorkDisplayBlock body;
   final TimelineExpansionIntent expansion;
-  DisplayBlockState get state =>
-      body.groupClosed ? DisplayBlockState.sealed : DisplayBlockState.open;
-  bool get executionPresent => body.executionPresent;
-  bool get hasUnfinishedMembers => body.unfinishedCount > 0;
-  String? get thinkingSummary => body.summary;
   WorkTiming get timing => body.timing;
 }
 

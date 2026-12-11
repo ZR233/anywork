@@ -17,17 +17,17 @@ use pl_model::config::AccountId;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::StudioStore;
 use crate::account_usage::{AccountUsageQueryOutcome, query_account_usage};
 use crate::config::{ConfigRuntime, ConfigRuntimeSnapshot};
 use crate::studio::ids::unix_seconds;
 use crate::studio::store::settings::payload::KEY as CACHE_KEY;
+use pl_studio_storage::studio_store::StudioStorage;
 
 use super::task_registry::{RetainedTaskRegistry, business_task_result};
 
 #[derive(Clone)]
 pub(crate) struct AccountUsageRuntime {
-    store: StudioStore,
+    storage: StudioStorage,
     config: ConfigRuntime,
     state: Arc<Mutex<UsageState>>,
     tasks: Arc<Mutex<UsageTasks>>,
@@ -107,9 +107,9 @@ impl crate::config::SettingsCommitObserver for UsageConfigObserver {
 }
 
 impl AccountUsageRuntime {
-    pub(crate) fn new(store: StudioStore, config: ConfigRuntime) -> Self {
+    pub(crate) fn new(storage: StudioStorage, config: ConfigRuntime) -> Self {
         Self {
-            store,
+            storage,
             config,
             updates: watch::channel(()).0,
             state: Arc::new(Mutex::new(UsageState::default())),
@@ -124,7 +124,7 @@ impl AccountUsageRuntime {
 
     pub(crate) async fn load_cache(&self) -> Result<()> {
         let config = self.config.read()?;
-        if let Some(value) = self.store.load_setting(CACHE_KEY).await? {
+        if let Some(value) = self.storage.settings_store().get(CACHE_KEY) {
             // The value is already the current payload: the Settings schema migration
             // boundary converted any historical bytes exactly once. Loading only binds
             // the retained observations to the current configuration; it never writes.
@@ -271,7 +271,10 @@ impl AccountUsageRuntime {
         }
         let encoded = cache::encode(&self.state.lock().unwrap_or_else(PoisonError::into_inner))?;
         // Worker is never aborted while this durable operation is in flight.
-        self.store.save_setting(CACHE_KEY, &encoded).await?;
+        self.storage
+            .settings_store()
+            .put(CACHE_KEY, &encoded)
+            .await?;
         Ok(())
     }
 

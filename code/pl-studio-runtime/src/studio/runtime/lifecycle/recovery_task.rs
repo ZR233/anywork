@@ -14,7 +14,7 @@ impl StudioRuntime {
             "runtime is not ready"
         );
         self.start_recovery_scan().await;
-        for (_, thread) in self.sessions.observed_threads() {
+        for (_, thread) in self.session_service.table().observed_threads() {
             if !thread.snapshot().tool_cleanup.failures.is_empty() {
                 thread.retry_tool_cleanup().await?;
             }

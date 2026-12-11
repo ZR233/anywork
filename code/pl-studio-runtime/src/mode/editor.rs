@@ -10,11 +10,10 @@ use crate::mode::{
     ThreadModeValidationResult, WorkflowPreviewRequest, WorkflowPreviewSnapshot,
 };
 use crate::workflow_tool::{MAX_WORKFLOW_STATES, WorkflowDefinition};
+use pl_studio_config::mode_document::MAX_MODE_DOCUMENT_BYTES;
 
 use super::{RegisteredThreadMode, ThreadModeManagerError as ManagerError};
 
-/// Upper bound for one persisted or submitted Mode document.
-pub(crate) const MAX_MODE_DOCUMENT_BYTES: usize = 256 * 1024;
 const MAX_LAYOUT_ABSOLUTE_COORDINATE: f64 = 1_000_000.0;
 
 /// Validate and canonicalize one complete authoring document.

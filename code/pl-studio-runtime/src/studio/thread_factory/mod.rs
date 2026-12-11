@@ -65,9 +65,29 @@ pub(in crate::studio) struct StudioThreadServices {
     pub skills: crate::studio::runtime::SkillCatalogRuntime,
     pub thread_modes: crate::mode::ThreadModeManager,
     pub ssh_manager: Arc<pl_tool::remote::SshManager>,
-    pub bots: crate::connectors::manager::ConnectorManager,
-    pub run_export: Option<Arc<crate::studio::runtime::run_export::RunExportCoordinator>>,
+    pub bot_tools: Option<Arc<dyn BotToolProvider>>,
+    pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
     pub non_interactive: bool,
+}
+
+/// Connector-backed capabilities used during native Thread preparation.
+pub(in crate::studio) trait BotToolProvider: Send + Sync {
+    fn registrations<'a>(
+        &'a self,
+        project_id: &'a str,
+        frozen_enabled: Option<bool>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<
+            Vec<any_agent::tool::opaque::Registration>,
+            crate::thread_assembler::ThreadAssemblyError,
+        >,
+    >;
+
+    fn is_legacy_session<'a>(
+        &'a self,
+        root_thread_id: &'a str,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<bool>>;
 }
 
 /// Assembles fresh model and tool instances from product inputs.
@@ -183,32 +203,34 @@ impl StudioThreadFactory {
         let Some(scope) = self.resource_scope(thread_id) else {
             return captured.is_none().then(|| commit(false));
         };
-        scope.with_binding(|binding| {
-            let Some(binding) = binding else {
-                return captured.is_none().then(|| commit(false));
-            };
-            let LspProjectionBinding {
-                incarnation,
-                binding_id,
-                lease: captured_lease,
-            } = captured?;
-            if !Arc::ptr_eq(&binding.incarnation, incarnation)
-                || binding.lsp_binding_id.as_deref() != binding_id
-            {
-                return None;
-            }
-            let _qualification = binding.lifetime.qualification_guard();
-            let lease = binding.lsp_lease.as_ref();
-            let valid = binding_id.is_some()
-                && !binding.lifetime.target_invalidated()
-                && binding.authorization.is_active()
-                && !binding.lifetime.cancellation.is_cancelled()
-                && binding.lsp_transport_active()
-                && lease.zip(captured_lease).is_some_and(|(lease, captured)| {
-                    !lease.is_closed() && lease.is_same_lease(captured)
-                });
-            Some(commit(valid))
-        })
+        scope.tool_binding.with_binding(
+            |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
+                let Some(binding) = binding else {
+                    return captured.is_none().then(|| commit(false));
+                };
+                let LspProjectionBinding {
+                    incarnation,
+                    binding_id,
+                    lease: captured_lease,
+                } = captured?;
+                if !Arc::ptr_eq(&binding.incarnation, incarnation)
+                    || binding.lsp_binding_id.as_deref() != binding_id
+                {
+                    return None;
+                }
+                let _qualification = binding.lifetime.qualification_guard();
+                let lease = binding.lsp_lease.as_ref();
+                let valid = binding_id.is_some()
+                    && !binding.lifetime.target_invalidated()
+                    && binding.authorization.is_active()
+                    && !binding.lifetime.cancellation.is_cancelled()
+                    && binding.lsp_transport_active()
+                    && lease.zip(captured_lease).is_some_and(|(lease, captured)| {
+                        !lease.is_closed() && lease.is_same_lease(captured)
+                    });
+                Some(commit(valid))
+            },
+        )
     }
 
     pub(crate) fn bind_resource_scope(
@@ -244,11 +266,15 @@ impl StudioThreadFactory {
             .collect()
     }
 
-    /// Fresh allowance for each child Turn, including explicit continuation after a step limit.
-    pub(crate) const CHILD_MODEL_STEP_LIMIT: any_agent::thread::ModelStepLimit =
-        any_agent::thread::ModelStepLimit::Limited(
-            std::num::NonZeroU32::new(256).expect("positive child step limit"),
-        );
+    /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
+    pub(in crate::studio) fn thread_modes(&self) -> &crate::mode::ThreadModeManager {
+        &self.services.thread_modes
+    }
+
+    /// 本进程已安装的指令资源；Native 模型与指令装配共用同一份事实。
+    pub(in crate::studio) fn instructions(&self) -> &Arc<crate::instruction::InstructionCatalog> {
+        &self.services.instructions
+    }
 
     pub(in crate::studio) fn new(services: StudioThreadServices) -> Self {
         Self {
@@ -440,6 +466,7 @@ impl StudioThreadFactory {
         }
         self.services
             .store
+            .product()
             .read_project(id)
             .await
             .map_err(|error| errors::resource_error("read project association", error))?
@@ -523,7 +550,7 @@ mod review_archive_tests {
         let physical = close_factory(&store)?;
         let factory = &physical.factory;
         let owner = SessionRuntime::default();
-        physical.install(&owner)?;
+        physical.install(&owner).await?;
         let mut protocol = crate::Thread::placeholder("root");
         protocol.workspace_id = "review-workspace".into();
         protocol.root_thread_id = "root".into();

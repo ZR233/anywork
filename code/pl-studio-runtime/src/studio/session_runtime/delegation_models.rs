@@ -194,7 +194,9 @@ impl DelegationModels {
                 Some(group) => {
                     let page = self
                         .store
-                        .agent_evaluation_page(&group, evaluation_page)
+                        .product()
+                        .evaluations()
+                        .page(&group.storage_group(), evaluation_page)
                         .await?;
                     // The rating summary always describes the newest window: the first page is
                     // that window, so only later pages read it separately.
@@ -203,11 +205,13 @@ impl DelegationModels {
                     } else {
                         Some(
                             self.store
-                                .agent_evaluation_page(&group, NonZeroU32::MIN)
+                                .product()
+                                .evaluations()
+                                .page(&group.storage_group(), NonZeroU32::MIN)
                                 .await?,
                         )
                     };
-                    let summary = crate::studio::store::agent_evaluations::summarize_window(
+                    let summary = pl_studio_storage::agent_evaluations::summarize_window(
                         &latest.as_ref().unwrap_or(&page).evaluations,
                     )?;
                     (page.evaluations, page.has_more, summary)

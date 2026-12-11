@@ -1,7 +1,8 @@
 //! ACP materialization uses the original membership reservation and close owner.
+use pl_studio_session::members::AcpMemberHost;
 use std::sync::Arc;
 
-use crate::session::{AgentInstance, AgentRuntime, PreparedResources};
+use crate::session::{AcpHostExt, AgentRuntime, PreparedResources};
 use crate::studio::runtime::acp_business::AcpResources;
 
 use super::{Reservation, SessionRuntime, ThreadAssemblyError};
@@ -97,42 +98,18 @@ impl AcpPreparation {
     /// Checks this reservation's original ACP resources under the session transaction lock.
     /// Successful task completion alone does not grant permission to hand off or publish.
     fn validate_preparation(&self, state: &super::State) -> Result<(), ThreadAssemblyError> {
-        let id = self.identity.thread_id.as_str();
-        if state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || self.resources.cancellation.is_cancelled()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        let original = state
-            .activation
-            .creating
-            .get(id)
-            .and_then(|preparation| match &preparation.resources {
-                PreparedResources::Acp(acp) => Some(acp),
-                PreparedResources::Native(_) => None,
-            })
-            .is_some_and(|current| Arc::ptr_eq(current, &self.resources));
-        if !original {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
-        Ok(())
+        state
+            .session
+            .validate_acp_preparation(self.identity.thread_id.as_str(), self.resources.as_ref())
     }
 
     /// Publication returns product membership, never a fabricated Native handle.
     pub(crate) fn publish(&self) -> Result<crate::AgentThreadIdentity, ThreadAssemblyError> {
-        let mut state = self.owner.0.state();
-        let id = self.identity.thread_id.as_str();
-        self.validate_preparation(&state)?;
-        state.members.insert_entry(
-            id.into(),
-            AgentInstance {
-                identity: self.identity.clone(),
-                binding: self.binding.clone(),
-                runtime: AgentRuntime::Acp(self.resources.clone()),
-            },
-        );
-        Ok(self.identity.clone())
+        self.owner.0.state().session.publish_acp(
+            &self.identity,
+            self.binding.clone(),
+            self.resources.clone(),
+        )
     }
 }
 
@@ -140,36 +117,39 @@ impl SessionRuntime {
     pub(crate) fn acp_roots_for_workspace(&self, workspace_id: &str) -> Vec<String> {
         let state = self.0.state();
         state
+            .session
             .members
             .entries
             .values()
             .filter_map(|entry| match &entry.runtime {
-                AgentRuntime::Acp(acp) if acp.workspace_id == workspace_id => {
+                AgentRuntime::Acp(acp) if acp.host().workspace_id == workspace_id => {
                     Some(entry.identity.thread_id.to_string())
                 }
                 _ => None,
             })
             .chain(
                 state
+                    .session
                     .activation
-                    .creating
-                    .iter()
+                    .preparations()
                     .filter_map(|(id, preparation)| match &preparation.resources {
-                        PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
+                        PreparedResources::Acp(acp) if acp.host().workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
                     }),
             )
             .chain(
-                state.activation.failed_preparations.iter().filter_map(
-                    |(id, failed)| match &failed.resources {
-                        PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
+                state
+                    .session
+                    .activation
+                    .failures()
+                    .filter_map(|(id, failed)| match &failed.resources {
+                        PreparedResources::Acp(acp) if acp.host().workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
-                    },
-                ),
+                    }),
             )
             .collect()
     }
@@ -177,22 +157,23 @@ impl SessionRuntime {
     pub(crate) fn acp_identity(&self, thread_id: &str) -> Option<crate::AgentThreadIdentity> {
         let state = self.0.state();
         state
+            .session
             .members
             .entries
             .get(thread_id)
             .map(|entry| entry.identity.clone())
             .or_else(|| {
                 state
+                    .session
                     .activation
-                    .creating
-                    .get(thread_id)
+                    .preparation(thread_id)
                     .and_then(|preparation| preparation.identity.clone())
             })
             .or_else(|| {
                 state
+                    .session
                     .activation
-                    .failed_preparations
-                    .get(thread_id)
+                    .failed(thread_id)
                     .and_then(|failed| failed.identity.clone())
             })
     }
@@ -201,28 +182,28 @@ impl SessionRuntime {
         thread_id: &str,
     ) -> Result<Option<Arc<AcpResources>>, ThreadAssemblyError> {
         let state = self.0.state();
-        if let Some(entry) = state.members.entries.get(thread_id) {
+        if let Some(entry) = state.session.members.entries.get(thread_id) {
             return match &entry.runtime {
-                AgentRuntime::Acp(acp) => Ok(Some(acp.clone())),
+                AgentRuntime::Acp(acp) => Ok(Some(acp.host_arc())),
                 AgentRuntime::Native(_) => Err(ThreadAssemblyError::UnsupportedBackend {
                     backend: crate::AgentBackendKind::Native,
                 }),
             };
         }
         let resources = state
+            .session
             .activation
-            .creating
-            .get(thread_id)
+            .preparation(thread_id)
             .map(|preparation| &preparation.resources)
             .or_else(|| {
                 state
+                    .session
                     .activation
-                    .failed_preparations
-                    .get(thread_id)
+                    .failed(thread_id)
                     .map(|failed| &failed.resources)
             });
         match resources {
-            Some(PreparedResources::Acp(acp)) => Ok(Some(acp.clone())),
+            Some(PreparedResources::Acp(acp)) => Ok(Some(acp.host_arc())),
             Some(PreparedResources::Native(_)) => Err(ThreadAssemblyError::UnsupportedBackend {
                 backend: crate::AgentBackendKind::Native,
             }),
@@ -232,7 +213,7 @@ impl SessionRuntime {
 
     pub(crate) fn ensure_acp_recovery_admitted(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let state = self.0.state();
-        if state.close.closing || state.close.sealed_agents.contains_key(id) {
+        if state.session.close.closing || state.session.close.sealed_agents.contains_key(id) {
             return Err(Self::acp_recovery_busy());
         }
         Ok(())
@@ -270,7 +251,8 @@ impl SessionRuntime {
         }
         let purpose =
             self.operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-        Self::close_acp_resources(acp, purpose, crate::thread_assembler::AcpCloseWait::Bounded)
+        acp.clone()
+            .close_member(purpose, crate::thread_assembler::AcpCloseWait::Bounded)
             .await?;
         #[cfg(all(test, target_os = "linux"))]
         acp.retirement_pause.reach(id).await;
@@ -278,23 +260,19 @@ impl SessionRuntime {
         // this same permit. The resource waits above must stay outside it.
         let _operation = self.acp_recovery_operation(id).await?;
         let mut state = self.0.state();
-        if state.close.closing || state.close.sealed_agents.contains_key(id) {
+        if state.session.close.closing || state.session.close.sealed_agents.contains_key(id) {
             return Err(Self::acp_recovery_busy());
         }
-        let retired = if state.members.entries.get(id).is_some_and(|entry| {
-            matches!(&entry.runtime, AgentRuntime::Acp(current) if Arc::ptr_eq(current, acp))
-        }) {
-            // Keep by_agent so a materialized descendant can still find its parent.
-            state.members.entries.remove(id);
-            state.child_wake_leases.take_all(id)
-        } else if !state.members.entries.contains_key(id)
-            && !state.activation.creating.contains_key(id)
-            && state.activation.failed_preparations.get(id).is_some_and(|failed| {
-                matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
+        let retired = if state.session.members.finish_acp_retirement(id, acp.as_ref(), true).is_some() {
+            state.session.child_wake_leases.take_all(id)
+        } else if !state.session.members.entries.contains_key(id)
+            && !state.session.activation.is_creating(id)
+            && state.session.activation.failed(id).is_some_and(|failed| {
+                matches!(&failed.resources, PreparedResources::Acp(current) if std::ptr::eq(current.host(), acp.as_ref()))
             })
         {
-            state.activation.failed_preparations.remove(id);
-            state.child_wake_leases.take_all(id)
+            state.session.activation.take_failed(id);
+            state.session.child_wake_leases.take_all(id)
         } else {
             Vec::new()
         };
@@ -318,11 +296,12 @@ impl SessionRuntime {
             let parent = {
                 let state = self.0.state();
                 state
+                    .session
                     .members
-                    .by_agent
-                    .get(parent_agent)
+                    .thread_of(parent_agent)
                     .and_then(|thread| {
                         state
+                            .session
                             .members
                             .entries
                             .get(thread)
@@ -330,6 +309,7 @@ impl SessionRuntime {
                     })
                     .or_else(|| {
                         state
+                            .host
                             .agent_services
                             .as_ref()?
                             .events
@@ -345,13 +325,16 @@ impl SessionRuntime {
         let reservation = self.reserve_resources(
             identity.thread_id.as_str(),
             parent.as_deref(),
-            Some(PreparedResources::Acp(resources.clone())),
+            Some((
+                PreparedResources::Acp(resources.clone()),
+                resources.cancellation.clone(),
+            )),
         )?;
         self.0
             .state()
+            .session
             .activation
-            .creating
-            .get_mut(identity.thread_id.as_str())
+            .preparation_mut(identity.thread_id.as_str())
             .expect("registered ACP preparation")
             .identity = Some(identity.clone());
         Ok(AcpPreparation {
@@ -365,23 +348,7 @@ impl SessionRuntime {
 
     pub(crate) fn publish_acp_child_resources(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        if state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || state
-                .activation
-                .preparing_children
-                .get(id)
-                .is_some_and(|child| child.cancellation.is_cancelled())
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        if !state.members.entries.get(id).is_some_and(|entry| {
-            matches!(&entry.runtime, AgentRuntime::Acp(acp) if !acp.cancellation.is_cancelled())
-        }) {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
-        // A cold ACP member has no new-child reservation.
-        let unpublished = state.activation.unpublished_children.remove(id);
+        let unpublished = state.session.publish_acp_child(id)?;
         drop(state);
         drop(unpublished);
         Ok(())
@@ -398,6 +365,7 @@ impl SessionRuntime {
         let (parent, native) = {
             let state = self.0.state();
             let services = state
+                .host
                 .agent_services
                 .as_ref()
                 .ok_or(ThreadAssemblyError::Closed)?;
@@ -421,7 +389,7 @@ impl SessionRuntime {
             let generation = generation.clone();
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
-                let services = owner.0.state().agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
+                let services = owner.0.state().host.agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
                 let status_text = match &completed.result {
                     Ok(response) => serde_json::to_value(response.stop_reason)
                         .ok()
@@ -468,7 +436,7 @@ impl SessionRuntime {
                     payload: any_agent::context::OpaquePayload::text(payload_text),
                     context: vec![any_agent::context::ContextContent::Text { text: context_text.into() }],
                 };
-                let run = crate::studio::session_runtime::wake_leases::AcpRunKey::from(
+                let run = super::wake_leases::acp_run_key(
                     completed.run,
                 );
                 if native {
@@ -521,30 +489,17 @@ impl SessionRuntime {
         instance: u64,
     ) -> Result<Arc<AcpResources>, ThreadAssemblyError> {
         let state = self.0.state();
-        if state.close.closing || state.close.sealed_agents.contains_key(thread_id) {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        let entry = state.members.entries.get(thread_id).ok_or_else(|| {
-            if state.activation.creating.contains_key(thread_id) {
-                ThreadAssemblyError::Preparing(thread_id.into())
-            } else {
-                ThreadAssemblyError::Closed
-            }
-        })?;
-        if entry.identity.agent_id.as_str() != agent_id {
-            return Err(ThreadAssemblyError::Identity(thread_id.into()));
-        }
-        match &entry.runtime {
-            AgentRuntime::Acp(acp)
-                if acp.instance == instance && !acp.cancellation.is_cancelled() =>
-            {
-                Ok(acp.clone())
-            }
-            AgentRuntime::Acp(_) => Err(ThreadAssemblyError::Identity(thread_id.into())),
-            AgentRuntime::Native(_) => Err(ThreadAssemblyError::UnsupportedBackend {
-                backend: crate::AgentBackendKind::Native,
-            }),
-        }
+        state
+            .session
+            .close
+            .acp_for_control(
+                &state.session.members,
+                thread_id,
+                agent_id,
+                instance,
+                state.session.activation.is_creating(thread_id),
+            )
+            .map(AcpHostExt::host_arc)
     }
 }
 

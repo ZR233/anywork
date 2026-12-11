@@ -9,6 +9,7 @@ use super::{
     errors::{resource_error, workspace_error},
     execution_admission::decode_saved_project,
 };
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::{
     agent::definition::VerifiedAgentIdentity,
     thread_assembler::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
@@ -27,7 +28,10 @@ impl StudioThreadFactory {
         request: ThreadPreparation,
     ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
         let id = request.identity.id();
-        self.bind_resource_scope(id, &request.workspace_owner.native_resources())?;
+        self.bind_resource_scope(
+            id,
+            &crate::session::native_preparation_scope(&request.workspace_owner.native_resources()),
+        )?;
         self.ensure_member_execution_allowed(id)
             .await
             .map_err(|error| resource_error("restore child admission", error))?;
@@ -273,7 +277,7 @@ impl StudioThreadFactory {
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
             preparation_guard: prepared.binding_guard.take(),
             agent_controls: Vec::new(),
-            max_model_steps: Self::CHILD_MODEL_STEP_LIMIT,
+            max_model_steps: pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT,
             id: id.to_owned(),
             parent_id: thread.parent_thread_id,
             route,

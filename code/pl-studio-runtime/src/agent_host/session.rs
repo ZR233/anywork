@@ -21,12 +21,13 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    current_file::{CurrentFile, CurrentRead},
+    current_file::{CurrentRead, current_file},
     current_writer::{CurrentSource, CurrentWriter},
 };
+use pl_studio_storage::resource_store::FileResourceStore;
+
 use crate::{
     history::{HistoryLimits, HistoryStore},
-    resource_store::FileResourceStore,
     studio::runtime::StatisticsService,
     studio::storage::thread_writer::{FileDisplayFact, HistoryChannel, ThreadStorageSink},
     thread_assembler::{ClosePurpose, StudioThreadTools},
@@ -102,7 +103,7 @@ impl ComposedAgentSession {
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<Self> {
-        let current_file = CurrentFile::new(directory.clone(), id.clone());
+        let current_file = current_file(directory.clone(), id.clone());
         let checkpoint = current_file.read(CurrentRead::Strict).await?;
         let history = HistoryStore::open(
             directory.join("history.sqlite"),
@@ -377,11 +378,6 @@ impl ComposedAgentSession {
         self.history_close = Some(outcome.clone());
         outcome.context("close isolated history store")
     }
-
-    #[cfg(test)]
-    pub(crate) fn storage_test_handles(&self) -> (AgentHost, Arc<HistoryChannel>) {
-        (self.thread.clone(), self.channel.clone())
-    }
 }
 
 fn terminal_turn<'a>(effect: &'a ThreadEffectBatch, input_id: &str) -> Option<&'a TurnRecord> {
@@ -489,10 +485,11 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store =
             crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::StatisticsService::open(
-            store.clone(),
+        let statistics = crate::studio::runtime::open_statistics_service(
+            &store,
             "connector-history-fault-test".into(),
-        );
+        )
+        .await?;
         let (files, _display) = tokio::sync::mpsc::unbounded_channel();
         let commands = Arc::new(CommandProcessManager::new(Arc::new(
             ExecutorCommandBackend::local(directory.path())?,
@@ -582,7 +579,7 @@ mod tests {
         statistics.end_native_execution(&session.execution).await;
         session.history.close().await?;
         statistics.close().await?;
-        store.close().await?;
+        store.product().close().await?;
         exercise?;
         stopped???;
         Ok(())
@@ -593,10 +590,11 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store =
             crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
-        let statistics = crate::studio::runtime::StatisticsService::open(
-            store.clone(),
+        let statistics = crate::studio::runtime::open_statistics_service(
+            &store,
             "connector-session-test".into(),
-        );
+        )
+        .await?;
         let resources = FileResourceStore::new(directory.path().join("resources"));
         let (file_tx, _files) = tokio::sync::mpsc::unbounded_channel();
         let mut session = ComposedAgentSession::open(
@@ -670,7 +668,7 @@ mod tests {
         model.release.cancel();
         let closed = session.close().await;
         let statistics_closed = statistics.close().await;
-        let store_closed = store.close().await;
+        let store_closed = store.product().close().await;
         result??;
         closed?;
         statistics_closed?;

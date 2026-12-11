@@ -154,21 +154,18 @@ pub(crate) fn web_search(
 pub(crate) fn deepseek_search_options(
     config: &crate::StudioConfig,
 ) -> pl_tool::search::WebSearchDeepSeekOptions {
-    pl_tool::search::WebSearchDeepSeekOptions {
-        enabled: config.deepseek_web_search.enabled,
-        fetch_enabled: config.deepseek_web_search.fetch_enabled,
-    }
+    pl_studio_config::desired::deepseek_search_options(config)
 }
 
 pub(crate) fn image_generation(
     tools: crate::thread_assembler::StudioThreadTools,
     config: &crate::StudioConfig,
-    store: &crate::resource_store::FileResourceStore,
+    store: &pl_studio_storage::resource_store::FileResourceStore,
 ) -> anyhow::Result<crate::thread_assembler::StudioThreadTools> {
     if let Some(backend) = config.models.image_generation_backend()?.backend {
         return Ok(tools.with_image_generation(
             backend,
-            std::sync::Arc::new(crate::thread_assembler::media::MediaHost(store.clone())),
+            std::sync::Arc::new(pl_studio_session::MediaHost(store.clone())),
         )?);
     }
     Ok(tools)

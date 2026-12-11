@@ -2,6 +2,7 @@
 //!
 //! 恢复输入直接使用当前 checkpoint 捕获，不经过冻结 schema-24 历史库。
 
+use crate::mode::SavedThreadModeExt;
 use std::collections::BTreeMap;
 
 use any_agent::{

@@ -6,7 +6,6 @@ mod tests;
 
 use std::collections::HashMap;
 
-use crate::resource_store::FileResourceStore;
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, InteractionContent, InteractionPurpose,
     InteractionRequest, InteractionResolution, InteractionStatus, ToolApprovalResolution,
@@ -21,13 +20,15 @@ use any_agent::tool::{
 use anyhow::{Context, Result, ensure};
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use super::StudioRuntime;
-use crate::connectors::manager::ConnectorManager;
+use super::SessionCommandOwner;
+use super::SessionReadOwner;
 use crate::thread_assembler::ThreadAssemblyError;
+use pl_studio_connectors::manager::ConnectorManager;
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -58,11 +59,17 @@ impl Operation {
             Self::DecideApproval => "decide_session_tool_approval",
         }
     }
+
+    /// Reads resolve the narrow session read owner and never the command host.
+    fn reads(self) -> bool {
+        matches!(self, Self::List | Self::Get | Self::Search | Self::Read)
+    }
 }
 
 struct SessionTool {
     definition: ToolDefinition,
     bots: ConnectorManager,
+    host: std::sync::Weak<super::ConnectorTurnResources>,
     source_thread_id: String,
     connector: Arc<ConnectorToolSource>,
     operation: Operation,
@@ -85,6 +92,7 @@ pub(crate) struct ConnectorToolSource {
 
 pub(crate) fn connector_registrations(
     bots: ConnectorManager,
+    host: std::sync::Weak<super::ConnectorTurnResources>,
     thread_id: &str,
     source: ConnectorToolSource,
 ) -> Result<Vec<Registration>, ThreadAssemblyError> {
@@ -116,7 +124,7 @@ pub(crate) fn connector_registrations(
         };
         let definition = ToolDefinition::json(operation.name(), description, input_schema)?;
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
+        let tool = SessionTool { definition, bots: bots.clone(), host: host.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
         Ok(prepared.attach(ToolHandle::new(tool)))
     }).collect()
 }
@@ -164,19 +172,44 @@ impl SessionTool {
         );
         let bot = self.bots.connector_config(&self.connector.bot_id).await?;
         ensure!(bot.enabled, "bot is disabled");
-        let runtime = self
-            .bots
-            .studio_host()
-            .context("Studio runtime is closed")?;
-        self.run_admitted(&runtime, &bot.id, input, context).await
+        self.run_admitted(&bot.id, input, context).await
     }
 
+    /// Reads take only the narrow session read owner and interaction decisions take only the
+    /// same command owner as Native submissions.
     async fn run_admitted(
         &self,
-        runtime: &StudioRuntime,
         bot_id: &str,
         input: OpaquePayload,
         context: CallContext,
+    ) -> Result<ToolOutput> {
+        let host = self
+            .host
+            .upgrade()
+            .context("Studio session host is closed")?;
+        host.ensure_open()?;
+        if self.operation.reads() {
+            let product = host
+                .session_reads
+                .upgrade()
+                .context("Studio session reads are closed")?;
+            return self.read(&product, input, &context).await;
+        }
+        let owner = host
+            .session_commands
+            .upgrade()
+            .context("Studio session interactions are closed")?;
+        if matches!(self.operation, Operation::Send) {
+            return self.command(&owner, bot_id, input, &context).await;
+        }
+        self.interaction(&owner, input, &context).await
+    }
+
+    async fn read(
+        &self,
+        product: &SessionReadOwner,
+        input: OpaquePayload,
+        context: &CallContext,
     ) -> Result<ToolOutput> {
         match self.operation {
             Operation::List => {
@@ -186,9 +219,7 @@ impl SessionTool {
                     (1..=100).contains(&args.limit),
                     "limit must be between 1 and 100"
                 );
-                let page = runtime
-                    .agent_facility
-                    .directory_state
+                let page = product
                     .query_threads(&args.query(), args.cursor.as_deref(), args.limit as usize)
                     .await?;
                 output(&DirectoryToolPage {
@@ -208,11 +239,11 @@ impl SessionTool {
             Operation::Get => {
                 let args: GetInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                content::get(runtime, &self.reads, &args.session_id).await
+                content::get(product, &self.reads, &args.session_id).await
             }
             Operation::Read => {
                 content::read(
-                    runtime,
+                    product,
                     &self.reads,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                 )
@@ -220,30 +251,51 @@ impl SessionTool {
             }
             Operation::Search => {
                 content::search(
-                    runtime,
+                    product,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                     &context.cancellation,
                 )
                 .await
             }
-            Operation::Send => {
-                let args: SendInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                runtime
-                    .send_from_bot(
-                        bot_id,
-                        &self.source_thread_id,
-                        &self.connector,
-                        &context,
-                        args,
-                    )
-                    .await
-            }
+            // `run_admitted` routes every other operation to the command host.
+            _ => unreachable!("read dispatcher received a command operation"),
+        }
+    }
+
+    async fn command(
+        &self,
+        owner: &SessionCommandOwner,
+        bot_id: &str,
+        input: OpaquePayload,
+        context: &CallContext,
+    ) -> Result<ToolOutput> {
+        let args: SendInput =
+            pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+        owner
+            .send_from_bot(
+                bot_id,
+                &self.source_thread_id,
+                &self.connector,
+                context,
+                args,
+            )
+            .await
+    }
+
+    /// Interaction decisions resolve the narrow interaction owner; no runtime command surface is
+    /// reachable from here.
+    async fn interaction(
+        &self,
+        owner: &SessionCommandOwner,
+        input: OpaquePayload,
+        context: &CallContext,
+    ) -> Result<ToolOutput> {
+        match self.operation {
             Operation::ReadInteraction => {
                 let args: InteractionInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
                 output(
-                    &runtime
+                    &owner
                         .read_interaction_from_bot(&self.source_thread_id, &args)
                         .await?,
                 )
@@ -251,10 +303,10 @@ impl SessionTool {
             Operation::ApprovePlan => {
                 let args: InteractionInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                runtime
+                owner
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         args,
                         InteractionDecision::ApprovePlan,
                     )
@@ -271,10 +323,10 @@ impl SessionTool {
                     args.feedback.len() <= pl_tool_plan::MAX_FEEDBACK_BYTES,
                     "revision feedback is too long"
                 );
-                runtime
+                owner
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         InteractionInput {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
@@ -286,10 +338,10 @@ impl SessionTool {
             Operation::Answer => {
                 let args: AnswerInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                runtime
+                owner
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         InteractionInput {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
@@ -301,10 +353,10 @@ impl SessionTool {
             Operation::DecideApproval => {
                 let args: ApprovalInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                runtime
+                owner
                     .resolve_from_bot(
                         &self.source_thread_id,
-                        &context,
+                        context,
                         InteractionInput {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
@@ -316,6 +368,8 @@ impl SessionTool {
                     )
                     .await
             }
+            // `run_admitted` routes every other operation to the read or send dispatcher.
+            _ => unreachable!("interaction dispatcher received a read or send operation"),
         }
     }
 }
@@ -641,7 +695,7 @@ struct ResolutionReceipt {
     status: &'static str,
 }
 
-impl StudioRuntime {
+impl SessionCommandOwner {
     async fn send_from_bot(
         &self,
         bot_id: &str,
@@ -685,16 +739,23 @@ impl StudioRuntime {
                 return output(&receipt(true));
             }
         }
-        let directory = acp::directory_row(self, &args.session_id)?;
+        let directory = acp::directory_row(&self.reads, &args.session_id)?;
         let external = directory.as_ref().filter(|row| acp::is_acp(row));
         let archived = match &directory {
             Some(row) => row.archived,
-            None => self.read_thread(&args.session_id).await?.archived,
+            None => {
+                self.reads
+                    .read_protocol_thread(&args.session_id)
+                    .await?
+                    .archived
+            }
         };
         ensure!(!archived, "target session is archived");
         // New arrivals carry their platform filename. Older selections resolve through the
         // same frozen-context capability and committed archive facts as show_files.
         let mut attachments = Vec::new();
+        // One shared path text for the whole batch; the consumer rebuilds its own handle.
+        let store_root = Arc::new(connector.resources.root().to_path_buf());
         for id in &args.attachment_ids {
             let (filename, reference) = if let Some(current) = connector.attachments.get(id) {
                 current.clone()
@@ -708,7 +769,7 @@ impl StudioRuntime {
                 (filename, resource)
             };
             attachments.push(crate::ComposerAttachmentSource::Retained {
-                store_root: connector.resources.root_arc().clone(),
+                store_root: store_root.clone(),
                 reference,
                 filename,
             });
@@ -730,22 +791,26 @@ impl StudioRuntime {
             .await?;
             return output(&receipt(duplicate));
         }
-        self.submit_prompt_cancellable(
-            super::super::StudioSubmitPromptRequest {
-                thread_id: args.session_id.clone(),
-                input: crate::StudioPromptInput {
-                    input_id: input_id.clone(),
-                    text,
-                    attachments,
+        self.domain
+            .submit_owned_prompt(
+                super::super::StudioSubmitPromptRequest {
+                    thread_id: args.session_id.clone(),
+                    input: crate::StudioPromptInput {
+                        input_id: input_id.clone(),
+                        text,
+                        attachments,
+                    },
+                    options: Default::default(),
                 },
-                options: Default::default(),
-            },
-            &context.cancellation,
-        )
-        .await?;
+                Some(&context.cancellation),
+                None,
+            )
+            .await?;
         output(&receipt(false))
     }
+}
 
+impl SessionCommandOwner {
     /// Reads one pending interaction of another session in full, including the plan document
     /// or every question with its options. The interaction must still be pending when read.
     async fn read_interaction_from_bot(
@@ -754,9 +819,10 @@ impl StudioRuntime {
         args: &InteractionInput,
     ) -> Result<serde_json::Value> {
         if let Some(row) = self.interaction_target(source, args).await? {
-            return acp::read_interaction(self, &row, args).await;
+            return acp::read_interaction(&self.reads, &row, args).await;
         }
         let interaction = self
+            .reads
             .thread_snapshot(&args.session_id)
             .await?
             .interactions
@@ -788,7 +854,15 @@ impl StudioRuntime {
         decision: InteractionDecision,
     ) -> Result<ToolOutput> {
         if let Some(row) = self.interaction_target(source, &args).await? {
-            let status = acp::resolve(self, &row, &args, decision, &context.cancellation).await?;
+            let status = acp::resolve(
+                &self.reads,
+                self,
+                &row,
+                &args,
+                decision,
+                &context.cancellation,
+            )
+            .await?;
             return output(&ResolutionReceipt {
                 session_id: args.session_id,
                 interaction_id: args.interaction_id,
@@ -842,15 +916,15 @@ impl StudioRuntime {
             session_id != source,
             "cannot resolve interactions of the source session itself"
         );
-        if let Some(row) = acp::directory_row(self, session_id)? {
+        if let Some(row) = acp::directory_row(&self.reads, session_id)? {
             ensure!(!row.archived, "target session is archived");
             if acp::is_acp(&row) {
-                acp::check_read(self, &row)?;
+                acp::check_read(&self.reads, &row)?;
                 return Ok(Some(row));
             }
         } else {
             ensure!(
-                !self.read_thread(session_id).await?.archived,
+                !self.reads.read_protocol_thread(session_id).await?.archived,
                 "target session is archived"
             );
         }

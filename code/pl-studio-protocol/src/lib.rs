@@ -6,15 +6,18 @@
 
 pub mod cost_amount;
 pub mod history;
+pub mod identity;
 pub mod mode_types;
 pub mod persistence_types;
 pub mod plan_types;
 pub mod recovery_types;
+pub mod run_capture;
 pub mod runtime_state_types;
 pub mod session_detail_types;
 pub mod session_draft_types;
 pub mod skills_types;
 pub mod thread_mode_id;
+pub mod time;
 pub mod updater_types;
 pub mod workflow_types;
 pub mod workspace_types;
@@ -60,6 +63,7 @@ mod turn_failure;
 mod usage_diagnostics;
 
 pub use cost_amount::{LegacyCostAmount, legacy_finite_number};
+pub use identity::{GenerationSequence, new_id};
 pub use persistence_types::{
     BlockedPersistence, DegradedPersistence, FlushingPersistence, PersistenceState,
     PersistenceStateSnapshot, ReadyPersistence, RecoveringPersistence,

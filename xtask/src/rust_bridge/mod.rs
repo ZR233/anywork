@@ -43,9 +43,11 @@ impl RustBridgeArtifacts {
 pub(crate) fn build_workspace_artifacts(
     workspace_root: &Path,
     configuration: BridgeConfiguration,
+    no_full_migration: bool,
 ) -> Result<RustBridgeArtifacts> {
     let workspace_root = resolve_workspace_root(workspace_root)?;
-    if configuration == BridgeConfiguration::Debug
+    if !no_full_migration
+        && configuration == BridgeConfiguration::Debug
         && let Some(dynamic_library) =
             pl_dev_support::quality_inputs::artifact(&workspace_root, "libpl_studio_bridge.so")?
     {
@@ -58,7 +60,10 @@ pub(crate) fn build_workspace_artifacts(
         &workspace_root,
         std::env::var_os("CARGO_TARGET_DIR").as_deref(),
     );
-    let args = cargo_build_args(configuration);
+    let mut args = cargo_build_args(configuration);
+    if no_full_migration {
+        args.push(OsString::from("--no-default-features"));
+    }
     let display = process::display_command("cargo", &args);
     let mut command = process::path_command("cargo", &args);
     command.current_dir(&workspace_root);

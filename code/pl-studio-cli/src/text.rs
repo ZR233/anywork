@@ -18,6 +18,7 @@ fn demand() -> HistoryDemand {
 /// Reads the canonical Final text from immutable History, in History order.
 pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<String> {
     let reader = runtime
+        .sessions()
         .open_history_reader(&turn.thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let result = async {
@@ -52,7 +53,7 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 let text = match envelope.fields.get("text") {
                     Some(serde_json::Value::String(text)) => text.clone(),
                     Some(reference) => {
-                        let reference: pl_studio_runtime::resource_store::ResourceReference =
+                        let reference: pl_studio_storage::resource_store::ResourceReference =
                             serde_json::from_value(reference.clone())?;
                         let mut text = String::new();
                         let mut offset = 0;

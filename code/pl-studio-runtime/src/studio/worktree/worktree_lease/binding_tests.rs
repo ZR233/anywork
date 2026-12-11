@@ -6,7 +6,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use super::test_support::prepared_child_lease;
 use super::*;
 use crate::agent::worktree::{WorktreeManager, WorktreeOwnership};
-use crate::studio::storage::write_behind::test_support::writer_with_lease_ack_gate;
+use pl_studio_storage::write_behind::test_support::writer_with_lease_ack_gate;
 
 fn assign_execution_use(
     owner: &WorktreeLeaseOwner,
@@ -22,7 +22,7 @@ fn assign_execution_use(
 async fn verified_binding_rejects_unassigned_and_foreign_execution_uses() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let expected = prepared_child_lease(temp.path(), "verified-child");
     owner.record_durable(expected.clone()).await?;
@@ -73,7 +73,7 @@ async fn verified_binding_rejects_unassigned_and_foreign_execution_uses() -> Res
 async fn verified_binding_rejects_changed_and_retiring_lease_revisions() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store);
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let mut expected = prepared_child_lease(temp.path(), "verified-child");
     owner.record_durable(expected.clone()).await?;
@@ -122,7 +122,7 @@ async fn verified_binding_rejects_changed_and_retiring_lease_revisions() -> Resu
 async fn preserved_binding_activates_once_and_refuses_confirmation_when_sealed() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let mut expected = prepared_child_lease(temp.path(), "verified-child");
     owner.record_durable(expected.clone()).await?;
@@ -156,7 +156,7 @@ async fn restore_saved_active_binding(
     writer: &ThreadWriteBehindWriter,
 ) -> Result<(WorktreeLeaseOwner, WorktreeLease, WorkspaceUsageLease)> {
     let mut active = prepared_child_lease(repo, "hydrated-active");
-    let old_writer = ThreadWriteBehindWriter::new(store.clone());
+    let old_writer = ThreadWriteBehindWriter::new(store.product().clone());
     let old_owner = WorktreeLeaseOwner::new(old_writer.clone());
     old_owner.record_durable(active.clone()).await?;
     active.transition(WorktreeLeaseState::Active);
@@ -176,7 +176,7 @@ async fn restore_saved_active_binding(
 async fn hydrated_active_binding_waits_for_the_current_writer_ack() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let (writer, lease_acks) = writer_with_lease_ack_gate(store.clone());
+    let (writer, lease_acks) = writer_with_lease_ack_gate(store.product().clone());
     let (owner, active, usage) = restore_saved_active_binding(&store, temp.path(), &writer).await?;
     let (waiting, release) = lease_acks.arm(&active.owner_thread_id, WorktreeLeaseState::Active);
     let write = owner.prepare_verified_binding(&active, &usage)?;
@@ -202,7 +202,7 @@ async fn hydrated_active_binding_waits_for_the_current_writer_ack() -> Result<()
 async fn hydrated_active_binding_surfaces_a_real_revision_conflict_without_an_ack() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let (owner, active, usage) = restore_saved_active_binding(&store, temp.path(), &writer).await?;
     // A competing persisted value at the hydrated revision must fail the real writer.
     let mut conflicting = active.clone();
@@ -267,7 +267,7 @@ async fn hydrated_active_binding_surfaces_a_real_revision_conflict_without_an_ac
 async fn verified_binding_and_active_reentry_wait_for_the_exact_ack() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let (writer, lease_acks) = writer_with_lease_ack_gate(store.clone());
+    let (writer, lease_acks) = writer_with_lease_ack_gate(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let prepared = prepared_child_lease(temp.path(), "ack-child");
     owner.record_durable(prepared.clone()).await?;
@@ -307,7 +307,7 @@ async fn verified_binding_and_active_reentry_wait_for_the_exact_ack() -> Result<
 async fn verified_binding_rechecks_retirement_after_the_write_ack() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let (writer, lease_acks) = writer_with_lease_ack_gate(store.clone());
+    let (writer, lease_acks) = writer_with_lease_ack_gate(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let prepared = prepared_child_lease(temp.path(), "sealed-during-ack");
     owner.record_durable(prepared.clone()).await?;
@@ -352,7 +352,7 @@ async fn verified_binding_rechecks_retirement_after_the_write_ack() -> Result<()
 async fn failed_session_retention_follows_only_the_original_confirmed_binding() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let mut prepared = prepared_child_lease(temp.path(), "failed-root");
     prepared.owner_kind = WorktreeLeaseOwnerKind::Session;

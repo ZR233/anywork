@@ -204,6 +204,7 @@ async fn seed_thread(runtime: &StudioRuntime, workspace_id: &str, index: usize) 
         for turn in 1..TURN_COUNT {
             let input_id = format!("read-input-{index}-{turn:02}");
             runtime
+                .sessions()
                 .submit_prompt_command(
                     created.clone(),
                     SubmitPromptRequest {
@@ -254,6 +255,7 @@ pub(super) async fn wait_initial_turn(
         );
         *saw_baseline = true;
         let history = runtime
+            .sessions()
             .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let page = tokio::time::timeout_at(
@@ -457,7 +459,12 @@ fn seed_script() -> Vec<Step> {
 }
 
 fn write_seed_config(home: &Path, base_url: &str) -> Result<()> {
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(home));
+    let store = ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(std::sync::Arc::new(
+            pl_studio_runtime::config::BuiltinAgentIds,
+        )),
+    );
     let mut config = store.load_or_default()?;
     let mut model = ModelDefinition::compatible(MODEL);
     model
@@ -496,6 +503,7 @@ async fn count_main_items(runtime: &StudioRuntime, thread_id: &str) -> Result<us
         max_bytes: pl_studio_runtime::CHAT_BATCH_MAX_BYTES.min(64 * 1024),
     };
     let reader = runtime
+        .sessions()
         .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let counted = async {

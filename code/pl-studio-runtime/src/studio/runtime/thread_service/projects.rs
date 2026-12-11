@@ -43,6 +43,7 @@ impl StudioRuntime {
         }
         Ok(self
             .store
+            .product()
             .find_project_by_path(path, alias)
             .await?
             .map(FoundProject::Stored))
@@ -199,6 +200,7 @@ impl StudioRuntime {
             .find(|project| project.kind == WorkspaceKind::Standalone);
         let canonical = published.is_none().then(|| {
             self.store
+                .product()
                 .workspaces()
                 .entries()
                 .into_iter()
@@ -311,6 +313,7 @@ impl StudioRuntime {
         );
         let existing = self
             .store
+            .product()
             .workspaces()
             .get(id)
             .context("Project directory entry not found")?;
@@ -376,6 +379,7 @@ impl StudioRuntime {
                 (has_pending_archive || threads.iter().any(|thread| !thread.session.archived))
                     .then(|| {
                         self.store
+                            .product()
                             .workspaces()
                             .get(workspace_id)
                             .map(|entry| entry.project())
@@ -393,7 +397,7 @@ impl StudioRuntime {
         // New ACP roots cannot publish an Agent reference until the peer returns its ID.
         // Capture their real original owner under the same lifecycle admission boundary.
         let mut acp_owners = std::collections::BTreeMap::new();
-        for session in self.sessions.resident_sessions() {
+        for session in self.session_service.table().resident_sessions() {
             for root in session.acp_roots_for_workspace(workspace_id) {
                 roots.push(root.clone());
                 acp_owners.insert(root, session.clone());
@@ -507,21 +511,25 @@ impl StudioRuntime {
         &self,
         workspace_id: &str,
     ) -> Result<()> {
-        self.recovery
-            .ensure_project_execution_access(workspace_id)?;
-        anyhow::ensure!(
-            self.store
-                .workspaces()
-                .get(workspace_id)
-                .is_some_and(|entry| !entry.closed),
-            "selected Project is closed or its archive needs to be retried"
-        );
-        Ok(())
+        self.session_commands
+            .ensure_project_thread_admission_open(workspace_id)
     }
 
     fn load_project_archive_scope(&self, workspace_id: &str) -> Result<Vec<DirectoryMember>> {
         let threads = self.store.directory_members_for_project(workspace_id)?;
         Ok(threads)
+    }
+}
+
+impl super::super::SessionCommandOwner {
+    pub(in crate::studio::runtime) fn ensure_project_thread_admission_open(
+        &self,
+        workspace_id: &str,
+    ) -> Result<()> {
+        self.domain
+            .read_lease()
+            .canonical()
+            .require_project_thread_admission(workspace_id)
     }
 }
 

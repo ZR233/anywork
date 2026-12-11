@@ -102,14 +102,6 @@ pub struct BridgeSessionDetailWindow {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum BridgeWorkGroupStatus {
-    Active,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeTimelineItem {
     UserMessage {
@@ -143,11 +135,10 @@ pub enum BridgeTimelineItem {
         last_seq: u64,
         after_boundary_seq: Option<u64>,
         before_boundary_seq: Option<u64>,
-        member_count: u32,
-        summary: String,
-        status: BridgeWorkGroupStatus,
-        started_at_ms: Option<i64>,
-        finished_at_ms: Option<i64>,
+        /// Timestamp of the first work fact in commit order, not a tool start.
+        first_event_at_ms: Option<i64>,
+        /// Timestamp of the last work fact in commit order, not a tool completion.
+        last_event_at_ms: Option<i64>,
     },
     Compaction {
         id: String,
@@ -173,6 +164,7 @@ pub enum BridgeTimelineItem {
     ConnectionNotice {
         id: String,
         seq: u64,
+        previous_boundary_seq: Option<u64>,
         turn_id: Option<String>,
         entity_id: Option<String>,
         scope: String,
@@ -188,10 +180,6 @@ pub enum BridgeTimelineItem {
         reason: Option<String>,
         reason_ref: Option<BridgeResourceContentRef>,
         duration_ms: Option<u64>,
-        incident_resolved: bool,
-        disconnected_at_ms: Option<i64>,
-        disconnect_attempt: Option<u32>,
-        reconnected_at_ms: Option<i64>,
         occurred_at_ms: Option<i64>,
     },
     TurnOutcome {
@@ -385,9 +373,6 @@ pub enum BridgeTimelinePatch {
     },
     Append {
         items: Vec<BridgeTimelineItem>,
-    },
-    Update {
-        item: Box<BridgeTimelineItem>,
     },
     Remove {
         item_id: String,

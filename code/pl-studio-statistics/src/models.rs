@@ -167,3 +167,15 @@ impl ModelMatchState {
         }
     }
 }
+
+pub fn usage_report_status(status: pl_model_types::usage::UsageStatus) -> crate::UsageReportStatus {
+    use crate::UsageReportStatus as Wire;
+    use pl_model_types::usage::UsageStatus as Core;
+    match status {
+        Core::LegacyUnknown => Wire::LegacyUnknown,
+        Core::Missing => Wire::Missing,
+        Core::Partial => Wire::Partial,
+        Core::Reported => Wire::Reported,
+        Core::Invalid => Wire::Invalid,
+    }
+}

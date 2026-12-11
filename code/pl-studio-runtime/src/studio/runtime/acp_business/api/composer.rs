@@ -2,6 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::attachment_delivery::{
     BoundMethods, Cause, FileFacts, FileMethod, Method, MethodFailure, Quote,
 };
+use pl_studio_session::prompt_input::input_fingerprint;
 use std::sync::Mutex;
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
     composer::{ComposerChannel, submit},
     studio::{
         runtime::composer::{
-            source::{PreparedSource, input_fingerprint, sources},
+            source::{PreparedSource, sources},
             staging::Operation,
         },
         store::attachment::{AttachmentPublicationUncertain, authority::ComposerDestination},
@@ -27,7 +28,7 @@ const RECEIPT_WINDOW: usize = 128;
 /// Owns one Composer submission admitted for a particular ACP instance.
 /// Dropping an unused handle releases its staging lease.
 pub struct PreparedAcpComposer {
-    studio: StudioRuntime,
+    studio: SessionCommandOwner,
     target: AcpSessionTarget,
     operation_id: String,
     admission: Option<sdk::UserPromptAdmission>,
@@ -120,6 +121,55 @@ impl PreparedAcpComposer {
 }
 
 impl StudioRuntime {
+    pub fn read_acp_composer_receipt(
+        &self,
+        target: &AcpSessionTarget,
+        operation_id: &str,
+    ) -> Result<Option<AcpComposerReceipt>, AcpBusinessFailure> {
+        self.session_commands
+            .read_acp_composer_receipt(target, operation_id)
+    }
+
+    pub fn prepare_acp_composer(
+        &self,
+        target: AcpSessionTarget,
+        operation_id: String,
+    ) -> Result<PreparedAcpComposer, AcpBusinessFailure> {
+        self.session_commands
+            .prepare_acp_composer(target, operation_id)
+    }
+
+    /// Reserves the exact ACP session instance, prepares its attachments, then publishes one prompt.
+    pub async fn acp_submit_composer(
+        &self,
+        target: AcpSessionTarget,
+        operation_id: String,
+        text: String,
+        attachments: Vec<ComposerAttachmentSource>,
+    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
+        self.acp_submit_composer_request(AcpSubmitComposerRequest {
+            target,
+            operation_id,
+            text,
+            attachments,
+            expected_active_run: None,
+        })
+        .await
+    }
+
+    /// Product entry for idle submission or replacement of the run observed in the snapshot.
+    /// Replays an accepted operation by input identity without reapplying its run precondition.
+    pub async fn acp_submit_composer_request(
+        &self,
+        request: AcpSubmitComposerRequest,
+    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
+        self.session_commands
+            .acp_submit_composer_request(request)
+            .await
+    }
+}
+
+impl SessionCommandOwner {
     /// Reads an original accepted operation in its qualified member without reserving
     /// a new submission. A missing/expired receipt is not proof of non-dispatch.
     pub fn read_acp_composer_receipt(
@@ -137,7 +187,7 @@ impl StudioRuntime {
         target: AcpSessionTarget,
         operation_id: String,
     ) -> Result<PreparedAcpComposer, AcpBusinessFailure> {
-        if self.shutdown_committed() {
+        if self.shutdown_latch.is_committed() {
             return Err(projection::failure(sdk::Error::Closed));
         }
         let resources = self.business_resources(&target)?;
@@ -172,31 +222,17 @@ impl StudioRuntime {
         {
             return Ok(ComposerAdmission::Replay(receipt.clone()));
         }
-        let (operation, admission) = self.composer_staging.begin_acp(operation_id, attachments)?;
+        let (operation, admission) =
+            self.composer_staging
+                .begin_backend(operation_id, attachments, |cancellation| {
+                    let admission = pl_acp::session::UserPromptAdmission::new(cancellation);
+                    let cancel = admission.clone();
+                    (admission, Box::new(move || cancel.cancel()))
+                })?;
         Ok(ComposerAdmission::Reserved(Arc::new(operation), admission))
     }
 
-    /// Reserves the exact ACP session instance, prepares its attachments, then publishes one prompt.
-    pub async fn acp_submit_composer(
-        &self,
-        target: AcpSessionTarget,
-        operation_id: String,
-        text: String,
-        attachments: Vec<ComposerAttachmentSource>,
-    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
-        self.acp_submit_composer_request(AcpSubmitComposerRequest {
-            target,
-            operation_id,
-            text,
-            attachments,
-            expected_active_run: None,
-        })
-        .await
-    }
-
-    /// Product entry for idle submission or replacement of the run observed in the snapshot.
-    /// Replays an accepted operation by input identity without reapplying its run precondition.
-    pub async fn acp_submit_composer_request(
+    pub(in crate::studio::runtime) async fn acp_submit_composer_request(
         &self,
         request: AcpSubmitComposerRequest,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
@@ -237,7 +273,7 @@ impl StudioRuntime {
                 "ACP composer text exceeds the submission budget"
             );
             ensure!(
-                !self.shutdown_committed(),
+                !self.shutdown_latch.is_committed(),
                 projection::failure(sdk::Error::Closed)
             );
             let resources = self.business_resources(&target)?;
@@ -248,7 +284,7 @@ impl StudioRuntime {
             let cancelled = async {
                 match &prepared {
                     Ok(ComposerAdmission::Reserved(operation, _)) => {
-                        operation.cancellation.cancelled().await
+                        operation.cancellation().cancelled().await
                     }
                     _ => std::future::pending().await,
                 }
@@ -285,7 +321,7 @@ impl StudioRuntime {
             let preparation = async {
                 let capabilities = tokio::select! {
                     biased;
-                    () = operation.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
+                    () = operation.cancellation().cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     capabilities = composer_capabilities(&resources, initial, expected_active_run) => capabilities?,
                 };
                 let prepared_sources = sources(&operation, &attachments).await?;
@@ -406,7 +442,7 @@ fn matching_receipt(
 }
 
 struct AcpChannel<'a> {
-    studio: &'a StudioRuntime,
+    studio: &'a SessionCommandOwner,
 }
 
 struct AcpIo {
@@ -462,10 +498,10 @@ impl ComposerChannel for AcpChannel<'_> {
         self.studio
             .composer_staging
             .spawn_publication(async move {
-                let cancellation = &operation.cancellation;
+                let cancellation = operation.cancellation();
                 let session_id = crate::SessionId::new(target.session_id.clone())?;
                 let owner = studio
-                    .sessions
+                    .domain.table()
                     .get(&session_id)
                     .context("ACP session closed")?;
                 let resources = studio.business_resources(&target)?;
@@ -490,7 +526,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     "ACP prompt capabilities changed before publication"
                 );
                 ensure!(!cancellation.is_cancelled(), projection::failure(sdk::Error::Cancelled));
-                ensure!(!studio.shutdown_committed(), projection::failure(sdk::Error::Closed));
+                ensure!(!studio.shutdown_latch.is_committed(), projection::failure(sdk::Error::Closed));
 
                 let mut content = Vec::with_capacity(parts.len() + 1);
                 if !text.is_empty() {
@@ -537,7 +573,7 @@ impl ComposerChannel for AcpChannel<'_> {
                         "ACP prompt capabilities changed before publication"
                     );
                     studio.business_resources(&target)?;
-                    if studio.shutdown_committed() {
+                    if studio.shutdown_latch.is_committed() {
                         admission.cancel();
                     }
                     if expected_active_run.is_some() {
@@ -595,11 +631,11 @@ impl ComposerChannel for AcpChannel<'_> {
                 }
                 drop(publication);
                 if first.is_some() {
-                    studio.finish_session_retry_input(&target.thread_id).await;
+                    studio.domain.finish_session_retry_input(&target.thread_id).await;
                 }
                 record_acp_prompt_title(
                     &resources,
-                    &studio.agent_facility.directory_state,
+                    &studio.directory,
                     &target,
                     first,
                     &text,
@@ -666,7 +702,7 @@ impl FileMethod<AcpIo, AcpPart> for AcpInline {
         }))
     }
     async fn prepare(&self, io: &AcpIo, file: &FileFacts) -> Result<AcpPart, MethodFailure> {
-        if io.operation.cancellation.is_cancelled() {
+        if io.operation.cancellation().is_cancelled() {
             return Err(MethodFailure::Cancelled);
         }
         prepare_inline(io, file)
@@ -695,7 +731,7 @@ impl FileMethod<AcpIo, AcpPart> for AcpLocation {
         )
     }
     async fn prepare(&self, io: &AcpIo, file: &FileFacts) -> Result<AcpPart, MethodFailure> {
-        if io.operation.cancellation.is_cancelled() {
+        if io.operation.cancellation().is_cancelled() {
             return Err(MethodFailure::Cancelled);
         }
         prepare_location(io, file)
@@ -765,7 +801,7 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         .location(
             &io.destination,
             &io.target.thread_id,
-            &io.operation.cancellation,
+            io.operation.cancellation(),
         )
         .await?;
     let annotations = sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]);

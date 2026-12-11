@@ -68,23 +68,20 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         .unpublished_workspace(&identity.thread_id, &root)
         .await?;
     let owner = SessionRuntime::default();
-    resources.install(&owner)?;
+    resources.install(&owner).await?;
     let (entered, mut observed) = tokio::sync::watch::channel(false);
     let release = Arc::new(tokio::sync::Semaphore::new(0));
-    owner.0.state().activation.unpublished_children.insert(
+    owner.0.state().session.insert_unpublished_child_for_test(
         "unpublished-directory".into(),
-        super::super::child_resources::UnpublishedChild {
-            retirement: Default::default(),
-            workspace: preparation,
-            disposal: Default::default(),
-            parent: "parent".into(),
-            cleanup: Default::default(),
-            factory: super::super::children::ChildFactory::new(DelayedDisposal {
+        super::unpublished_child(
+            "parent".into(),
+            preparation,
+            super::super::children::ChildFactory::new(DelayedDisposal {
                 factory: resources.factory.clone(),
                 entered,
                 release: release.clone(),
             }),
-        },
+        ),
     );
     let caller_owner = owner.clone();
     let caller = tokio::spawn(async move {
@@ -104,9 +101,8 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         owner
             .0
             .state()
-            .activation
-            .unpublished_children
-            .contains_key("unpublished-directory")
+            .session
+            .is_unpublished_child("unpublished-directory")
     );
     release.add_permits(1);
     owner
@@ -117,9 +113,8 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         !owner
             .0
             .state()
-            .activation
-            .unpublished_children
-            .contains_key("unpublished-directory")
+            .session
+            .is_unpublished_child("unpublished-directory")
     );
     assert!(!tokio::fs::try_exists(&files).await?);
     assert!(

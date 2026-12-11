@@ -4436,6 +4436,7 @@ dependencies = [
  "pl-model",
  "pl-provider-fixture",
  "pl-studio-runtime",
+ "pl-studio-storage",
  "pl-tool",
  "reqwest",
  "sea-orm",
@@ -4459,6 +4460,7 @@ dependencies = [
  "pl-provider-fixture",
  "pl-studio-runtime",
  "pl-studio-statistics",
+ "pl-studio-storage",
  "pl-studio-update",
  "rolling-file",
  "serde",
@@ -4482,7 +4484,9 @@ dependencies = [
  "libc",
  "pl-model",
  "pl-provider-fixture",
+ "pl-studio-run-export",
  "pl-studio-runtime",
+ "pl-studio-storage",
  "pl-studio-update",
  "pl-tool",
  "reqwest",
@@ -4492,6 +4496,38 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "pl-studio-config"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "dirs 7.0.0",
+ "fs4",
+ "hex",
+ "keyring",
+ "pl-model",
+ "pl-model-auth",
+ "pl-protocol",
+ "pl-studio-protocol",
+ "pl-tool",
+ "schemars 1.2.3",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "uuid",
+ "version-migrate",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -4505,9 +4541,14 @@ dependencies = [
  "futures",
  "hex",
  "pl-model",
+ "pl-studio-config",
  "pl-studio-protocol",
+ "pl-studio-storage",
+ "pl-tool",
  "prost",
  "reqwest",
+ "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4519,6 +4560,17 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "version-migrate",
+]
+
+[[package]]
+name = "pl-studio-db-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "sea-orm",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -4548,18 +4600,27 @@ dependencies = [
 name = "pl-studio-migration"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
+ "base64 0.23.1",
  "pl-model",
+ "pl-studio-config",
  "pl-studio-connectors",
  "pl-studio-protocol",
+ "pl-studio-storage",
  "pl-tool",
- "semver",
+ "pl-tool-plan",
+ "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "uuid",
  "version-migrate",
 ]
 
@@ -4573,6 +4634,7 @@ dependencies = [
  "pl-agent-tool",
  "pl-model",
  "pl-model-auth",
+ "pl-model-wire",
  "pl-protocol",
  "pl-studio-statistics",
  "pl-studio-update",
@@ -4582,6 +4644,30 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "pl-studio-run-export"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "futures",
+ "hex",
+ "pl-model",
+ "pl-protocol",
+ "pl-studio-protocol",
+ "pl-studio-update",
+ "pl-tool",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "uuid",
 ]
 
 [[package]]
@@ -4598,13 +4684,11 @@ dependencies = [
  "fs4",
  "futures",
  "hex",
- "hmac 0.13.0",
  "http",
  "image",
  "jiff 0.2.46",
  "keyring",
  "libc",
- "libsqlite3-sys",
  "pl-acp",
  "pl-acp-install",
  "pl-agent-tool",
@@ -4618,11 +4702,14 @@ dependencies = [
  "pl-protocol",
  "pl-provider-fixture",
  "pl-remote-helper",
+ "pl-studio-config",
  "pl-studio-connectors",
  "pl-studio-mcp",
  "pl-studio-migration",
  "pl-studio-protocol",
+ "pl-studio-session",
  "pl-studio-statistics",
+ "pl-studio-storage",
  "pl-studio-update",
  "pl-tool",
  "pl-tool-plan",
@@ -4650,23 +4737,105 @@ dependencies = [
  "uuid",
  "which",
  "windows-sys 0.61.2",
- "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "pl-studio-session"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "base64 0.23.1",
+ "dunce",
+ "futures",
+ "hex",
+ "image",
+ "pl-agent-tool",
+ "pl-bus",
+ "pl-lifecycle",
+ "pl-model",
+ "pl-model-auth",
+ "pl-protocol",
+ "pl-studio-config",
+ "pl-studio-migration",
+ "pl-studio-protocol",
+ "pl-studio-statistics",
+ "pl-studio-storage",
+ "pl-tool",
+ "pl-tool-plan",
+ "schemars 1.2.3",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "pl-studio-statistics"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
+ "anyhow",
+ "futures",
  "num-bigint 0.5.1",
+ "pl-bus",
+ "pl-model",
  "pl-model-types",
+ "pl-model-wire",
  "pl-protocol",
+ "pl-studio-db-support",
+ "pl-tool",
+ "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
  "uuid",
+]
+
+[[package]]
+name = "pl-studio-storage"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "base64 0.23.1",
+ "dunce",
+ "futures",
+ "hex",
+ "hmac 0.13.0",
+ "libsqlite3-sys",
+ "pl-model",
+ "pl-protocol",
+ "pl-remote-helper",
+ "pl-studio-config",
+ "pl-studio-db-support",
+ "pl-studio-protocol",
+ "pl-tool",
+ "sea-orm",
+ "sea-orm-migration",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "uuid",
+ "version-migrate",
 ]
 
 [[package]]

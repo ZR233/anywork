@@ -182,7 +182,7 @@ impl Port {
             Domain::Host => {
                 let host_path = Path::new(path.as_str());
                 pl_tool::workspace::path_safety::validate_path_for_write_async(
-                    self.binding.store.paths().home(),
+                    self.binding.store.product().paths().home(),
                     host_path,
                 )
                 .await?;
@@ -238,7 +238,7 @@ impl Port {
             == Some(".");
         match dest.domain {
             Domain::Host => {
-                let anchor = self.binding.store.paths().home().to_owned();
+                let anchor = self.binding.store.product().paths().home().to_owned();
                 let staging = PathBuf::from(dest.staging_root.as_str());
                 let uploads = default_uploads.then(|| PathBuf::from(dest.uploads.as_str()));
                 self.storage

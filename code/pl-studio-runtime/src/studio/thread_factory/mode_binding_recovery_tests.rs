@@ -54,7 +54,11 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     {
         *selected = route.clone();
     }
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     let options = || StudioRuntimeOptions {
         studio_home: Some(home.clone()),
         host: StudioHostKind::Test,
@@ -70,7 +74,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     let paths = StudioPaths::resolve(Some(home.clone()))?;
     let session = paths.session_paths(&project.id, &thread.id)?;
     let state_directory = session.root().to_owned();
-    let state = crate::studio::storage::state::StateStore::new(state_directory.clone(), &thread.id);
+    let state = crate::studio::storage::state::state_store(state_directory.clone(), &thread.id);
     let initial_current = state.load_current().await?.context("initial current")?;
     let initial = initial_current.state.to_paused_snapshot();
     assert_eq!(
@@ -118,7 +122,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         )
         .await?;
     runtime.shutdown_runtime().await?;
-    let state = crate::studio::storage::state::StateStore::new(state_directory.clone(), &thread.id);
+    let state = crate::studio::storage::state::state_store(state_directory.clone(), &thread.id);
     let same_mode = state
         .load_current()
         .await?
@@ -148,7 +152,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     assert!(saved_binding.append_snapshots);
     drop(state);
 
-    let state = crate::studio::storage::state::StateStore::new(state_directory.clone(), &thread.id);
+    let state = crate::studio::storage::state::state_store(state_directory.clone(), &thread.id);
     let checkpoint = state
         .load_current()
         .await?
@@ -230,11 +234,10 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     let coordinator_store =
         crate::studio::StudioStore::open(&home.join("data/studio.sqlite")).await?;
     let epoch = any_agent::thread::current::RuntimeEpoch::new();
-    let mut state =
-        crate::studio::storage::state::StateStore::new(state_directory.clone(), &thread.id);
+    let mut state = crate::studio::storage::state::state_store(state_directory.clone(), &thread.id);
     state
         .attach_current(
-            coordinator_store.thread_persistence().clone(),
+            coordinator_store.product().thread_persistence().clone(),
             None,
             epoch,
             source,
@@ -245,7 +248,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
         .await?;
     drop(state);
-    coordinator_store.close().await?;
+    coordinator_store.product().close().await?;
 
     let second_mode_id = crate::mode::ThreadModeId::new("mode.custom_check")?;
     tokio::fs::create_dir_all(home.join("modes")).await?;
@@ -310,6 +313,6 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     crate::context_preparation::decode_instruction_binding(
         &changed.extensions["studio.instructions.binding"],
     )?;
-    reopened.close().await?;
+    reopened.product().close().await?;
     Ok(())
 }

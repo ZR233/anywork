@@ -182,15 +182,3 @@ pub(super) fn statistics_error(error: StatisticsError) -> BridgeError {
     failure.details_json = Some(serde_json::json!({"statisticsError": category}).to_string());
     failure
 }
-
-pub(super) fn statistics_sink_stopped() -> BridgeError {
-    use pl_studio_runtime::{StudioError, StudioErrorCode};
-    let mut failure = BridgeError::from(StudioError::new(
-        StudioErrorCode::Unavailable,
-        "statistics sink stopped",
-        false,
-    ));
-    failure.details_json =
-        Some(serde_json::json!({"statisticsCloseError": "sinkStopped"}).to_string());
-    failure
-}

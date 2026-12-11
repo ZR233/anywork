@@ -1,12 +1,8 @@
 use super::{convert, types::*};
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::{
-    error::{close_error, open_error},
-    factory::BridgeObservationFactory,
-};
+use crate::api::studio::subscription::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
-use crate::pull_observation::{ManagedPullObservation, PullObservationSource};
-use pl_lifecycle::Managed;
+use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_runtime::{ThreadMetadataObservation, ThreadsObservation};
 
 const DIRECTORY_BUSY_MESSAGE: &str = "A directory observation next read is already in flight";
@@ -33,19 +29,15 @@ impl BridgeObservationFactory {
         window: BridgeThreadDirectoryWindow,
     ) -> Result<BridgeThreadsObservation, BridgeError> {
         let source = self.source.clone();
-        let inner = self
-            .scope
-            .open("directoryObservations", move |shutdown| async move {
-                let observation = source.observe_threads(query.into(), window.into())?;
-                Ok(ManagedPullObservation::new(
-                    observation,
-                    shutdown,
-                    DIRECTORY_BUSY_MESSAGE,
-                ))
-            })
-            .await
-            .map_err(open_error)?;
-        Ok(BridgeThreadsObservation { inner })
+        Ok(BridgeThreadsObservation {
+            inner: BridgePullObservation::open(
+                &self.scope,
+                "directoryObservations",
+                DIRECTORY_BUSY_MESSAGE,
+                move |_| async move { Ok(source.observe_threads(query.into(), window.into())?) },
+            )
+            .await?,
+        })
     }
 
     pub(crate) async fn open_thread(
@@ -53,19 +45,15 @@ impl BridgeObservationFactory {
         thread_id: String,
     ) -> Result<BridgeThreadObservation, BridgeError> {
         let source = self.source.clone();
-        let inner = self
-            .scope
-            .open("directoryObservations", move |shutdown| async move {
-                let observation = source.observe_thread(thread_id)?;
-                Ok(ManagedPullObservation::new(
-                    observation,
-                    shutdown,
-                    DIRECTORY_BUSY_MESSAGE,
-                ))
-            })
-            .await
-            .map_err(open_error)?;
-        Ok(BridgeThreadObservation { inner })
+        Ok(BridgeThreadObservation {
+            inner: BridgePullObservation::open(
+                &self.scope,
+                "directoryObservations",
+                DIRECTORY_BUSY_MESSAGE,
+                move |_| async move { Ok(source.observe_thread(thread_id)?) },
+            )
+            .await?,
+        })
     }
 }
 
@@ -101,17 +89,19 @@ impl PullObservationSource for ThreadMetadataObservation {
     }
 }
 
+/// 具名的不透明拉取句柄；接入与生命周期由 `BridgePullObservation` 唯一持有。
 pub struct BridgeThreadsObservation {
-    inner: Managed<ManagedPullObservation<ThreadsObservation>>,
+    inner: BridgePullObservation<ThreadsObservation>,
 }
 
+/// 具名的不透明拉取句柄；接入与生命周期由 `BridgePullObservation` 唯一持有。
 pub struct BridgeThreadObservation {
-    inner: Managed<ManagedPullObservation<ThreadMetadataObservation>>,
+    inner: BridgePullObservation<ThreadMetadataObservation>,
 }
 
 impl BridgeThreadsObservation {
     pub async fn next(&self) -> Result<Option<BridgeThreadDirectoryFrame>, BridgeError> {
-        self.inner.get().next().await
+        self.inner.next().await
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -119,14 +109,15 @@ impl BridgeThreadsObservation {
         self.inner.request_close();
     }
 
+    /// 取消或超时保留同一个已登记 owner，供显式重试。
     pub async fn close(&self) -> Result<(), BridgeError> {
-        self.inner.retry_close().await.map_err(close_error)
+        self.inner.close().await
     }
 }
 
 impl BridgeThreadObservation {
     pub async fn next(&self) -> Result<Option<BridgeThreadMetadataFrame>, BridgeError> {
-        self.inner.get().next().await
+        self.inner.next().await
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -134,7 +125,8 @@ impl BridgeThreadObservation {
         self.inner.request_close();
     }
 
+    /// 取消或超时保留同一个已登记 owner，供显式重试。
     pub async fn close(&self) -> Result<(), BridgeError> {
-        self.inner.retry_close().await.map_err(close_error)
+        self.inner.close().await
     }
 }

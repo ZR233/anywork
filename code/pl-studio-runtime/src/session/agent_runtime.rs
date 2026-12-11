@@ -5,69 +5,90 @@ pub(crate) use resources::NativeResources;
 
 use std::sync::Arc;
 
-use any_agent::thread::AgentHost;
+use crate::studio::runtime::acp_business::AcpResources;
+use pl_studio_session::members::AcpMemberHost;
+use pl_studio_session::session_state::{NativePreparationHost, PreparedResources};
 
-use crate::studio::WorkspaceUsageLease;
-use crate::thread_assembler::{CleanupGate, CloseStorage, EntryPurpose};
-
-#[derive(Debug, Clone)]
-pub(crate) enum PreparedResources {
-    Native(Arc<NativeResources>),
-    Acp(Arc<crate::studio::runtime::acp_business::AcpResources>),
-}
-
-impl PreparedResources {
-    pub(crate) fn require_native(
-        &self,
-    ) -> Result<&Arc<NativeResources>, crate::thread_assembler::ThreadAssemblyError> {
-        self.native().ok_or(
-            crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                backend: crate::AgentBackendKind::Acp,
-            },
-        )
+impl AcpMemberHost for AcpResources {
+    fn cancel(&self) {
+        AcpResources::cancel(self);
     }
 
-    pub(crate) fn native(&self) -> Option<&Arc<NativeResources>> {
-        match self {
-            Self::Native(native) => Some(native),
-            Self::Acp(_) => None,
-        }
+    fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
     }
 
-    pub(crate) fn has_obligations(&self) -> bool {
-        match self {
-            Self::Native(native) => native.has_obligations(),
-            Self::Acp(acp) => acp.has_obligations(),
-        }
+    fn instance(&self) -> u64 {
+        self.instance
     }
 
-    pub(crate) fn cancel(&self) {
-        match self {
-            Self::Native(native) => native.cancel_tool_producers(),
-            Self::Acp(acp) => acp.cancel(),
-        }
+    fn has_session(&self) -> bool {
+        self.session().is_ok()
+    }
+
+    fn has_preparation_obligations(&self) -> bool {
+        self.has_obligations()
+    }
+
+    fn close_member(
+        self: Arc<Self>,
+        purpose: pl_studio_storage::ClosePurpose,
+        wait: pl_studio_session::shutdown::CloseWait,
+    ) -> futures::future::BoxFuture<'static, Result<(), pl_studio_session::ThreadAssemblyError>>
+    {
+        use pl_studio_session::shutdown::CloseWait;
+        Box::pin(async move {
+            let outcome = match wait {
+                CloseWait::Bounded => self.close_with_purpose(purpose).await,
+                CloseWait::Join => self.join_close(purpose).await,
+            };
+            outcome.require_complete()
+        })
     }
 }
 
-/// 一个已登记 Native 成员的产品资源。
-///
-/// 执行状态、工具与检查点由 `any-agent` 持有；这里只组合会话关闭、存储交接和
-/// 发布资格所需的产品句柄，不复制 core 的 activeTurn。
-/// 字段来自原全局 `Entry` 的 Native 资源组合。成员关系不在这里用 Thread id 推断。
-#[derive(Debug)]
-pub(crate) struct NativeThreadRuntime {
-    pub(crate) resources: Arc<NativeResources>,
-    pub(crate) purpose: EntryPurpose,
-    pub(crate) workspace_usage: Option<WorkspaceUsageLease>,
-    pub(crate) close_storage: Option<CloseStorage>,
-    pub(crate) published_resources_closed: bool,
-    /// Studio 只在显式关闭标记持久后发布 `Some`。普通退役保持 `None`，消费默认 Preserve。
-    pub(crate) workspace_disposition: Option<pl_tool::collaboration::thread::WorkspaceRelease>,
-    pub(crate) cleanup: Arc<CleanupGate>,
-    pub(crate) execution: any_agent::thread::input::InputDriverOptions,
-    pub(crate) incarnation: Arc<()>,
-    /// 调用方显式给出的父 Thread id，只用于调用者匹配，不是成员树边。
-    pub(crate) parent_id: Option<String>,
-    pub(crate) ready: bool,
-    pub(crate) thread: AgentHost,
+pub(crate) trait AcpHostExt {
+    fn host(&self) -> &AcpResources;
+    fn host_arc(&self) -> Arc<AcpResources>;
+}
+
+impl AcpHostExt for Arc<dyn AcpMemberHost> {
+    fn host(&self) -> &AcpResources {
+        (self.as_ref() as &dyn std::any::Any)
+            .downcast_ref()
+            .expect("Runtime-installed ACP member")
+    }
+
+    fn host_arc(&self) -> Arc<AcpResources> {
+        (self.clone() as Arc<dyn std::any::Any + Send + Sync>)
+            .downcast()
+            .expect("Runtime-installed ACP member")
+    }
+}
+
+impl NativePreparationHost for NativeResources {
+    fn has_obligations(&self) -> bool {
+        NativeResources::has_obligations(self)
+    }
+
+    fn cancel_tool_producers(&self) {
+        NativeResources::cancel_tool_producers(self)
+    }
+}
+
+pub(crate) fn native_preparation_scope(
+    scope: &Arc<dyn NativePreparationHost>,
+) -> Arc<NativeResources> {
+    (scope.clone() as Arc<dyn std::any::Any + Send + Sync>)
+        .downcast()
+        .expect("Runtime-installed Native preparation scope")
+}
+
+pub(crate) trait PreparedResourcesExt {
+    fn native_scope(&self) -> Option<Arc<NativeResources>>;
+}
+impl PreparedResourcesExt for PreparedResources {
+    fn native_scope(&self) -> Option<Arc<NativeResources>> {
+        self.native().map(native_preparation_scope)
+    }
 }

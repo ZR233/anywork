@@ -15,7 +15,7 @@ import 'thread_stream.dart';
 import 'thread_stream/item.dart';
 part 'presentation.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class BridgeConversationEvent with _$BridgeConversationEvent {
@@ -492,11 +492,12 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     required BigInt lastSeq,
     BigInt? afterBoundarySeq,
     BigInt? beforeBoundarySeq,
-    required int memberCount,
-    required String summary,
-    required BridgeWorkGroupStatus status,
-    PlatformInt64? startedAtMs,
-    PlatformInt64? finishedAtMs,
+
+    /// Timestamp of the first work fact in commit order, not a tool start.
+    PlatformInt64? firstEventAtMs,
+
+    /// Timestamp of the last work fact in commit order, not a tool completion.
+    PlatformInt64? lastEventAtMs,
   }) = BridgeTimelineItem_WorkGroup;
   const factory BridgeTimelineItem.compaction({
     required String id,
@@ -522,6 +523,7 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.connectionNotice({
     required String id,
     required BigInt seq,
+    BigInt? previousBoundarySeq,
     String? turnId,
     String? entityId,
     required String scope,
@@ -537,10 +539,6 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     String? reason,
     BridgeResourceContentRef? reasonRef,
     BigInt? durationMs,
-    required bool incidentResolved,
-    PlatformInt64? disconnectedAtMs,
-    int? disconnectAttempt,
-    PlatformInt64? reconnectedAtMs,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_ConnectionNotice;
   const factory BridgeTimelineItem.turnOutcome({
@@ -595,8 +593,6 @@ sealed class BridgeTimelinePatch with _$BridgeTimelinePatch {
   const factory BridgeTimelinePatch.append({
     required List<BridgeTimelineItem> items,
   }) = BridgeTimelinePatch_Append;
-  const factory BridgeTimelinePatch.update({required BridgeTimelineItem item}) =
-      BridgeTimelinePatch_Update;
   const factory BridgeTimelinePatch.remove({required String itemId}) =
       BridgeTimelinePatch_Remove;
 }
@@ -1122,8 +1118,6 @@ class BridgeWorkGroupMemberPage {
           members == other.members &&
           next == other.next;
 }
-
-enum BridgeWorkGroupStatus { active, completed, failed, cancelled }
 
 class BridgeWorkMemberDetail {
   final BridgeWorkGroupMember? member;

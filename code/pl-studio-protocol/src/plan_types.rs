@@ -5,7 +5,12 @@ use serde::{Deserialize, Serialize};
 pub use pl_tool_plan::PlanActor;
 pub use pl_tool_plan::{Plan, PlanDocument, PlanRecord, PlanSnapshot, PlanState};
 
-use pl_tool_plan::{PLAN_TRANSITION_TOOL, PlanOperationReceipt, PlanTransitionRecord};
+use pl_tool_plan::PLAN_TRANSITION_TOOL;
+
+pub const PLAN_EXTENSION: &str = "studio.plan";
+pub const PLAN_PAYLOAD_FORMAT: &str = "pl.studio.plan";
+pub const PLAN_PAYLOAD_VERSION: u32 = 2;
+pub const PLAN_CONFIRMATION_FORMAT: &str = "pl.studio.plan-confirmation";
 
 pub const TOOL_PLAN_TRANSITION: &str = PLAN_TRANSITION_TOOL;
 /// Retained only for decoding historical timeline items/events created before unification.
@@ -168,103 +173,6 @@ impl From<&PlanSnapshot> for AgentSessionPlanRuntimeSnapshot {
             state: value.state.into(),
             document: value.document.as_ref().map(AgentSessionPlanDocument::from),
             updated_at: value.updated_at_ms / 1000,
-        }
-    }
-}
-
-/// Pre-unification `studio.plan` JSON. Decoded only while migrating a version-1 payload.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyAgentSessionPlanState {
-    #[serde(default)]
-    pub revision: u64,
-    #[serde(default)]
-    pub state: AgentSessionPlanPhase,
-    #[serde(default)]
-    pub document: Option<AgentSessionPlanDocument>,
-    #[serde(default)]
-    pub pending_interaction_id: Option<String>,
-    #[serde(default)]
-    pub last_revision_feedback: Option<String>,
-    #[serde(default)]
-    pub history_tail: Vec<LegacyTransitionRecord>,
-    #[serde(default)]
-    pub archived_transition_count: u64,
-    #[serde(default)]
-    pub archived_transition_digest: String,
-    #[serde(default)]
-    pub operation_receipts: Vec<LegacyReceipt>,
-    #[serde(default)]
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyTransitionRecord {
-    pub revision: u64,
-    pub source_state: AgentSessionPlanPhase,
-    pub target_state: AgentSessionPlanPhase,
-    pub operation_id: String,
-    pub reason: String,
-    pub transitioned_at: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyReceipt {
-    pub operation_id: String,
-    pub argument_hash: String,
-    pub operation_revision: u64,
-}
-
-impl From<LegacyAgentSessionPlanState> for AgentSessionPlanState {
-    fn from(legacy: LegacyAgentSessionPlanState) -> Self {
-        let updated_at_ms = legacy.updated_at.saturating_mul(1000);
-        let history = legacy
-            .history_tail
-            .into_iter()
-            .map(|entry| PlanTransitionRecord {
-                seq: entry.revision,
-                idempotency_key: Some(entry.operation_id),
-                from_state: entry.source_state.into(),
-                to_state: entry.target_state.into(),
-                forced: false,
-                actor: PlanActor::Agent,
-                reason: Some(entry.reason),
-                feedback: None,
-                document_hash: None,
-                document_revision: None,
-                timestamp_ms: entry.transitioned_at.saturating_mul(1000),
-            })
-            .collect::<Vec<_>>();
-        let next_seq = history.last().map_or(legacy.revision, |item| item.seq);
-        Self {
-            plan: PlanRecord {
-                state: legacy.state.into(),
-                revision: legacy.revision,
-                document: legacy.document.map(|doc| PlanDocument {
-                    revision: doc.version,
-                    content: doc.markdown,
-                    hash: doc.content_hash,
-                    updated_at_ms,
-                }),
-                last_revision_feedback: legacy.last_revision_feedback,
-                history,
-                archived_transition_count: legacy.archived_transition_count,
-                archived_transition_digest: legacy.archived_transition_digest,
-                receipts: legacy
-                    .operation_receipts
-                    .into_iter()
-                    .map(|r| PlanOperationReceipt {
-                        key: r.operation_id,
-                        argument_hash: r.argument_hash,
-                        resulting_revision: r.operation_revision,
-                    })
-                    .collect(),
-                next_seq,
-                updated_at_ms,
-            },
-            pending_interaction_id: legacy.pending_interaction_id,
         }
     }
 }

@@ -1,9 +1,12 @@
+#[path = "support/config.rs"]
+mod config;
+
 use anyhow::{Context, Result};
 use pl_studio_runtime::{
     AccountAuthenticationIntent, AccountDomainFrame, AccountId, AccountIdentity,
     AccountObservationTarget, AccountSecretUpdate, AccountTextPatch, AccountUsageObservation,
-    AccountUsagePhase, ConfigPaths, ConfigStore, PatchAccountRequest, SkillSearchOptions,
-    StudioConfig, StudioHostKind, StudioRuntime, StudioRuntimeOptions,
+    AccountUsagePhase, ConfigPaths, PatchAccountRequest, SkillSearchOptions, StudioConfig,
+    StudioHostKind, StudioRuntime, StudioRuntimeOptions,
 };
 
 #[tokio::test]
@@ -35,13 +38,13 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
         account.bearer_token_env = None;
     }
     let paths = ConfigPaths::from_config_dir(home.path());
-    ConfigStore::new(paths.clone()).save(&config)?;
+    config::config_store(paths.clone()).save(&config)?;
     let persisted: toml::Value = toml::from_str(&std::fs::read_to_string(paths.config_file())?)?;
     assert_eq!(
         persisted["schema_version"].as_integer(),
         Some(i64::from(config.schema_version))
     );
-    let current = ConfigStore::new(paths).load()?;
+    let current = config::config_store(paths).load()?;
     for template_id in template_ids {
         let id = AccountId::new(format!("usage-{template_id}"))?;
         assert_eq!(

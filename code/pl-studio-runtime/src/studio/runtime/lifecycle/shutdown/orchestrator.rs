@@ -10,6 +10,7 @@ use super::stages::{
     drain_stage_branches, ensure_service_stop, join_service_outcome, run_observer_stage,
     run_stage_owned, stage_order,
 };
+use crate::studio::runtime::statistics;
 use crate::studio::{
     StudioRuntime, StudioRuntimeCommand, StudioRuntimeSnapshot, StudioRuntimeStateKind,
     unix_seconds,
@@ -209,7 +210,7 @@ impl StudioRuntime {
         // 失败而漏掉独立取消（准入封闭与取消不依赖 runtime 快照）。
         self.shutdown_latch.arm();
         if let Some(exporter) = &self.agent_facility.run_export {
-            exporter.arm_shutdown_deadline(budget.deadline().map(tokio::time::Instant::from_std));
+            exporter.arm_shutdown_deadline(budget.deadline());
         }
 
         if let Some(current) = current.as_ref()
@@ -338,7 +339,7 @@ impl StudioRuntime {
         // ThreadHistoryCoordinator 的真实水位：逐 Thread 的 admitted/durable/fault 与未收束标识。
         // 全局确认水位取所有 owner 的**最小值**：只有每个 owner 都推进到该值才能对外声明
         // “已确认到此处”，绝不用某个 owner 的最大值冒充全局确认。
-        let snapshot = self.store.thread_persistence().snapshot();
+        let snapshot = self.store.product().thread_persistence().snapshot();
         let mut unresolved_thread_ids = Vec::new();
         let mut history_admitted_min: Option<u64> = None;
         let mut history_durable_min: Option<u64> = None;
@@ -406,7 +407,7 @@ impl StudioRuntime {
         // 这里只发信号，不 join、也不 close——真正的收束仍由后续唯一 `agentFramework` 阶段完成，
         // 因此不会重复 close，也绝不提前释放 writer 或实例锁。先前已封闭准入，取消只是加速在途
         // 执行的退出，满足「先封闭准入并广播取消（含 Turn）再 join」。
-        for (_, handle) in self.sessions.observed_threads() {
+        for (_, handle) in self.session_service.table().observed_threads() {
             handle.request_shutdown();
         }
     }
@@ -580,6 +581,7 @@ impl StudioRuntime {
             }
             .boxed(),
         );
+        #[cfg(feature = "bot")]
         independent.push(self.stage_branch(
             budget,
             stage_order::BOTS,
@@ -728,13 +730,17 @@ impl StudioRuntime {
                 // 观测真实剩余待保存事实；有界只读，未知即 Unknown，绝不用 0 冒充。
                 let pending_after = runtime.observe_pending(budget).await;
                 if let Some(exporter) = &runtime.agent_facility.run_export {
-                    let _report = exporter
+                    exporter
                         .finalize_during_shutdown(
-                            runtime.store.calls().clone(),
-                            budget.deadline().map(tokio::time::Instant::from_std),
-                            agent_ok,
-                            flush_ok,
-                            pending_after,
+                            std::sync::Arc::new(statistics::CallsRunLedgerSource(
+                                std::sync::Arc::new(runtime.statistics.calls().clone()),
+                            )),
+                            pl_studio_protocol::run_capture::RunDrain {
+                                deadline: budget.deadline(),
+                                producers_stopped: agent_ok,
+                                persistence_flushed: flush_ok,
+                                pending_after,
+                            },
                         )
                         .await;
                 }
@@ -831,7 +837,11 @@ impl StudioRuntime {
                 stage_order::STORE,
                 "store",
                 None,
-                |runtime| async move { runtime.store.close().await },
+                |runtime| async move {
+                    // The write chain has finished export reconciliation against this ledger.
+                    runtime.statistics.calls().close().await?;
+                    runtime.store.product().close().await
+                },
             )
             .await;
             collector.store_closed = result.is_done();

@@ -1,4 +1,5 @@
 //! Saved agent identities, explicit cold activation and read-only history/Profile queries.
+
 pub(crate) mod query;
 use super::*;
 use crate::studio::thread_factory::is_workspace_preparation_failure;
@@ -8,11 +9,16 @@ use crate::{AgentSessionBodySlice, AgentSessionPage};
 use any_agent::tool::ToolOutput;
 #[cfg(test)]
 use any_agent::tool::opaque::{CallContext, ToolError};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 #[cfg(test)]
 use pl_agent_tool::Tool;
-use query::*;
+use pl_studio_session::history_query::{
+    ReportStatus, SessionEvaluation, SessionInput, SessionQueryResult, report_from_frozen_context,
+    unavailable_report, validate_evaluation_input, validate_report_input,
+};
+use query::directory_snapshot;
 use serde::Serialize;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 /// Publishes (or refreshes) the Recovery diagnosis of a member whose workspace could not be used.
@@ -27,6 +33,7 @@ pub(crate) type WorkspaceRecoveryPublisher = std::sync::Arc<
 
 #[derive(Clone)]
 pub(crate) struct StudioSessionOwner {
+    pub(crate) product: pl_studio_session::generation_storage::GenerationProduct,
     pub(crate) factory: crate::studio::StudioThreadFactory,
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
@@ -50,9 +57,7 @@ pub(crate) struct Profiles<'a> {
     diagnostics: &'a [crate::config::AgentProfileDiagnostic],
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Agent service failed: {0}")]
-pub(crate) struct ServiceError(#[source] pub(crate) anyhow::Error);
+pub(crate) use pl_studio_session::collaboration::ServiceError;
 
 impl super::agents::StudioAgentHost {
     pub(crate) fn query_services(
@@ -75,6 +80,7 @@ impl super::agents::StudioAgentHost {
         self.owner()?
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ControlError::Closed)
@@ -141,6 +147,7 @@ impl super::agents::StudioAgentHost {
         let services = owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("agent product queries were not configured")?;
@@ -165,22 +172,24 @@ impl super::agents::StudioAgentHost {
             .agent_execution_identity(&resolved_thread)
             .context("agent directory identity is missing")?;
         let path = services
-            .authorize(self.identity.thread_id.as_str(), &resolved_thread)
-            .await?;
+            .product
+            .authorize(self.identity.thread_id.as_str(), &resolved_thread)?;
         if input.evaluation_only {
             validate_evaluation_input(&input)?;
             let caller = self.identity.thread_id.as_str();
             anyhow::ensure!(
                 matches!(target_binding, crate::AgentBinding::Native(_))
-                    && services.direct_child(caller, &resolved_thread)?,
+                    && services.product.direct_child(caller, &resolved_thread)?,
                 "evaluationOnly target must be the caller's direct Native child"
             );
             let read = async {
                 services
                     .recovery
-                    .ensure_thread_read_access(&services.record(&resolved_thread).await?)?;
+                    .ensure_thread_read_access(&services.product.record(&resolved_thread)?)?;
                 services
                     .store
+                    .product()
+                    .evaluations()
                     .saved_child_evaluation(caller, &resolved_thread)
                     .await
             };
@@ -195,14 +204,14 @@ impl super::agents::StudioAgentHost {
             }));
         }
         if matches!(target_binding, crate::AgentBinding::Acp(_)) {
-            let (reference, offset, max_bytes) = query::validate_report_input(&input)?;
+            let (reference, offset, max_bytes) = validate_report_input(&input)?;
             let completed = tokio::select! {
                 biased;
                 _ = context.cancellation.cancelled() => anyhow::bail!("report query cancelled"),
                 result = super::acp::read_resident_report(&owner, &target, &reference) => result?,
             };
             let Some(completed) = completed else {
-                return Ok(SessionQueryResult::Report(query::unavailable_report(
+                return Ok(SessionQueryResult::Report(unavailable_report(
                     &reference, offset,
                 )));
             };
@@ -211,7 +220,7 @@ impl super::agents::StudioAgentHost {
             } else {
                 "ACP terminal report"
             };
-            let mut report = query::report_from_frozen_context(
+            let mut report = report_from_frozen_context(
                 &reference,
                 heading,
                 &completed.summary,
@@ -219,7 +228,7 @@ impl super::agents::StudioAgentHost {
                 max_bytes,
             )?;
             if completed.truncated {
-                report.status = query::ReportStatus::Incomplete;
+                report.status = ReportStatus::Incomplete;
                 report.truncated = true;
             }
             return Ok(SessionQueryResult::Report(report));
@@ -231,20 +240,6 @@ impl super::agents::StudioAgentHost {
 }
 
 impl StudioSessionOwner {
-    pub(crate) fn identity(&self, thread: &str) -> Result<crate::AgentThreadIdentity> {
-        self.events
-            .agent_execution_identity(thread)
-            .map(|(identity, _, _)| identity)
-            .context("agent directory identity is missing")
-    }
-
-    pub(crate) fn direct_child(&self, caller: &str, target: &str) -> Result<bool> {
-        let caller = self.identity(caller)?;
-        let target = self.identity(target)?;
-        Ok(caller.session_id == target.session_id
-            && target.parent_agent_id.as_ref() == Some(&caller.agent_id))
-    }
-
     fn delegation_models(&self) -> super::delegation_models::DelegationModels {
         super::delegation_models::DelegationModels {
             config: self.config.clone(),
@@ -258,11 +253,11 @@ impl StudioSessionOwner {
         caller: &str,
         loaded: &std::collections::BTreeSet<String>,
     ) -> Result<Vec<serde_json::Value>> {
-        let caller_identity = self.identity(caller)?;
+        let caller_identity = self.product.identity(caller)?;
         let mut rows = Vec::new();
         // 冷成员查询只消费已保存的目录摘要，不逐个激活成员或读取 Current。
         // 摘要只有 durable status，因此这里只投影 lifecycle，不虚构 Turn/Task 运行态计数。
-        for (member, closed) in self.factory.directory_rows_for_root(caller).await? {
+        for (member, closed) in self.product.directory_rows_for_root(caller)? {
             if loaded.contains(&member.agent_id) {
                 continue;
             }
@@ -308,11 +303,11 @@ impl StudioSessionOwner {
         // Typed directory/backend admission precedes Native ancestry, workspace, checkpoint and
         // Recovery work. The same resolved activation is consumed by the assembler below.
         let activation = self.factory.activation(target)?;
-        self.authorize(caller, target).await?;
-        let record = self.record(target).await?;
+        self.product.authorize(caller, target)?;
+        let record = self.product.record(target)?;
         self.recovery.ensure_thread_read_access(&record)?;
         anyhow::ensure!(
-            self.direct_child(caller, target)? && !record.archived,
+            self.product.direct_child(caller, target)? && !record.archived,
             "only an active direct child can be resumed"
         );
         if let Some(thread) = owner.thread(target) {
@@ -336,49 +331,22 @@ impl StudioSessionOwner {
         owner.ensure_agent_admission_open(target)?;
         Ok(())
     }
-
-    pub(crate) async fn record(&self, id: &str) -> Result<crate::Thread> {
-        // CatalogStore is the directory owner already loaded in RAM. There is no SQL/file read
-        // and no fallback through a second product mirror during unpublished preparation.
-        self.store
-            .read_thread(id)
-            .await?
-            .map(crate::Thread::from)
-            .context("agent product association is missing")
-    }
-    pub(crate) async fn authorize(
-        &self,
-        caller: &str,
-        target: &str,
-    ) -> Result<Vec<crate::AgentId>> {
-        let caller = self.identity(caller)?;
-        let mut member = self.identity(target)?;
-        let mut path = Vec::new();
-        loop {
-            anyhow::ensure!(
-                member.session_id == caller.session_id,
-                "agent query target belongs to another tree"
-            );
-            if path.contains(&member.agent_id) {
-                bail!("cyclic agent ancestry");
-            }
-            path.push(member.agent_id.clone());
-            let Some(parent) = member.parent_agent_id else {
-                break;
-            };
-            member = self
-                .events
-                .member_identity(&caller.session_id, &parent)
-                .context("agent parent directory identity is missing")?;
-        }
-        anyhow::ensure!(
-            path.contains(&caller.agent_id),
-            "agent query target is not the caller or its descendant"
-        );
-        path.reverse();
-        Ok(path)
-    }
 }
+fn generation_product(
+    store: &crate::studio::StudioStore,
+    events: &crate::studio::StudioDirectoryState,
+    statistics: &crate::studio::runtime::StatisticsService,
+    factory: &crate::studio::StudioThreadFactory,
+) -> pl_studio_session::generation_storage::GenerationProduct {
+    let factory = factory.clone();
+    pl_studio_session::generation_storage::GenerationProduct::new(
+        store.product().clone(),
+        (**events).clone(),
+        statistics.clone(),
+        move |id| factory.publish_native_tool_admission(id),
+    )
+}
+
 impl crate::thread_assembler::SessionAssignment {
     pub(crate) fn services(
         config: crate::config::ConfigRuntime,
@@ -390,8 +358,10 @@ impl crate::thread_assembler::SessionAssignment {
         acp_business: crate::studio::runtime::acp_business::AcpBusinessOwner,
     ) -> Self {
         let child_factory = children::ChildFactory::new(factory.clone());
+        let product = generation_product(&store, &events, &statistics, &factory);
         Self(AssignmentKind::Installation {
             services: Some(Arc::new(StudioSessionOwner {
+                product: product.clone(),
                 factory,
                 config,
                 store,
@@ -403,6 +373,7 @@ impl crate::thread_assembler::SessionAssignment {
                 acp_business: Some(acp_business),
             })),
             child_factory,
+            product: Some(Box::new(product)),
         })
     }
 }
@@ -418,42 +389,36 @@ impl SessionRuntime {
         statistics: crate::studio::runtime::StatisticsService,
         recovery: crate::studio::StudioRecoveryRegistry,
     ) -> Result<(), ThreadAssemblyError> {
-        let mut state = self.0.state();
-        if state.close.closing
-            || !state.members.entries.is_empty()
-            || !state.activation.creating.is_empty()
-            || state.agent_services.is_some()
-        {
-            return Err(ThreadAssemblyError::Closed);
-        }
-        state.agent_services = Some(Arc::new(StudioSessionOwner {
-            factory,
-            config,
-            store,
-            events,
-            statistics,
-            recovery,
-
-            workspace_recovery: None,
-            acp_business: None,
-        }));
-        Ok(())
+        let product = generation_product(&store, &events, &statistics, &factory);
+        self.0.install_product_for_test(
+            crate::thread_assembler::RuntimeAssembly {
+                agent_services: Some(Arc::new(StudioSessionOwner {
+                    product: product.clone(),
+                    factory,
+                    config,
+                    store,
+                    events,
+                    statistics,
+                    recovery,
+                    workspace_recovery: None,
+                    acp_business: None,
+                })),
+            },
+            product,
+        )
     }
 
     pub(crate) fn agent_profiles_snapshot(
         &self,
     ) -> Result<crate::config::AgentProfilesSnapshot, ThreadAssemblyError> {
-        let services =
-            self.0
-                .state()
-                .agent_services
-                .clone()
-                .ok_or_else(|| ThreadAssemblyError::Resource {
-                    operation: "read Agent Profile catalog",
-                    source: Box::new(std::io::Error::other(
-                        "Agent Profile service is not configured",
-                    )),
-                })?;
+        let services = self.0.state().host.agent_services.clone().ok_or_else(|| {
+            ThreadAssemblyError::Resource {
+                operation: "read Agent Profile catalog",
+                source: Box::new(std::io::Error::other(
+                    "Agent Profile service is not configured",
+                )),
+            }
+        })?;
         Ok(services.config.agent_profiles_snapshot()?)
     }
 }
@@ -507,11 +472,15 @@ mod tests {
         let (identity, resources) = {
             let state = owner.0.state();
             let entry = state
+                .session
                 .members
                 .entries
                 .get(id)
                 .with_context(|| format!("{id} is not assembled"))?;
-            (entry.identity.clone(), entry.native()?.resources.clone())
+            (
+                entry.identity.clone(),
+                crate::session::native_preparation_scope(&entry.native()?.attachment.resources),
+            )
         };
         let host = owner.native_agent_host(
             &identity,
@@ -671,7 +640,7 @@ mod tests {
     }
 
     async fn wait_history_projection(store: &StudioStore, id: &str) -> Result<()> {
-        let channel = store.thread_persistence().history_channel(id);
+        let channel = store.product().thread_persistence().history_channel(id);
         let mut status = channel.subscribe();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -704,7 +673,7 @@ mod tests {
         persist_test_thread(&store, &record).await?;
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         let sink = ThreadStorageSink::new(store.clone(), record).await?;
         let projection = spawn_live_projection_for_thread(store.clone(), "root");
         let mut spec = super::super::agents::archive_tests::spec("root".into(), None, dir.path());
@@ -719,7 +688,7 @@ mod tests {
             crate::studio::delegation::EXTENSION.into(),
             crate::studio::delegation::encode(Default::default())?,
         );
-        spec.history_sink = Some(sink);
+        spec.history_sink = Some(sink.binding());
         let mut activation = ThreadActivation::native_test("root", None);
         activation.agent.session_id = owner.id().clone();
         owner.install_explicit_activation(activation);
@@ -747,7 +716,10 @@ mod tests {
                 .all(|item| item.role == crate::history::HistoryTimelineRole::Boundary),
             "default view must exclude work and hidden items"
         );
-        let path = store.registered_session_paths("root")?.history_database();
+        let path = store
+            .product()
+            .registered_session_paths("root")?
+            .history_database();
         let options = crate::studio::paths::sqlite_file_options(
             &path,
             crate::studio::paths::SqliteFileMode::ReadWrite,
@@ -831,7 +803,7 @@ mod tests {
                     .is_err()
             );
             assert_eq!(
-                owner.0.state().members.entries.len(),
+                owner.0.state().session.members.entries.len(),
                 1,
                 "reading must not activate another execution"
             );
@@ -857,7 +829,7 @@ mod tests {
         projection.await?;
         blocker.close().await?;
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -867,6 +839,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db_path = dir.path().join("data/studio.sqlite");
         let seed = StudioStore::prepare_database(&db_path).await?;
+        crate::studio::storage::calls::CallsStore::prepare(
+            &seed.product().paths().calls_database(),
+        )
+        .await?
+        .close()
+        .await?;
         // Build the actual schema-27 evaluation table in an isolated product database;
         // reopening below runs the current, named migration before the host tool reads it.
         {
@@ -878,7 +856,10 @@ mod tests {
                 )
                 .await?;
             seed.database()
-                .execute_unprepared(include_str!("../store/agent_evaluations.sql"))
+                .execute_unprepared(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../pl-studio-storage/src/studio_store/agent_evaluations.sql"
+                )))
                 .await?;
             seed.database().execute_unprepared(
                 "INSERT INTO agent_evaluations
@@ -888,7 +869,7 @@ mod tests {
                  PRAGMA user_version=27;",
             ).await?;
         }
-        seed.close().await?;
+        seed.product().close().await?;
         let store = StudioStore::open(&db_path).await?;
         for (id, parent) in [
             ("root", None),
@@ -900,7 +881,7 @@ mod tests {
         }
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         // A cold reader consumes an existing independent History owner. Creating this empty
         // History object does not activate a Current owner or synthesize any session facts.
         store.history("cold").await?.close().await?;
@@ -963,7 +944,10 @@ mod tests {
             (page.history_through_seq, page.items.len(), page.has_more),
             (0, 0, false)
         );
-        let path = store.registered_session_paths("cold")?.history_database();
+        let path = store
+            .product()
+            .registered_session_paths("cold")?
+            .history_database();
         assert!(
             store
                 .state_for("query-project", "cold")?
@@ -973,23 +957,16 @@ mod tests {
             "an empty History cannot synthesize Current execution facts"
         );
         assert!(owner.thread("cold").is_none());
-        let services = owner.0.state().agent_services.clone().unwrap();
-        assert!(services.authorize("cold", "sibling").await.is_err());
-        assert!(services.authorize("cold", "root").await.is_err());
-        let cursor = Cursor {
-            database_id: None,
-            version: 5,
-            target: "cold".into(),
-            through: 0,
-            order: Order::Descending,
-            include_work: false,
-            include_hidden: false,
-            turn_id: None,
-            call_id: None,
-            after_seq: None,
-            before_seq: None,
-            anchor: 1,
-        };
+        let services = owner.0.state().host.agent_services.clone().unwrap();
+        assert!(services.product.authorize("cold", "sibling").is_err());
+        assert!(services.product.authorize("cold", "root").is_err());
+        // Exercise the tool against the frozen v5 wire cursor, without opening
+        // Session's private cursor implementation for this fixture.
+        let cursor = serde_json::json!({
+            "databaseId": null, "version": 5, "target": "cold", "through": 0,
+            "order": "descending", "includeWork": false, "includeHidden": false,
+            "turnId": null, "callId": null, "afterSeq": null, "beforeSeq": null, "anchor": 1
+        });
         let cursor =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?);
         for value in [
@@ -1042,7 +1019,7 @@ mod tests {
         assert!(owner.thread("sibling").is_none());
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -1065,7 +1042,7 @@ mod tests {
         }
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
         for (id, parent) in [("root", None), ("child", Some("root"))] {
             let mut spec = super::super::agents::archive_tests::spec(
                 id.into(),
@@ -1085,7 +1062,7 @@ mod tests {
         // Write layered Schema 29 events into child history (1 leading work, 2 boundaries with 2 work between,
         // 1 boundary with >16 KiB externalized Chinese body, and 1 hidden turn_ended).
         let child_history = store.history("child").await?;
-        let child_resources = store.session_resources("child")?;
+        let child_resources = store.product().session_resources("child")?;
 
         let make_text_event = |event_id: &str,
                                turn_id: &str,
@@ -1413,7 +1390,7 @@ mod tests {
         child_history.close().await?;
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -1426,7 +1403,7 @@ mod tests {
         }
         let fixture = close_factory(&store)?;
         let owner = SessionRuntime::open(crate::SessionId::new("root")?);
-        fixture.install(&owner)?;
+        fixture.install(&owner).await?;
 
         let mut root_spec =
             super::super::agents::archive_tests::spec("root".into(), None, dir.path());
@@ -1467,7 +1444,7 @@ mod tests {
 
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 }

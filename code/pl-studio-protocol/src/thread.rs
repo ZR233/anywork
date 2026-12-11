@@ -147,8 +147,6 @@ pub struct ThreadSnapshot {
     pub schema_version: u32,
     pub revision: u64,
     pub thread: Thread,
-    /// Required same-cut business resource heads; never inferred from Chat/Activity.
-    pub business_refs: crate::ThreadBusinessRefs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_turn: Option<Turn>,
     #[serde(default)]
@@ -175,7 +173,6 @@ impl ThreadSnapshot {
             schema_version: THREAD_SCHEMA_VERSION,
             revision: 0,
             thread: Thread::placeholder(thread_id),
-            business_refs: crate::ThreadBusinessRefs::empty(),
             active_turn: None,
             interactions: Vec::new(),
             model_route: None,

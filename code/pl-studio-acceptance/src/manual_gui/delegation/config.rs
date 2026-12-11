@@ -124,6 +124,7 @@ pub(super) fn write(home: &Path, ready: &FixtureReady) -> Result<()> {
         &config,
         // This synthetic inventory contains Native accounts and Profiles only.
         &AcpDefinitionsSnapshot::default(),
+        &pl_studio_runtime::config::BuiltinAgentIds,
     )?;
     config
         .models

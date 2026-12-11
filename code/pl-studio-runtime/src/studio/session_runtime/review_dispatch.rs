@@ -6,10 +6,10 @@ use super::{
         ReviewForwardReason, review_feedback_message,
     },
     pending_delivery::PendingNativeDelivery,
-    review_delivery::{ReviewDeliveryException, ReviewDeliveryFact},
+    review_delivery::{ReviewDeliveryException, ReviewDeliveryFact, ReviewDeliveryFactExt},
 };
 use crate::studio::HistoryChannel;
-use any_agent::thread::{ThreadSnapshot, TurnRecord};
+use any_agent::thread::TurnRecord;
 use anyhow::{Context, Result, ensure};
 use pl_tool::finish_turn::{ReviewDisposition, SavedFinishTurn};
 use std::sync::{
@@ -17,102 +17,11 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-/// One shared prepared-material charge. The callback captures only weak owners, so an admitted
-/// batch cannot create an owner -> queue -> batch -> owner cycle.
-pub(crate) struct TerminalMaterialRetention(Option<Box<dyn FnOnce() + Send + Sync>>);
-impl TerminalMaterialRetention {
-    pub(crate) fn new(release: impl FnOnce() + Send + Sync + 'static) -> Self {
-        Self(Some(Box::new(release)))
-    }
-}
-impl std::fmt::Debug for TerminalMaterialRetention {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TerminalMaterialRetention")
-    }
-}
-impl Drop for TerminalMaterialRetention {
-    fn drop(&mut self) {
-        if let Some(release) = self.0.take() {
-            release();
-        }
-    }
-}
+pub(crate) use pl_studio_storage::thread_writer::{
+    TerminalBudgetBlocked, TerminalIntegrityError, finish_material_bytes,
+};
 
-#[derive(Debug, thiserror::Error)]
-#[error("terminal material byte reservation is unavailable")]
-pub(crate) struct TerminalBudgetBlocked;
-#[derive(Debug, thiserror::Error)]
-#[error("terminal delivery integrity blocked: {0}")]
-pub(crate) struct TerminalIntegrityError(pub(crate) &'static str);
-
-#[derive(Clone)]
-pub(crate) struct TerminalDelivery {
-    pub thread: crate::Thread,
-    pub sequence: u64,
-    pub authority: Arc<TerminalAuthority>,
-    pub original: Arc<any_agent::thread::inbox::ThreadMessage>,
-    pub finish: Option<Arc<SavedFinishTurn>>,
-    pub source: ReviewDeliverySource,
-    pub revocation: Arc<AtomicU64>,
-    pub channel: Option<Arc<HistoryChannel>>,
-    pub wake: bool,
-    /// Child wake leases this exact terminal Turn settles.
-    pub settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
-    pub _material: Option<Arc<TerminalMaterialRetention>>,
-}
-pub(crate) fn finish_material_bytes(finish: &SavedFinishTurn) -> u64 {
-    (std::mem::size_of::<SavedFinishTurn>() as u64)
-        .saturating_add(finish.message.len() as u64)
-        .saturating_add(
-            finish
-                .feedback_message
-                .as_ref()
-                .map_or(0, |text| text.len()) as u64,
-        )
-        .saturating_add(finish.review.as_ref().map_or(0, |review| {
-            review.summary.len() + review.reviewed_version.len()
-        }) as u64)
-}
-
-/// Frozen authority, not a partial ThreadSnapshot masquerading as a complete core state. The
-/// workspace opaque record shares its original payload; the only Profile fact used by dispatch
-/// is its validated workspace mode. Context, inbox, inputs and unrelated extensions never enter.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TerminalAuthority {
-    workspace: Option<any_agent::thread::extensions::ExtensionRecord>,
-    profile_mode: Option<crate::AgentWorkspaceMode>,
-}
-impl TerminalAuthority {
-    pub(crate) fn capture(snapshot: &ThreadSnapshot) -> Result<Self> {
-        let profile_mode = crate::studio::model_route::saved_profile(snapshot)?
-            .map(|(profile, _)| profile.workspace_mode);
-        Ok(Self {
-            workspace: snapshot
-                .extensions
-                .get(crate::studio::workspace_receipt::EXTENSION)
-                .cloned(),
-            profile_mode,
-        })
-    }
-
-    pub(crate) fn retained_bytes(&self) -> u64 {
-        (std::mem::size_of::<Self>() as u64).saturating_add(self.workspace.as_ref().map_or(
-            0,
-            |record| {
-                (record.payload.content().len() as u64)
-                    .saturating_add(record.payload.format().len() as u64)
-            },
-        ))
-    }
-
-    fn assignment(&self) -> Result<Option<crate::AgentWorkspaceAssignmentSnapshot>> {
-        self.workspace
-            .as_ref()
-            .map(|record| crate::studio::workspace_receipt::from_payload(&record.payload))
-            .transpose()
-    }
-}
+pub(crate) use pl_studio_session::native_delivery::{TerminalAuthority, TerminalDelivery};
 
 pub(crate) struct ReviewDispatch {
     pub reviewer: crate::Thread,
@@ -255,8 +164,9 @@ async fn saved_review_delivery(
         envelope["type"] == "review_delivery",
         "saved review delivery History envelope mismatch"
     );
-    let resources =
-        crate::resource_store::FileResourceStore::new(store.session_resources_dir(source)?);
+    let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+        store.product().session_resources_dir(source)?,
+    );
     let bytes =
         crate::studio::history_resources::read_material(&resources, &envelope["deliveryRef"], None)
             .await?
@@ -391,6 +301,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("terminal services unavailable")?;
@@ -402,8 +313,8 @@ impl SessionRuntime {
         let registered_key = key.clone();
         operations.start(caller, key, || Ok(()), Box::pin(async move {
             let parent = terminal.thread.parent_thread_id.as_deref().context("terminal child has no parent")?;
-            let mut capacity = services.store.thread_persistence().subscribe_delivery_capacity();
-            let mut persistence = services.store.thread_persistence().subscribe();
+            let mut capacity = services.store.product().thread_persistence().subscribe_delivery_capacity();
+            let mut persistence = services.store.product().thread_persistence().subscribe();
             let mut first_failure = None;
             loop {
                 if dispatch.is_deleting(&terminal.thread.id) {
@@ -469,17 +380,20 @@ impl SessionRuntime {
     ) -> TerminalResources {
         let source = services
             .store
+            .product()
             .thread_persistence()
             .retained_history_channel(&terminal.thread.id)
             .or_else(|| terminal.channel.clone());
         let parent_channel = services
             .store
+            .product()
             .thread_persistence()
             .retained_history_channel(parent);
         let (source_incarnation, parent_incarnation) = {
             let state = self.0.state();
             (
                 state
+                    .session
                     .members
                     .entries
                     .get(&terminal.thread.id)
@@ -487,14 +401,18 @@ impl SessionRuntime {
                         let native = entry.native().ok()?;
                         Some(native.incarnation.clone())
                     }),
-                state.members.entries.get(parent).and_then(|entry| {
+                state.session.members.entries.get(parent).and_then(|entry| {
                     let native = entry.native().ok()?;
                     Some(native.incarnation.clone())
                 }),
             )
         };
         TerminalResources {
-            process_bytes: services.store.thread_persistence().delivery_process_bytes(),
+            process_bytes: services
+                .store
+                .product()
+                .thread_persistence()
+                .delivery_process_bytes(),
             source_mark: source
                 .as_ref()
                 .map(|channel| channel.delivery_retry_mark().into()),
@@ -527,13 +445,17 @@ impl SessionRuntime {
             .authority
             .retained_bytes()
             .saturating_add(terminal.finish.as_deref().map_or(0, finish_material_bytes));
-        let _copy = services.store.thread_persistence().retain_review_delivery(
-            &terminal.thread.id,
-            (terminal.original.payload.content().len() as u64)
-                .saturating_mul(4)
-                .saturating_add(extra.saturating_mul(4))
-                .saturating_add(8192),
-        )?;
+        let _copy = services
+            .store
+            .product()
+            .thread_persistence()
+            .retain_review_delivery(
+                &terminal.thread.id,
+                (terminal.original.payload.content().len() as u64)
+                    .saturating_mul(4)
+                    .saturating_add(extra.saturating_mul(4))
+                    .saturating_add(8192),
+            )?;
         let original = terminal.original.as_ref().clone();
         let parent = terminal
             .thread
@@ -611,6 +533,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
@@ -620,7 +543,7 @@ impl SessionRuntime {
         if let Some(parent) = reviewer.parent_thread_id.as_deref()
             && !self.parent_is_acp(parent)
         {
-            let parent = services.record(parent).await?;
+            let parent = services.product.record(parent)?;
             self.recover_pending_native_deliveries(&parent).await?;
         }
         // Recipient markers retain the original live wake policy. Settle those exact markers
@@ -642,6 +565,18 @@ impl SessionRuntime {
         if settlements.is_empty() {
             return Ok(());
         }
+        // Most activations have no saved review settlement. Keep the cold ACK chain's
+        // inline state out of that activation path, and release the snapshot before I/O.
+        drop(current);
+        Box::pin(self.finish_saved_review_feedback(reviewer, services, settlements)).await
+    }
+
+    async fn finish_saved_review_feedback(
+        &self,
+        reviewer: &crate::Thread,
+        services: &super::owner::StudioSessionOwner,
+        settlements: Vec<ReviewFeedbackSettlement>,
+    ) -> Result<()> {
         let decisions = self
             .pending_native_deliveries(reviewer)
             .await?
@@ -696,10 +631,12 @@ impl SessionRuntime {
         drop(checkpoint);
         let material_channel = services
             .store
+            .product()
             .thread_persistence()
             .history_channel(&reviewer.id);
         let material = services
             .store
+            .product()
             .thread_persistence()
             .retain_terminal_material(
                 &reviewer.id,
@@ -751,6 +688,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
@@ -779,6 +717,7 @@ impl SessionRuntime {
             let services = self
                 .0
                 .state()
+                .host
                 .agent_services
                 .clone()
                 .context("review services unavailable")?;
@@ -790,7 +729,7 @@ impl SessionRuntime {
                 ),
                 reason: ReviewForwardReason::RecoveryRequiresScheduling,
             };
-            let fact = ReviewDeliveryException::from_forward(
+            let fact = super::review_delivery::from_forward(
                 &request.reviewer.id,
                 &request.turn.turn_id,
                 request.turn.input_id.as_deref(),
@@ -873,7 +812,7 @@ impl SessionRuntime {
                 return Ok(());
             };
             if assignment.mode != crate::AgentWorkspaceMode::Review
-                || request.authority.profile_mode != Some(crate::AgentWorkspaceMode::Review)
+                || request.authority.profile_mode() != Some(crate::AgentWorkspaceMode::Review)
             {
                 return Ok(());
             }
@@ -902,6 +841,7 @@ impl SessionRuntime {
             let services = self
                 .0
                 .state()
+                .host
                 .agent_services
                 .clone()
                 .context("review services unavailable")?;
@@ -1032,7 +972,7 @@ impl SessionRuntime {
                         }
                         _ => None,
                     };
-                    let fact = match ReviewDeliveryException::from_forward(
+                    let fact = match super::review_delivery::from_forward(
                         &reviewer.id,
                         &turn.turn_id,
                         turn.input_id.as_deref(),
@@ -1128,11 +1068,11 @@ impl SessionRuntime {
     /// An explicit close retry may repair a failed producer, but never consumes its failure just
     /// to let shutdown pass. Recovery remains receipt-first/storage-only and uses the same key.
     pub(crate) async fn retry_failed_review_deliveries(&self, id: &str) -> Result<()> {
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return Ok(());
         };
         if self.review_dispatcher().has_failed_producer(id) {
-            let record = services.record(id).await?;
+            let record = services.product.record(id)?;
             Box::pin(self.recover_saved_review_deliveries(&record)).await?;
         }
         Ok(())
@@ -1141,10 +1081,10 @@ impl SessionRuntime {
     /// The existing public observation fence settles child producers before Current-backed pending
     /// markers are reconciled and the retained delivery operation is joined.
     pub(crate) async fn settle_review_deliveries(&self, id: &str) -> Result<()> {
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return Ok(());
         };
-        let record = services.record(id).await?;
+        let record = services.product.record(id)?;
         let records = if record.parent_thread_id.is_none() {
             services
                 .store

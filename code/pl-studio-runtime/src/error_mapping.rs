@@ -1,6 +1,7 @@
 use crate::PureError;
 use crate::{StudioError, StudioErrorCode};
 use pl_studio_update::{StudioUpdateError, StudioUpdateErrorCode};
+#[cfg(test)]
 use std::sync::Arc;
 
 use crate::ConfigRuntimeError;
@@ -20,33 +21,22 @@ pub fn studio_error_from_anyhow_ref(error: &anyhow::Error) -> StudioError {
     studio_error_from_ref(error)
 }
 
-/// Transfers a retained failure without cloning its text or losing its typed classification.
-///
-/// `anyhow::Error` is not cloneable. The observation owner keeps the original `Arc`; each reader
-/// receives a borrowing error adapter that this mapper unwraps before applying the existing rules.
-pub(crate) fn shared_runtime_error(error: Arc<anyhow::Error>) -> anyhow::Error {
-    anyhow::Error::new(SharedRuntimeError(error))
-}
-
-#[derive(Debug)]
-struct SharedRuntimeError(Arc<anyhow::Error>);
-
-impl std::fmt::Display for SharedRuntimeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self.0.as_ref(), formatter)
-    }
-}
-
-impl std::error::Error for SharedRuntimeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.0.as_ref().as_ref())
-    }
-}
+use pl_studio_session::error::SharedSessionError;
+#[cfg(test)]
+use pl_studio_session::error::shared_session_error as shared_runtime_error;
 
 fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     let mut error = error;
-    while let Some(shared) = error.downcast_ref::<SharedRuntimeError>() {
-        error = shared.0.as_ref();
+    loop {
+        if let Some(shared) = error.downcast_ref::<SharedSessionError>() {
+            error = shared.original();
+        } else if let Some(shared) = error.downcast_ref::<
+            pl_studio_session::conversation_store::ProjectionInitializationError,
+        >() {
+            error = shared.original();
+        } else {
+            break;
+        }
     }
     if let Some(error) = error.downcast_ref::<StudioError>() {
         return error.clone();
@@ -65,6 +55,11 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
             error.to_string(),
             error.retryable(),
         );
+    }
+    if let Some(error) = error.chain().find_map(|cause| {
+        cause.downcast_ref::<pl_studio_session::thread_projection::SavedPlanProjectionError>()
+    }) {
+        return StudioError::new(StudioErrorCode::Storage, error.to_string(), false);
     }
     if let Some(error) = error
         .chain()
@@ -174,10 +169,32 @@ fn worktree_error(error: &crate::agent::worktree::WorktreeError) -> StudioError 
 }
 
 fn startup_error(startup: &crate::StudioStartupError, error: &anyhow::Error) -> StudioError {
-    if let Some(ConfigRuntimeError::ModeDefinitions(cause)) = error
+    let config_error = error
         .chain()
-        .find_map(|cause| cause.downcast_ref::<ConfigRuntimeError>())
+        .find_map(|cause| cause.downcast_ref::<ConfigRuntimeError>());
+    if let Some(error @ ConfigRuntimeError::MaintenanceRequired(_)) = config_error {
+        return config_runtime_error(error).with_details(
+            serde_json::json!({"startupStep": startup.step, "startupKind": "RecoveryRequired"}),
+        );
+    }
+    if error
+        .chain()
+        .any(|cause| cause.is::<crate::studio::startup::PendingStartupRecovery>())
     {
+        return StudioError::new(
+            StudioErrorCode::Unavailable,
+            if cfg!(feature = "config-document-migration") {
+                "上次启动恢复尚未完成。请使用支持交互恢复的宿主继续，原始材料已保留。"
+            } else {
+                "上次启动恢复尚未完成。请换用完整构建，并在支持交互恢复的宿主中继续，原始材料已保留。"
+            },
+            false,
+        )
+        .with_details(
+            serde_json::json!({"startupStep": startup.step, "startupKind": "RecoveryRequired"}),
+        );
+    }
+    if let Some(ConfigRuntimeError::ModeDefinitions(cause)) = config_error {
         return StudioError::new(
             StudioErrorCode::InvalidArgument,
             format!("工作模式配置加载失败，原文件已保留：{cause:#}"),
@@ -315,6 +332,15 @@ fn config_runtime_error(error: &ConfigRuntimeError) -> StudioError {
         ConfigRuntimeError::ModeDefinitions(error) => StudioError::new(
             StudioErrorCode::InvalidArgument,
             format!("工作模式配置无效，原文件已保留：{error:#}"),
+            false,
+        ),
+        ConfigRuntimeError::MaintenanceRequired(_) => StudioError::new(
+            StudioErrorCode::InvalidArgument,
+            if cfg!(feature = "config-document-migration") {
+                "配置需要启动维护。请重启 Studio 以完成维护，原文件已保留。"
+            } else {
+                "配置需要启动维护。请换用支持配置迁移的完整构建，原文件已保留。"
+            },
             false,
         ),
         ConfigRuntimeError::Migration(_) => StudioError::new(
@@ -852,8 +878,8 @@ mod conversation_read_tests {
         let retained = Arc::new(anyhow::Error::new(original).context("private-owner-diagnostic"));
         let transferred =
             shared_runtime_error(retained.clone()).context("private-reader-diagnostic");
-        let adapter = transferred.downcast_ref::<SharedRuntimeError>().unwrap();
-        assert!(Arc::ptr_eq(&adapter.0, &retained));
+        let adapter = transferred.downcast_ref::<SharedSessionError>().unwrap();
+        assert!(std::ptr::eq(adapter.original(), retained.as_ref()));
         assert_eq!(
             serde_json::to_value(studio_error_from_anyhow_ref(&transferred)).unwrap(),
             expected

@@ -150,7 +150,6 @@ void main() {
               ),
               state: DisplayBlockState.sealed,
               location: location,
-              hasUnfinishedMembers: true,
               thinkingSummary: 'must stay out of history',
               activity: _thinking,
               executionPresent: true,
@@ -204,10 +203,6 @@ void main() {
           id: 'work:2',
           blockOrder: 2,
           body: WorkDisplayBlock(
-            executionPresent: false,
-            memberCount: 1,
-            unfinishedCount: 0,
-            groupClosed: true,
             timing: WorkTiming(
               startedAtMillis: startedAt,
               finishedAtMillis: elapsedMillis == null

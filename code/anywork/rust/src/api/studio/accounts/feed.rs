@@ -3,13 +3,9 @@ use super::{
     types::{BridgeAccountDomainFrame, BridgeAccountObservationTarget},
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::{
-    error::{close_error, open_error},
-    factory::BridgeObservationFactory,
-};
+use crate::api::studio::subscription::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
-use crate::pull_observation::{ManagedPullObservation, PullObservationSource};
-use pl_lifecycle::Managed;
+use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_runtime::accounts::AccountObservation;
 
 /// 在作用域登记创建过程；迟到的原始观察仍由同一作用域关闭。
@@ -26,18 +22,15 @@ impl BridgeObservationFactory {
         target: BridgeAccountObservationTarget,
     ) -> Result<BridgeAccountObservation, BridgeError> {
         let source = self.source.clone();
-        let inner = self
-            .scope
-            .open("accountObservations", move |shutdown| async move {
-                Ok(ManagedPullObservation::new(
-                    source.open_account_observation(target.into())?,
-                    shutdown,
-                    "An account next read is already in flight",
-                ))
-            })
-            .await
-            .map_err(open_error)?;
-        Ok(BridgeAccountObservation { inner })
+        Ok(BridgeAccountObservation {
+            inner: BridgePullObservation::open(
+                &self.scope,
+                "accountObservations",
+                "An account next read is already in flight",
+                move |_| async move { Ok(source.open_account_observation(target.into())?) },
+            )
+            .await?,
+        })
     }
 }
 
@@ -70,12 +63,12 @@ impl PullObservationSource for AccountObservation {
 
 /// An opaque pull handle: no FRB StreamSink or native port queue can bypass its one-next limit.
 pub struct BridgeAccountObservation {
-    inner: Managed<ManagedPullObservation<AccountObservation>>,
+    inner: BridgePullObservation<AccountObservation>,
 }
 
 impl BridgeAccountObservation {
     pub async fn next(&self) -> Result<Option<BridgeAccountDomainFrame>, BridgeError> {
-        self.inner.get().next().await
+        self.inner.next().await
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -85,6 +78,6 @@ impl BridgeAccountObservation {
 
     /// Cancellation or timeout retains this exact registered owner for a later close retry.
     pub async fn close(&self) -> Result<(), BridgeError> {
-        self.inner.retry_close().await.map_err(close_error)
+        self.inner.close().await
     }
 }

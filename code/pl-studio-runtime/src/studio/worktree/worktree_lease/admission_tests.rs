@@ -6,7 +6,8 @@ use std::path::Path;
 
 #[tokio::test]
 async fn poisoned_owner_releases_receipts_and_keeps_retirement_sealed() -> Result<()> {
-    let writer = ThreadWriteBehindWriter::new(StudioStore::open_memory().await?);
+    let store = StudioStore::open_memory().await?;
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
     let owner = WorktreeLeaseOwner::new(writer.clone());
     let endpoint = WorkspaceEndpoint::Ssh {
         host: "remote.invalid".into(),
@@ -51,6 +52,12 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
         let temp = tempfile::tempdir()?;
         let database = temp.path().join("data/studio.sqlite");
         let store = StudioStore::open(&database).await?;
+        // The restore below reopens an existing installation, which requires both databases.
+        let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
+        crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+            .await?
+            .close()
+            .await?;
         let mut active = prepared_child_lease(Path::new("/repository"), "cold-ssh-child");
         active.repository_root = "/repository".into();
         active.path = "/repository/.anywork/worktrees/root/cold-ssh-child".into();
@@ -68,7 +75,7 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
                 .bind_workspace_identity(&active.owner_thread_id, &identity)
                 .await?;
         }
-        let old_writer = ThreadWriteBehindWriter::new(store.clone());
+        let old_writer = ThreadWriteBehindWriter::new(store.product().clone());
         let old_owner = WorktreeLeaseOwner::new(old_writer.clone());
         old_owner.record_durable(active.clone()).await?;
         active.transition(WorktreeLeaseState::Active);
@@ -78,7 +85,7 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
         drop(store);
 
         let store = StudioStore::open(&database).await?;
-        let writer = ThreadWriteBehindWriter::new(store.clone());
+        let writer = ThreadWriteBehindWriter::new(store.product().clone());
         let owner = WorktreeLeaseOwner::new(writer.clone());
         owner.restore(&store, load_leases(&store).await?).await?;
         assert_eq!(writer.admitted_ticket(), 0, "restore must not write leases");

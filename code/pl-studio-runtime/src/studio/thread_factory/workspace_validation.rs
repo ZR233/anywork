@@ -1,5 +1,6 @@
 //! Read-only review admission consumes the execution binding and the existing disk owner.
 use super::{StudioThreadFactory, tool_bindings::ToolBinding};
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::{AgentWorkspaceAssignmentSnapshot, AgentWorkspaceMode, ThreadWorkspaceMode};
 use crate::{
     agent::worktree::{

@@ -1,157 +1,12 @@
-//! Startup-exclusive lease maintenance: normalize schemas 2–4, then decode current rows.
-use any_agent::context::content_hash;
-use anyhow::{Context, Result, ensure};
-use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, TransactionTrait,
-};
-use serde::Deserialize;
-
-use super::{WorktreeLease, WorktreeLeaseOwnerKind, WorktreeLeaseState};
-use crate::studio::store::object::studio_object;
-use crate::studio::store::object::{PersistedStudioObject, decode_object};
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyLease {
-    revision: u64,
-    state: WorktreeLeaseState,
-    owner_kind: WorktreeLeaseOwnerKind,
-    owner_thread_id: String,
-    root_thread_id: String,
-    project_id: String,
-    ssh_alias: Option<String>,
-    repository_root: String,
-    path: String,
-    branch: String,
-    base_commit: String,
-    #[serde(default)]
-    restore_authorized_at: Option<i64>,
-}
-
-impl LegacyLease {
-    fn upgrade(self) -> Result<WorktreeLease> {
-        ensure!(
-            !self.branch.trim().is_empty(),
-            "legacy lease branch is empty"
-        );
-        let _retired_grant = self.restore_authorized_at;
-        Ok(WorktreeLease {
-            revision: self.revision,
-            state: self.state,
-            owner_kind: self.owner_kind,
-            owner_thread_id: self.owner_thread_id,
-            root_thread_id: self.root_thread_id,
-            workspace_id: self.project_id,
-            ssh_alias: self.ssh_alias,
-            repository_root: self.repository_root,
-            path: self.path,
-            base_commit: self.base_commit,
-        })
-    }
-}
-
-/// The latest released v2 lease, independently frozen from the current runtime record.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LeaseV4 {
-    revision: u64,
-    state: WorktreeLeaseState,
-    owner_kind: WorktreeLeaseOwnerKind,
-    owner_thread_id: String,
-    root_thread_id: String,
-    project_id: String,
-    ssh_alias: Option<String>,
-    repository_root: String,
-    path: String,
-    base_commit: String,
-}
-
-impl From<LeaseV4> for WorktreeLease {
-    fn from(old: LeaseV4) -> Self {
-        Self {
-            revision: old.revision,
-            state: old.state,
-            owner_kind: old.owner_kind,
-            owner_thread_id: old.owner_thread_id,
-            root_thread_id: old.root_thread_id,
-            workspace_id: old.project_id,
-            ssh_alias: old.ssh_alias,
-            repository_root: old.repository_root,
-            path: old.path,
-            base_commit: old.base_commit,
-        }
-    }
-}
-
-/// Verify the historical bytes before retiring fields; seal the canonical current payload once.
-fn normalize_historical_row(mut row: studio_object::Model) -> Result<studio_object::Model> {
-    if !matches!(row.schema_version, 2..=4) {
-        return Ok(row);
-    }
-    ensure!(
-        content_hash(row.payload_json.as_bytes()) == row.payload_hash,
-        "worktree lease {} hash mismatch before migration",
-        row.owner_id
-    );
-    let payload: serde_json::Value =
-        serde_json::from_str(&row.payload_json).context("decode historical worktree lease")?;
-    let lease = if row.schema_version == 4 {
-        WorktreeLease::from(
-            serde_json::from_value::<LeaseV4>(payload)
-                .context("decode frozen schema 4 worktree lease")?,
-        )
-    } else {
-        ensure!(
-            row.schema_version == 2 || payload.get("restoreAuthorizedAt").is_none(),
-            "worktree lease contains a retired schema 2 field"
-        );
-        let legacy: LegacyLease =
-            serde_json::from_value(payload).context("decode historical worktree lease fields")?;
-        legacy.upgrade()?
-    };
-    // Current decoding normalizes SSH paths. Do that before sealing so the persisted bytes match
-    // the decoded lease without a second serialization/hash pass. Envelope checks remain below.
-    let lease = WorktreeLease::from_persistence_dto(lease)?;
-    row.payload_json = serde_json::to_string(&lease)?;
-    row.payload_hash = content_hash(row.payload_json.as_bytes());
-    row.schema_version = WorktreeLease::SCHEMA_VERSION;
-    Ok(row)
-}
-
-pub(super) async fn load(db: &DatabaseConnection) -> Result<Vec<WorktreeLease>> {
-    let tx = db.begin().await?;
-    let rows = studio_object::Entity::find()
-        .filter(studio_object::Column::OwnerKind.eq(WorktreeLease::OWNER_KIND))
-        .filter(studio_object::Column::ObjectKind.eq(WorktreeLease::OBJECT_KIND))
-        .order_by_asc(studio_object::Column::OwnerId)
-        .all(&tx)
-        .await?;
-    let mut leases = Vec::with_capacity(rows.len());
-    for row in rows {
-        let original_schema = row.schema_version;
-        let row = normalize_historical_row(row)?;
-        let upgrade = (row.schema_version != original_schema).then(|| studio_object::ActiveModel {
-            schema_version: Set(row.schema_version),
-            payload_hash: Set(row.payload_hash.clone()),
-            payload_json: Set(row.payload_json.clone()),
-            ..row.clone().into_active_model()
-        });
-        // All rows use the current decoder, including owner, identity, revision and hash checks.
-        // A corrupt later record rolls back every preceding upgrade in this same transaction.
-        let decoded = decode_object::<WorktreeLease>(row)?;
-        if let Some(active) = upgrade {
-            active.update(&tx).await?;
-        }
-        leases.push(decoded);
-    }
-    tx.commit().await?;
-    Ok(leases)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::load_leases;
+    use any_agent::context::content_hash;
+    use anyhow::{Context, Result};
+    use pl_studio_storage::studio_objects::studio_object;
+    use sea_orm::{
+        ActiveModelTrait, ActiveValue::Set, DatabaseConnection, EntityTrait, IntoActiveModel,
+    };
 
     async fn insert(
         db: &DatabaseConnection,
@@ -213,7 +68,7 @@ mod tests {
         schema_three.schema_version = Set(3);
         schema_three.update(&db).await?;
         let before = studio_object::Entity::find().all(&db).await?;
-        let leases = load(&db).await?;
+        let leases = load_leases(&store).await?;
         assert_eq!(leases.len(), 3);
         let after = studio_object::Entity::find().all(&db).await?;
         for old in before {
@@ -245,8 +100,8 @@ mod tests {
             assert_eq!(new.schema_version, 5);
             assert_eq!(new.payload_hash, content_hash(new.payload_json.as_bytes()));
         }
-        assert_eq!(load(&db).await?, leases, "upgrade is idempotent");
-        store.close().await?;
+        assert_eq!(load_leases(&store).await?, leases, "upgrade is idempotent");
+        store.product().close().await?;
         Ok(())
     }
 
@@ -285,7 +140,7 @@ mod tests {
             active.update(db).await?;
         }
         let before = studio_object::Entity::find().all(db).await?;
-        let leases = load(db).await?;
+        let leases = load_leases(&store).await?;
         assert_eq!(leases.len(), 5);
         for original in before {
             let migrated = studio_object::Entity::find_by_id((
@@ -315,8 +170,8 @@ mod tests {
                 content_hash(migrated.payload_json.as_bytes())
             );
         }
-        assert_eq!(load(db).await?, leases);
-        store.close().await?;
+        assert_eq!(load_leases(&store).await?, leases);
+        store.product().close().await?;
         Ok(())
     }
 
@@ -361,7 +216,7 @@ mod tests {
             active.update(db).await?;
         }
         let before = studio_object::Entity::find().all(db).await?;
-        let leases = load(db).await?;
+        let leases = load_leases(&store).await?;
         assert_eq!(leases.len(), 4);
         for lease in &leases {
             assert_eq!(lease.ssh_alias.as_deref(), Some("saved-endpoint"));
@@ -390,8 +245,12 @@ mod tests {
             assert_eq!(row.revision, old.revision);
             assert_eq!(row.updated_at, old.updated_at);
         }
-        assert_eq!(load(db).await?, leases, "mixed-version load is idempotent");
-        store.close().await?;
+        assert_eq!(
+            load_leases(&store).await?,
+            leases,
+            "mixed-version load is idempotent"
+        );
+        store.product().close().await?;
         Ok(())
     }
 
@@ -465,13 +324,16 @@ mod tests {
                 row.update(&db).await?;
             }
             let before = studio_object::Entity::find().all(&db).await?;
-            assert!(load(&db).await.is_err(), "{fault} must not be migrated");
+            assert!(
+                load_leases(&store).await.is_err(),
+                "{fault} must not be migrated"
+            );
             assert_eq!(
                 studio_object::Entity::find().all(&db).await?,
                 before,
                 "{fault} must roll back the preceding valid upgrade"
             );
-            store.close().await?;
+            store.product().close().await?;
         }
         Ok(())
     }

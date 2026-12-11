@@ -1,11 +1,7 @@
 //! Product Plan confirmation over generic core interaction and extension commits.
 use super::SessionRuntime;
-use crate::plan_tool::{
-    PLAN_EXTENSION, PlanConfirmationPrompt, decode_plan_state, encode_plan_state,
-};
-use crate::{
-    InteractionCommand, InteractionRequest, InteractionScope, ResolveUserInput, UserInputResolution,
-};
+use crate::plan_tool::{PLAN_EXTENSION, decode_plan_state, encode_plan_state};
+use crate::{InteractionCommand, InteractionRequest, ResolveUserInput, UserInputResolution};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
@@ -18,125 +14,8 @@ use any_agent::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Debug, thiserror::Error)]
-pub enum PlanInteractionError {
-    #[error(transparent)]
-    Key(#[from] super::InteractionKeyError),
-    #[error("unsupported Plan interaction payload {format} version {version}")]
-    Unsupported { format: String, version: u32 },
-    #[error("Plan interaction payload is invalid")]
-    Decode(#[from] serde_json::Error),
-    #[error("Plan confirmation does not match its pending Plan or interaction revision")]
-    Identity,
-    /// Plan 确认是主会话能力：子会话历史里的同类交互只保留诊断，不进入可决议路径。
-    #[error("Plan confirmation is a main-session capability, not a child interaction")]
-    NotRoot,
-    #[error("invalid Plan confirmation answer: {0}")]
-    Answer(String),
-    #[error("Plan confirmation was rejected: {0:?}")]
-    Rejected(crate::plan_tool::AgentSessionPlanResultCode),
-    #[error("Plan interaction transition failed")]
-    Projection(#[from] crate::InteractionTransitionError),
-    #[error("Plan state could not be decoded or frozen")]
-    State(#[from] any_agent::tool::opaque::ToolError),
-    #[error("Plan state transition failed")]
-    Machine(#[from] crate::plan_tool::state::PlanValidationError),
-    #[error("Plan context projection failed")]
-    Context(#[from] crate::PureError),
-    #[error("Plan continuation payload could not be frozen")]
-    Payload(#[from] any_agent::context::PayloadError),
-    #[error("Thread rejected Plan resolution")]
-    Thread(#[from] any_agent::thread::ThreadError),
-}
-
-fn decode<T: serde::de::DeserializeOwned>(
-    payload: &OpaquePayload,
-    format: &str,
-) -> Result<T, PlanInteractionError> {
-    super::interaction_projection::decode(payload, format).map_err(Into::into)
-}
-
-fn prompt(record: &InteractionRecord) -> Result<PlanConfirmationPrompt, PlanInteractionError> {
-    let prompt: PlanConfirmationPrompt = decode(
-        &record.request.payload,
-        crate::plan_tool::PLAN_CONFIRMATION_FORMAT,
-    )?;
-    if prompt.expected_plan_revision == 0
-        || prompt.question.id != crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID
-        || any_agent::context::content_hash(prompt.question.question.as_bytes()) != prompt.plan_hash
-    {
-        return Err(PlanInteractionError::Identity);
-    }
-    Ok(prompt)
-}
-
-/// 由已校验的确认请求读取当时文档身份；缺失的旧版本不会由当前计划补齐。
-pub(crate) fn document_identity(
-    record: &InteractionRecord,
-) -> Result<crate::ThreadPlanDocumentIdentity, PlanInteractionError> {
-    let prompt = prompt(record)?;
-    Ok(crate::ThreadPlanDocumentIdentity {
-        version: prompt.document_version,
-        content_hash: prompt.plan_hash,
-    })
-}
-
-/// Converts saved question and answer facts into Studio DTOs without rerendering the Plan.
-///
-/// # Errors
-/// Rejects unknown encodings, changed Plan text, contradictory revisions and invalid answers.
-pub fn project_plan_confirmation(
-    thread_id: &str,
-    record: &InteractionRecord,
-) -> Result<InteractionRequest, PlanInteractionError> {
-    let prompt = prompt(record)?;
-    let wire_id = super::interaction_key::encode(thread_id, &record.request.id);
-    let projected = InteractionRequest::user_input(
-        wire_id.clone(),
-        InteractionScope {
-            thread_id: thread_id.into(),
-            turn_id: record.request.turn_id.clone(),
-            item_id: None,
-            tool_id: None,
-            agent_path: Some(thread_id.into()),
-            purpose: crate::InteractionPurpose::AgentSessionPlanConfirmation(
-                crate::plan_tool::AgentSessionPlanConfirmationPurpose {
-                    expected_revision: prompt.expected_plan_revision - 1,
-                    operation_id: record.request.id.clone(),
-                    argument_hash: any_agent::context::content_hash(
-                        record.request.payload.content().as_bytes(),
-                    ),
-                    plan_hash: prompt.plan_hash,
-                },
-            ),
-        },
-        vec![prompt.question],
-        record.created_at,
-    );
-    let command = match &record.state {
-        InteractionState::Pending => None,
-        InteractionState::Resolved(response) => {
-            let answer: UserInputResolution =
-                decode(&response.payload, crate::plan_tool::PLAN_ANSWER_FORMAT)?;
-            Some(InteractionCommand::ResolveUserInput(ResolveUserInput {
-                interaction_id: wire_id.clone(),
-                expected_revision: 1,
-                operation_id: format!("resolve:{}", record.request.id),
-                resolved_at: record.updated_at,
-                answers: answer.answers,
-            }))
-        }
-        InteractionState::Cancelled => Some(InteractionCommand::Cancel(crate::CancelInteraction {
-            interaction_id: wire_id.clone(),
-            expected_revision: 1,
-            operation_id: format!("cancel:{}", record.request.id),
-            reason: "Plan confirmation was cancelled.".into(),
-            cancelled_at: record.updated_at,
-        })),
-    };
-    super::interaction_projection::replay(projected, command, record.revision, record.updated_at)
-        .map_err(Into::into)
-}
+pub use pl_studio_session::plan_confirmation::{PlanInteractionError, project_plan_confirmation};
+use pl_studio_session::plan_confirmation::{decode_answer, prompt};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -252,6 +131,7 @@ impl SessionRuntime {
         let (thread, is_root) = {
             self.0
                 .state()
+                .session
                 .members
                 .entries
                 .get(thread_id)
@@ -278,8 +158,7 @@ impl SessionRuntime {
             .get(&resolution.interaction_id)
             .ok_or(PlanInteractionError::Identity)?;
         if let InteractionState::Resolved(existing) = &current.state {
-            let answer: UserInputResolution =
-                decode(&existing.payload, crate::plan_tool::PLAN_ANSWER_FORMAT)?;
+            let answer: UserInputResolution = decode_answer(&existing.payload)?;
             if resolution.expected_revision.checked_add(1) == Some(current.revision)
                 && answer.answers == resolution.answers
             {
@@ -294,24 +173,5 @@ impl SessionRuntime {
         let prepared = prepare_resolution(thread_id, current, saved_plan, &resolution)?;
         let committed = thread.resolve_interaction(prepared).await?;
         project_plan_confirmation(thread_id, &committed)
-    }
-}
-
-impl From<super::interaction_projection::DecodeError> for PlanInteractionError {
-    fn from(error: super::interaction_projection::DecodeError) -> Self {
-        use super::interaction_projection::DecodeError;
-        match error {
-            DecodeError::Unsupported { format, version } => Self::Unsupported { format, version },
-            DecodeError::Json(error) => Self::Decode(error),
-        }
-    }
-}
-impl From<super::interaction_projection::ReplayError> for PlanInteractionError {
-    fn from(error: super::interaction_projection::ReplayError) -> Self {
-        use super::interaction_projection::ReplayError;
-        match error {
-            ReplayError::Transition(error) => Self::Projection(error),
-            ReplayError::Revision => Self::Identity,
-        }
     }
 }

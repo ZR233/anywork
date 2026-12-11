@@ -17,7 +17,8 @@ use pl_tool::{
     collaboration::thread::{AgentControlKind, AgentToolContext, ThreadAgentControl},
 };
 
-use super::{StudioAgentHost, owner::query::SessionInput};
+use super::StudioAgentHost;
+use pl_studio_session::history_query::SessionInput;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AgentToolOptions {

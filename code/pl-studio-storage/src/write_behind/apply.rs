@@ -1,0 +1,119 @@
+//! 产品目录/lease 事实在一个 SQLite 事务中提交。
+//!
+//! 模型调用事实属于独立的 `calls.sqlite`，由调用库的唯一逻辑 writer 落库，本模块不再承载
+//! 模型性能或计费的第二份事实。
+use super::queue::{PendingBatch, StudioMutation};
+use super::store_error;
+use super::worker::{BatchError, PersistenceDisposition};
+use crate::studio_store::{DirectoryWrite, StudioStorage};
+use pl_protocol::PureError;
+
+pub(super) async fn apply_batch(
+    store: &StudioStorage,
+    batch: &PendingBatch,
+) -> Result<(), BatchError> {
+    let writes = batch
+        .entries
+        .iter()
+        .map(|entry| match entry.mutation.as_ref() {
+            StudioMutation::Delta(delta) => DirectoryWrite::Directory(delta),
+            StudioMutation::WorktreeLease(lease) => DirectoryWrite::WorktreeLease {
+                owner_thread_id: &lease.owner_thread_id,
+                lease,
+            },
+        })
+        .collect::<Vec<_>>();
+    store
+        .write_directory_batch(&writes)
+        .await
+        .map_err(classify_store_error)
+}
+
+fn classify_store_error(error: anyhow::Error) -> BatchError {
+    let disposition = error
+        .downcast_ref::<sea_orm::DbErr>()
+        .map_or(PersistenceDisposition::Blocked, db_error_disposition);
+    classified_store_error(disposition, store_error(error))
+}
+
+fn classified_store_error(disposition: PersistenceDisposition, error: PureError) -> BatchError {
+    match disposition {
+        PersistenceDisposition::Retryable => BatchError::RetryableStore(error),
+        PersistenceDisposition::Blocked => BatchError::BlockedStore(error),
+    }
+}
+
+fn db_error_disposition(error: &sea_orm::DbErr) -> PersistenceDisposition {
+    use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr, SqlxError};
+
+    match error {
+        DbErr::ConnectionAcquire(ConnAcquireErr::Timeout) => PersistenceDisposition::Retryable,
+        DbErr::Conn(RuntimeErr::SqlxError(error))
+        | DbErr::Exec(RuntimeErr::SqlxError(error))
+        | DbErr::Query(RuntimeErr::SqlxError(error)) => match error.as_ref() {
+            SqlxError::Database(error) => error
+                .code()
+                .as_deref()
+                .and_then(|code| code.parse::<i32>().ok())
+                .map_or(PersistenceDisposition::Blocked, sqlite_code_disposition),
+            SqlxError::Io(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                PersistenceDisposition::Retryable
+            }
+            SqlxError::PoolTimedOut => PersistenceDisposition::Retryable,
+            _ => PersistenceDisposition::Blocked,
+        },
+        _ => PersistenceDisposition::Blocked,
+    }
+}
+
+fn sqlite_code_disposition(extended_code: i32) -> PersistenceDisposition {
+    match extended_code & 0xff {
+        // SQLITE_BUSY、SQLITE_LOCKED 与 SQLITE_IOERR 允许自动重试。
+        5 | 6 | 10 => PersistenceDisposition::Retryable,
+        // 损坏、只读、容量耗尽、结构/约束错误等均需要人工处置。
+        _ => PersistenceDisposition::Blocked,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
+
+    #[test]
+    fn retry_classification_preserves_typed_sources_through_context() {
+        let cases = [
+            (
+                "pool timeout",
+                DbErr::ConnectionAcquire(ConnAcquireErr::Timeout),
+                true,
+            ),
+            (
+                "diagnostic text cannot authorize retry",
+                DbErr::Exec(RuntimeErr::Internal("database is locked".into())),
+                false,
+            ),
+            (
+                "constraint failure",
+                DbErr::Custom("constraint violation".into()),
+                false,
+            ),
+        ];
+        for (name, source, retryable) in cases {
+            let error =
+                classify_store_error(anyhow::Error::new(source).context("persist directory"));
+            assert_eq!(
+                matches!(error, BatchError::RetryableStore(_)),
+                retryable,
+                "{name}"
+            );
+        }
+    }
+}

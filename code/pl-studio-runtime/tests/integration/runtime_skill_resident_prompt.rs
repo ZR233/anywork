@@ -269,7 +269,7 @@ async fn project_skill_shadowing_instruction_name_cannot_alter_host_instructions
 
 #[tokio::test]
 async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()> {
-    use pl_studio_runtime::config::{ConfigPaths, ConfigStore, system_profile_ids};
+    use pl_studio_runtime::config::{ConfigPaths, system_profile_ids};
 
     const START: &str = "capture enabled guidance";
     const DISABLED: &str = "capture disabled guidance";
@@ -300,7 +300,7 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
     }
     let mut env = support::Environment::new(steps, Vec::new()).await?;
     let result = async {
-        let store = ConfigStore::new(ConfigPaths::from_config_dir(&env.home));
+        let store = support::config_store(ConfigPaths::from_config_dir(&env.home));
         let mut original = store.load()?;
         original.instructions.base_override = "Frozen explicit base fixture.".into();
         original.instructions.user = "Frozen user fixture.".into();
@@ -320,7 +320,8 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
         env.restart_after_shutdown(|| {
             let mut disabled = original.clone();
             disabled.skills.enabled = false;
-            disabled.disabled_system_agents = system_profile_ids()?;
+            disabled.disabled_system_agents =
+                system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)?;
             disabled
                 .models
                 .accounts

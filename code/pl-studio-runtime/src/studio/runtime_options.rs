@@ -65,7 +65,7 @@ pub struct StudioRuntimeOptions {
     /// Optional host-selected SSH configuration; explicit handles also reach OpenSSH via `-F`.
     pub ssh_config: Option<crate::SshConfigFile>,
     /// Optional bounded run export handle attached before runtime assembly.
-    pub run_export: Option<crate::RunExporter>,
+    pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
 
 impl StudioRuntimeOptions {
@@ -116,7 +116,10 @@ impl StudioRuntimeOptions {
     }
 
     /// Attaches a host-owned run exporter for trace, usage, and shutdown result export.
-    pub fn with_run_export(mut self, exporter: crate::RunExporter) -> Self {
+    pub fn with_run_export(
+        mut self,
+        exporter: Arc<dyn pl_studio_protocol::run_capture::RunCapture>,
+    ) -> Self {
         self.run_export = Some(exporter);
         self
     }
@@ -133,7 +136,7 @@ pub(super) struct ResolvedRuntimeOptions {
     pub host_mcp_source: HostMcpSource,
     pub builtin_resources: BuiltinResourcePolicy,
     pub ssh_config: Option<crate::SshConfigFile>,
-    pub run_export: Option<Arc<super::runtime::run_export::RunExportCoordinator>>,
+    pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
 
 impl StudioRuntimeOptions {
@@ -156,7 +159,7 @@ impl StudioRuntimeOptions {
             host_mcp_source: self.host_mcp_source,
             builtin_resources: self.builtin_resources,
             ssh_config: self.ssh_config,
-            run_export: self.run_export.map(|exporter| exporter.coordinator()),
+            run_export: self.run_export,
         })
     }
 }

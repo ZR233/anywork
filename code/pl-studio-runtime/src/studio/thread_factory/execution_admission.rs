@@ -5,6 +5,7 @@ use super::{
 };
 use crate::AgentWorkspaceAssignmentSnapshot;
 use crate::agent::worktree::WorktreeError;
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::studio::{
     WorkspaceRecord,
     session_data_error::SessionDataError,
@@ -85,13 +86,22 @@ impl StudioThreadFactory {
                 .map(crate::studio::bot_owner::bot_owner)
                 .transpose()?
                 .flatten();
+            let legacy_owner = if frozen_owner.is_none() {
+                match &self.services.bot_tools {
+                    Some(provider) => provider.is_legacy_session(&thread.root_thread_id).await?,
+                    None => {
+                        pl_studio_migration::legacy_bot_ownership::owns_thread(
+                            &self.services.store.product().paths().bots_dir(),
+                            &thread.root_thread_id,
+                        )
+                        .await?
+                    }
+                }
+            } else {
+                false
+            };
             ensure!(
-                frozen_owner.is_none()
-                    && !self
-                        .services
-                        .bots
-                        .is_legacy_session(&thread.root_thread_id)
-                        .await?,
+                frozen_owner.is_none() && !legacy_owner,
                 "升级前的机器人会话仅供读取历史"
             );
         }

@@ -53,6 +53,16 @@ Native 历史当前为 schema 29，Current JSON schema 为 4；`calls.sqlite` �
 
 新写入必须携带由目录 owner 解析的 Agent 身份。新账本行、费用累加与性能样本在同一 writer 事务中提交，`schema_version` 只在全部结构与数据成功后推进；提交后将诊断正文交给独立任务，文件写入和同步完成后再更新定位索引。日志只用于诊断，启动时不从日志重建性能统计。
 
+### 领域拆分后的写入与维护边界
+
+#833 将 Current、History、目录、工作区和资源的持久化接口收敛到对应的窄句柄。一次事务内必须提交的事实、索引与汇总仍由同一事务所有者写入；不因 crate 边界分割事务或开放任意数据库访问。
+
+旧格式识别、解码与转换只在 `pl-studio-migration` 的显式维护准入中执行；当前格式读取不执行升级。正式构建保留现行升级下限、原件备份、确认、版本拒绝与中断恢复。current-only 构建遇到待迁移数据时明确要求使用含迁移能力的正式构建维护，不能将旧数据当空数据启动。
+
+History 的现行 schema 29 与读写归 `pl-studio-storage`，旧 27/28 的转换、备份和报告续接归 `pl-studio-migration`；显式维护与现行 writer 使用同一物理租约，Runtime 在获得维护资格后组织交接。正式构建默认启用 `history-migration`；关闭时仍会只读识别需要维护的版本和报告，在退役 writer 或写入之前拒绝，并要求换含迁移功能的正式构建。缺库但留有未完成报告属于异常，不按空历史初始化。`history-migration`、`current-migration` 与 `config-document-migration` 是独立开关，禁用这些开关不代表其他数据域不含旧格式。
+
+`current.json` 的旧 schema 1–3 由 `pl-studio-migration::current` 解释，正式构建默认启用 `current-migration`。转换入口核对原始文档的实际 schema；当前、未知或非法版本不能进入转换。关闭该 feature 后仍能只读识别旧版本，并在解码旧状态、物化资源、写备份或替换文件之前拒绝。原 Current writer 所有者仍负责物理准入、校验、备份与原子发布，普通读取不触发维护。
+
 ## 17.1 数据布局
 
 目录的会话/成员记录在同一 `CatalogStore` 原子 delta 中校验并提交，不能先保存会话再单独保存主成员。
@@ -335,6 +345,8 @@ Lua `proc.wait` 准备返回进程终态时，原 Current writer 保存待发通
 成功的 ACP prompt 在终态入账本的同一事务中附带「ACP 正文估算」性能样本（`source='acpTextEstimate'`、`evidence='estimated'`、`unit='acpPrompt'`），按 `(thread_id, call_id)` 幂等写入同一有界性能库，不写原始模型调用日志。AGY 实测之后在同一事务内以同一样本身份成组替换 tokens、response、quality 与 source 为实测，而不是插入第二条样本；估算与实测的时间基准不同，不能只替换其中一项。原地补全的同一账本行保存已核实的输入（含缓存）、缓存读写、输出（含推理）、推理及总词元；智能体用量摘要在同一事务中替换原估算贡献。即便估算缺失，也可由经验证的 AGY 成功终态生成实测样本。账号、模型和思考档位按本轮开始时的已知事实记录，ACP 选择的模型只作为配置身份保存。AGY 实测可把同一轮所有生成一致报告的模型标识写入账本和性能样本的 `reported_model`，供设置汇总归组、历史显示和筛选；它不写入配置模型列。原有记录保持原值，不扫描私有数据库回填。ACP 不适用原生请求速度档位。估算样本永远不进入实测模型排行，AGY 实测在没有可归属模型证据时进入按 Agent 与来源的实测总览。ACP 样本沿用性能统计写入队列、版本发布和保留策略。原生选模性能从同一统计读切面独立派生，不混入 AGY 实测。计算口径见 [ACP](./28-acp.md)。
 
 调用诊断保留 7 天，文件同步后由独立任务更新定位索引。诊断故障只影响诊断读取。性能样本表按调用完成时间和调用身份保留最近 `3000` 条有效样本，在统计事务内裁剪；裁剪不影响账本、累计摘要与费用，按 Agent 的累计查询与历史分页也不受样本裁剪影响。已被裁剪的旧记录若之后收到 AGY 补全，账本照常更新，但正常裁剪后不应挤掉更新的样本。性能查询直接使用样本中的模型、输出词元与计时信息，旧统计口径的速率无须回填。调用历史在同一读切面按稳定调用身份关联已保留的 AGY 账本记录，仅投影已核实的词元用量，不在性能表重复保存输入、缓存、推理或总词元。
+
+Session 的 `ConversationRegistry` 按 Thread 复用活动投影，删除时在原持久化准入下注销；它不创建第二个 Current 或 History writer。Runtime 的旧格式接线显式借用 `StudioStorage`，不能通过全域解引用透传 Storage 接口。
 
 `ConversationStore` 只负责当前产品绑定、允许真正发布的事实进入对应端口，并保留执行与读取责任；它不把持久化历史复制成第二份完成集合。`PreparedEffect` 携带当前 State、typed Turn/Source 变化、History 事件与 `retained_resources`。`retained_resources` 只记录本 effect 中真实 delivery 或 delivery repair 的资源引用及可缺省的 `turn_id`，不复制 `latestTask` 或另建 `history_tool_tasks` 事实。
 
@@ -655,6 +667,8 @@ ParentReport、ReviewException 与 ACP result 向 Native recipient 投递前，�
 
 冷恢复缺少原类型化审查结论时记录需要根智能体明确调度的恢复异常，不查询历史补造回送权限。冷存储所有者可在原有无执行权限边界内补存恢复异常及完成明确 marker 中的可靠投递，但不能重建模型/工具、撤销永久执行封口或复活 reviewer 的业务 Turn。所有交付生产者与已受理保存责任须先收束，才能停止相应写入器、释放真实借用并完成 §17.14 的关闭判断。该协议不提供全树原子事务或任意崩溃窗口下无条件恰好一次执行承诺。
 
+Native 交付 worker 提交原批次后保留原义务及其提交回执。可选运行归档使用与该批次同一物理 History 的租约，在准入处固定 writer 当时**已发布的提交水位**；它不是内存 effect 序号、后来查询到的 History head 或关闭时选定的最终截点。终态和父报告通过原栅栏完成实际交接，然后尝试非阻塞显示发布，最后才等待可选归档。等待取消、观察缺席或归档失败不撤销原义务，不重新投影或重新选切点；受理仍不等于落盘。
+
 ## 17.16 会话归档与临时数据清理
 
 归档确认显式授权丢弃会话树的临时数据和其专属 Git 工作树内的全部文件，包括未提交、未跟踪、ignored 内容及未交付的 detached 提交；它不授权删除宿主可靠会话数据或 Git 分支引用。单会话树与项目归档共用既有生命周期与安全清理能力；项目归档保留其活动工作准入规则。先封闭准入并固定全部已准入创建责任，停止并等待模型、工具、标题与后台生产者，取得 Current/History 的真实保存与资源关闭结果，再按归档日志中的独立域清理条目清理每个成员的宿主私有 `temp/` 与各物理执行域 `temp/`（共享检出清理双端 `temp/` 并保留双端 `artifacts/`；专属 Git 工作树随工作树移除，独立 `host-workspaces` 清理 `temp/` 并保留 `artifacts/`；本地别名按物理路径去重），释放真实工作区借用并清理其明确拥有的工作树，最后发布 canonical 目录归档状态。busy 变 false、停止请求受理或内存队列空均不能替代 stop/join 与真实保存。
@@ -897,6 +911,8 @@ Schema 保持 27。维护修订 4 将受支持的 `anywork.event/1` 转换为 `a
 验收比较逻辑事实、事件 ID/seq/状态、未知字段、引用归属与正文长度及 SHA-256。变化后的信封编码单独核对，旧库备份保留当时的原字节。
 
 ## 17.26 资源单一事实源与 UUID 引用迁移
+
+`pl-studio-storage` 持有 `FileResourceStore`、分块资源窗口、持久化外置和命令输出归档；Runtime 及其调用方直接依赖该资源所有者。存储校验资源身份、文件和声明长度；可读范围仍由发起查询的会话或 History 所有者核准，协议层不持有具体存储实现。
 
 `history_events` 是唯一事件表，会话 `FileResourceStore`（`sessions/<thread-key>/resources/<uuid>`）是外置正文、工具输出与附件的唯一物理存储。跨层唯一资源值为 `pl_model_types::context::ResourceReference`，序列化形状为 `{ resourceId, bytes, mediaType }`。资源身份与上下文元数据分离：同一 `resourceId` 与 `bytes` 表示同一材料，允许不同展示媒体类型；长度矛盾必须拒绝，不用全字段相等代替材料一致性。
 

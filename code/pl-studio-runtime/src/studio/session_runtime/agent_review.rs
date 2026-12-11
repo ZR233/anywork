@@ -5,21 +5,13 @@ use crate::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot,
     AgentWorkspaceAssignmentSnapshot,
 };
-use any_agent::{
-    context::OpaquePayload,
-    thread::{
-        ThreadSnapshot,
-        inbox::{ThreadMessage, message_receipt},
-    },
+use any_agent::thread::{
+    ThreadSnapshot,
+    inbox::{ThreadMessage, message_receipt},
 };
 use anyhow::{Context, Result, ensure};
 
-/// First-send authority is provenance, never inferred from whether a notification wakes its parent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReviewDeliverySource {
-    LiveTerminal,
-    Reconciliation,
-}
+pub(crate) use pl_studio_session::native_delivery::ReviewDeliverySource;
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(
@@ -117,120 +109,9 @@ pub(crate) struct ReviewFeedbackDelivery<'a> {
     pub revocation: Option<&'a std::sync::atomic::AtomicU64>,
 }
 
-const REVIEW_FEEDBACK_SETTLEMENT_FORMAT: &str = "pl.studio.review-feedback-settlement";
-const REVIEW_FEEDBACK_SETTLEMENT_PREFIX: &str = "studio.review-feedback-settlement:";
-const REVIEW_FEEDBACK_RECEIPT_PREFIX: &str = "studio.review-feedback:";
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReviewFeedbackSettlement {
-    decision_message_id: String,
-    target_agent_id: String,
-    sequence: u64,
-    message: ThreadMessage,
-}
-
-impl ReviewFeedbackSettlement {
-    pub(crate) fn new(
-        decision_message_id: String,
-        target_agent_id: String,
-        sequence: u64,
-        message: ThreadMessage,
-    ) -> Result<Self> {
-        ensure!(
-            !decision_message_id.is_empty() && !target_agent_id.is_empty() && sequence > 0,
-            "review feedback settlement has an invalid identity"
-        );
-        let settlement = Self {
-            decision_message_id,
-            target_agent_id,
-            sequence,
-            message,
-        };
-        settlement.validate()?;
-        Ok(settlement)
-    }
-
-    pub(crate) fn decision_message_id(&self) -> &str {
-        &self.decision_message_id
-    }
-
-    pub(crate) fn target_agent_id(&self) -> &str {
-        &self.target_agent_id
-    }
-
-    pub(crate) fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    pub(crate) fn message(&self) -> &ThreadMessage {
-        &self.message
-    }
-
-    pub(crate) fn extension_id(&self) -> String {
-        format!("{REVIEW_FEEDBACK_SETTLEMENT_PREFIX}{}", self.message.id)
-    }
-
-    pub(crate) fn encode(&self) -> Result<OpaquePayload> {
-        Ok(OpaquePayload::new(
-            REVIEW_FEEDBACK_SETTLEMENT_FORMAT,
-            1,
-            serde_json::to_string(self)?,
-        )?)
-    }
-
-    pub(crate) fn decode(extension_id: &str, payload: &OpaquePayload) -> Result<Self> {
-        ensure!(
-            payload.format() == REVIEW_FEEDBACK_SETTLEMENT_FORMAT && payload.version() == 1,
-            "unsupported review feedback settlement format"
-        );
-        let settlement: Self = serde_json::from_str(payload.content())?;
-        ensure!(
-            extension_id == settlement.extension_id(),
-            "review feedback settlement key mismatch"
-        );
-        settlement.validate()?;
-        Ok(settlement)
-    }
-
-    pub(crate) fn saved_in(state: &ThreadSnapshot) -> Result<Vec<Self>> {
-        state
-            .extensions
-            .iter()
-            .filter(|(id, _)| id.starts_with(REVIEW_FEEDBACK_SETTLEMENT_PREFIX))
-            .map(|(id, record)| Self::decode(id, &record.payload))
-            .collect()
-    }
-
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.decision_message_id.is_empty()
-                && !self.target_agent_id.is_empty()
-                && self.message.kind == any_agent::context::AgentMessageKind::Report
-                && !self.message.id.is_empty()
-                && self.message.source_id.starts_with("studio.review:")
-                && self.sequence > 0
-                && self.message.context
-                    == vec![any_agent::context::ContextContent::Text {
-                        text: self.message.payload.content().to_owned().into()
-                    }],
-            "review feedback settlement message identity mismatch"
-        );
-        Ok(())
-    }
-}
-
-pub(crate) fn review_message_id(agent: &str, turn: &str, sequence: u64) -> String {
-    format!(
-        "studio.review.{}:{agent}:{}:{turn}:{sequence}",
-        agent.len(),
-        turn.len()
-    )
-}
-
-pub(crate) fn review_feedback_receipt_extension_id(message_id: &str) -> String {
-    format!("{REVIEW_FEEDBACK_RECEIPT_PREFIX}{message_id}")
-}
+pub(crate) use pl_studio_session::review_delivery::{
+    ReviewFeedbackSettlement, review_feedback_receipt_extension_id, review_message_id,
+};
 
 pub(crate) fn review_feedback_message(
     reviewer: &str,
@@ -330,7 +211,7 @@ impl SessionRuntime {
         request: &ReviewFeedbackDelivery<'_>,
         target_id: &str,
     ) -> Result<String> {
-        let reviewer = services.record(request.reviewer).await?;
+        let reviewer = services.product.record(request.reviewer)?;
         self.ensure_agent_admission_open(request.reviewer)?;
         let reviewer_thread = self
             .thread(request.reviewer)
@@ -349,10 +230,10 @@ impl SessionRuntime {
         let parent = reviewer
             .parent_thread_id
             .context("reviewer has no parent")?;
-        let target = services.record(target_id).await?;
+        let target = services.product.record(target_id)?;
         ensure!(
             !target.archived
-                && services.direct_child(&parent, target_id)?
+                && services.product.direct_child(&parent, target_id)?
                 && target.root_thread_id == reviewer.root_thread_id
                 && target.workspace_id == reviewer.workspace_id,
             "review relationship is no longer valid"
@@ -407,7 +288,7 @@ impl SessionRuntime {
         {
             return unknown(ReviewForwardReason::RecoveryRequiresScheduling);
         }
-        let Some(services) = self.0.state().agent_services.clone() else {
+        let Some(services) = self.0.state().host.agent_services.clone() else {
             return reject(ReviewForwardReason::TargetUnavailable);
         };
         let relationship = self
@@ -464,13 +345,19 @@ impl SessionRuntime {
         };
         let options = {
             let state = self.0.state();
-            let Some(entry) = state.members.entries.get(target_id).filter(|entry| {
-                entry.native().is_ok_and(|native| {
-                    native.ready
-                        && super::EntryRegistry::membership_parent(&state.members.by_agent, entry)
-                            == Some(parent.as_str())
+            let Some(entry) = state
+                .session
+                .members
+                .entries
+                .get(target_id)
+                .filter(|entry| {
+                    entry.native().is_ok_and(|native| {
+                        native.ready
+                            && state.session.members.membership_parent(entry)
+                                == Some(parent.as_str())
+                    })
                 })
-            }) else {
+            else {
                 return reject(ReviewForwardReason::TargetUnavailable);
             };
             let Ok(native) = entry.native() else {
@@ -577,13 +464,14 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
-        let record = services.record(target).await?;
-        let root = services.record(parent).await?;
+        let record = services.product.record(target)?;
+        let root = services.product.record(parent)?;
         ensure!(
-            services.direct_child(parent, target)?
+            services.product.direct_child(parent, target)?
                 && record.root_thread_id == root.root_thread_id
                 && record.workspace_id == root.workspace_id
                 && !record.archived,
@@ -661,13 +549,14 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("review services unavailable")?;
-        let record = services.record(&target.agent_id).await?;
-        let root = services.record(parent).await?;
+        let record = services.product.record(&target.agent_id)?;
+        let root = services.product.record(parent)?;
         if record.archived
-            || !services.direct_child(parent, &target.agent_id)?
+            || !services.product.direct_child(parent, &target.agent_id)?
             || record.root_thread_id != root.root_thread_id
             || record.workspace_id != root.workspace_id
         {

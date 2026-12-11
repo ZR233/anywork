@@ -1,0 +1,437 @@
+//! 会话身份、代次与 Native 对话投影的领域边界。
+//!
+//! 应用只持有唯一的 [`SessionTable`]；每个代次实现 [`SessionGeneration`]，表只负责代次
+//! 生命周期、计划登记与「先检查、后提交」的安装顺序，不运行任何回调，也不持有成员资源。
+//! 代次自己的关闭生命周期（[`CloseLife`]）、成员索引（[`members::EntryRegistry`]）、成员操作门
+//! （[`OperationGates`]）与准备事务由 [`session_state::SessionState`] 管理，不重复成员表或代次锁。Native 投影从已提交的 Thread 事实生成当前状态与 History 事件；
+//! 时间线从同一事件契约交付冷读和增量，资源授权由装配方负责。
+//! 本 crate 不依赖 runtime、connectors 或 exporter。
+
+#[cfg(test)]
+extern crate self as pl_studio_session;
+
+pub mod agent_close;
+pub mod archive;
+mod assembly_contract;
+pub mod chat;
+pub mod chat_item;
+pub mod child_factory;
+pub mod conversation_store;
+pub mod directory_state;
+pub mod error;
+pub mod interaction_router;
+pub mod mode;
+pub mod native_assembly;
+pub mod native_delivery;
+pub mod permission_projection;
+pub mod plan_confirmation;
+pub mod plan_projection;
+pub mod review_delivery;
+pub mod session_draft;
+pub mod thread_projection;
+pub mod timeline;
+pub mod workflow_projection;
+
+use any_agent::model::ToolExecutionMetadata;
+use pl_model::completion::{AttachmentModality, MessagePresentation};
+use pl_model::runtime::ModelRecoveryStopReason;
+use pl_protocol::{ProviderFailureKind, PureError};
+use pl_studio_protocol::ThreadModeId;
+use pl_studio_protocol::prelude as protocol;
+use pl_studio_protocol::prelude::*;
+use pl_studio_storage::history;
+use pl_tool::request_user_input::{
+    AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion, UserQuestionOption,
+};
+use pl_tool::skill::{SkillActivationCause, SkillActivationResourceBase};
+use pl_tool::todo::TodoListSnapshot;
+use thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
+pub mod close_storage;
+pub mod collaboration;
+pub mod command_receipts;
+pub mod composer_staging;
+pub mod delegation;
+pub mod execution_commit;
+pub mod generation;
+pub mod generation_observation;
+pub mod generation_storage;
+pub mod history_query;
+pub mod interaction_command;
+pub mod interaction_key;
+pub mod interaction_projection;
+pub mod media_host;
+pub mod members;
+pub mod model_route;
+pub mod native_report;
+pub mod native_resources;
+pub mod prompt_input;
+pub mod records;
+pub mod recovery;
+pub mod residency;
+pub mod session_data_error;
+pub mod session_reads;
+pub mod session_service;
+pub use session_service::SessionService;
+pub mod session_state;
+pub mod shutdown;
+pub mod unpublished_child;
+pub mod user_input;
+pub mod wake_gate;
+pub mod wake_leases;
+pub mod workspace_preparation;
+pub mod workspace_receipt;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use any_agent::thread::AgentHost;
+
+pub use assembly_contract::{ThreadAssemblyError, ThreadPreparationGuard};
+pub use media_host::MediaHost;
+pub use pl_protocol::{AgentId, SessionId, ThreadId};
+
+/// 会话代次。单向前进，失败停在 Closing。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPhase {
+    Open,
+    Closing,
+    Closed,
+}
+
+/// 成员操作许可：每个 Thread id 一把真实的互斥门，让评估、冷激活、输入与关闭按成员串行。
+/// 只保存弱引用：最后一个持锁者释放后门即消失，不延长任何成员寿命。
+#[derive(Debug, Default)]
+pub struct OperationGates {
+    gates: BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+}
+
+impl OperationGates {
+    /// 返回该成员当前的活门；没有活门时先清理已消失的弱引用再新建。
+    pub fn operation_gate(&mut self, id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        if let Some(gate) = self.gates.get(id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+        self.gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        self.gates
+            .insert(id.to_owned(), std::sync::Arc::downgrade(&gate));
+        gate
+    }
+}
+
+/// 一个代次保留的关闭任务结果。`Shared` 让 JoinHandle 与结果在所有外部等待者取消后仍被保留。
+pub type CloseCompletion<R> = futures::future::Shared<futures::future::BoxFuture<'static, R>>;
+
+/// 关闭调用者持代次锁得到的裁决。
+pub enum CloseAdmission<R> {
+    /// 一次关闭仍在运行：加入它保留的 completion，不启动第二次。
+    Running(CloseCompletion<R>),
+    /// 代次已 Closed：返回它唯一的成功报告。
+    Closed(R),
+    /// 没有关闭在运行：调用者启动本次关闭，并用 [`CloseLife::install`] 登记其 completion。
+    Start,
+}
+
+/// 一个代次的关闭生命周期：Open → Closing → Closed，失败停在 Closing，旧代次不能 reopen。
+/// 它只保存状态与原关闭任务的 completion，不运行、不取消、不解释报告；关闭任务由代次
+/// 自己启动，并在真正结束时 [`Self::publish`] 终态。
+#[derive(Debug)]
+pub struct CloseLife<R> {
+    phase: SessionPhase,
+    last: Option<R>,
+    current: Option<CloseCompletion<R>>,
+}
+
+impl<R> CloseLife<R> {
+    pub fn open() -> Self {
+        Self {
+            phase: SessionPhase::Open,
+            last: None,
+            current: None,
+        }
+    }
+
+    pub fn phase(&self) -> SessionPhase {
+        self.phase
+    }
+
+    /// 进入 Closing 而不启动关闭。已 Closed 的代次不回退。
+    pub fn enter_closing(&mut self) {
+        if self.phase == SessionPhase::Open {
+            self.phase = SessionPhase::Closing;
+        }
+    }
+
+    /// 登记调用者启动的关闭任务的 completion。
+    pub fn install(&mut self, completion: CloseCompletion<R>) {
+        self.current = Some(completion);
+    }
+
+    /// 发布一次关闭的终态报告。成功进入 Closed；失败留在 Closing 供重试。
+    pub fn publish(&mut self, report: R, succeeded: bool) {
+        self.last = Some(report);
+        if succeeded {
+            self.phase = SessionPhase::Closed;
+        }
+    }
+}
+
+impl<R: Clone> CloseLife<R> {
+    /// 裁决一次关闭调用：运行中的关闭被加入，已 Closed 的返回成功报告，否则进入 Closing
+    /// 并要求调用者启动本次关闭。上一次失败的任务只有真正结束后才允许新的运行。
+    pub fn admit(&mut self) -> CloseAdmission<R> {
+        if let Some(current) = self
+            .current
+            .as_ref()
+            .filter(|current| current.peek().is_none())
+        {
+            return CloseAdmission::Running(current.clone());
+        }
+        if self.phase == SessionPhase::Closed {
+            return CloseAdmission::Closed(
+                self.last
+                    .clone()
+                    .expect("closed generation retains its successful report"),
+            );
+        }
+        self.phase = SessionPhase::Closing;
+        CloseAdmission::Start
+    }
+}
+
+/// 一次安装计划落到某个代次上的准入结果。
+pub enum AssignmentAdmission {
+    Ready,
+    /// 该代次已在离开，不是安装目标。
+    Skipping,
+    Rejected(ThreadAssemblyError),
+}
+
+/// 一个代次上的安装槽位。表在同一次持锁内先检查全部目标，再统一提交。
+pub trait AssignmentSlot<A> {
+    fn admission(&mut self, assignment: &A) -> AssignmentAdmission;
+    fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError>;
+    fn commit(&mut self, assignment: &A);
+}
+
+/// 一个会话代次。表只依赖这个窄合同，不依赖任何具体实现。
+pub trait SessionGeneration: Clone + Send + Sync + 'static {
+    /// 登记到表上的安装计划；表只保存并按顺序应用，不解释其内容。
+    type Assignment: Clone + Send;
+    /// 一次持锁的安装槽位；表在同一次持锁内完成检查与提交，不额外分配。
+    type Slot<'a>: AssignmentSlot<Self::Assignment>
+    where
+        Self: 'a;
+
+    fn open(id: SessionId) -> Self;
+    /// 代次身份：同一 SessionId 的不同代次必须给出不同值。
+    fn incarnation(&self) -> usize;
+    fn phase(&self) -> SessionPhase;
+    fn slot(&self) -> Self::Slot<'_>;
+    fn hosts(&self, thread_id: &str) -> bool;
+    fn observed_threads(&self) -> Vec<(String, AgentHost)>;
+    /// 汇合该代次自己的关闭任务；表不代它取消或收束。
+    fn close(&self) -> futures::future::BoxFuture<'_, Vec<(String, Arc<ThreadAssemblyError>)>>;
+    fn native_thread(&self, id: &str) -> Option<AgentHost>;
+    fn retain_directory_identity(
+        &self,
+        identity: &pl_studio_protocol::AgentThreadIdentity,
+    ) -> Result<(), ThreadAssemblyError>;
+    fn member_operation<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, tokio::sync::OwnedMutexGuard<()>>;
+    fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError>;
+    fn evict_idle_native<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, ThreadAssemblyError>>;
+}
+
+struct TableState<G: SessionGeneration> {
+    sessions: BTreeMap<SessionId, G>,
+    plans: Vec<G::Assignment>,
+    closing: bool,
+}
+
+impl<G: SessionGeneration> Default for TableState<G> {
+    fn default() -> Self {
+        Self {
+            sessions: BTreeMap::new(),
+            plans: Vec::new(),
+            closing: false,
+        }
+    }
+}
+
+/// 应用级唯一会话表：代次登记、计划安装与关闭汇合。
+pub struct SessionTable<G: SessionGeneration>(Arc<Mutex<TableState<G>>>);
+
+/// 不延长任何代次寿命的弱句柄。
+pub struct WeakSessionTable<G: SessionGeneration>(std::sync::Weak<Mutex<TableState<G>>>);
+
+impl<G: SessionGeneration> Clone for SessionTable<G> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<G: SessionGeneration> Default for SessionTable<G> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<G: SessionGeneration> Clone for WeakSessionTable<G> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<G: SessionGeneration> Default for WeakSessionTable<G> {
+    fn default() -> Self {
+        Self(std::sync::Weak::new())
+    }
+}
+
+impl<G: SessionGeneration> WeakSessionTable<G> {
+    pub fn upgrade(&self) -> Option<SessionTable<G>> {
+        self.0.upgrade().map(SessionTable)
+    }
+}
+
+impl<G: SessionGeneration> SessionTable<G> {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(TableState::default())))
+    }
+
+    pub fn downgrade(&self) -> WeakSessionTable<G> {
+        WeakSessionTable(Arc::downgrade(&self.0))
+    }
+
+    pub fn get(&self, id: &SessionId) -> Option<G> {
+        self.state().sessions.get(id).cloned()
+    }
+
+    /// 代次安装与应用关闭共用这把锁。已登记计划在插入前应用到新代次，发布后才可见。
+    ///
+    /// `Closing` 拒绝复用；只有 `Closed` 能被新代次替换。替换看的是代次身份，不是 SessionId。
+    pub fn materialize(&self, id: &SessionId) -> Result<G, ThreadAssemblyError> {
+        let mut state = self.state();
+        if state.closing {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        if let Some(existing) = state.sessions.get(id) {
+            match existing.phase() {
+                SessionPhase::Open => return Ok(existing.clone()),
+                SessionPhase::Closing => return Err(ThreadAssemblyError::Closed),
+                SessionPhase::Closed => {}
+            }
+        }
+        let created = G::open(id.clone());
+        {
+            let mut slot = created.slot();
+            for plan in &state.plans {
+                slot.accepts(plan)?;
+                slot.commit(plan);
+            }
+        }
+        state.sessions.insert(id.clone(), created.clone());
+        Ok(created)
+    }
+
+    /// 先检查全部当前代次，再一次提交槽位，最后才登记计划。任何检查失败都不写会话。
+    pub fn push_assignment(&self, assignment: G::Assignment) -> Result<(), ThreadAssemblyError> {
+        let mut state = self.state();
+        if state.closing {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        assignment_fits::<G>(&state.plans, &assignment)?;
+        let mut targets = state
+            .sessions
+            .values()
+            .filter(|session| session.phase() == SessionPhase::Open)
+            .cloned()
+            .collect::<Vec<_>>();
+        targets.sort_by_key(|session| session.incarnation());
+        let mut slots = targets
+            .iter()
+            .map(|session| session.slot())
+            .collect::<Vec<_>>();
+        let mut ready = Vec::new();
+        for (index, slot) in slots.iter_mut().enumerate() {
+            match slot.admission(&assignment) {
+                AssignmentAdmission::Ready => ready.push(index),
+                AssignmentAdmission::Skipping => {}
+                AssignmentAdmission::Rejected(error) => return Err(error),
+            }
+        }
+        for index in ready {
+            slots[index].commit(&assignment);
+        }
+        state.plans.push(assignment);
+        Ok(())
+    }
+
+    pub fn holding(&self, thread_id: &str) -> Option<G> {
+        self.resident_sessions()
+            .into_iter()
+            .find(|session| session.hosts(thread_id))
+    }
+
+    pub fn observed_threads(&self) -> Vec<(String, AgentHost)> {
+        self.resident_sessions()
+            .into_iter()
+            .flat_map(|session| session.observed_threads())
+            .collect()
+    }
+
+    /// 短持锁标记关闭并收集已发布代次，然后等待各代次自己的关闭任务。
+    pub async fn join_closes(&self) -> Vec<(String, Arc<ThreadAssemblyError>)> {
+        let sessions = self.begin_close();
+        futures::future::join_all(
+            sessions
+                .into_iter()
+                .map(|session| async move { session.close().await }),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// 标记表进入关闭并返回当前全部代次；此后不再发布或登记。
+    pub fn begin_close(&self) -> Vec<G> {
+        let mut state = self.state();
+        state.closing = true;
+        state.sessions.values().cloned().collect()
+    }
+
+    pub fn resident_sessions(&self) -> Vec<G> {
+        self.state().sessions.values().cloned().collect()
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, TableState<G>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn assignment_fits<G: SessionGeneration>(
+    plans: &[G::Assignment],
+    next: &G::Assignment,
+) -> Result<(), ThreadAssemblyError> {
+    let scratch = G::open(SessionId::new("plan-fit").expect("static session id"));
+    let mut slot = scratch.slot();
+    for plan in plans {
+        slot.accepts(plan)?;
+        slot.commit(plan);
+    }
+    slot.accepts(next)
+}
+
+pub fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}

@@ -5,8 +5,8 @@ use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
     ChatScope, ThreadWorkspaceMode,
     history::{HistoryDemand, HistoryEventsQuery, HistoryTimelineRole},
-    resource_store::RESOURCE_ID_PREFIX,
 };
+use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 use serde_json::json;
 
 #[tokio::test]
@@ -45,7 +45,7 @@ async fn patch_journey(custom: bool) -> Result<()> {
     .await?;
     let result = async {
         if custom {
-            let store = pl_studio_runtime::config::ConfigStore::new(
+            let store = support::config_store(
                 pl_studio_runtime::config::ConfigPaths::from_config_dir(&env.home),
             );
             let mut config = store.load()?;
@@ -154,6 +154,7 @@ async fn public_artifact(
         max_bytes: 256 * 1024,
     };
     let reader = runtime
+        .sessions()
         .open_history_reader(thread, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
     let checked = async {
@@ -381,6 +382,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             .context("saved model route")?
             .revision;
         env.runtime
+            .sessions()
             .submit_prompt_command(
                 thread.clone(),
                 pl_studio_runtime::SubmitPromptRequest {

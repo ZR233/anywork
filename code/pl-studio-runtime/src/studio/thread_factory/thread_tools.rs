@@ -3,11 +3,11 @@ use super::StudioThreadFactory;
 use super::errors::resource_error;
 use super::mcp::ThreadMcpPreparation;
 use super::tool_bindings::ToolBinding;
-use crate::resource_store::FileResourceStore;
 use crate::studio::WorkspaceRecord;
 use crate::thread_assembler::{
     StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools, ThreadAssemblyError,
 };
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::{
     execution_domain::{
         ExecutionDomainId, ExecutionDomainLease, ExecutionDomainStatus, ThreadExecutionDomains,
@@ -80,6 +80,7 @@ impl PreparedThreadTools {
 pub(super) enum CatalogPreparation {
     Initial,
     Refresh {
+        #[cfg_attr(not(feature = "bot"), allow(dead_code))]
         bot_tools_enabled: Option<bool>,
         lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
         remote: Option<Box<pl_tool::remote::SshWorkspaceBinding>>,
@@ -188,7 +189,9 @@ impl StudioThreadFactory {
         let scope = self
             .resource_scope(&id)
             .ok_or(ThreadAssemblyError::Closed)?;
-        scope.prepare_binding(binding)?;
+        scope
+            .tool_binding
+            .prepare_binding(any_agent::thread::RuntimeBinding::new(binding))?;
         Ok(tools)
     }
 
@@ -289,6 +292,7 @@ impl StudioThreadFactory {
         let transfer_scratch = self
             .services
             .store
+            .product()
             .session_scratch_dir_for(&project.id, thread_id)
             .map_err(|error| resource_error("resolve host session transfer scratch", error))?;
         let mut capabilities = config.runtime.tool_capabilities.clone();
@@ -296,7 +300,7 @@ impl StudioThreadFactory {
         let workspace_lease = crate::thread_assembler::host_workspace_tools::workspace_lease(
             &workspace,
             &execution,
-            identity.execution_key(),
+            crate::studio::worktree::worktree_lease::workspace_execution_key(&identity),
             workspace_authorization.clone(),
             &capabilities,
             environment,
@@ -533,17 +537,16 @@ impl StudioThreadFactory {
             tools = tools.with_lsp(lsp_host.registry, paths).await?;
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
-        if thread_id == root_thread_id {
-            let bot_tools_enabled = match &preparation {
+        if thread_id == root_thread_id
+            && let Some(provider) = &self.services.bot_tools
+        {
+            let frozen_enabled = match &preparation {
                 CatalogPreparation::Refresh {
-                    bot_tools_enabled: Some(enabled),
-                    ..
-                } => *enabled,
-                _ => self.services.bots.has_authorized_bot(&project.id).await,
+                    bot_tools_enabled, ..
+                } => *bot_tools_enabled,
+                _ => None,
             };
-            if bot_tools_enabled {
-                tools = tools.with_bot_tools(self.services.bots.clone(), project.id.clone())?;
-            }
+            tools = tools.with_tools(provider.registrations(&project.id, frozen_enabled).await?);
         }
         let policies = match &preparation {
             CatalogPreparation::Refresh {

@@ -9,7 +9,6 @@ pub use pl_studio_protocol::mode_types as types;
 pub(crate) use crate::thread_mode_id::MODE_EXTENSION;
 pub use crate::thread_mode_id::ThreadModeId;
 pub use crate::workflow_tool::WorkflowPreviewSnapshot;
-pub(crate) use editor::MAX_MODE_DOCUMENT_BYTES;
 pub use editor::{
     mode_document_schema, preview_workflow, validate_mode_document, validate_mode_json,
 };
@@ -24,7 +23,7 @@ pub use registration::{
 pub use types::*;
 
 pub(crate) use snapshot::{
-    SavedThreadMode, decode_mode_snapshot, decode_saved_mode, encode_mode_snapshot,
+    SavedThreadMode, SavedThreadModeExt, decode_mode_snapshot, encode_mode_snapshot,
     migrate_mode_snapshot, presentation_mode, saved_registered_mode,
     workflow_binding_from_snapshot,
 };

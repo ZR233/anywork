@@ -122,12 +122,6 @@ Future<List<TimelineItem>> waitForHistoryRows({
         }
       case TimelineAppend(:final items):
         rows.addAll(items);
-      case TimelineUpdate(:final item):
-        final index = rows.indexWhere((row) => row.id == item.id);
-        if (index < 0) {
-          throw StateError('Timeline updated an unknown item ${item.id}');
-        }
-        rows[index] = item;
       case TimelineRemove(:final itemId):
         rows.removeWhere((row) => row.id == itemId);
       case TimelinePrependOlder():

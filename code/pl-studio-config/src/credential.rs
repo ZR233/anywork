@@ -1,0 +1,679 @@
+use keyring::{Entry, Error as KeyringError};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use pl_protocol::{PureError, Result};
+
+const CREDENTIAL_SERVICE: &str = "anywork";
+
+#[cfg(windows)]
+mod windows_payload;
+
+fn protected_get(entry: &Entry, account: &str) -> keyring::Result<String> {
+    #[cfg(windows)]
+    {
+        windows_payload::get(entry, account)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = account;
+        entry.get_password()
+    }
+}
+
+fn protected_set(entry: &Entry, account: &str, secret: &str) -> keyring::Result<()> {
+    #[cfg(windows)]
+    {
+        windows_payload::set(entry, account, secret)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = account;
+        entry.set_password(secret)
+    }
+}
+
+fn protected_delete(entry: &Entry, account: &str) -> keyring::Result<()> {
+    #[cfg(windows)]
+    {
+        windows_payload::delete(entry, account)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = account;
+        entry.delete_credential()
+    }
+}
+/// 当前 account 凭据命名空间；`config.toml` 只保存 env 引用，不保存该值。
+fn account_key(account_id: &str) -> String {
+    format!("account:{account_id}")
+}
+
+pub trait CredentialStore: BotProtectedCredentialStore {
+    /// Dedicated durable transaction aliases; plaintext never enters filesystem journals.
+    fn read_transaction(&self, alias: &str) -> Result<Option<String>>;
+    fn write_transaction(&self, alias: &str, payload: &str) -> Result<()>;
+    fn delete_transaction(&self, alias: &str) -> Result<()>;
+    /// Lock scope follows the protected-store owner, not an ANYWORK_HOME overlay.
+    fn account_lock_directory(&self, isolated_root: &Path) -> Result<PathBuf>;
+    /// Durable-only account IO. Never consult or populate a process fallback lease.
+    fn load_strict(&self, account_id: &str) -> Result<Option<String>>;
+    fn save_strict(&self, account_id: &str, secret: &str) -> Result<()>;
+    fn delete_strict(&self, account_id: &str) -> Result<()>;
+    fn load(&self, account_id: &str) -> Result<Option<String>>;
+    fn save(&self, account_id: &str, secret: &str) -> Result<()>;
+    fn delete(&self, account_id: &str) -> Result<()>;
+    fn load_ssh(&self, alias: &str) -> Result<Option<String>>;
+    fn save_ssh(&self, alias: &str, secret: &str) -> Result<()>;
+    fn delete_ssh(&self, alias: &str) -> Result<()>;
+}
+
+/// Protected I/O shared by the bot capability and the existing credential-store owners.
+pub trait BotProtectedCredentialStore: Send + Sync {
+    /// 只读取 `bot:<id>` 的系统受保护载荷。系统不可访问时为 `Unavailable`。
+    fn read_bot_system(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<BotProtectedRead, BotCredentialIoError>;
+    /// 只读进程 lease，不访问系统凭据。
+    fn read_bot_lease(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<Option<String>, BotCredentialIoError>;
+    /// 只写入系统凭据。`Stored` 必须有系统写入与回读证据；不可访问返回 `Unavailable`，
+    /// 不把系统载荷写入独立 lease。
+    fn persist_bot_protected(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<BotProtectedPersist, BotCredentialIoError>;
+    /// 只写入当前进程 lease，不宣称系统已保存。
+    fn lease_bot_protected(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<(), BotCredentialIoError>;
+    /// 回收系统材料。除明确 NoEntry 外保留错误，不吞 Invalid。
+    fn recycle_bot_system(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError>;
+    /// 回收进程 lease。
+    fn recycle_bot_lease(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError>;
+}
+
+fn bot_account(bot_id: &str) -> String {
+    format!("bot:{bot_id}")
+}
+
+/// 机器人凭据底层 I/O 的安全分类。不携带 secret 或 keyring 原值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotCredentialIoKind {
+    /// 系统项确实不存在。
+    Missing,
+    /// 系统凭据服务不可访问。
+    Unavailable,
+    /// 编码/长度/歧义等不可用输入，不降级为 lease。
+    Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotCredentialIoError {
+    pub kind: BotCredentialIoKind,
+}
+
+impl std::fmt::Display for BotCredentialIoError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            BotCredentialIoKind::Missing => write!(formatter, "bot credential material is missing"),
+            BotCredentialIoKind::Unavailable => {
+                write!(formatter, "bot credential store is unavailable")
+            }
+            BotCredentialIoKind::Invalid => {
+                write!(formatter, "bot credential material is invalid")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BotCredentialIoError {}
+
+impl From<BotCredentialIoError> for PureError {
+    fn from(error: BotCredentialIoError) -> Self {
+        PureError::ConfigError(error.to_string())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum BotProtectedRead {
+    System(String),
+    Missing,
+}
+
+impl std::fmt::Debug for BotProtectedRead {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::System(_) => formatter
+                .debug_tuple("System")
+                .field(&"<redacted>")
+                .finish(),
+            Self::Missing => formatter.write_str("Missing"),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotProtectedPersist {
+    Stored,
+    SessionOnly,
+}
+
+fn classify_bot_keyring(error: KeyringError) -> BotCredentialIoError {
+    match error {
+        KeyringError::NoEntry => BotCredentialIoError {
+            kind: BotCredentialIoKind::Missing,
+        },
+        KeyringError::NoDefaultStore
+        | KeyringError::PlatformFailure(_)
+        | KeyringError::NoStorageAccess(_) => BotCredentialIoError {
+            kind: BotCredentialIoKind::Unavailable,
+        },
+        _ => BotCredentialIoError {
+            kind: BotCredentialIoKind::Invalid,
+        },
+    }
+}
+
+#[derive(Default)]
+pub struct SystemCredentialStore {
+    /// Headless Linux / Xvfb environments without a D-Bus Secret Service daemon
+    /// keep secrets in the current-process secret lease (`design/04` §4.4).
+    fallback_lease: Mutex<BTreeMap<String, String>>,
+}
+
+impl std::fmt::Debug for SystemCredentialStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lease_entries = self
+            .fallback_lease
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0);
+        formatter
+            .debug_struct("SystemCredentialStore")
+            .field("fallback_lease_entries", &lease_entries)
+            .finish()
+    }
+}
+
+impl SystemCredentialStore {
+    fn load_account(&self, scope: &str, id: &str, account: &str) -> Result<Option<String>> {
+        // The store can be unavailable at entry creation, before password I/O begins.
+        match Entry::new(CREDENTIAL_SERVICE, account)
+            .and_then(|entry| protected_get(&entry, account))
+        {
+            Ok(secret) => Ok(Some(secret)),
+            Err(
+                KeyringError::NoEntry
+                | KeyringError::NoDefaultStore
+                | KeyringError::PlatformFailure(_)
+                | KeyringError::NoStorageAccess(_),
+            ) => Ok(self
+                .fallback_lease
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(account)
+                .cloned()),
+            Err(error) => Err(credential_error("read", scope, id, error)),
+        }
+    }
+
+    fn save_account(&self, scope: &str, id: &str, account: &str, secret: &str) -> Result<()> {
+        match Entry::new(CREDENTIAL_SERVICE, account)
+            .and_then(|entry| protected_set(&entry, account, secret))
+        {
+            Ok(())
+            | Err(
+                KeyringError::NoDefaultStore
+                | KeyringError::PlatformFailure(_)
+                | KeyringError::NoStorageAccess(_),
+            ) => {
+                self.lease_account(account, secret);
+                Ok(())
+            }
+            Err(error) => Err(credential_error("write", scope, id, error)),
+        }
+    }
+
+    fn lease_account(&self, account: &str, secret: &str) {
+        self.fallback_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(account.to_string(), secret.to_string());
+    }
+
+    fn delete_account(&self, scope: &str, id: &str, account: &str) -> Result<()> {
+        self.fallback_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(account);
+        match Entry::new(CREDENTIAL_SERVICE, account)
+            .and_then(|entry| protected_delete(&entry, account))
+        {
+            Ok(())
+            | Err(
+                KeyringError::NoEntry
+                | KeyringError::NoDefaultStore
+                | KeyringError::PlatformFailure(_)
+                | KeyringError::NoStorageAccess(_),
+            ) => Ok(()),
+            Err(error) => Err(credential_error("delete", scope, id, error)),
+        }
+    }
+
+    fn read_bot_payload(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<BotProtectedRead, BotCredentialIoError> {
+        let account = bot_account(bot_id);
+        let entry = bot_entry(&account)?;
+        // 与账号凭据共用受保护载荷路径：Windows 上超出 Credential Manager 上限的
+        // 机器人材料经 DPAPI 落盘，keyring 只保留标记；损坏的载荷是 Invalid 而非 Missing。
+        match protected_get(&entry, &account) {
+            Ok(secret) => Ok(BotProtectedRead::System(secret)),
+            Err(KeyringError::NoEntry) => Ok(BotProtectedRead::Missing),
+            Err(error) => Err(classify_bot_keyring(error)),
+        }
+    }
+
+    fn persist_bot_payload(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<BotProtectedPersist, BotCredentialIoError> {
+        let account = bot_account(bot_id);
+        let entry = bot_entry(&account)?;
+        match protected_set(&entry, &account, payload) {
+            Ok(()) => match protected_get(&entry, &account) {
+                Ok(actual) if actual == payload => Ok(BotProtectedPersist::Stored),
+                Ok(_) => Err(BotCredentialIoError {
+                    kind: BotCredentialIoKind::Invalid,
+                }),
+                Err(error) => Err(classify_bot_keyring(error)),
+            },
+            Err(error) => Err(classify_bot_keyring(error)),
+        }
+    }
+
+    fn recycle_bot_payload(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError> {
+        let account = bot_account(bot_id);
+        let entry = bot_entry(&account)?;
+        match protected_delete(&entry, &account) {
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(error) => Err(classify_bot_keyring(error)),
+        }
+    }
+}
+
+impl CredentialStore for SystemCredentialStore {
+    fn read_transaction(&self, alias: &str) -> Result<Option<String>> {
+        match protected_get(
+            &entry_for_account("credential transaction", alias, alias)?,
+            alias,
+        ) {
+            Ok(value) => Ok(Some(value)),
+            Err(KeyringError::NoEntry) => Ok(None),
+            Err(_) => Err(PureError::ConfigError(
+                "credential transaction storage read failed".into(),
+            )),
+        }
+    }
+    fn write_transaction(&self, alias: &str, payload: &str) -> Result<()> {
+        protected_set(
+            &entry_for_account("credential transaction", alias, alias)?,
+            alias,
+            payload,
+        )
+        .map_err(|_| {
+            PureError::ConfigError("credential transaction storage write failed".into())
+        })?;
+        if self.read_transaction(alias)?.as_deref() != Some(payload) {
+            return Err(PureError::ConfigError(
+                "credential transaction storage verification failed".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn delete_transaction(&self, alias: &str) -> Result<()> {
+        match protected_delete(
+            &entry_for_account("credential transaction", alias, alias)?,
+            alias,
+        ) {
+            Ok(()) | Err(KeyringError::NoEntry) => {}
+            Err(_) => {
+                return Err(PureError::ConfigError(
+                    "credential transaction storage delete failed".into(),
+                ));
+            }
+        }
+        if self.read_transaction(alias)?.is_some() {
+            return Err(PureError::ConfigError(
+                "credential transaction deletion verification failed".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn account_lock_directory(&self, _isolated_root: &Path) -> Result<PathBuf> {
+        // dirs uses XDG_DATA_HOME on Linux and LocalAppData on Windows.
+        let root = dirs::data_local_dir().ok_or_else(|| {
+            PureError::ConfigError(
+                "the OS user local data directory is unavailable for credential locking".into(),
+            )
+        })?;
+        Ok(root.join(CREDENTIAL_SERVICE).join("credential-locks"))
+    }
+    fn delete_strict(&self, account_id: &str) -> Result<()> {
+        let entry = entry_for_account("account", account_id, &account_key(account_id))?;
+        match protected_delete(&entry, &account_key(account_id)) {
+            Ok(()) | Err(KeyringError::NoEntry) => {}
+            Err(error) => return Err(credential_error("delete", "account", account_id, error)),
+        }
+        if self.load_strict(account_id)?.is_some() {
+            return Err(PureError::ConfigError(
+                "protected account deletion verification failed".into(),
+            ));
+        }
+        self.fallback_lease
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&account_key(account_id));
+        Ok(())
+    }
+    fn load_strict(&self, account_id: &str) -> Result<Option<String>> {
+        match protected_get(
+            &entry_for_account("account", account_id, &account_key(account_id))?,
+            &account_key(account_id),
+        ) {
+            Ok(secret) => Ok(Some(secret)),
+            Err(KeyringError::NoEntry) => Ok(None),
+            Err(error) => Err(credential_error("read", "account", account_id, error)),
+        }
+    }
+
+    fn save_strict(&self, account_id: &str, secret: &str) -> Result<()> {
+        let entry = entry_for_account("account", account_id, &account_key(account_id))?;
+        protected_set(&entry, &account_key(account_id), secret)
+            .map_err(|error| credential_error("write", "account", account_id, error))?;
+        let actual = protected_get(&entry, &account_key(account_id))
+            .map_err(|error| credential_error("verify", "account", account_id, error))?;
+        if actual != secret {
+            return Err(PureError::ConfigError(
+                "protected account credential verification failed".into(),
+            ));
+        }
+        self.fallback_lease
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&account_key(account_id));
+        Ok(())
+    }
+    fn load(&self, account_id: &str) -> Result<Option<String>> {
+        self.load_account("account", account_id, &account_key(account_id))
+    }
+
+    fn save(&self, account_id: &str, secret: &str) -> Result<()> {
+        self.save_account("account", account_id, &account_key(account_id), secret)
+    }
+
+    fn delete(&self, account_id: &str) -> Result<()> {
+        self.delete_account("account", account_id, &account_key(account_id))
+    }
+
+    fn load_ssh(&self, alias: &str) -> Result<Option<String>> {
+        self.load_account("SSH server", alias, &format!("ssh:{alias}"))
+    }
+
+    fn save_ssh(&self, alias: &str, secret: &str) -> Result<()> {
+        self.save_account("SSH server", alias, &format!("ssh:{alias}"), secret)
+    }
+
+    fn delete_ssh(&self, alias: &str) -> Result<()> {
+        self.delete_account("SSH server", alias, &format!("ssh:{alias}"))
+    }
+}
+
+impl BotProtectedCredentialStore for SystemCredentialStore {
+    fn persist_bot_protected(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<BotProtectedPersist, BotCredentialIoError> {
+        self.persist_bot_payload(bot_id, payload)
+    }
+
+    fn lease_bot_protected(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<(), BotCredentialIoError> {
+        self.lease_account(&bot_account(bot_id), payload);
+        Ok(())
+    }
+
+    fn read_bot_system(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<BotProtectedRead, BotCredentialIoError> {
+        self.read_bot_payload(bot_id)
+    }
+
+    fn read_bot_lease(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<Option<String>, BotCredentialIoError> {
+        Ok(self
+            .fallback_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&bot_account(bot_id))
+            .cloned())
+    }
+
+    fn recycle_bot_system(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError> {
+        self.recycle_bot_payload(bot_id)
+    }
+
+    fn recycle_bot_lease(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError> {
+        self.fallback_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&bot_account(bot_id));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryCredentialStore {
+    lock_directory: std::sync::OnceLock<PathBuf>,
+    values: Mutex<BTreeMap<String, String>>,
+    leases: Mutex<BTreeMap<String, String>>,
+}
+
+impl std::fmt::Debug for MemoryCredentialStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let system_entries = self.values.lock().map(|guard| guard.len()).unwrap_or(0);
+        let lease_entries = self.leases.lock().map(|guard| guard.len()).unwrap_or(0);
+        formatter
+            .debug_struct("MemoryCredentialStore")
+            .field("system_entries", &system_entries)
+            .field("lease_entries", &lease_entries)
+            .finish()
+    }
+}
+
+impl CredentialStore for MemoryCredentialStore {
+    fn read_transaction(&self, alias: &str) -> Result<Option<String>> {
+        Ok(self.values.lock().unwrap().get(alias).cloned())
+    }
+    fn write_transaction(&self, alias: &str, payload: &str) -> Result<()> {
+        self.values
+            .lock()
+            .unwrap()
+            .insert(alias.into(), payload.into());
+        Ok(())
+    }
+    fn delete_transaction(&self, alias: &str) -> Result<()> {
+        self.values.lock().unwrap().remove(alias);
+        Ok(())
+    }
+    fn account_lock_directory(&self, isolated_root: &Path) -> Result<PathBuf> {
+        Ok(self
+            .lock_directory
+            .get_or_init(|| isolated_root.join("credential-locks"))
+            .clone())
+    }
+    fn delete_strict(&self, account_id: &str) -> Result<()> {
+        self.delete(account_id)
+    }
+    fn load_strict(&self, account_id: &str) -> Result<Option<String>> {
+        self.load(account_id)
+    }
+    fn save_strict(&self, account_id: &str, secret: &str) -> Result<()> {
+        self.save(account_id, secret)?;
+        if self.load(account_id)?.as_deref() != Some(secret) {
+            return Err(PureError::ConfigError(
+                "protected account credential verification failed".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn load(&self, account_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .get(&account_key(account_id))
+            .cloned())
+    }
+
+    fn save(&self, account_id: &str, secret: &str) -> Result<()> {
+        self.values
+            .lock()
+            .unwrap()
+            .insert(account_key(account_id), secret.to_string());
+        Ok(())
+    }
+
+    fn delete(&self, account_id: &str) -> Result<()> {
+        self.values.lock().unwrap().remove(&account_key(account_id));
+        Ok(())
+    }
+
+    fn load_ssh(&self, alias: &str) -> Result<Option<String>> {
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .get(&format!("ssh:{alias}"))
+            .cloned())
+    }
+
+    fn save_ssh(&self, alias: &str, secret: &str) -> Result<()> {
+        self.values
+            .lock()
+            .unwrap()
+            .insert(format!("ssh:{alias}"), secret.to_string());
+        Ok(())
+    }
+
+    fn delete_ssh(&self, alias: &str) -> Result<()> {
+        self.values.lock().unwrap().remove(&format!("ssh:{alias}"));
+        Ok(())
+    }
+}
+
+impl BotProtectedCredentialStore for MemoryCredentialStore {
+    fn persist_bot_protected(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<BotProtectedPersist, BotCredentialIoError> {
+        self.values
+            .lock()
+            .unwrap()
+            .insert(bot_account(bot_id), payload.to_string());
+        Ok(BotProtectedPersist::Stored)
+    }
+
+    fn lease_bot_protected(
+        &self,
+        bot_id: &str,
+        payload: &str,
+    ) -> std::result::Result<(), BotCredentialIoError> {
+        self.leases
+            .lock()
+            .unwrap()
+            .insert(bot_account(bot_id), payload.to_string());
+        Ok(())
+    }
+
+    fn read_bot_system(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<BotProtectedRead, BotCredentialIoError> {
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .get(&bot_account(bot_id))
+            .cloned()
+            .map(BotProtectedRead::System)
+            .unwrap_or(BotProtectedRead::Missing))
+    }
+
+    fn read_bot_lease(
+        &self,
+        bot_id: &str,
+    ) -> std::result::Result<Option<String>, BotCredentialIoError> {
+        Ok(self
+            .leases
+            .lock()
+            .unwrap()
+            .get(&bot_account(bot_id))
+            .cloned())
+    }
+
+    fn recycle_bot_system(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError> {
+        self.values.lock().unwrap().remove(&bot_account(bot_id));
+        Ok(())
+    }
+
+    fn recycle_bot_lease(&self, bot_id: &str) -> std::result::Result<(), BotCredentialIoError> {
+        self.leases.lock().unwrap().remove(&bot_account(bot_id));
+        Ok(())
+    }
+}
+
+fn entry_for_account(scope: &str, id: &str, account: &str) -> Result<Entry> {
+    Entry::new(CREDENTIAL_SERVICE, account)
+        .map_err(|error| credential_error("open", scope, id, error))
+}
+
+fn bot_entry(account: &str) -> std::result::Result<Entry, BotCredentialIoError> {
+    Entry::new(CREDENTIAL_SERVICE, account).map_err(classify_bot_keyring)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("failed to {action} system credential for {scope} {id}")]
+struct CredentialIoFailure {
+    action: String,
+    scope: String,
+    id: String,
+    #[source]
+    source: KeyringError,
+}
+
+fn credential_error(action: &str, scope: &str, id: &str, error: KeyringError) -> PureError {
+    PureError::Io(std::io::Error::other(CredentialIoFailure {
+        action: action.to_owned(),
+        scope: scope.to_owned(),
+        id: id.to_owned(),
+        source: error,
+    }))
+}

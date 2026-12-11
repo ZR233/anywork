@@ -14,7 +14,7 @@ use std::sync::{Mutex as SyncMutex, OnceLock};
 use std::time::Instant;
 
 use pl_lifecycle::{Managed, ManagedResource, ScopeOwner};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::studio::handlers::StartupFrame;
@@ -97,18 +97,6 @@ impl BridgeEventSubscription {
     /// 请求取消并等待原订阅任务真正结束；失败保留原句柄以供显式重试。
     pub async fn cancel(&self) -> Result<(), BridgeError> {
         self.inner.retry_close().await.map_err(error::close_error)
-    }
-}
-
-/// 有界队列满时，取消也必须唤醒发送方。
-pub(crate) async fn send_or_cancel<T>(
-    cancel: &CancellationToken,
-    sender: &mpsc::Sender<T>,
-    value: T,
-) -> bool {
-    tokio::select! {
-        _ = cancel.cancelled() => false,
-        result = sender.send(value) => result.is_ok(),
     }
 }
 
@@ -289,18 +277,6 @@ mod tests {
         assert!(matches!(poll!(closing.as_mut()), Poll::Pending));
         release.send(()).unwrap();
         closing.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn full_queue_send_is_woken_by_close() {
-        let cancel = CancellationToken::new();
-        let (sender, mut receiver) = mpsc::channel(1);
-        sender.send(1).await.unwrap();
-        let mut blocked = Box::pin(send_or_cancel(&cancel, &sender, 2));
-        assert!(matches!(poll!(blocked.as_mut()), Poll::Pending));
-        cancel.cancel();
-        assert!(!blocked.await);
-        assert_eq!(receiver.recv().await, Some(1));
     }
 
     #[tokio::test]

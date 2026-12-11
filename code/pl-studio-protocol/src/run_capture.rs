@@ -1,0 +1,173 @@
+//! Optional reliable capture of a single native run. These are session facts and
+//! read capabilities, not an archive format or a public History resource grant.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Instant;
+
+use any_agent::context::ResourceReference;
+use any_agent::thread::UsageSummary;
+use anyhow::Result;
+use pl_model::completion::InferenceBillingRecord;
+use pl_tool::skill::FrozenSkillCatalog;
+
+use crate::history::{HistoryCut, HistoryEventKind, HistoryEventMeta, HistoryEventRecord};
+
+pub type CaptureFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Frozen History position reported in the archive. This metadata alone does
+/// not grant access to originals or resources.
+#[derive(Debug, Clone)]
+pub struct CapturedHistory {
+    pub cut: HistoryCut,
+    pub sequence: u64,
+}
+
+#[derive(Clone)]
+pub struct CanonicalOriginal {
+    pub event: HistoryEventRecord,
+    pub meta: HistoryEventMeta,
+    pub resources: Vec<OriginalResource>,
+}
+
+#[derive(Clone)]
+pub struct OriginalResource {
+    pub json_pointer: String,
+    pub content: Arc<dyn CanonicalResource>,
+}
+
+pub struct OriginalsPage {
+    pub records: Vec<CanonicalOriginal>,
+    pub has_more: bool,
+}
+
+/// Owner-issued read capability for one member and one frozen History cut.
+pub trait RunHistoryWindow: Send + Sync {
+    fn thread_id(&self) -> &str;
+    fn position(&self) -> &CapturedHistory;
+    /// Current committed head for regression checks only; it cannot advance this
+    /// window or grant another one.
+    fn head(&self) -> CaptureFuture<'_, Result<u64>>;
+    /// Ascending canonical originals strictly after `pivot` through the bound cut.
+    /// The owner bounds each page by both rows and metadata bytes.
+    fn originals(&self, pivot: u64) -> CaptureFuture<'_, Result<OriginalsPage>>;
+}
+
+/// Read capability issued for one validated slot of a canonical original in a
+/// fixed History window. No caller-supplied resource identity is accepted.
+pub trait CanonicalResource: Send + Sync {
+    fn reference(&self) -> &ResourceReference;
+    fn open(&self) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>>;
+}
+
+/// Caller supplies a bounded buffer; `0` means EOF. Dropping this lease stops reading.
+pub trait OriginalBytes: Send {
+    fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> CaptureFuture<'a, Result<usize>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct LedgerPosition {
+    pub recorded_at: i64,
+    pub inference_id: String,
+}
+
+pub struct LedgerFact {
+    pub position: LedgerPosition,
+    pub turn_id: Option<String>,
+    pub status: &'static str,
+    pub billing: InferenceBillingRecord,
+}
+
+/// Committed native receipts; used only once the runtime has attempted producer
+/// drain and persistence flush. The owner folds each page into the supplied
+/// summary using the same rules as ordinary accounting.
+pub trait RunLedgerSource: Send + Sync {
+    fn has_statistics_gap(&self) -> bool;
+    fn read_page<'a>(
+        &'a self,
+        thread_id: &'a str,
+        run_id: &'a str,
+        after: Option<&'a LedgerPosition>,
+        summary: &'a mut UsageSummary,
+    ) -> CaptureFuture<'a, Result<Vec<LedgerFact>>>;
+}
+
+pub struct NewMemberRegistration {
+    pub root_thread_id: String,
+    pub thread_id: String,
+    pub agent_id: String,
+    pub parent_agent_id: Option<String>,
+    pub parent_thread_id: Option<String>,
+    pub role: Option<String>,
+    pub workspace_id: String,
+    pub spawn_tool_call_id: Option<String>,
+    pub initial_effect_seq: u64,
+    pub history: Result<Arc<dyn RunHistoryWindow>>,
+}
+
+pub struct LifecycleFact {
+    pub event_id: String,
+    pub event_kind: HistoryEventKind,
+    pub occurred_at: Option<i64>,
+    pub recorded_at: i64,
+    pub head: HistoryEventMeta,
+}
+
+pub struct LiveEffect<'a> {
+    pub thread_id: &'a str,
+    pub sequence: u64,
+    pub lifecycle: Result<Vec<LifecycleFact>>,
+    pub usage: &'a UsageSummary,
+    pub current_owner_id: &'a str,
+    pub current_revision: u64,
+    pub history: Result<Arc<dyn RunHistoryWindow>>,
+}
+
+pub struct RetiredThreadCut {
+    pub thread_id: String,
+    pub through_effect_seq: u64,
+    pub history: Arc<dyn RunHistoryWindow>,
+    pub summary: UsageSummary,
+    pub status: Option<String>,
+    pub aborted: bool,
+    pub error: Option<String>,
+}
+
+pub struct RunDrain {
+    pub producers_stopped: bool,
+    pub persistence_flushed: bool,
+    pub pending_after: Option<usize>,
+    pub deadline: Option<Instant>,
+}
+
+/// Session-to-host reliable handoff. Backpressure is awaited; returning from
+/// registration/handoff means admission finished, not that archive bytes are durable.
+/// Archive failures belong to the implementation and must release waiting producers.
+pub trait RunCapture: std::fmt::Debug + Send + Sync {
+    fn run_id(&self) -> &str;
+    fn enroll_root(&self, root_thread_id: &str);
+    fn is_enrolled_root(&self, root_thread_id: &str) -> bool;
+    fn is_member(&self, thread_id: &str) -> bool;
+    fn unenroll_or_abort_root(&self, root_thread_id: &str, reason: &str);
+    fn register_member(&self, reg: NewMemberRegistration) -> CaptureFuture<'_, ()>;
+    fn record_skills_discovered<'a>(
+        &'a self,
+        root_thread_id: &'a str,
+        thread_id: &'a str,
+        catalog: &'a FrozenSkillCatalog,
+    ) -> CaptureFuture<'a, ()>;
+    fn mark_spawn_aborted(&self, thread_id: &str, reason: &str);
+    fn should_admit_effect(&self, thread_id: &str, effect_seq: u64) -> bool;
+    fn admit_live_handoff<'a>(&'a self, effect: LiveEffect<'a>) -> CaptureFuture<'a, ()>;
+    fn record_thread_final_cut(&self, cut: RetiredThreadCut);
+    fn arm_shutdown_deadline(&self, deadline: Option<Instant>);
+    fn close_admission_on_producer_timeout(&self);
+    /// Stops and joins the archive writer and drops its source leases before
+    /// returning, even after failure/deadline. The runtime may then close storage.
+    fn finalize_during_shutdown(
+        &self,
+        ledger: Arc<dyn RunLedgerSource>,
+        drain: RunDrain,
+    ) -> CaptureFuture<'_, ()>;
+}

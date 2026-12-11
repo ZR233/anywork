@@ -677,7 +677,7 @@ pub(super) async fn get_call(
         }
     };
     let time = |ms: Option<u64>| {
-        super::super::format_export_utc_rfc3339(
+        pl_studio_protocol::time::format_utc_rfc3339(
             std::time::UNIX_EPOCH + Duration::from_millis(ms.unwrap_or_default()),
         )
     };

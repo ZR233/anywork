@@ -1,20 +1,8 @@
 //! Studio resource handoff, preservation and publication around Core transactions.
 use super::*;
+use crate::session::native_preparation_scope;
 
 impl SessionRuntime {
-    pub(crate) async fn close_acp_resources(
-        acp: &Arc<crate::studio::runtime::acp_business::AcpResources>,
-        purpose: crate::thread_assembler::ClosePurpose,
-        wait: crate::thread_assembler::AcpCloseWait,
-    ) -> Result<(), ThreadAssemblyError> {
-        use crate::thread_assembler::AcpCloseWait;
-        let outcome = match wait {
-            AcpCloseWait::Bounded => acp.close_with_purpose(purpose).await,
-            AcpCloseWait::Join => acp.join_close(purpose).await,
-        };
-        outcome.require_complete()
-    }
-
     pub(crate) async fn close_prepared_resources(
         &self,
         id: &str,
@@ -22,11 +10,11 @@ impl SessionRuntime {
         wait: crate::thread_assembler::AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let scope = match resources {
-            crate::session::PreparedResources::Native(native) => native,
+            crate::session::PreparedResources::Native(native) => native_preparation_scope(native),
             crate::session::PreparedResources::Acp(acp) => {
                 let purpose = self
                     .operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-                return Self::close_acp_resources(acp, purpose, wait).await;
+                return acp.clone().close_member(purpose, wait).await;
             }
         };
         scope
@@ -37,11 +25,11 @@ impl SessionRuntime {
                 operation: "close preparation candidates",
                 source: source.into_boxed_dyn_error(),
             })?;
-        let services = self.0.state().agent_services.clone();
+        let services = self.0.state().host.agent_services.clone();
         if let Some(services) = services {
             services
                 .factory
-                .close_scope_tools(id, scope)
+                .close_scope_tools(id, &scope)
                 .await
                 .map_err(|source| ThreadAssemblyError::Resource {
                     operation: "close preparation binding and MCP",
@@ -60,35 +48,13 @@ impl SessionRuntime {
         thread: &AgentHost,
     ) {
         if resources.binding().is_some() {
-            resources.observe_binding(thread.runtime_binding());
-            if let Some(services) = self.0.state().agent_services.as_ref() {
+            resources
+                .tool_binding
+                .observe_binding(thread.runtime_binding());
+            if let Some(services) = self.0.state().host.agent_services.as_ref() {
                 services.factory.notify_lsp_binding_changed();
             }
         }
-    }
-    pub(crate) async fn publish_prepared_root(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        let services = { self.0.state().agent_services.clone() };
-        if let Some(services) = services
-            && services
-                .store
-                .thread_preparation(id)
-                .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "read root preparation publication",
-                    source: source.into_boxed_dyn_error(),
-                })?
-                .is_some()
-        {
-            services
-                .store
-                .publish_preparation(id)
-                .await
-                .map_err(|source| ThreadAssemblyError::Resource {
-                    operation: "confirm root preparation publication",
-                    source: source.into_boxed_dyn_error(),
-                })?;
-        }
-        Ok(())
     }
     pub(crate) async fn finish_native_retirement(
         &self,
@@ -100,14 +66,14 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         // The core is closed and can no longer produce receipts or telemetry: end this
         // execution's statistics binding before its storage and resources are released.
-        self.finish_execution_statistics(id).await;
+        self.0.finish_execution_statistics(id).await;
         if purpose == ClosePurpose::Preserve {
             // A failed History save retains the original binding and physical captures for retry.
             self.drain_observation_for_purpose(id, purpose).await?;
             self.join_close_storage_for_purpose(id, purpose).await?;
             thread.release_owned_resources().await;
         }
-        let services = self.0.state().agent_services.clone();
+        let services = self.0.state().host.agent_services.clone();
         if let Some(services) = services {
             services
                 .factory
@@ -123,12 +89,7 @@ impl SessionRuntime {
             self.join_close_storage_for_purpose(id, purpose).await?;
         }
         self.close_published_resources(id, incarnation).await?;
-        let retired = !self
-            .0
-            .state()
-            .activation
-            .unpublished_children
-            .contains_key(id);
+        let retired = !self.0.state().session.is_unpublished_child(id);
         self.confirm_preparation_close_for_purpose(id, retired, purpose)
             .await?;
         if resources.has_obligations() {

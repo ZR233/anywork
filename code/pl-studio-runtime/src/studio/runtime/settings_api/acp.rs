@@ -101,7 +101,7 @@ impl StudioRuntime {
         self.config_runtime.with_acp_snapshot(|_, config| {
             if !config.definitions.contains_key(&request.account_id)
                 && let Err(error) = super::super::acp_accounts::config_cache::remove(
-                    self.store.paths(),
+                    self.store.product().paths(),
                     &request.account_id,
                 )
             {

@@ -218,7 +218,7 @@ mod tests {
         harness.snapshot().await?;
         let mut subscription = harness
             .service
-            .subscribe_agent(harness.agent.clone())
+            .open_agent_statistics_feed(harness.agent.clone())
             .await?;
         // 下一轮已在前台运行时，上一轮的实测才到达。
         harness.observe(started(2));

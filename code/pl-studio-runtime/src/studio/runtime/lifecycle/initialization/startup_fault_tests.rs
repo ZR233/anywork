@@ -23,29 +23,129 @@ fn options(home: &Path) -> StudioRuntimeOptions {
 
 #[tokio::test]
 async fn strict_startup_preserves_pending_recovery_without_resuming_it() -> Result<()> {
+    assert_pending_startup_recovery_untouched(|home| {
+        StudioRuntimeOptions::cli(Some(home.to_owned()))
+    })
+    .await
+}
+
+#[cfg(not(feature = "config-document-migration"))]
+#[tokio::test]
+async fn startup_without_config_migration_preserves_pending_recovery_without_resuming_it()
+-> Result<()> {
+    assert_pending_startup_recovery_untouched(options).await
+}
+
+async fn assert_pending_startup_recovery_untouched(
+    startup_options: impl FnOnce(&Path) -> StudioRuntimeOptions,
+) -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let home = temporary.path();
-    std::fs::write(home.join("config.toml"), b"original configuration")?;
-    let backup = crate::studio::startup::StartupBackup::begin(home, "strict fixture".into())?;
-    let recovery = backup.report();
+    let original = b"original configuration";
+    std::fs::write(home.join("config.toml"), original)?;
+    let backup =
+        crate::studio::startup::StartupBackup::begin(home, "interrupted recovery fixture".into())?;
+    let backup_root = std::path::PathBuf::from(backup.report().backup_path);
     drop(backup);
-    let journal = std::fs::read(home.join("startup-recovery.toml"))?;
-    let archive = std::path::PathBuf::from(recovery.backup_path).join("original/config.toml");
-    let original = std::fs::read(&archive)?;
-    let error = StudioRuntime::initialize(StudioRuntimeOptions::cli(Some(home.to_owned())))
+    let home_journal = home.join("startup-recovery.toml");
+    let backup_journal = backup_root.join("recovery.toml");
+    let archived = backup_root.join("original/config.toml");
+    let pending_home = std::fs::read(&home_journal)?;
+    let pending_backup = std::fs::read(&backup_journal)?;
+    assert_eq!(std::fs::read(&archived)?, original);
+
+    // Resuming would archive the unfinished default attempt under this same backup.
+    let unpublished = home.join("data/unpublished");
+    std::fs::create_dir_all(unpublished.parent().unwrap())?;
+    std::fs::write(&unpublished, b"unpublished startup data")?;
+    let error = StudioRuntime::initialize(startup_options(home))
         .await
         .err()
-        .expect("strict recovery must fail");
+        .expect("startup must not resume whole-home recovery");
     assert_eq!(error.kind, StudioStartupErrorKind::RecoveryRequired);
-    assert_eq!(std::fs::read(home.join("startup-recovery.toml"))?, journal);
-    assert_eq!(std::fs::read(archive)?, original);
+    let error = anyhow::Error::new(error);
+    let direct = format!("{error:#}");
+    let mapped = crate::studio_error_from_anyhow_ref(&error);
+    assert_eq!(mapped.code, crate::StudioErrorCode::Unavailable);
+    assert!(
+        direct.contains("host that supports interactive startup recovery"),
+        "{direct}"
+    );
+    assert!(mapped.message.contains("支持交互恢复的宿主"), "{mapped}");
+    assert_eq!(
+        direct.contains("full build"),
+        !cfg!(feature = "config-document-migration")
+    );
+    assert_eq!(
+        mapped.message.contains("完整构建"),
+        !cfg!(feature = "config-document-migration")
+    );
+
+    assert_eq!(std::fs::read(&home_journal)?, pending_home);
+    assert_eq!(std::fs::read(&backup_journal)?, pending_backup);
+    assert_eq!(std::fs::read(archived)?, original);
+    assert_eq!(std::fs::read(unpublished)?, b"unpublished startup data");
     assert!(!home.join("config.toml").exists());
     assert_eq!(std::fs::read_dir(home.join("startup-backups"))?.count(), 1);
+    assert_eq!(std::fs::read_dir(backup_root)?.count(), 2);
+
     let paths = StudioPaths::resolve(Some(home.into()))?;
     let _lock = crate::studio::runtime_lock::RuntimeLock::acquire(
         &paths.runtime_lock(),
         StudioHostKind::Cli,
     )?;
+    Ok(())
+}
+
+#[cfg(not(feature = "config-document-migration"))]
+#[tokio::test]
+async fn configuration_maintenance_required_stops_before_layout_or_interactive_recovery()
+-> Result<()> {
+    use std::sync::Mutex;
+
+    for (relative, original) in [
+        ("config.toml", b"schema_version = 34\n".as_slice()),
+        ("agents/legacy.toml", b"schema_version = 1\n".as_slice()),
+        (
+            "schema-migration/journal.json",
+            b"pending operation".as_slice(),
+        ),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let source = home.join(relative);
+        std::fs::create_dir_all(source.parent().unwrap())?;
+        std::fs::write(&source, original)?;
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let observed = stages.clone();
+        let error = StudioRuntime::initialize_with_observer(
+            options(home),
+            Arc::new(move |stage| observed.lock().unwrap().push(stage)),
+        )
+        .await
+        .err()
+        .expect("requires configuration startup maintenance with a full build");
+        assert_eq!(
+            error.kind,
+            StudioStartupErrorKind::RecoveryRequired,
+            "{error:#}"
+        );
+        let error = anyhow::Error::new(error);
+        assert!(
+            format!("{error:#}").contains("use a full build with configuration migration enabled"),
+            "{error:#}"
+        );
+        assert!(!stages.lock().unwrap().iter().any(|stage| matches!(
+            stage,
+            StudioStartupStage::BackingUp | StudioStartupStage::Resetting
+        )));
+        assert_eq!(std::fs::read(source)?, original);
+        assert!(!home.join("startup-backups").exists());
+        assert!(!home.join("startup-recovery.toml").exists());
+        assert!(!home.join("data").exists());
+        assert!(!home.join("mcp").exists());
+        assert_eq!(home.join("config.toml").exists(), relative == "config.toml");
+    }
     Ok(())
 }
 
@@ -65,9 +165,9 @@ async fn cli_startup_leaves_existing_bot_directories_dormant() -> Result<()> {
         crate::StudioConfig::default_config()?,
     ));
     let runtime = StudioRuntime::initialize(options).await?;
-    let bots = runtime.read_bots().await?;
+    #[cfg(feature = "bot")]
+    assert!(runtime.read_bots().await?.bots.is_empty());
     runtime.shutdown_runtime().await?;
-    assert!(bots.bots.is_empty());
     assert_eq!(std::fs::read(directory.join("config.toml"))?, original);
     Ok(())
 }
@@ -90,10 +190,11 @@ async fn strict_missing_configuration_closes_storage_and_never_creates_defaults(
         StudioHostKind::Cli,
     )?;
     let storage = crate::StudioStore::prepare_database(&paths.database()).await?;
-    storage.close().await?;
+    storage.product().close().await?;
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 async fn recover_defaults(
     home: &Path,
     broken: &Path,
@@ -109,9 +210,12 @@ async fn recover_defaults(
         std::fs::read(archived.join(broken.strip_prefix(home)?))?,
         original
     );
-    assert!(runtime.store.catalog().sessions().is_empty());
-    let config = crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(home))
-        .load()?;
+    assert!(runtime.store.product().catalog().sessions().is_empty());
+    let config = crate::config::ConfigStore::new(
+        crate::config::ConfigPaths::from_config_dir(home),
+        crate::config::test_config_environment(),
+    )
+    .load()?;
     assert_eq!(
         config.schema_version,
         crate::config::STUDIO_CONFIG_SCHEMA_VERSION
@@ -125,7 +229,12 @@ async fn recover_defaults(
 // Startup assertions need a durable fence while the runtime remains writable.
 // The production shutdown stage also stops the writer and cannot serve this role.
 async fn flush_current_writes(runtime: &StudioRuntime) -> Result<()> {
-    runtime.store.thread_persistence().wait_for_drain().await?;
+    runtime
+        .store
+        .product()
+        .thread_persistence()
+        .wait_for_drain()
+        .await?;
     let repository = runtime.agent_facility.persistence.lock().await.clone();
     if let Some(repository) = repository {
         repository
@@ -220,11 +329,16 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     {
         *selected = route.clone();
     }
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     // Model a stop between canonical publication and its asynchronous SQLite mirror.
     runtime
         .store
+        .product()
         .persist_directory_summaries(&DirectoryDelta::upsert_project(ProjectDirectoryRecord {
             id: "project-published".into(),
             kind: crate::WorkspaceKind::Project,
@@ -250,6 +364,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let persisted = runtime
         .store
+        .product()
         .catalog()
         .get_session(&thread.id)
         .expect("canonical Thread survived restart");
@@ -257,6 +372,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     assert!(
         runtime
             .store
+            .product()
             .paths()
             .session_paths("project-published", &thread.id)?
             .history_database()
@@ -271,6 +387,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
@@ -299,6 +416,7 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     let current = host
         .runtime
         .store
+        .product()
         .registered_session_paths(&old.id)?
         .current_file();
     host.runtime
@@ -369,9 +487,7 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
     let paths = StudioPaths::resolve(Some(home.to_owned()))?;
     crate::studio::startup::storage_layout::prepare(&paths).await?;
     let store = crate::StudioStore::prepare_database(&paths.database()).await?;
-    crate::config::ConfigRuntime::initialize_for_test(crate::config::ConfigStore::new(
-        paths.config_paths(),
-    ))?;
+    crate::config::ensure_default_host_builtins_if_fresh(&paths.config_paths())?;
     let mut delta = crate::studio::store::directory::DirectoryDelta::upsert_project(
         crate::studio::store::directory::ProjectDirectoryRecord {
             id: "project-cold".into(),
@@ -398,8 +514,8 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
     );
     delta.session_upserts = thread_delta.session_upserts;
     delta.agent_upserts = thread_delta.agent_upserts;
-    store.persist_directory_summaries(&delta).await?;
-    store.close().await?;
+    store.product().persist_directory_summaries(&delta).await?;
+    store.product().close().await?;
     let session = cold_session(&paths)?;
     for (path, bytes) in [
         (home.join("agents/preserved.bin"), b"agent bytes".as_slice()),
@@ -419,6 +535,7 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
     Ok(paths)
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -426,6 +543,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     let paths = seed(&home).await?;
     let store = crate::StudioStore::prepare_database(&paths.database()).await?;
     store
+        .product()
         .persist_directory_summaries(
             &crate::studio::store::directory::DirectoryDelta::register_child_agent(
                 crate::studio::store::directory::RegisteredChildAgent {
@@ -443,7 +561,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
             ),
         )
         .await?;
-    store.close().await?;
+    store.product().close().await?;
 
     // Start from a real current catalog, then encode the supported V8 source shape and a
     // V8-only WaitingTool state. The 8 -> 9 migration must preserve identities and model data.
@@ -461,7 +579,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
 
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     assert!(runtime.startup_recovery.is_none());
-    let catalog = runtime.store.catalog();
+    let catalog = runtime.store.product().catalog();
     assert_eq!(catalog.sessions().len(), 1);
     assert_eq!(catalog.agents().len(), 2);
     let session = catalog.get_session("cold").expect("original root");
@@ -482,7 +600,13 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
             ..
         }
     ));
-    assert!(runtime.sessions.observed_threads().is_empty());
+    assert!(
+        runtime
+            .session_service
+            .table()
+            .observed_threads()
+            .is_empty()
+    );
     runtime.shutdown_runtime().await?;
     let upgraded = tokio::fs::read(paths.catalog_file()).await?;
     let upgraded_text = std::str::from_utf8(&upgraded)?;
@@ -490,7 +614,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     assert_eq!(upgraded_doc["schemaVersion"].as_integer(), Some(9));
     let reopened = StudioRuntime::initialize(options(&home)).await?;
     assert!(reopened.startup_recovery.is_none());
-    assert_eq!(reopened.store.catalog().agents().len(), 2);
+    assert_eq!(reopened.store.product().catalog().agents().len(), 2);
     reopened.shutdown_runtime().await?;
     assert_eq!(tokio::fs::read(paths.catalog_file()).await?, upgraded);
     assert!(!home.join("startup-backups").exists());
@@ -554,6 +678,7 @@ async fn account_usage_v2_load_migration_preserves_unbound_money_and_survives_re
     assert_eq!(
         runtime
             .store
+            .product()
             .read_project("project-cold")
             .await?
             .expect("existing project survived")
@@ -575,6 +700,7 @@ async fn account_usage_v2_load_migration_preserves_unbound_money_and_survives_re
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn account_usage_future_cache_is_backed_up_before_default_startup() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -595,6 +721,7 @@ async fn account_usage_future_cache_is_backed_up_before_default_startup() -> Res
 
 #[tokio::test]
 async fn canonical_toml_document_faults_reject_storage_admission_without_rewriting() -> Result<()> {
+    use crate::studio::storage::calls::CallsStore;
     for name in ["catalog", "settings", "workspaces"] {
         for (case, bytes) in [
             ("future-version", b"schemaVersion = 99\n".as_slice()),
@@ -604,7 +731,12 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
             let home = temp.path().join("home");
             let paths = StudioPaths::resolve(Some(home.clone()))?;
             let store = crate::StudioStore::prepare_database(&paths.database()).await?;
-            store.close().await?;
+            store.product().close().await?;
+            // The reopen below runs on an existing installation, which requires both databases.
+            CallsStore::prepare(&paths.calls_database())
+                .await?
+                .close()
+                .await?;
             let path = match name {
                 "catalog" => paths.catalog_file(),
                 "settings" => paths.settings_file(),
@@ -616,7 +748,7 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
             let error = match failed {
                 Err(error) => error,
                 Ok(store) => {
-                    store.close().await?;
+                    store.product().close().await?;
                     panic!("{name} {case}: invalid document was admitted");
                 }
             };
@@ -632,6 +764,7 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn canonical_document_recovery_preserves_backup_and_is_not_repeated_after_restart()
 -> Result<()> {
@@ -643,7 +776,7 @@ async fn canonical_document_recovery_preserves_backup_and_is_not_repeated_after_
     let archived = recover_defaults(&home, &paths.catalog_file(), original).await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
     assert!(reopened.startup_recovery.is_none());
-    assert!(reopened.store.catalog().sessions().is_empty());
+    assert!(reopened.store.product().catalog().sessions().is_empty());
     reopened.shutdown_runtime().await?;
     assert_eq!(std::fs::read(archived.join("data/catalog.toml"))?, original);
     assert_eq!(std::fs::read_dir(home.join("startup-backups"))?.count(), 1);
@@ -651,6 +784,7 @@ async fn canonical_document_recovery_preserves_backup_and_is_not_repeated_after_
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn configuration_agent_and_cache_migration_faults_preserve_originals() -> Result<()> {
     for fault in ["config", "agent", "cache"] {
@@ -678,6 +812,7 @@ async fn configuration_agent_and_cache_migration_faults_preserve_originals() -> 
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn unsupported_layout_archives_sources_staging_and_configuration_before_defaults()
 -> Result<()> {
@@ -705,6 +840,7 @@ async fn unsupported_layout_archives_sources_staging_and_configuration_before_de
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn corrupted_current_storage_is_archived_and_preserves_external_data() -> Result<()> {
     for fault in ["product", "calls"] {
@@ -748,11 +884,11 @@ async fn corrupted_current_storage_is_archived_and_preserves_external_data() -> 
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn known_configuration_migration_and_cold_sessions_survive_initialization() -> Result<()> {
-    use crate::studio::storage::calls::{
-        CallsStore, PurposeUsageProjection, SessionUsageProjection,
-    };
+    use crate::studio::storage::calls::CallsStore;
+    use pl_studio_statistics::ledger::calls::test_support::seed_root_usage;
     let temp = tempfile::tempdir()?;
     let home = temp.path();
     let paths = seed(home).await?;
@@ -763,17 +899,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let calls = CallsStore::open(&paths.calls_database()).await?;
     calls.start().await;
     let mut processed = calls.subscribe_processed_ticket();
-    calls.seed_fixture_usage(SessionUsageProjection {
-        root_thread_id: "cold".into(),
-        thread_id: "cold".into(),
-        revision: 7,
-        has_unpriced_usage: false,
-        has_incomplete_usage: false,
-        purpose_costs: vec![PurposeUsageProjection {
-            purpose: Some("turn".into()),
-            estimated_costs: vec![frozen_cost.clone()],
-        }],
-    })?;
+    seed_root_usage(&calls, "cold", 7, Some(frozen_cost.clone()))?;
     let ticket = calls.admitted_ticket();
     drop(
         tokio::time::timeout(
@@ -783,7 +909,10 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         .await??,
     );
     calls.close().await?;
-    let store = crate::config::ConfigStore::new(paths.config_paths());
+    let store = crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    );
     // seed() used today's startup to establish the cold directory. Schema 18
     // predates the separate MCP documents that this fresh startup created.
     // Remove only this TempDir's byte-verified defaults, never unknown documents.
@@ -864,6 +993,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn retired_configuration_schema_is_archived_without_import() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -871,7 +1001,11 @@ async fn retired_configuration_schema_is_archived_without_import() -> Result<()>
     let paths = seed(home).await?;
     let mut config = crate::StudioConfig::default_config()?;
     config.instructions.user = "retired schema must not be imported".into();
-    crate::config::ConfigStore::new(paths.config_paths()).save(&config)?;
+    crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     let config_paths = paths.config_paths();
     let path = config_paths.config_file();
     let mut value: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
@@ -880,7 +1014,11 @@ async fn retired_configuration_schema_is_archived_without_import() -> Result<()>
     std::fs::write(path, &original)?;
 
     let archived = recover_defaults(home, path, original.as_bytes()).await?;
-    let reopened = crate::config::ConfigStore::new(paths.config_paths()).load()?;
+    let reopened = crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    )
+    .load()?;
     assert_ne!(
         reopened.instructions.user,
         "retired schema must not be imported"
@@ -893,6 +1031,7 @@ async fn retired_configuration_schema_is_archived_without_import() -> Result<()>
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn conflicting_model_id_migration_preserves_original_through_startup() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -910,7 +1049,11 @@ async fn conflicting_model_id_migration_preserves_original_through_startup() -> 
     {
         additional_models.push(pl_model::model::ModelDefinition::compatible("current-id").into());
     }
-    crate::config::ConfigStore::new(paths.config_paths()).save(&config)?;
+    crate::config::ConfigStore::new(
+        paths.config_paths(),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     let path = home.join("config.toml");
     let mut value: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
     value["schema_version"] = 21.into();
@@ -928,10 +1071,12 @@ async fn conflicting_model_id_migration_preserves_original_through_startup() -> 
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn parallel_environment_failure_blocks_reset_and_releases_instance_lock() -> Result<()> {
     use crate::StudioStartupError;
-    use crate::studio::startup::{cleanup_error, data_error, input_error};
+    use crate::studio::startup::input_error;
+    use pl_studio_storage::product_database::cleanup_error;
     for kind in [
         std::io::ErrorKind::PermissionDenied,
         std::io::ErrorKind::StorageFull,
@@ -951,7 +1096,7 @@ async fn parallel_environment_failure_blocks_reset_and_releases_instance_lock() 
     assert_eq!(
         StudioStartupError::input(
             "cleanup",
-            cleanup_error(data_error(anyhow::anyhow!("damaged input")))
+            cleanup_error(input_error(anyhow::anyhow!("damaged input")))
         )
         .kind,
         StudioStartupErrorKind::Environment
@@ -979,6 +1124,7 @@ async fn parallel_environment_failure_blocks_reset_and_releases_instance_lock() 
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn default_failure_does_not_create_a_second_backup() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -1062,6 +1208,7 @@ async fn cancelled_parallel_preparation_closes_storage_before_releasing_lock() -
     Ok(())
 }
 
+#[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn invalid_mode_files_are_archived_before_default_startup() -> Result<()> {
     let temp = tempfile::tempdir()?;

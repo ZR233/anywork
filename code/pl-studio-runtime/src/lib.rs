@@ -1,14 +1,13 @@
 //! anywork 产品运行时。
 //!
 //! 本 crate 负责 Studio 配置、SQLite projection、project/thread 编排与 bridge DTO；
-//! 对话时间线由本 crate 持有，通用模型循环由 `any-agent` 提供。
+//! 对话时间线由 `pl-studio-session` 持有，通用模型循环由 `any-agent` 提供。
 
 // Unit tests reuse the same isolated Runtime fixtures as the integration binaries.
 #[cfg(test)]
 extern crate self as pl_studio_runtime;
 
 pub(crate) use any_agent::context::content_hash as canonical_content_hash;
-pub(crate) use studio::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
 pub use studio::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
 };
@@ -21,12 +20,12 @@ pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
 pub mod builtin_resources;
-pub(crate) use pl_studio_connectors::channel_output;
 #[doc(hidden)] // Shared with the crate's timeline integration tests.
 pub mod chat;
 pub mod composer;
 pub mod config;
 mod config_editor;
+#[cfg(feature = "bot")]
 mod connectors;
 mod context_preparation;
 pub mod diagnostics;
@@ -35,8 +34,6 @@ pub mod history;
 mod instruction;
 pub(crate) use pl_studio_protocol::prelude as protocol;
 mod repo_source_evidence;
-mod resource_migration;
-pub mod resource_store;
 mod studio;
 pub use agent::catalog::{AgentCatalogError, BuiltinAgentCatalog, BuiltinAgentDefinition};
 pub use agent::definition::{
@@ -72,10 +69,7 @@ pub use pl_tool::skill::{
     SkillActivation, SkillCatalog, SkillMetadata, SkillResourceBase, SkillSearchOptions,
     SkillSourceKind,
 };
-pub(crate) use pl_tool::skill::{SkillActivationCause, SkillActivationResourceBase};
 
-#[cfg(test)]
-pub(crate) use config::STUDIO_CONFIG_SCHEMA_VERSION;
 pub use config::{
     AccountId, ConfigPaths, ConfigRuntimeError, ConfigRuntimeSnapshot, ConfigStore,
     DeepSeekWebSearchConfig, McpCatalogResource, McpDocumentError, McpFileSpecV1, McpFileV1,
@@ -87,7 +81,6 @@ pub use error_mapping::{studio_error_from_anyhow, studio_error_from_anyhow_ref};
 pub use host_mcp_assets::HostMcpSource;
 pub use pl_studio_protocol::prelude::*;
 
-pub use resource_store::{ResourceReference, ResourceWindow};
 pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
@@ -108,16 +101,6 @@ pub use studio::{
     ThreadPreparationObserver, ThreadRecord, ThreadsObservation, WorkspaceRecord,
 };
 pub use studio::{
-    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
-    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
-    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
-    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
-    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
-    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
-    export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
-};
-pub use studio::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
 };
 pub use studio::{DraftStartRequest, DraftStartState};
@@ -127,8 +110,8 @@ pub use studio::{
 pub use timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
-    WorkGroupMember, WorkGroupMemberPage, WorkGroupStatus, WorkMemberDetail, WorkMemberHead,
-    WorkMemberRef, WorkMemberStage,
+    WorkGroupMember, WorkGroupMemberPage, WorkMemberDetail, WorkMemberHead, WorkMemberRef,
+    WorkMemberStage,
 };
 pub use worker_assets::RemoteHelperSource;
 
@@ -165,7 +148,6 @@ pub use pl_protocol::{
 };
 pub(crate) use pl_protocol::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentWorktreeSnapshot,
-    LabeledEnum,
 };
 pub use pl_studio_statistics::{
     AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot, CostGroup, CostGroupBy, CostGroupKey,
@@ -226,9 +208,6 @@ mod test_fixture_mcp_stdio;
 pub mod observation {
     pub use crate::studio::runtime::latest_observation::{
         LatestObservation, LatestObservationFrame, ObservationStamp,
-    };
-    pub use crate::studio::runtime::thread_directory_observation::{
-        ThreadDirectoryFrame, ThreadDirectoryObservation,
     };
     pub use crate::{
         SessionCostsFrame, SessionCostsSnapshot, TokenSpeedObservation,

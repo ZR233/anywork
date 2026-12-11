@@ -5,12 +5,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{InteractionDecision, InteractionInput, StudioRuntime, question_summary};
+use super::{InteractionDecision, InteractionInput, question_summary};
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID as PLAN_QUESTION, AcpBusinessSnapshot,
     AcpHostInteractionAnswer, AcpPendingInteraction, AcpSessionTarget, AcpSubmitComposerRequest,
     AcpWorkflowStateSnapshot, AgentBackend, ComposerAttachmentSource, InteractionStatus,
     SessionDirectoryRow, ThreadStatus, UserInputAnswer, UserQuestion,
+    studio::runtime::SessionCommandOwner,
+    studio::runtime::SessionReadOwner,
     studio::runtime::acp_business::{AcpResources, PermissionDecision},
 };
 use pl_acp::session::{PendingPermission, PermissionId, schema::PermissionOptionKind};
@@ -19,21 +21,17 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub(super) fn directory_row(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     session: &str,
 ) -> Result<Option<SessionDirectoryRow>> {
-    Ok(runtime
-        .agent_facility
-        .directory_state
-        .read_thread_metadata(session, "")?
-        .row)
+    product.domain.directory_row(session)
 }
 
 pub(super) fn resident(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     row: &SessionDirectoryRow,
 ) -> Result<Option<Resident>> {
-    let Some(owner) = runtime.session_of(&row.thread_id) else {
+    let Some(owner) = product.session_of(&row.thread_id) else {
         return Ok(None);
     };
     let Some(resources) = owner.resident_acp(&row.thread_id)? else {
@@ -73,8 +71,8 @@ pub(super) struct Resident {
 }
 
 impl Resident {
-    pub(super) async fn snapshot(&self, runtime: &StudioRuntime) -> Result<AcpBusinessSnapshot> {
-        runtime
+    pub(super) async fn snapshot(&self, product: &SessionReadOwner) -> Result<AcpBusinessSnapshot> {
+        product
             .acp_session_snapshot(self.target.clone())
             .await
             .map_err(business_error)
@@ -100,10 +98,8 @@ impl Resident {
     }
 }
 
-pub(super) fn check_read(runtime: &StudioRuntime, row: &SessionDirectoryRow) -> Result<()> {
-    runtime
-        .recovery
-        .ensure_member_read_access(&row.thread_id, &row.workspace_id)
+pub(super) fn check_read(product: &SessionReadOwner, row: &SessionDirectoryRow) -> Result<()> {
+    product.ensure_member_read_access(&row.thread_id, &row.workspace_id)
 }
 
 pub(super) fn is_acp(row: &SessionDirectoryRow) -> bool {
@@ -214,7 +210,7 @@ impl<'a> HostInteraction<'a> {
 }
 
 pub(super) fn pending_summary(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     resident: &Resident,
     snapshot: &AcpBusinessSnapshot,
 ) -> Result<Vec<Value>> {
@@ -224,27 +220,27 @@ pub(super) fn pending_summary(
     {
         summaries.push(interaction.summary(resident)?);
     }
-    for permission in protocol_permissions(runtime, resident)? {
+    for permission in protocol_permissions(product, resident)? {
         summaries.push(permission_summary(resident, &permission)?);
     }
     Ok(summaries)
 }
 
 fn protocol_permissions(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     resident: &Resident,
 ) -> Result<Vec<PendingPermission>> {
-    runtime
+    product
         .acp_pending_permissions(&resident.target)
         .map_err(business_error)
 }
 
 fn pending_permission(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     resident: &Resident,
     id: PermissionId,
 ) -> Result<PendingPermission> {
-    protocol_permissions(runtime, resident)?
+    protocol_permissions(product, resident)?
         .into_iter()
         .find(|permission| permission.id == id)
         .context("interaction is not pending")
@@ -267,16 +263,16 @@ fn permission_summary(resident: &Resident, permission: &PendingPermission) -> Re
 }
 
 pub(super) async fn read_interaction(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
 ) -> Result<Value> {
-    let resident = resident(runtime, row)?.context("session is not open")?;
+    let resident = resident(product, row)?.context("session is not open")?;
     if let InteractionKey::Permission { instance, sequence } =
         InteractionKey::decode(&args.interaction_id, &resident)?
     {
         let permission =
-            pending_permission(runtime, &resident, PermissionId { instance, sequence })?;
+            pending_permission(product, &resident, PermissionId { instance, sequence })?;
         let mut summary = permission_summary(&resident, &permission)?;
         summary["sessionId"] = json!(args.session_id);
         let fields = &permission.request.tool_call.fields;
@@ -293,7 +289,7 @@ pub(super) async fn read_interaction(
         summary["detail"] = json!({"request": request});
         return Ok(summary);
     }
-    let snapshot = resident.snapshot(runtime).await?;
+    let snapshot = resident.snapshot(product).await?;
     let interaction = snapshot
         .workflow_state
         .as_ref()
@@ -317,13 +313,14 @@ pub(super) async fn read_interaction(
 }
 
 pub(super) async fn resolve(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
+    owner: &SessionCommandOwner,
     row: &SessionDirectoryRow,
     args: &InteractionInput,
     decision: InteractionDecision,
     cancellation: &CancellationToken,
 ) -> Result<InteractionStatus> {
-    let resident = resident(runtime, row)?.context("session is not open")?;
+    let resident = resident(product, row)?.context("session is not open")?;
     let key = InteractionKey::decode(&args.interaction_id, &resident)?;
     ensure!(
         !cancellation.is_cancelled(),
@@ -342,7 +339,7 @@ pub(super) async fn resolve(
             }),
             _ => None,
         };
-        let Some(permission) = protocol_permissions(runtime, &resident)?
+        let Some(permission) = protocol_permissions(product, &resident)?
             .into_iter()
             .find(|permission| permission.id == id)
         else {
@@ -374,7 +371,7 @@ pub(super) async fn resolve(
             !cancellation.is_cancelled(),
             "session tool cancelled before resolution"
         );
-        let result = runtime
+        let result = owner
             .decide_acp_permission(
                 resident.target,
                 id,
@@ -420,7 +417,7 @@ pub(super) async fn resolve(
         !cancellation.is_cancelled(),
         "session tool cancelled before resolution"
     );
-    runtime
+    owner
         .answer_acp_host_interaction(resident.target, id, answer)
         .await
         .map_err(business_error)?;
@@ -440,7 +437,7 @@ fn recovery_error(error: anyhow::Error) -> anyhow::Error {
 }
 
 pub(super) async fn send(
-    runtime: &StudioRuntime,
+    commands: &SessionCommandOwner,
     row: &SessionDirectoryRow,
     cancellation: &CancellationToken,
     operation_id: &str,
@@ -448,24 +445,24 @@ pub(super) async fn send(
     attachments: Vec<ComposerAttachmentSource>,
 ) -> Result<bool> {
     ensure!(row.is_root_row(), "messages can only target a root session");
-    let (identity, _, _) = runtime
-        .agent_facility
-        .directory_state
-        .agent_execution_identity(&row.thread_id)
+    let product = &commands.reads;
+    let identity = product
+        .domain
+        .directory_member_identity(&row.thread_id)
         .context("session is missing")?;
-    let target = match resident(runtime, row)? {
+    let target = match resident(product, row)? {
         Some(resident) => resident.target,
         None => {
-            check_read(runtime, row)?;
+            check_read(product, row)?;
             tokio::select! {
                 biased;
                 () = cancellation.cancelled() => anyhow::bail!("session message cancelled before recovery"),
-                result = runtime.recover_acp_session_for_session_tools(row) =>
+                result = commands.recover_acp_session_for_session_tools(row) =>
                     result.map_err(recovery_error)?,
             }
         }
     };
-    let snapshot = runtime
+    let snapshot = product
         .acp_session_snapshot(target.clone())
         .await
         .map_err(business_error)?;
@@ -473,7 +470,7 @@ pub(super) async fn send(
         snapshot.ready && !snapshot.closing,
         "target session is not ready for input"
     );
-    let duplicate = runtime
+    let duplicate = product
         .read_acp_first_input_receipt(&identity, operation_id)?
         .is_some_and(|(previous, _)| previous == target);
     ensure!(
@@ -482,7 +479,7 @@ pub(super) async fn send(
     );
     // The Composer checks the input fingerprint on replay, and owns cancellation,
     // attachment delivery and atomic replacement against this exact run.
-    runtime
+    commands
         .acp_submit_composer_request(AcpSubmitComposerRequest {
             target,
             operation_id: operation_id.into(),

@@ -2,12 +2,14 @@ use super::*;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
-        ThreadEffectBatch, ThreadSnapshot, TurnOutcome, TurnRecord, TurnState,
+        HistoryExport, ThreadEffectBatch, ThreadSnapshot, TurnOutcome, TurnRecord, TurnState,
         current::RuntimeEpoch,
-        history_sink::HistorySink,
         input::{InputChange, InputRecord, InputState, ThreadInput},
     },
 };
+use pl_studio_session::thread_projection::PreparedEffect;
+use pl_studio_storage::thread_writer::PreparedHistoryFacts;
+use std::time::Duration;
 
 pub(crate) fn ticket(thread_id: &str, sequence: u64) -> Arc<HistoryExport> {
     Arc::new(HistoryExport {
@@ -55,12 +57,12 @@ pub(crate) async fn register_test_thread(
         delta.session_upserts = vec![session];
     }
     delta.agent_upserts = vec![agent];
-    store.persist_directory_summaries(&delta).await
+    store.product().persist_directory_summaries(&delta).await
 }
 
 pub(crate) struct CloseFactoryFixture {
     pub(crate) factory: crate::studio::StudioThreadFactory,
-    pub(in crate::studio) writer: crate::studio::storage::write_behind::ThreadWriteBehindWriter,
+    pub(in crate::studio) writer: pl_studio_storage::write_behind::ThreadWriteBehindWriter,
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) events: crate::studio::StudioDirectoryState,
     store: StudioStore,
@@ -95,7 +97,7 @@ impl CloseFactoryFixture {
         let files = root.join(pl_tool::workspace::SessionFiles::new(id).root());
         tokio::fs::create_dir_all(files.join("scratch")).await?;
         tokio::fs::write(files.join("scratch/prepared"), b"unpublished owned file").await?;
-        let preparation = crate::thread_assembler::WorkspacePreparationOwner::default();
+        let preparation = crate::thread_assembler::child_resources::new_workspace_preparation();
         preparation.retain(&usage);
         Ok(preparation)
     }
@@ -104,9 +106,16 @@ impl CloseFactoryFixture {
         self.worktrees.ensure_thread_workspace_idle(id).is_err()
     }
 
-    pub(crate) fn install(&self, owner: &crate::thread_assembler::SessionRuntime) -> Result<()> {
-        let statistics = crate::studio::runtime::StatisticsService::new(
-            self.store.clone(),
+    pub(crate) async fn install(
+        &self,
+        owner: &crate::thread_assembler::SessionRuntime,
+    ) -> Result<()> {
+        let calls = crate::studio::storage::calls::CallsStore::open(
+            &self.store.product().paths().calls_database(),
+        )
+        .await?;
+        let statistics = crate::studio::runtime::statistics::new_statistics_service(
+            calls,
             self.events.clone(),
             "close-fault-fixture".into(),
         );
@@ -129,16 +138,25 @@ impl CloseFactoryFixture {
 
 pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> {
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
-    let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
+    let writer =
+        pl_studio_storage::write_behind::ThreadWriteBehindWriter::new(store.product().clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
-    let config = crate::config::ConfigRuntime::initialize_for_test(
-        crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(
-            store.paths().home().join("isolated-test-config"),
-        )),
+    let thread_modes = crate::mode::ThreadModeManager::default();
+    let mode_registry = crate::config::test_thread_mode_registry(thread_modes.clone());
+    let config = crate::config::ConfigRuntime::initialize_current_for_test(
+        crate::config::ConfigStore::new(
+            crate::config::ConfigPaths::from_config_dir(
+                store.product().paths().home().join("isolated-test-config"),
+            ),
+            crate::config::test_config_environment(),
+        ),
+        mode_registry,
     )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
-    let bots =
-        crate::connectors::manager::ConnectorManager::new(store.paths().clone(), config.clone())?;
+    #[cfg(feature = "bot")]
+    let bots = pl_studio_connectors::manager::ConnectorManager::new(
+        crate::connectors::connector_assembly(store.product().paths(), &config),
+    )?;
     let worktrees =
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
     let factory = StudioThreadFactory::new(StudioThreadServices {
@@ -147,19 +165,22 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         recovery: crate::studio::StudioRecoveryRegistry::new(),
         directory_state: events.clone(),
         config_runtime: config.clone(),
-        instructions: config.instructions().clone(),
-        builtin_agents: config.builtin_agents().clone(),
+        instructions: crate::config::test_instructions(),
+        builtin_agents: crate::config::test_builtin_agents(),
         mcp_connector: pl_tool::mcp::McpConnector::default(),
         lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry::new(),
         local_executor: pl_remote_helper::Executor::local()?,
         skills: crate::studio::runtime::SkillCatalogRuntime::new(
-            store.paths().home().join("isolated-test-skills"),
+            store.product().paths().home().join("isolated-test-skills"),
             pl_remote_helper::Executor::local()?,
             Default::default(),
         ),
-        thread_modes: config.thread_mode_manager(),
+        thread_modes,
         ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
-        bots,
+        #[cfg(feature = "bot")]
+        bot_tools: Some(Arc::new(bots)),
+        #[cfg(not(feature = "bot"))]
+        bot_tools: None,
         run_export: None,
         non_interactive: false,
     });
@@ -177,7 +198,7 @@ pub(crate) fn spawn_live_projection_for_thread(
     store: StudioStore,
     id: &str,
 ) -> tokio::task::JoinHandle<()> {
-    let catalog = store.catalog();
+    let catalog = store.product().catalog();
     let agent = catalog.get_agent(id).expect("registered projection agent");
     let session = catalog
         .get_session(&agent.session_id)
@@ -190,9 +211,12 @@ pub(crate) fn spawn_live_projection_for_thread(
 }
 
 fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::JoinHandle<()> {
-    let channel = store.thread_persistence().history_channel(&thread.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&thread.id);
     tokio::spawn(async move {
-        let mut projection = crate::studio::thread_projection::LiveProjection::new();
+        let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
         projection
             .bind_execution(
                 channel.order_index(),
@@ -208,7 +232,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
         let mut failed = std::collections::BTreeSet::new();
         let mut updates = channel.subscribe();
         loop {
-            if channel.stopping.is_cancelled() {
+            if channel.is_stopping() {
                 return;
             }
             if let Some(write) = channel.next_unprojected() {
@@ -219,7 +243,9 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
                 }
                 match projection.prepare_committed((&thread).into(), &write.effect, &write.state) {
                     Ok(prepared) => {
-                        if let Err(error) = channel.accept_prepared(Some(&write), prepared) {
+                        if let Err(error) =
+                            channel.accept_prepared(&write, prepared.history.clone())
+                        {
                             failed.insert(sequence);
                             channel.fail_projection(
                                 sequence,
@@ -236,7 +262,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
             }
             tokio::select! {
                 changed = updates.changed() => if changed.is_err() { return; },
-                () = channel.stopping.cancelled() => return,
+                () = channel.stopping() => return,
             }
         }
     })
@@ -246,7 +272,7 @@ async fn saved_current(
     store: &StudioStore,
     thread: &crate::Thread,
 ) -> Result<Option<any_agent::thread::current::ThreadCurrent>> {
-    let paths = store.registered_session_paths(&thread.id)?;
+    let paths = store.product().registered_session_paths(&thread.id)?;
     store
         .state_for(paths.workspace_id(), &thread.id)?
         .load_current()
@@ -254,21 +280,21 @@ async fn saved_current(
 }
 
 pub(super) async fn live_projection(
+    store: &StudioStore,
+    thread: &crate::Thread,
     sink: &ThreadStorageSink,
-) -> Result<crate::studio::thread_projection::LiveProjection> {
-    let current = saved_current(&sink.0.desktop().store, &sink.0.desktop().thread).await?;
+) -> Result<pl_studio_session::thread_projection::LiveProjection> {
+    let current = saved_current(store, thread).await?;
     let epoch = match current {
         Some(current) => current.saved_runtime_epoch,
         None => RuntimeEpoch::new(),
     };
-    let mut projection = crate::studio::thread_projection::LiveProjection::new();
+    let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
-        sink.0.channel.order_index(),
+        sink.channel().order_index(),
         epoch,
-        sink.0
-            .desktop()
-            .store
-            .history(&sink.0.thread_id)
+        store
+            .history(sink.thread_id())
             .await?
             .database_id()
             .to_owned(),
@@ -292,13 +318,12 @@ pub(crate) async fn save_terminal_report_with_finish(
 ) -> Result<()> {
     let (sink, terminal, handed) = stage_terminal_report(store, thread, message, finish).await?;
     let sequence = terminal.effect.sequence;
-    sink.admit(&thread.id, terminal)?;
-    sink.0.channel.accept_prepared(None, handed)?;
-    sink.0
-        .channel
+    sink.admit_export(&thread.id, terminal.clone())?;
+    sink.channel().accept_prepared(&terminal, handed)?;
+    sink.channel()
         .await_handoff_durable(&thread.id, sequence)
         .await?;
-    sink.0.channel.stop_and_join().await
+    sink.channel().stop_and_join().await
 }
 
 pub(crate) async fn save_terminal_report_with_run_id(
@@ -310,13 +335,12 @@ pub(crate) async fn save_terminal_report_with_run_id(
     let (sink, terminal, handed) =
         stage_terminal_report_with_run_id(store, thread, message, None, Some(run_id)).await?;
     let sequence = terminal.effect.sequence;
-    sink.admit(&thread.id, terminal)?;
-    sink.0.channel.accept_prepared(None, handed)?;
-    sink.0
-        .channel
+    sink.admit_export(&thread.id, terminal.clone())?;
+    sink.channel().accept_prepared(&terminal, handed)?;
+    sink.channel()
         .await_handoff_durable(&thread.id, sequence)
         .await?;
-    sink.0.channel.stop_and_join().await
+    sink.channel().stop_and_join().await
 }
 
 /// Freeze a real writer batch without admitting its prepared handoff yet.
@@ -325,7 +349,11 @@ pub(in crate::studio) async fn stage_terminal_report(
     thread: &crate::Thread,
     message: any_agent::thread::inbox::ThreadMessage,
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
-) -> Result<(ThreadStorageSink, Arc<HistoryExport>, Arc<PreparedEffect>)> {
+) -> Result<(
+    ThreadStorageSink,
+    Arc<HistoryExport>,
+    Arc<PreparedHistoryFacts>,
+)> {
     stage_terminal_report_with_run_id(store, thread, message, finish, None).await
 }
 
@@ -335,7 +363,11 @@ pub(in crate::studio) async fn stage_terminal_report_with_run_id(
     message: any_agent::thread::inbox::ThreadMessage,
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
     run_id: Option<RuntimeEpoch>,
-) -> Result<(ThreadStorageSink, Arc<HistoryExport>, Arc<PreparedEffect>)> {
+) -> Result<(
+    ThreadStorageSink,
+    Arc<HistoryExport>,
+    Arc<PreparedHistoryFacts>,
+)> {
     let saved = saved_current(store, thread).await?;
     // This is a new History producer incarnation. Its handoff sequence starts at one;
     // an independent Current revision cannot seed History admission or durability.
@@ -369,15 +401,15 @@ pub(in crate::studio) async fn stage_terminal_report_with_run_id(
         output_claim: None,
     });
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
-    let mut projection = crate::studio::thread_projection::LiveProjection::new();
+    let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
-        sink.0.channel.order_index(),
+        sink.channel().order_index(),
         run_id.unwrap_or_default(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
     let prepared =
         projection.prepare_committed(thread.into(), &terminal.effect, &terminal.state)?;
-    let mut handed = (*prepared).clone();
+    let mut handed = (*prepared.history).clone();
     handed.parent_report = Some(Arc::new(message));
     handed.parent_finish = finish;
     let handed = Arc::new(handed);
@@ -425,7 +457,8 @@ pub(super) struct Fixture {
     _temp: tempfile::TempDir,
     pub(super) store: StudioStore,
     pub(super) sink: ThreadStorageSink,
-    pub(super) projection: crate::studio::thread_projection::LiveProjection,
+    pub(super) thread: crate::Thread,
+    pub(super) projection: pl_studio_session::thread_projection::LiveProjection,
 }
 
 impl Fixture {
@@ -433,12 +466,14 @@ impl Fixture {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         register_test_thread(&store, &test_thread(id)).await?;
-        let sink = ThreadStorageSink::new(store.clone(), test_thread(id)).await?;
-        let projection = live_projection(&sink).await?;
+        let thread = test_thread(id);
+        let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
+        let projection = live_projection(&store, &thread, &sink).await?;
         Ok(Self {
             _temp: temp,
             store,
             sink,
+            thread,
             projection,
         })
     }
@@ -447,41 +482,28 @@ impl Fixture {
         &mut self,
         write: &Arc<HistoryExport>,
     ) -> Result<Arc<PreparedEffect>> {
-        let id = self.sink.0.thread_id.clone();
-        self.sink.admit(&id, write.clone())?;
+        self.sink
+            .admit_export(self.sink.thread_id(), write.clone())?;
         self.project(write)
     }
 
     pub(super) fn project(&mut self, write: &Arc<HistoryExport>) -> Result<Arc<PreparedEffect>> {
         let prepared = self.projection.prepare_committed(
-            (&self.sink.0.desktop().thread).into(),
+            (&self.thread).into(),
             &write.effect,
             &write.state,
         )?;
-        ensure!(
-            self.sink.0.channel.prepare(prepared.clone()),
-            "handoff refused"
-        );
+        self.sink
+            .channel()
+            .accept_prepared(write, prepared.history.clone())?;
         Ok(prepared)
-    }
-
-    pub(super) fn select(&self, now: Instant) -> batch::Selection {
-        batch::select(&mut lock_progress(&self.sink.0), now, 0, false)
     }
 
     pub(super) async fn finish(&self, sequence: u64) -> Result<()> {
         self.sink
-            .0
-            .channel
-            .await_handoff_durable(&self.sink.0.thread_id, sequence)
+            .channel()
+            .await_handoff_durable(self.sink.thread_id(), sequence)
             .await?;
-        self.sink.0.channel.stop_and_join().await
-    }
-}
-
-pub(super) fn ready(selection: batch::Selection) -> Vec<batch::Effect> {
-    match selection {
-        batch::Selection::Ready(effects) => effects,
-        _ => panic!("expected a frozen prepared prefix"),
+        self.sink.channel().stop_and_join().await
     }
 }

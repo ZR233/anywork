@@ -444,16 +444,12 @@ abstract final class TimelinePreviewFixtures {
     bool active = false,
     int? startedAtMs = 100_000,
     int? finishedAtMs = 225_000,
-    String summary = '',
   }) => TimelineWorkGroup(
     id: id,
     firstSeq: seq,
     lastSeq: seq + count - 1,
-    memberCount: count,
-    summary: summary,
-    status: active ? WorkGroupStatus.active : WorkGroupStatus.completed,
-    startedAtMs: startedAtMs,
-    finishedAtMs: active ? null : finishedAtMs,
+    firstEventAtMs: startedAtMs,
+    lastEventAtMs: active ? null : finishedAtMs,
   );
   static TimelineDisplayUnit runUnit(TimelineWorkGroup entry) =>
       chatItemPresentationOf(timelineFeedMessage(entry))!.displayUnit!;

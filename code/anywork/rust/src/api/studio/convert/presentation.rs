@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use pl_studio_runtime as protocol;
+use pl_studio_storage::resource_store::{ResourceReference, ResourceWindow};
 
 use crate::api::studio::types::*;
 
@@ -72,7 +73,7 @@ fn model_recovery_notice(value: protocol::ModelRecoveryNotice) -> BridgeModelRec
     }
 }
 
-fn resource_content_ref(value: protocol::ResourceReference) -> BridgeResourceContentRef {
+fn resource_content_ref(value: ResourceReference) -> BridgeResourceContentRef {
     BridgeResourceContentRef {
         resource_id: value.id().into(),
         bytes: value.byte_len(),
@@ -80,7 +81,7 @@ fn resource_content_ref(value: protocol::ResourceReference) -> BridgeResourceCon
     }
 }
 
-pub(crate) fn resource_window(value: protocol::ResourceWindow) -> BridgeResourceWindow {
+pub(crate) fn resource_window(value: ResourceWindow) -> BridgeResourceWindow {
     BridgeResourceWindow {
         offset: value.offset,
         text: value.text,
@@ -115,15 +116,6 @@ pub(crate) fn session_detail_window(
         offset: value.offset,
         total_bytes: value.total_bytes,
         bytes: value.bytes,
-    }
-}
-
-fn work_group_status(value: protocol::WorkGroupStatus) -> BridgeWorkGroupStatus {
-    match value {
-        protocol::WorkGroupStatus::Active => BridgeWorkGroupStatus::Active,
-        protocol::WorkGroupStatus::Completed => BridgeWorkGroupStatus::Completed,
-        protocol::WorkGroupStatus::Failed => BridgeWorkGroupStatus::Failed,
-        protocol::WorkGroupStatus::Cancelled => BridgeWorkGroupStatus::Cancelled,
     }
 }
 
@@ -183,22 +175,16 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             last_seq,
             after_boundary_seq,
             before_boundary_seq,
-            member_count,
-            summary,
-            status,
-            started_at_ms,
-            finished_at_ms,
+            first_event_at_ms,
+            last_event_at_ms,
         } => BridgeTimelineItem::WorkGroup {
             id,
             first_seq,
             last_seq,
             after_boundary_seq,
             before_boundary_seq,
-            member_count,
-            summary,
-            status: work_group_status(status),
-            started_at_ms,
-            finished_at_ms,
+            first_event_at_ms,
+            last_event_at_ms,
         },
         protocol::TimelineItem::Compaction {
             id,
@@ -243,6 +229,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         protocol::TimelineItem::ConnectionNotice {
             id,
             seq,
+            previous_boundary_seq,
             turn_id,
             entity_id,
             scope,
@@ -258,14 +245,11 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             reason,
             reason_ref,
             duration_ms,
-            incident_resolved,
-            disconnected_at_ms,
-            disconnect_attempt,
-            reconnected_at_ms,
             occurred_at_ms,
         } => BridgeTimelineItem::ConnectionNotice {
             id,
             seq,
+            previous_boundary_seq,
             turn_id,
             entity_id,
             scope,
@@ -281,10 +265,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             reason,
             reason_ref: reason_ref.map(resource_content_ref),
             duration_ms,
-            incident_resolved,
-            disconnected_at_ms,
-            disconnect_attempt,
-            reconnected_at_ms,
             occurred_at_ms,
         },
         protocol::TimelineItem::TurnOutcome {
@@ -600,9 +580,6 @@ pub(crate) fn timeline_patch(value: protocol::TimelinePatch) -> Result<BridgeTim
                 .into_iter()
                 .map(timeline_item)
                 .collect::<Result<_>>()?,
-        },
-        protocol::TimelinePatch::Update { item } => BridgeTimelinePatch::Update {
-            item: Box::new(timeline_item(item)?),
         },
         protocol::TimelinePatch::Remove { item_id } => BridgeTimelinePatch::Remove { item_id },
     })

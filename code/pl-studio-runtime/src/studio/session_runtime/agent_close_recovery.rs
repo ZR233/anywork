@@ -9,6 +9,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("child close services are unavailable")?;
@@ -17,13 +18,13 @@ impl SessionRuntime {
             if pending.execution_closed && pending.worktree_cleanup.is_terminal() {
                 continue;
             }
-            let identity = services.identity(&pending.agent_id)?;
+            let identity = services.product.identity(&pending.agent_id)?;
             if &identity.session_id != self.id() {
                 continue;
             }
             let depth = services
-                .authorize(&pending.root_id, &pending.agent_id)
-                .await?
+                .product
+                .authorize(&pending.root_id, &pending.agent_id)?
                 .len();
             let member = if matches!(
                 services
@@ -35,7 +36,7 @@ impl SessionRuntime {
             ) {
                 CloseMember::Acp(pending.agent_id)
             } else {
-                CloseMember::Native(Box::new(services.record(&pending.agent_id).await?))
+                CloseMember::Native(Box::new(services.product.record(&pending.agent_id)?))
             };
             roots
                 .entry(pending.root_id)
@@ -60,7 +61,7 @@ impl SessionRuntime {
                     "resume-close".into(),
                     move || {
                         ensure!(
-                            !admission.0.state().close.closing,
+                            !admission.0.state().session.close.closing,
                             "child close owner is closing"
                         );
                         Ok(())

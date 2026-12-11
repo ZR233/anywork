@@ -8,11 +8,18 @@ license.workspace = true
 name = "anywk"
 path = "src/main.rs"
 
+[features]
+bot = ["pl-studio-runtime/bot"]
+default = ["full-migration", "bot"]
+full-migration = ["pl-studio-runtime/full-migration"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
 pl-model.workspace = true
+pl-studio-run-export.workspace = true
 pl-studio-runtime.workspace = true
+pl-studio-storage.workspace = true
 pl-studio-update.workspace = true
 pl-tool.workspace = true
 serde_json.workspace = true

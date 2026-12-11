@@ -19,7 +19,7 @@ impl StudioSessionOwner {
         workspace: WorkspaceAdmission<'_>,
     ) -> Result<()> {
         let snapshot = thread.snapshot();
-        let record = self.record(id).await?;
+        let record = self.product.record(id)?;
         self.recovery.ensure_thread_read_access(&record)?;
         if let WorkspaceAdmission::VerifiedReview(proof) = workspace {
             anyhow::ensure!(
@@ -53,6 +53,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
@@ -61,6 +62,8 @@ impl SessionRuntime {
             &services.config,
             &snapshot,
             services.store.location_resolver(id),
+            services.factory.thread_modes(),
+            services.factory.instructions().clone(),
         )?;
         let model_ready = |state: &any_agent::thread::ThreadSnapshot,
                            config: &NativeModelConfiguration| {
@@ -88,6 +91,8 @@ impl SessionRuntime {
             &services.config,
             &snapshot,
             services.store.location_resolver(id),
+            services.factory.thread_modes(),
+            services.factory.instructions().clone(),
         )?;
         let route = config.route.clone();
         let model_already_ready = model_ready(&snapshot, &config);
@@ -137,7 +142,7 @@ impl SessionRuntime {
         thread: &AgentHost,
     ) -> Result<(), ThreadAssemblyError> {
         self.ensure_agent_admission_open(id)?;
-        let services = self.0.state().agent_services.clone();
+        let services = self.0.state().host.agent_services.clone();
         // Standalone assemblers have no product configuration owner. Studio always installs one
         // before assembly, so every production path resolves its frozen selector against it.
         if let Some(services) = services {
@@ -169,6 +174,7 @@ impl SessionRuntime {
         let services = self
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;

@@ -3,19 +3,13 @@
 mod source;
 pub mod types;
 
-use pl_lifecycle::Managed;
-
 use self::source::ObservationSource;
 use self::types::{BridgeObservationFrame, BridgeObservationRequest};
 use crate::api::studio::{
-    bridge_runtime::active_bridge,
-    subscription::{
-        error::{close_error, open_error},
-        factory::BridgeObservationFactory,
-    },
+    bridge_runtime::active_bridge, subscription::factory::BridgeObservationFactory,
     types::BridgeError,
 };
-use crate::pull_observation::ManagedPullObservation;
+use crate::pull_observation::BridgePullObservation;
 
 /// Opens a read-only observation of the active Studio runtime.
 pub async fn open_observation(
@@ -34,25 +28,23 @@ impl BridgeObservationFactory {
         request: BridgeObservationRequest,
     ) -> Result<BridgeObservationHandle, BridgeError> {
         let runtime = self.source.clone();
-        let inner = self
-            .scope
-            .open("ordinaryObservation", move |shutdown| async move {
-                let source = ObservationSource::open(runtime, request, shutdown.clone()).await?;
-                Ok(ManagedPullObservation::new(
-                    source,
-                    shutdown,
-                    "An observation next read is already in flight",
-                ))
-            })
-            .await
-            .map_err(open_error)?;
-        Ok(BridgeObservationHandle { inner })
+        Ok(BridgeObservationHandle {
+            inner: BridgePullObservation::open(
+                &self.scope,
+                "ordinaryObservation",
+                "An observation next read is already in flight",
+                move |shutdown| async move {
+                    ObservationSource::open(runtime, request, shutdown.clone()).await
+                },
+            )
+            .await?,
+        })
     }
 }
 
 #[flutter_rust_bridge::frb(opaque)]
 pub struct BridgeObservationHandle {
-    inner: Managed<ManagedPullObservation<ObservationSource>>,
+    inner: BridgePullObservation<ObservationSource>,
 }
 
 impl BridgeObservationHandle {
@@ -60,7 +52,6 @@ impl BridgeObservationHandle {
     pub async fn next(&self) -> Result<BridgeObservationFrame, BridgeError> {
         Ok(self
             .inner
-            .get()
             .next()
             .await?
             .unwrap_or(BridgeObservationFrame::Closed))
@@ -69,7 +60,7 @@ impl BridgeObservationHandle {
     /// Seals admission, wakes and joins the pending read, then releases the source.
     /// A failed cleanup retains the original source and may be retried.
     pub async fn close(&self) -> Result<(), BridgeError> {
-        self.inner.retry_close().await.map_err(close_error)
+        self.inner.close().await
     }
 }
 

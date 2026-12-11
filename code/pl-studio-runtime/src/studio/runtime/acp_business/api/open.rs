@@ -133,6 +133,7 @@ impl AcpBusinessOwner {
             .resolve_acp_definition(&reference.account_id, entry.connection_revision)?;
         let project = self
             .store
+            .product()
             .read_project(&member.session.workspace_id)
             .await?
             .context("ACP workspace is missing")?;
@@ -638,6 +639,7 @@ impl AcpBusinessOwner {
         } = member;
         let res_dir = self
             .store
+            .product()
             .session_resources_dir_for(&resources.workspace_id, identity.thread_id.as_str())
             .map_err(|error| projection::preparation(&error.to_string()))?;
         let wp_owner = super::super::AcpWorkflowPlanOwner::load_or_init(
@@ -653,10 +655,13 @@ impl AcpBusinessOwner {
             owner,
             identity,
             resources,
-            &self.config,
-            &self.store,
             cwd,
             delegation,
+            crate::studio::runtime::acp_host_mcp::HostMcpServices {
+                config: &self.config,
+                store: &self.store,
+                instructions: self.factory.instructions(),
+            },
         )
         .await
         .map_err(|error| projection::preparation(&error.to_string()))?;

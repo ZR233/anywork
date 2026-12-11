@@ -292,7 +292,7 @@ pub(super) struct Lease {
 
 impl Port {
     async fn quota_ledger(&self) -> Result<Ledger> {
-        let paths = self.binding.store.paths();
+        let paths = self.binding.store.product().paths();
         let anchor = paths.home().to_owned();
         let root = paths.data_dir().join("transfer-quota");
         let storage = self.storage.clone();

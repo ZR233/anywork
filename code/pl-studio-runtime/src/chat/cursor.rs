@@ -1,6 +1,6 @@
 //! Explicit read demand, source-bound exclusive continuations and generic payload delivery.
 
-use crate::chat::{ChatError, ChatItemHeader, ChatQuery};
+use crate::chat::{ChatError, ChatItemHeader, ChatQuery, TimelineEpoch};
 use std::sync::Arc;
 
 pub const MAX_READ_ITEMS: usize = 4096;
@@ -8,23 +8,6 @@ pub const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
 pub const CHAT_CURSOR_VERSION: u32 = 2;
 pub const CHAT_INDEX_VERSION: u32 = 2;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TimelineEpoch(String);
-impl TimelineEpoch {
-    pub fn new(epoch: impl Into<String>) -> Result<Self, ChatError> {
-        let epoch = epoch.into();
-        if epoch.is_empty() {
-            return Err(ChatError::InvalidArgument("empty timeline epoch".into()));
-        }
-        Ok(Self(epoch))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Internal catch-up position, not a product cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatCompletionCursor {
     pub epoch: TimelineEpoch,

@@ -18,7 +18,12 @@ const MODEL: &str = "fixture-model";
 const SESSIONS_PER_RUNTIME: usize = 250;
 
 fn config(home: &Path) -> Result<ConfigStore> {
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(home));
+    let store = ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        pl_studio_runtime::config::config_environment(std::sync::Arc::new(
+            pl_studio_runtime::config::BuiltinAgentIds,
+        )),
+    );
     let mut config = store.load_or_default()?;
     let account = AccountId::new(ACCOUNT)?;
     let mut model = ModelDefinition::compatible(MODEL);
@@ -131,7 +136,7 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
                 let mut cursor = None;
                 let mut total = 0usize;
                 loop {
-                    let page = runtime.query_threads(&query, cursor.as_deref(), 100).await?;
+                    let page = runtime.sessions().query_threads(&query, cursor.as_deref(), 100).await?;
                     let page = page.state.into_value().context("directory page missing")?;
                     total += page.rows.len();
                     cursor = page.next_cursor;

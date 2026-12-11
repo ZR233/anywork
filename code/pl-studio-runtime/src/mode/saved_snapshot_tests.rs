@@ -2,6 +2,7 @@
 //!
 //! 这些检查直接调用当前 Mode owner，不经过冻结的 schema-24 历史库。
 
+use crate::mode::SavedThreadModeExt;
 use std::collections::BTreeMap;
 
 use any_agent::{

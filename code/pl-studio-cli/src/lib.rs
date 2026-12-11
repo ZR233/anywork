@@ -14,16 +14,19 @@ pub use direct::{Api, DirectArgs};
 pub use signals::SignalListener;
 
 use anyhow::{Result, ensure};
+use pl_studio_run_export::{
+    BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, ManifestConfiguration,
+    RESULT_SCHEMA_VERSION, ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunExporter,
+    TimingReportV4, format_utc_rfc3339,
+};
 use pl_studio_runtime::history::{
     HISTORY_PROTOCOL_VERSION, HistoryBusinessRowHead, HistoryCut, HistoryDemand, HistoryReader,
     HistoryTurnState,
 };
 use pl_studio_runtime::{
-    BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, RESULT_SCHEMA_VERSION,
-    ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunExporter,
     StudioPendingPersistence, StudioRuntime, StudioShutdownOutcome, StudioShutdownReport,
     StudioStartNewThreadRequest, StudioStartupError, StudioStartupErrorKind,
-    StudioSubmitPromptOptions, TimingReportV4, format_export_utc_rfc3339,
+    StudioSubmitPromptOptions,
 };
 use pl_studio_runtime::{
     StudioPromptInput, ThreadStatus, ThreadWorkspaceMode, Turn, TurnCompletion, TurnState,
@@ -260,15 +263,15 @@ impl ExecutionReport {
 }
 
 /// A signal latches once. Initialization/admission/shutdown retain their original owner until return.
+/// Their large futures are allocated before entering this latch, so selection only pins a handle.
 async fn latch_during<F: Future, S: Future<Output = CancellationSignal>>(
-    work: F,
+    mut work: std::pin::Pin<Box<F>>,
     signal: std::pin::Pin<&mut S>,
     caught: &mut Option<CancellationSignal>,
 ) -> F::Output {
     if caught.is_some() {
         return work.await;
     }
-    let mut work = std::pin::pin!(work);
     tokio::select! { biased;
         value = signal => { *caught = Some(value); work.await }
         result = work.as_mut() => result,
@@ -301,6 +304,26 @@ async fn execute_observed(
     };
     let exporter = match request.export.take() {
         Some(export_cfg) => {
+            let configuration = match &request.runtime.configuration {
+                pl_studio_runtime::StudioConfigurationSource::User => {
+                    let paths =
+                        pl_studio_runtime::ConfigPaths::from_config_dir(&export_cfg.studio_home);
+                    ManifestConfiguration::User {
+                        config_file: paths.config_file().to_path_buf(),
+                        agents_dir: paths.agents_dir(),
+                        acp_dir: paths.acp_dir(),
+                        modes_dir: paths.modes_dir(),
+                        mcp_host_dir: paths.mcp_host_dir(),
+                    }
+                }
+                pl_studio_runtime::StudioConfigurationSource::Transient(config) => {
+                    ManifestConfiguration::Transient {
+                        external_dirs: config.skills.external_dirs.clone(),
+                        system_enabled: config.skills.system.enabled,
+                        skills_enabled: config.skills.enabled,
+                    }
+                }
+            };
             let options = RunExportOptions {
                 output_dir: export_cfg.output_dir,
                 run_id: export_cfg.run_id,
@@ -313,20 +336,11 @@ async fn execute_observed(
                 max_model_steps: export_cfg.max_model_steps,
                 prompt_sha256: export_cfg.prompt_sha256,
                 skill_search: export_cfg.skill_search,
-                read_user_configuration: matches!(
-                    request.runtime.configuration,
-                    pl_studio_runtime::StudioConfigurationSource::User
-                ),
-                config: match &request.runtime.configuration {
-                    pl_studio_runtime::StudioConfigurationSource::User => None,
-                    pl_studio_runtime::StudioConfigurationSource::Transient(config) => {
-                        Some((**config).clone())
-                    }
-                },
+                configuration,
             };
             match RunExporter::start(options).await {
                 Ok(exp) => {
-                    request.runtime = request.runtime.with_run_export(exp.clone());
+                    request.runtime = request.runtime.with_run_export(exp.capture_port());
                     Some(exp)
                 }
                 Err(error) => {
@@ -345,7 +359,10 @@ async fn execute_observed(
 
     let init_start = Instant::now();
     let runtime = match latch_during(
-        StudioRuntime::initialize_with_observer(request.runtime, observer),
+        Box::pin(StudioRuntime::initialize_with_observer(
+            request.runtime,
+            observer,
+        )),
         signal.as_mut(),
         &mut report.signal,
     )
@@ -374,7 +391,7 @@ async fn execute_observed(
     let mut agent_start = None;
     if report.signal.is_none() {
         let project = latch_during(
-            runtime.open_project(&request.cwd),
+            Box::pin(runtime.open_project(&request.cwd)),
             signal.as_mut(),
             &mut report.signal,
         )
@@ -390,7 +407,7 @@ async fn execute_observed(
             && let Some(project) = project
         {
             agent_start = Some(Instant::now());
-            let operation = async {
+            let operation = Box::pin(async {
                 let route = request
                     .route
                     .resolve(&runtime, &request.mode)
@@ -427,7 +444,7 @@ async fn execute_observed(
                         }
                     })?;
                 Ok::<_, ExecutionError>(response.submission)
-            };
+            });
             match latch_during(operation, signal.as_mut(), &mut report.signal).await {
                 Ok(submission) => report.submission = Some(submission),
                 Err(error) => report.error = Some(error),
@@ -472,7 +489,7 @@ async fn execute_observed(
 
     let shutdown_start = Instant::now();
     report.shutdown = latch_during(
-        runtime.shutdown_runtime_for_exit(SHUTDOWN_BUDGET_MS, Vec::new()),
+        Box::pin(runtime.shutdown_runtime_for_exit(SHUTDOWN_BUDGET_MS, Vec::new())),
         signal.as_mut(),
         &mut report.signal,
     )
@@ -509,7 +526,7 @@ async fn finalize_and_write_export_result(
         shutdown_wall_ms,
         export_finalize_ms: export_report.export_finalize_ms,
     };
-    let finished_at = format_export_utc_rfc3339(SystemTime::now());
+    let finished_at = format_utc_rfc3339(SystemTime::now());
     report.export = Some(export_report);
     let result_v1 = build_result_v1(
         report,
@@ -620,6 +637,7 @@ async fn wait_for_input(
     input_id: &str,
 ) -> Result<InputObservation> {
     let history = runtime
+        .sessions()
         .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let initial = async {
@@ -705,7 +723,10 @@ async fn terminal_turn_for_input(
                 continue;
             }
             let turn_id = head.turn_id.clone();
-            let turn = runtime.read_history_turn(thread_id, head).await?;
+            let turn = runtime
+                .sessions()
+                .read_history_turn(thread_id, head)
+                .await?;
             ensure!(
                 turn.id == turn_id
                     && turn.thread_id == thread_id
@@ -731,6 +752,10 @@ fn history_demand() -> HistoryDemand {
         max_bytes: 1024 * 1024,
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/config.rs"]
+mod support_config;
 
 #[cfg(test)]
 mod tests {
@@ -781,10 +806,8 @@ mod tests {
             }
             config.runtime.tool_capabilities.mcp = false;
             config.skills.auto_learn = false;
-            pl_studio_runtime::ConfigStore::new(pl_studio_runtime::ConfigPaths::from_config_dir(
-                &home,
-            ))
-            .save(&config)?;
+            support_config::config_store(pl_studio_runtime::ConfigPaths::from_config_dir(&home))?
+                .save(&config)?;
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let sender = std::sync::Mutex::new(Some(sender));
             let observer = std::sync::Arc::new(move |stage| {
@@ -914,7 +937,7 @@ mod tests {
                     trace_complete: sealed && failure.is_none(),
                     usage_complete,
                     cost_complete: usage_complete,
-                    trace: pl_studio_runtime::TraceSummaryV4 {
+                    trace: pl_studio_run_export::TraceSummaryV4 {
                         events_path: "events.jsonl".into(),
                         events_sha256: Some("b".repeat(64)),
                         event_count: 5,

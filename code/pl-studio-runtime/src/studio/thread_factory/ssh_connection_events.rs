@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::history::{HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole};
-use crate::resource_store::FileResourceStore;
+use pl_studio_storage::resource_store::FileResourceStore;
 
 /// Observes `rx` until `cancel` fires, emitting `ConnectionDisconnected` and
 /// `ConnectionReconnected` boundary events after an initial `Ready` state has been seen.
@@ -159,7 +159,7 @@ async fn append_ssh_event(
     );
     event.occurred_at = Some(recorded_at);
     if let Err(error) =
-        crate::studio::runtime::chat_item::build_connection_event(&mut event, entity_id, data)
+        pl_studio_session::chat_item::build_connection_event(&mut event, entity_id, data)
     {
         tracing::warn!(
             target: "conversation_work",
@@ -172,7 +172,7 @@ async fn append_ssh_event(
     let result = async {
         let event = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let mut payload = serde_json::from_str(&event.payload_json)?;
-            crate::studio::runtime::chat_item::publish_event_resources(
+            pl_studio_storage::history::publish_event_resources(
                 &resources,
                 "",
                 &mut payload,
@@ -216,7 +216,7 @@ mod tests {
             rx,
             "dev-box".into(),
             store.clone(),
-            crate::resource_store::FileResourceStore::new(dir.path().join("resources")),
+            pl_studio_storage::resource_store::FileResourceStore::new(dir.path().join("resources")),
             cancel.clone(),
         ));
 

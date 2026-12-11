@@ -6,7 +6,7 @@ use crate::api::studio::types::cost::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::api::studio::types::{BridgeError, BridgeFirstOutputSource, BridgeUsageReportStatus};
+use crate::api::studio::types::{BridgeFirstOutputSource, BridgeUsageReportStatus};
 
 /// Identity of one session member the statistics are keyed by; a session id, an agent id and a
 /// thread id are different identities even when their bytes are equal.
@@ -310,7 +310,8 @@ pub struct BridgeAgentStatisticsPage {
     pub next_cursor: Option<BridgeHistoryCursor>,
 }
 
-/// One ordered event of an agent statistics feed; `Deleted` and `Closed` end the stream.
+/// One pull frame of an agent statistics feed. Errors use the typed bridge result and a closed
+/// feed is represented by `None`; only a permanent deletion is an explicit frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum BridgeAgentStatisticsFeedEvent {
@@ -321,8 +322,4 @@ pub enum BridgeAgentStatisticsFeedEvent {
         agent: BridgeAgentKey,
         revision: u64,
     },
-    Failure {
-        error: BridgeError,
-    },
-    Closed,
 }

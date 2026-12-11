@@ -7,21 +7,62 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::StudioRuntime;
+use super::{SkillCatalogRuntime, StatisticsService, StudioRuntime};
 
-fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
+fn bot_err(error: pl_studio_connectors::manager::FeishuError) -> anyhow::Error {
     anyhow::Error::from(error.studio_error())
 }
 
-impl StudioRuntime {
-    pub(crate) fn connector_resources_at(
-        &self,
-        root: std::path::PathBuf,
-    ) -> crate::resource_store::FileResourceStore {
-        self.store.resources_at(root)
+/// The Bot owner's canonical latest-value observation over its own published signal.
+#[cfg(feature = "bot")]
+pub(crate) fn observe_bots(
+    bots: &pl_studio_connectors::manager::ConnectorManager,
+    owner_epoch: &str,
+    cancellation: tokio_util::sync::CancellationToken,
+    runtime_cancellation: tokio_util::sync::CancellationToken,
+) -> super::latest_observation::LatestObservation<BotsStateSnapshot> {
+    let signal = bots.subscribe_state();
+    let owner = bots.clone();
+    super::latest_observation::LatestObservation::open(
+        signal,
+        owner_epoch,
+        cancellation,
+        runtime_cancellation,
+        move |_| {
+            let owner = owner.clone();
+            async move { Ok(Some(owner.snapshot().await)) }
+        },
+        |value| value.revision,
+    )
+}
+
+/// Only the existing resource, skill, and statistics owners needed to open a Bot turn.
+pub(crate) struct ConnectorTurnResources {
+    pub(super) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
+    pub(super) store: crate::studio::StudioStore,
+    pub(super) skills: SkillCatalogRuntime,
+    pub(super) statistics: StatisticsService,
+    pub(super) session_reads: std::sync::Weak<super::SessionReadOwner>,
+    pub(super) session_commands: std::sync::Weak<super::SessionCommandOwner>,
+}
+
+impl ConnectorTurnResources {
+    pub(crate) fn ensure_open(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.shutdown_latch.is_committed(),
+            "Studio session host is closed"
+        );
+        Ok(())
     }
 
-    pub(crate) async fn connector_skills(
+    pub(crate) fn resources_at(
+        &self,
+        root: std::path::PathBuf,
+    ) -> pl_studio_storage::resource_store::FileResourceStore {
+        self.store.product().resources_at(root)
+    }
+
+    pub(crate) async fn freeze_skills(
         &self,
         root: &std::path::Path,
         config: &pl_tool::skill::SkillsConfig,
@@ -32,6 +73,44 @@ impl StudioRuntime {
             .await
     }
 
+    /// Keep the Bot turn on the same storage admission and statistics owners as the host:
+    /// reject unsupported History first, then prepare Current, then open its sole writer.
+    pub(crate) async fn open_isolated_session(
+        &self,
+        id: String,
+        directory: std::path::PathBuf,
+        history_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        resources: pl_studio_storage::resource_store::FileResourceStore,
+        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    ) -> Result<crate::connectors::session::ResidentSession> {
+        self.ensure_open()?;
+        pl_studio_migration::history::prepare_isolated_history(
+            &directory.join("history.sqlite"),
+            &id,
+            &directory,
+        )
+        .await?;
+        self.store
+            .product()
+            .thread_persistence()
+            .upgrade_current_for_recovery(&id, directory.clone())
+            .await?;
+        let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
+        let agent = crate::agent_host::session::ComposedAgentSession::open(
+            id,
+            directory,
+            history_budget,
+            &self.statistics,
+            resources,
+            file_tx,
+            commands,
+        )
+        .await?;
+        Ok(crate::connectors::session::ResidentSession { agent, files })
+    }
+}
+
+impl StudioRuntime {
     pub async fn read_bots(&self) -> Result<BotsStateSnapshot> {
         Ok(self.bots.snapshot().await)
     }

@@ -13,13 +13,11 @@ final class _DemoSealedBlock {
     required this.id,
     required this.members,
     required this.work,
-    required this.status,
   });
 
   final String id;
   final List<({int seq, _DemoItem item})> members;
   final bool work;
-  final WorkGroupStatus status;
 
   int get firstSeq => members.first.seq;
   int get lastSeq => members.last.seq;
@@ -51,10 +49,7 @@ extension _DemoDisplayHistory on _DemoHistory {
     }
   }
 
-  void sealDisplay(
-    String id, {
-    WorkGroupStatus status = WorkGroupStatus.completed,
-  }) {
+  void sealDisplay(String id) {
     final script = displayScripts.remove(id)!;
     final members = [
       for (final memberId in script.memberIds)
@@ -68,23 +63,17 @@ extension _DemoDisplayHistory on _DemoHistory {
         id: id,
         members: List.unmodifiable(members),
         work: script.work,
-        status: status,
       ),
     );
   }
 
-  void finishDisplayTurn(String turnId, StudioTurnState state) {
-    final status = switch (state) {
-      FailedStudioTurnState() => WorkGroupStatus.failed,
-      CancelledStudioTurnState() => WorkGroupStatus.cancelled,
-      _ => WorkGroupStatus.completed,
-    };
+  void finishDisplayTurn(String turnId) {
     final unfinished = [
       for (final entry in displayScripts.entries)
         if (entry.value.turnId == turnId) entry.key,
     ];
     for (final id in unfinished) {
-      sealDisplay(id, status: status);
+      sealDisplay(id);
     }
   }
 }
@@ -724,22 +713,15 @@ extension _DemoFeedProjection on _DemoHistory {
 
   TimelineItem timelineItem(_DemoSealedBlock block) {
     if (block.work) {
-      final names = [
-        for (final member in block.members)
-          if (member.item.content.invocation case final invocation?)
-            invocation.name,
-      ];
       return TimelineWorkGroup(
         id: 'work:${block.firstSeq}',
         firstSeq: block.firstSeq,
         lastSeq: block.lastSeq,
         afterBoundarySeq: block.firstSeq == 1 ? null : block.firstSeq - 1,
         beforeBoundarySeq: block.lastSeq + 1,
-        memberCount: block.members.length,
-        summary: names.isEmpty ? 'Reasoning' : names.join(', '),
-        status: block.status,
-        startedAtMs: block.members.first.item.updatedAt.millisecondsSinceEpoch,
-        finishedAtMs: block.members.last.item.updatedAt.millisecondsSinceEpoch,
+        firstEventAtMs:
+            block.members.first.item.updatedAt.millisecondsSinceEpoch,
+        lastEventAtMs: block.members.last.item.updatedAt.millisecondsSinceEpoch,
       );
     }
     final (:seq, :item) = block.members.single;

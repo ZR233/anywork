@@ -1,0 +1,28 @@
+[package]
+name = "pl-studio-run-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+any-agent.workspace = true
+anyhow.workspace = true
+hex.workspace = true
+pl-model.workspace = true
+pl-studio-protocol.workspace = true
+pl-studio-update.workspace = true
+pl-tool.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+pl-protocol.workspace = true
+tempfile.workspace = true

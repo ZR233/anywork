@@ -169,7 +169,19 @@ pub(crate) mod tests {
                 {
                     *selected = route.clone();
                 }
-                ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+                let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../pl-studio-runtime/assets/instructions");
+                let instructions = std::sync::Arc::new(
+                    pl_studio_runtime::InstructionCatalog::load_from_dir(&bundled)?,
+                );
+                let agents = std::sync::Arc::new(
+                    pl_studio_runtime::BuiltinAgentCatalog::from_instructions(instructions)?,
+                );
+                ConfigStore::new(
+                    ConfigPaths::from_config_dir(&home),
+                    pl_studio_runtime::config::config_environment(agents),
+                )
+                .save(&config)?;
                 Ok(Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
                     studio_home: Some(home),
                     host: StudioHostKind::Test,
@@ -251,7 +263,7 @@ pub(crate) mod tests {
 
             let snapshot = self.runtime.thread_snapshot(&self.thread_id).await?;
             Box::pin(
-                self.runtime.submit_prompt_command(
+                self.runtime.sessions().submit_prompt_command(
                     self.thread_id.clone(),
                     SubmitPromptRequest {
                         input: StudioPromptInput {
@@ -510,7 +522,7 @@ pub(crate) mod tests {
                 ..StudioRuntimeOptions::desktop()
             })
             .await?;
-            ensure!(env.runtime.read_thread(&env.thread_id).await?.title == title);
+            ensure!(env.runtime.sessions().read_thread(&env.thread_id).await?.title == title);
             let restored = env
                 .runtime
                 .open_conversation_feed(&env.thread_id, 100)

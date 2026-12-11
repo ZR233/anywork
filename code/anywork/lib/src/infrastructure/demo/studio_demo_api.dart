@@ -7080,7 +7080,7 @@ class DemoStudioTransport extends StudioTransport
       }
       final history = _historyOf(threadId);
       history.reconnecting = null;
-      history.finishDisplayTurn(turn.turnId, turn.state);
+      history.finishDisplayTurn(turn.turnId);
       if (turn.state is! CompletedStudioTurnState) {
         final id = 'turn:${turn.turnId.length}:${turn.turnId}';
         _completeDemoItem(

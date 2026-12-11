@@ -622,6 +622,7 @@ mod migration_fault_tests {
                 let journal = std::fs::read(temp.path().join(JOURNAL))?;
                 let store = crate::config::ConfigStore::new(
                     crate::config::ConfigPaths::from_config_dir(temp.path()),
+                    crate::config::test_config_environment(),
                 );
                 assert!(matches!(
                     store.load_for_startup(),

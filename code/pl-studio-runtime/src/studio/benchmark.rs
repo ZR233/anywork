@@ -15,14 +15,13 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::StudioStore;
 use super::runtime::GlobalStatisticsProjection;
 use super::storage::calls::{
-    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, PerformanceSampleRow,
-    SessionCostRollup,
+    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, SessionCostRollup,
 };
 use super::storage::thread_writer::benchmark::WriterFixture;
-use super::storage::write_behind::ThreadWriteBehindWriter;
-use super::{StudioDirectoryState, StudioStore};
+use pl_studio_statistics::PerformanceSampleRow;
 
 mod storage_io;
 
@@ -206,17 +205,21 @@ enum Fixture {
 
 struct PublicationFixture {
     store: StudioStore,
+    calls: CallsStore,
     owner: GlobalStatisticsProjection,
 }
 
 impl PublicationFixture {
     async fn open(root: &Path) -> Result<Self> {
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
-        let events =
-            StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
-        let owner =
-            GlobalStatisticsProjection::new(store.clone(), events, "statistics-benchmark".into());
-        Ok(Self { store, owner })
+        let calls = CallsStore::prepare(&store.paths().calls_database()).await?;
+        calls.start().await;
+        let owner = GlobalStatisticsProjection::new(calls.clone(), "statistics-benchmark".into());
+        Ok(Self {
+            store,
+            calls,
+            owner,
+        })
     }
 
     async fn measure(&self) -> Result<(Duration, Vec<OperationSample>, Value)> {
@@ -296,7 +299,7 @@ impl PreparedCase {
         match self.fixture.as_ref().expect("open benchmark fixture") {
             Fixture::Calls(calls) => calls,
             Fixture::Writer(writer) => writer.calls(),
-            Fixture::Publication(fixture) => fixture.store.calls(),
+            Fixture::Publication(fixture) => &fixture.calls,
         }
     }
 

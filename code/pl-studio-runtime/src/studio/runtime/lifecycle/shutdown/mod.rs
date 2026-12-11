@@ -14,7 +14,8 @@ mod run;
 mod stages;
 
 pub(super) use diagnostics::redacted_chain;
-pub(crate) use run::{ShutdownLatch, ShutdownRun};
+pub(crate) use pl_studio_session::session_service::ShutdownLatch;
+pub(crate) use run::ShutdownRun;
 pub(crate) use stages::ServiceStopSlots;
 
 #[cfg(test)]

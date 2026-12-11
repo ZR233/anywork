@@ -69,7 +69,9 @@ pub(super) async fn capture(
     );
     let instructions = seed.instructions;
     let delegation_preference = seed.delegation.and_then(|selection| {
-        crate::studio::delegation::preference_prompt(&instructions, selection)
+        crate::studio::delegation::preference_prompt(selection, |preference| {
+            instructions.delegation_preference(preference)
+        })
     });
     let snapshot = tokio::task::spawn_blocking(move || {
         let mode = mode

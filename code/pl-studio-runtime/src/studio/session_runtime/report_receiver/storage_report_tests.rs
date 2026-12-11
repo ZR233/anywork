@@ -30,7 +30,7 @@ impl StorageAttachment for PausedAttachment {
     fn attach(
         &self,
         thread: AgentHost,
-        storage: ThreadStorageSink,
+        storage: pl_studio_storage::thread_writer::ThreadStorageSink,
         current: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
     ) -> futures::future::BoxFuture<'static, Result<(), Arc<ThreadError>>> {
         let gate = if thread.runtime_epoch() == self.epoch {
@@ -96,6 +96,7 @@ impl StudioActivationFactory for ReactivationFactory {
     > {
         let paths = self
             .0
+            .product()
             .registered_session_paths(identity.id())
             .map_err(storage_error)?;
         let current = self
@@ -165,12 +166,15 @@ impl StudioActivationFactory for ReactivationFactory {
             initial_extensions: BTreeMap::new(),
             tools: Vec::new(),
             resources: any_agent::context::ResourceAccess::new(
-                crate::resource_store::FileResourceStore::new(
-                    self.0.session_resources_dir(&id).map_err(storage_error)?,
+                pl_studio_storage::resource_store::FileResourceStore::new(
+                    self.0
+                        .product()
+                        .session_resources_dir(&id)
+                        .map_err(storage_error)?,
                 ),
             ),
             capacity: Default::default(),
-            history_sink: Some(sink),
+            history_sink: Some(sink.binding()),
         })
     }
 }
@@ -178,14 +182,19 @@ impl StudioActivationFactory for ReactivationFactory {
 async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Result<()> {
     register_test_thread(store, protocol).await?;
     let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
-    let channel = store.thread_persistence().history_channel(&protocol.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&protocol.id);
     let thread = AgentHost::start_current(protocol.id.clone(), None)?;
-    thread.attach_history(HistorySinkHandle::new(sink)).await?;
+    thread
+        .attach_history(HistorySinkHandle::new(sink.into_storage()))
+        .await?;
     let epoch = thread.runtime_epoch();
     let mut current_store = store.state_for(&protocol.workspace_id, &protocol.id)?;
     current_store
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread.clone()),
@@ -193,8 +202,18 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
         .await?;
     let assignment = crate::AgentWorkspaceAssignmentSnapshot {
         mode: crate::AgentWorkspaceMode::Directory,
-        project_root: store.paths().home().to_string_lossy().into_owned(),
-        root: store.paths().home().to_string_lossy().into_owned(),
+        project_root: store
+            .product()
+            .paths()
+            .home()
+            .to_string_lossy()
+            .into_owned(),
+        root: store
+            .product()
+            .paths()
+            .home()
+            .to_string_lossy()
+            .into_owned(),
         writable_paths: None,
         review_target: None,
         worktree: None,
@@ -264,7 +283,7 @@ async fn save_pending_report(
     let epoch = owner.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(owner.clone()),
@@ -316,13 +335,14 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
         let saved = save_pending_close(&store).await?;
         let resources = crate::test_support::storage::close_factory(&store)?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
+        resources.install(&fixture.owner).await?;
         let active = activate_parent(&fixture).await?;
         let before = active.snapshot();
         fixture
             .owner
             .0
             .state()
+            .session
             .members
             .entries
             .get_mut("parent")
@@ -334,6 +354,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
             .owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("real report services")?;
@@ -351,7 +372,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
                 .is_none()
         );
         let seal = if global_close {
-            fixture.owner.0.state().close.closing = true;
+            fixture.owner.0.state().session.close.closing = true;
             None
         } else {
             Some(fixture.owner.seal_agent_operation("parent"))
@@ -380,7 +401,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
         assert_eq!(repeated_digest, receipt_digest);
         {
             let state = fixture.owner.0.state();
-            let entry = &state.members.entries["parent"];
+            let entry = &state.session.members.entries["parent"];
             assert_eq!(entry.native().unwrap().purpose, EntryPurpose::Execution);
             assert!(!entry.native().unwrap().ready);
             assert!(entry.native().unwrap().thread.same_instance(&active));
@@ -455,8 +476,8 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
             .begin_child_close(&child, Some(&current_snapshot), false)
             .await?;
         let fixture = Fixture::new(store.clone())?;
-        resources.install(&fixture.owner)?;
-        assert!(fixture.owner.0.state().members.entries.is_empty());
+        resources.install(&fixture.owner).await?;
+        assert!(fixture.owner.0.state().session.members.entries.is_empty());
         assert!(
             current_message_identity(&store, "parent", &message.id)
                 .await?
@@ -492,6 +513,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                     .owner
                     .0
                     .state()
+                    .session
                     .members
                     .entries
                     .get("parent")
@@ -502,7 +524,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                     })
             );
             assert!(
-                !fixture.owner.0.state().members.entries["parent"]
+                !fixture.owner.0.state().session.members.entries["parent"]
                     .native()
                     .unwrap()
                     .ready
@@ -526,6 +548,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                 .owner
                 .0
                 .state()
+                .session
                 .members
                 .entries
                 .contains_key("parent"),
@@ -536,6 +559,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                 .owner
                 .0
                 .state()
+                .session
                 .close
                 .sealed_agents
                 .contains_key("parent")
@@ -567,7 +591,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         assert_eq!(
             history_parent_report(
                 &store.history("child").await?,
-                &store.session_resources("child")?,
+                &store.product().session_resources("child")?,
                 "child",
                 sequence
             )
@@ -583,7 +607,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         };
         assert!(fixture.owner.thread("parent").is_some());
         assert_eq!(
-            fixture.owner.0.state().members.entries["parent"]
+            fixture.owner.0.state().session.members.entries["parent"]
                 .native()
                 .unwrap()
                 .purpose,
@@ -658,7 +682,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
     assert_eq!(
         history_parent_report(
             &child_history,
-            &store.session_resources("child")?,
+            &store.product().session_resources("child")?,
             "child",
             saved.sequence
         )
@@ -685,6 +709,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
             .owner
             .0
             .state()
+            .session
             .close
             .sealed_agents
             .contains_key("parent")
@@ -694,6 +719,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
             .owner
             .0
             .state()
+            .session
             .members
             .entries
             .contains_key("parent")
@@ -702,12 +728,14 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
     // stopping channel behind the original writer that already detached.
     assert!(
         store
+            .product()
             .thread_persistence()
             .retained_history_channel("parent")
             .is_none()
     );
     let active = activate_parent(fixture).await?;
     let current = store
+        .product()
         .thread_persistence()
         .retained_history_channel("parent")
         .context("new active writer")?;
@@ -747,8 +775,8 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
         .begin_child_close(&saved.child, Some(&current_snapshot), false)
         .await?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
-    assert!(fixture.owner.0.state().members.entries.is_empty());
+    resources.install(&fixture.owner).await?;
+    assert!(fixture.owner.0.state().session.members.entries.is_empty());
     fixture
         .fail_drain_after_writer
         .store(true, Ordering::SeqCst);
@@ -765,6 +793,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
         .context("retained exact binding after attachment and close")?;
     assert!(binding.channel.is_stopping());
     if let Some(retained) = store
+        .product()
         .thread_persistence()
         .retained_history_channel("parent")
     {
@@ -778,6 +807,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
             .owner
             .0
             .state()
+            .session
             .members
             .entries
             .get("parent")
@@ -809,6 +839,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
     assert_eq!(receipt_digest, first_digest);
     assert!(
         store
+            .product()
             .thread_persistence()
             .retained_history_channel("parent")
             .is_none()
@@ -834,35 +865,28 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         .begin_child_close(&saved.child, Some(&current_snapshot), false)
         .await?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
-    assert!(fixture.owner.0.state().members.entries.is_empty());
+    resources.install(&fixture.owner).await?;
+    assert!(fixture.owner.0.state().session.members.entries.is_empty());
     // Install only the production cold receiver's retained Pending responsibility. It is not an
     // executable Fixture::add owner; normal activation must settle this very same pending owner.
     {
         let _operation = fixture.owner.agent_operation("parent").await;
-        let services = fixture
-            .owner
-            .0
-            .state()
-            .agent_services
-            .clone()
-            .context("close services")?;
         let current = store
             .state_for("project-test", "parent")?
             .load_current()
             .await?
             .context("cold original parent")?;
-        services.install_storage_owner(
-            &fixture.owner,
+        fixture.owner.install_storage_only_member(
             &Fixture::protocol("parent", None),
             current,
             EntryPurpose::ReportReceiver,
         )?;
     }
     assert!(matches!(
-        fixture.owner.0.state().members.entries["parent"]
+        fixture.owner.0.state().session.members.entries["parent"]
             .native()
             .unwrap()
+            .attachment
             .close_storage,
         Some(CloseStorage::Pending { .. })
     ));
@@ -873,7 +897,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         .observed_thread("parent")
         .context("retained parent Core")?
         .runtime_epoch();
-    fixture.owner.0.state().close.attachment = Arc::new(PausedAttachment {
+    fixture.owner.0.state().storage_attachment = Arc::new(PausedAttachment {
         epoch,
         gate: Mutex::new(Some((attached, released))),
     });
@@ -888,7 +912,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     tokio::time::timeout(std::time::Duration::from_secs(10), attachment_ack).await??;
     let binding = {
         let state = fixture.owner.0.state();
-        let entry = &state.members.entries["parent"];
+        let entry = &state.session.members.entries["parent"];
         assert!(!entry.native().unwrap().ready);
         assert!(
             entry
@@ -902,7 +926,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         let Some(CloseStorage::Attaching {
             binding,
             completion,
-        }) = &entry.native().unwrap().close_storage
+        }) = &entry.native().unwrap().attachment.close_storage
         else {
             anyhow::bail!("effective attachment must retain its original shared completion");
         };
@@ -912,9 +936,10 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     activating.abort();
     assert!(activating.await.unwrap_err().is_cancelled());
     assert!(matches!(
-        fixture.owner.0.state().members.entries["parent"]
+        fixture.owner.0.state().session.members.entries["parent"]
             .native()
             .unwrap()
+            .attachment
             .close_storage,
         Some(CloseStorage::Attaching { .. })
     ));
@@ -954,20 +979,11 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
         .begin_child_close(&child, Some(&current_snapshot), false)
         .await?;
     let fixture = Fixture::new(store.clone())?;
-    resources.install(&fixture.owner)?;
-    let services = fixture
+    resources.install(&fixture.owner).await?;
+    let installed = fixture
         .owner
-        .0
-        .state()
-        .agent_services
-        .clone()
-        .context("real report services")?;
-    let installed = services.install_storage_owner(
-        &fixture.owner,
-        &child,
-        current,
-        EntryPurpose::CloseStorage,
-    )?;
+        .install_storage_only_member(&child, current, EntryPurpose::CloseStorage)?
+        .thread;
     fixture.owner.attach_close_storage(&child.id).await?;
     crate::studio::agent_close::commit(&installed).await?;
     installed.close().await?;

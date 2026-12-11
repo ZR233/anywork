@@ -1,6 +1,7 @@
 use super::*;
 use crate::studio::runtime::thread_service::test_support::{configure, options, request};
 use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
+use pl_studio_session::session_draft::read_json;
 
 #[tokio::test]
 async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Result<()> {
@@ -20,7 +21,7 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
     };
     let result = runtime.submit_session_draft(first.clone(), None).await?;
     assert!(matches!(result, DraftStartState::Settled { .. }));
-    let paths = runtime.store.paths();
+    let paths = runtime.store.product().paths();
     assert!(read_draft_scope(paths)?.is_none());
     assert_eq!(runtime.read_draft_start(first.clone()).await?, Some(result));
     let newer = DraftStartRequest {
@@ -57,10 +58,13 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
         .await?
         .context("first session was deleted")?;
 
-    let next = runtime.get_or_create_session_draft().await?;
+    let next = runtime.sessions().get_or_create_session_draft().await?;
     assert_ne!(next.identity, draft.identity);
     assert!(next.active_start.is_none());
-    assert_eq!(runtime.get_or_create_session_draft().await?, next);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        next
+    );
     for error in [
         runtime
             .read_draft_start(first.clone())
@@ -94,7 +98,11 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
         Some(outcome)
     );
     assert_ne!(
-        restarted.get_or_create_session_draft().await?.identity,
+        restarted
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         next.identity
     );
     restarted.shutdown_runtime().await?;
@@ -106,8 +114,9 @@ async fn save_native_draft(
     workspace_id: &str,
     text: &str,
 ) -> Result<SessionDraft> {
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -162,13 +171,14 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
         operation_id: "scope-delete-recovery".into(),
     };
     let state = runtime.submit_session_draft(request.clone(), None).await?;
-    let paths = runtime.store.paths().clone();
+    let paths = runtime.store.product().paths().clone();
     let start = DraftStart::bind(paths.clone(), request.clone())?;
     let root = request.thread_id.to_string();
     {
         let _admission = runtime.admit_first_input(&request.thread_id).await?;
         let StartClaim::New(in_flight) = runtime
-            .claim_first_input(Arc::new(DraftStart::bind(paths.clone(), request.clone())?))?
+            .draft_start
+            .claim(Arc::new(DraftStart::bind(paths.clone(), request.clone())?))?
         else {
             anyhow::bail!("first input was already active")
         };
@@ -181,7 +191,14 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
             error.downcast_ref::<StudioError>().map(|error| error.code),
             Some(StudioErrorCode::Busy)
         );
-        assert!(runtime.store.thread_delete(&root).await?.is_none());
+        assert!(
+            runtime
+                .store
+                .product()
+                .thread_delete(&root)
+                .await?
+                .is_none()
+        );
         drop(in_flight);
     }
 
@@ -191,7 +208,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     std::fs::remove_file(&scope)?;
     std::fs::create_dir(&scope)?;
     let mut attempt = DraftStart::bind(paths.clone(), request.clone())?;
-    attempt.scope_lock = Some(runtime.draft_lock.clone());
+    attempt.set_scope_lock(runtime.sessions().draft_scope_lock().clone());
     Arc::new(attempt).commit_state(state.clone()).await?;
     assert_eq!(
         runtime.read_draft_start(request.clone()).await?,
@@ -203,7 +220,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
             .await
             .is_err()
     );
-    assert!(start.target.join("first-input.json").is_file());
+    assert!(start.target().join("first-input.json").is_file());
     assert_eq!(
         start
             .journal()?
@@ -213,6 +230,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     );
     let removal = runtime
         .store
+        .product()
         .thread_delete(&root)
         .await?
         .context("sealed deletion")?;
@@ -222,13 +240,16 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     ));
     std::fs::remove_dir(&scope)?;
     std::fs::write(&scope, saved)?;
-    runtime.retire_deleted_session_scope(&removal).await?;
+    runtime
+        .sessions()
+        .retire_deleted_session_scope(&removal)
+        .await?;
     assert!(read_draft_scope(&paths)?.is_none());
-    assert!(start.target.is_dir());
+    assert!(start.target().is_dir());
     runtime.shutdown_runtime().await.with_context(|| {
         format!(
             "shutdown of sealed deletion: persistence {:?}",
-            runtime.store.thread_persistence().snapshot()
+            runtime.store.product().thread_persistence().snapshot()
         )
     })?;
 
@@ -237,9 +258,10 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
         .delete_thread("scope-delete".into(), root)
         .await?
         .context("resumed deletion")?;
-    assert!(!start.target.exists());
+    assert!(!start.target().exists());
     assert_ne!(
         runtime
+            .sessions()
             .get_or_create_session_draft()
             .await?
             .identity
@@ -249,7 +271,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     runtime.shutdown_runtime().await.with_context(|| {
         format!(
             "shutdown after resumed deletion: persistence {:?}",
-            runtime.store.thread_persistence().snapshot()
+            runtime.store.product().thread_persistence().snapshot()
         )
     })?;
     Ok(())
@@ -262,7 +284,7 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
         let home = temp.path().join("studio");
         let _provider = configure(&home).await?;
         let runtime = StudioRuntime::initialize(options(&home)).await?;
-        let paths = runtime.store.paths().clone();
+        let paths = runtime.store.product().paths().clone();
         let request = DraftStartRequest {
             thread_id: ThreadId::new("thread-123-1")?,
             workspace_id: "workspace-repro".into(),
@@ -271,12 +293,12 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
         };
         let start = DraftStart::bind(paths.clone(), request.clone())?;
         if case == "overlap" {
-            std::fs::create_dir_all(start.source.join("resources"))?;
+            std::fs::create_dir_all(start.source().join("resources"))?;
             std::fs::write(
-                start.source.join("resources/saved.txt"),
+                start.source().join("resources/saved.txt"),
                 b"draft attachment",
             )?;
-            std::fs::create_dir_all(&start.target)?;
+            std::fs::create_dir_all(start.target())?;
         }
         if case == "preparation" {
             runtime
@@ -306,7 +328,7 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
                 .path();
             assert_eq!(std::fs::read(backup)?, original);
             assert!(read_draft_scope(&paths)?.is_none());
-            let draft = runtime.get_or_create_session_draft().await?;
+            let draft = runtime.sessions().get_or_create_session_draft().await?;
             assert_ne!(draft.identity.thread_id, request.thread_id);
             let project_path = temp.path().join("workspace");
             std::fs::create_dir(&project_path)?;
@@ -327,7 +349,11 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
             restarted.shutdown_runtime().await?;
             continue;
         } else {
-            let error = runtime.get_or_create_session_draft().await.expect_err(case);
+            let error = runtime
+                .sessions()
+                .get_or_create_session_draft()
+                .await
+                .expect_err(case);
             assert_eq!(
                 error.downcast_ref::<StudioError>().map(|error| error.code),
                 Some(StudioErrorCode::Conflict)
@@ -336,10 +362,10 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
             assert!(!quarantine.exists());
             if case == "overlap" {
                 assert_eq!(
-                    std::fs::read(start.source.join("resources/saved.txt"))?,
+                    std::fs::read(start.source().join("resources/saved.txt"))?,
                     b"draft attachment"
                 );
-                assert!(start.target.is_dir());
+                assert!(start.target().is_dir());
             }
         }
         runtime.shutdown_runtime().await?;
@@ -361,6 +387,7 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
     let mut draft = save_native_draft(&runtime, &project.id, "keep this input").await?;
     draft.content.workspace_mode = ThreadWorkspaceMode::Worktree;
     let draft = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
         .await?;
     let request = DraftStartRequest {
@@ -395,7 +422,7 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
     );
     assert!(format!("{error:#}").contains("workspace directory not found"));
     std::fs::rename(unavailable, workspace)?;
-    let paths = runtime.store.paths();
+    let paths = runtime.store.product().paths();
     assert!(
         !paths
             .session_paths(&request.workspace_id, request.thread_id.as_str())?
@@ -411,10 +438,14 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
     assert!(worktrees.get(request.thread_id.as_str()).is_none());
     assert!(!worktrees.is_creating(request.thread_id.as_str()));
     assert!(runtime.read_draft_start(request).await?.is_none());
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     let mut edited = draft.content;
     edited.text.push_str(" after fixing the workspace");
     let saved = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, edited.clone())
         .await?;
     assert_eq!(saved.content, edited);
@@ -431,8 +462,9 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let project = runtime.open_project(&workspace).await?;
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     let draft = runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -468,10 +500,13 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
             .await
             .is_err()
     );
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     assert!(runtime.read_draft_start(request.clone()).await?.is_none());
     let start = Arc::new(DraftStart::bind(
-        runtime.store.paths().clone(),
+        runtime.store.product().paths().clone(),
         request.clone(),
     )?);
     let root = start.begin(crate::DelegationSettings::default())?;
@@ -491,10 +526,12 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     )?;
     runtime
         .store
-        .prepare_root_session_manifest(&request.thread_id, &session)
+        .product()
+        .prepare_root_session_manifest(request.thread_id.as_str(), &session)
         .await?;
     let manifest = runtime
         .store
+        .product()
         .paths()
         .session_paths(&request.workspace_id, request.thread_id.as_str())?
         .session_manifest();
@@ -531,7 +568,7 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let project = runtime.open_project(&workspace).await?;
-    let desktop = runtime.get_or_create_session_draft().await?;
+    let desktop = runtime.sessions().get_or_create_session_draft().await?;
     let request = request(ThreadWorkspaceMode::Local);
     let first = runtime
         .create_thread_command(project.id.clone(), request.clone(), None)
@@ -540,7 +577,10 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
         .create_thread_command(project.id.clone(), request.clone(), None)
         .await?;
     assert_eq!(first, second);
-    assert_eq!(runtime.get_or_create_session_draft().await?, desktop);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        desktop
+    );
     let mut conflicting = request.clone();
     conflicting.input.text.push_str(" changed");
     assert!(
@@ -549,7 +589,7 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
             .await
             .is_err()
     );
-    let paths = runtime.store.paths().clone();
+    let paths = runtime.store.product().paths().clone();
     runtime.shutdown_runtime().await?;
 
     // Reproduce interruption after the input was accepted but before the journal receipt.
@@ -567,7 +607,10 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
         .await?;
     assert_eq!(recovered.submission, first.submission);
     assert_eq!(recovered.thread.id, first.thread.id);
-    assert_eq!(runtime.get_or_create_session_draft().await?, desktop);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        desktop
+    );
     runtime.shutdown_runtime().await?;
     Ok(())
 }
@@ -578,11 +621,12 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
     let home = temp.path().join("studio");
     let _provider = configure(&home).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let project = runtime.open_project(&workspace).await?;
     let draft = runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id,
             draft.revision,
@@ -599,7 +643,7 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
         expected_revision: draft.revision,
         operation_id: "reserved-directory".into(),
     };
-    let start = DraftStart::bind(runtime.store.paths().clone(), request.clone())?;
+    let start = DraftStart::bind(runtime.store.product().paths().clone(), request.clone())?;
     start.begin(crate::DelegationSettings::default())?;
     let path = workspace.join("reserved");
     start.advance(DraftStartState::WorkspacePrepared {
@@ -610,24 +654,37 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
     std::fs::write(&path, b"unknown entry")?;
     start.release_unprepared_if_frozen()?;
     assert_eq!(
-        runtime.get_or_create_session_draft().await?.active_start,
+        runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .active_start,
         Some(request.clone())
     );
     assert_eq!(std::fs::read(&path)?, b"unknown entry");
 
     std::fs::remove_file(&path)?;
     start.release_unprepared_if_frozen()?;
-    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    assert_eq!(
+        runtime.sessions().get_or_create_session_draft().await?,
+        draft
+    );
     let mut content = draft.content;
     content.text.push_str(" after changing settings");
     let next = runtime
+        .sessions()
         .save_session_draft(draft.identity.thread_id, draft.revision, content)
         .await?;
     runtime
+        .sessions()
         .discard_session_draft(next.identity.thread_id.clone(), next.revision)
         .await?;
     assert_ne!(
-        runtime.get_or_create_session_draft().await?.identity,
+        runtime
+            .sessions()
+            .get_or_create_session_draft()
+            .await?
+            .identity,
         next.identity
     );
     runtime.shutdown_runtime().await?;
@@ -665,7 +722,7 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
         expected_revision: draft.revision,
         operation_id: "native-accepted-attachment".into(),
     };
-    let paths = runtime.store.paths().clone();
+    let paths = runtime.store.product().paths().clone();
     let manifest = paths
         .session_paths(&request.workspace_id, request.thread_id.as_str())?
         .session_manifest();
@@ -688,11 +745,12 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
         runtime.submit_session_draft(request.clone(), None).await?,
         recovered
     );
-    assert!(!start.source.exists());
+    assert!(!start.source().exists());
     assert_eq!(std::fs::read(&manifest)?, original_manifest);
     assert_eq!(std::fs::read(original)?, body);
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(request.thread_id.clone(), attachment.clone())
             .await?,
         body
@@ -701,12 +759,12 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     let calls_before_retry = provider.recorded().len();
     let mut unknown = request;
     unknown.operation_id = "dispatch-without-acceptance".into();
-    let journal_path = start.target.join("first-input.json");
+    let journal_path = start.target().join("first-input.json");
     let mut journal =
-        read_json::<Journal>(&start.paths, &journal_path)?.context("first input journal")?;
+        read_json::<Journal>(start.paths(), &journal_path)?.context("first input journal")?;
     journal.state = DraftStartState::InputDispatching;
     journal.request = unknown.clone();
-    write_json(&start.paths, &journal_path, &journal)?;
+    write_json(start.paths(), &journal_path, &journal)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     assert!(matches!(
         runtime.submit_session_draft(unknown.clone(), None).await?,
@@ -715,6 +773,7 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     assert_eq!(provider.recorded().len(), calls_before_retry);
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(unknown.thread_id, attachment)
             .await?,
         body

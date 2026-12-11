@@ -22,6 +22,7 @@ pub async fn submit_prompt(
     let bridge = active_bridge().await?;
     let response = bridge
         .studio
+        .sessions()
         .submit_prompt_command(
             thread_id,
             pl_studio_runtime::SubmitPromptRequest {
@@ -45,6 +46,7 @@ pub async fn stop_thread(
     let bridge = active_bridge().await?;
     let response = bridge
         .studio
+        .sessions()
         .stop_thread(
             thread_id,
             pl_studio_runtime::StopThreadRequest {
@@ -70,6 +72,7 @@ pub async fn continue_thread(
     let bridge = active_bridge().await?;
     let response = bridge
         .studio
+        .sessions()
         .continue_thread(
             thread_id,
             pl_studio_runtime::ContinueThreadRequest {
@@ -96,6 +99,7 @@ pub async fn read_continuation_operation(
     let bridge = active_bridge().await?;
     let view = bridge
         .studio
+        .sessions()
         .read_continuation_operation(thread_id, operation_id, expected_continuation_token)
         .await?;
     Ok(BridgeContinuationOperationView {

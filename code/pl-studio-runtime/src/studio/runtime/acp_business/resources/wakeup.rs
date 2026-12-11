@@ -566,7 +566,8 @@ mod tests {
             opened.completion.wait().await?;
             let target = opened.target.clone();
             let owner = runtime
-                .sessions
+                .session_service
+                .table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("Session owner")?;
             let old = owner
@@ -654,8 +655,7 @@ mod tests {
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
             let target = opened.target.clone();
-            let resources = runtime
-                .sessions
+            let resources = runtime.session_service.table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
@@ -739,7 +739,7 @@ mod tests {
             ));
             let path = runtime
                 .store
-                .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                .product().session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
                 .join("acp-plan.json");
             let installed: serde_json::Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
             assert_eq!(installed["state"], "approved");
@@ -847,8 +847,7 @@ mod tests {
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
             let target = opened.target;
-            let resources = runtime
-                .sessions
+            let resources = runtime.session_service.table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
@@ -857,7 +856,7 @@ mod tests {
             let plan = resources.workflow_plan.get().context("workflow owner")?;
             let plan_file = runtime
                 .store
-                .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                .product().session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
                 .join("acp-plan.json");
             let saved = plan_file.with_extension("saved.json");
             plan_backup = Some((plan_file.clone(), saved.clone()));

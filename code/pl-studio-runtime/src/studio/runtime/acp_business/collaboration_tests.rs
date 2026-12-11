@@ -55,7 +55,7 @@ fn session_unchanged(
     title: &str,
     delegation: crate::DelegationSettings,
 ) -> Result<()> {
-    let sessions = fixture.runtime.store.catalog().sessions();
+    let sessions = fixture.runtime.store.product().catalog().sessions();
     let sessions = sessions
         .iter()
         .filter(|session| session.workspace_id == fixture.workspace.id)
@@ -210,7 +210,7 @@ async fn close_runtime(
     let cleanup = runtime.shutdown_runtime().await.map(|_| ());
     if cleanup.is_err() {
         // A storage failure remains a test failure, but cannot leave the peer process behind.
-        for owner in runtime.sessions.resident_sessions() {
+        for owner in runtime.session_service.table().resident_sessions() {
             for id in owner.acp_roots_for_workspace(workspace) {
                 if let Some(resources) = owner.resident_acp(&id)? {
                     let _ = resources.close().await;
@@ -569,7 +569,8 @@ async fn host_with_model(
         Fixture::ready(&mut open).await?;
         let owner = fixture
             .runtime
-            .sessions
+            .session_service
+            .table()
             .get(&crate::SessionId::new(open.target.session_id)?)
             .context("ACP owner")?;
         let identity = owner
@@ -835,6 +836,7 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
             while owner
                 .0
                 .state()
+                .session
                 .child_wake_leases
                 .tracks(identity.thread_id.as_str())
             {
@@ -855,7 +857,8 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
         let current = runtime.config_runtime.read()?;
         runtime.config_runtime.update(current.revision, |config| {
             let mut config = config.clone();
-            config.disabled_system_agents = crate::config::system_profile_ids()?;
+            config.disabled_system_agents =
+                crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())?;
             Ok(config)
         })?;
         let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
@@ -1343,6 +1346,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
     let reader = fixture
         .runtime
+        .sessions()
         .open_history_reader(
             identity.thread_id.as_str(),
             crate::history::HISTORY_PROTOCOL_VERSION,
@@ -1388,7 +1392,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
                 if turn_page.entries.iter().any(|entry| {
                     entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
                         && matches!(
-                            crate::history::event::decode_business_head_from_record(entry),
+                            pl_studio_storage::history::event::decode_business_head_from_record(entry),
                             Ok(crate::history::HistoryBusinessRowHead::Turn(
                                 crate::history::HistoryTurnHead {
                                     state: crate::history::HistoryTurnState::Failed,
@@ -1524,6 +1528,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
     let reader = fixture
         .runtime
+        .sessions()
         .open_history_reader(
             identity.thread_id.as_str(),
             crate::history::HISTORY_PROTOCOL_VERSION,
@@ -1569,7 +1574,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
                 if turn_page.entries.iter().any(|entry| {
                     entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
                         && matches!(
-                            crate::history::event::decode_business_head_from_record(entry),
+                            pl_studio_storage::history::event::decode_business_head_from_record(entry),
                             Ok(crate::history::HistoryBusinessRowHead::Turn(
                                 crate::history::HistoryTurnHead {
                                     state: crate::history::HistoryTurnState::Failed,
@@ -1878,6 +1883,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         let services = owner
             .0
             .state()
+            .host
             .agent_services
             .clone()
             .context("agent services")?;
@@ -2707,7 +2713,9 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
         );
         let saved = reopened
             .store
-            .agent_evaluation_page(&frozen, std::num::NonZeroU32::MIN)
+            .product()
+            .evaluations()
+            .page(&frozen.storage_group(), std::num::NonZeroU32::MIN)
             .await?
             .evaluations;
         assert_eq!(saved, [evaluation]);

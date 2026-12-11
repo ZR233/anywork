@@ -7,21 +7,25 @@
 //! never claims to use the newest role, and old bot sessions are not given the new channel
 //! guidance. Missing or conflicting identities fail without rewriting the checkpoint.
 
+#[cfg(feature = "current-migration")]
 use any_agent::context::OpaquePayload;
 use any_agent::thread::ThreadSnapshot;
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
 
+use crate::agent::definition::VerifiedAgentIdentity;
+#[cfg(feature = "current-migration")]
 use crate::agent::definition::{
     AgentDefinitionIdentity, AgentDefinitionOrigin, AgentDefinitionScope, AgentUsageBinding,
-    VerifiedAgentIdentity,
 };
+#[cfg(feature = "current-migration")]
+use pl_studio_migration::instruction::{self as old, LegacyBlock, LegacySourceKind};
 
+#[cfg(feature = "current-migration")]
 use super::{
     AgentInstructionShape, BackendKind, InstructionBaseMetadata, InstructionBlock,
-    InstructionSnapshot, InstructionSource, InstructionSourceKind, SNAPSHOT_FORMAT,
-    SNAPSHOT_VERSION, snapshot,
+    InstructionSource, snapshot,
 };
+use super::{InstructionSnapshot, InstructionSourceKind, SNAPSHOT_FORMAT, SNAPSHOT_VERSION};
 
 /// The preceding snapshot schema did not freeze base render inputs separately.
 const BASE_METADATA_LESS_VERSION: u32 = 4;
@@ -53,33 +57,65 @@ pub(crate) fn migrate_saved_representation(
             record.payload.format()
         );
     }
-    let version = record.payload.version();
-    let snapshot = match version {
-        SNAPSHOT_VERSION => {
-            let snapshot = super::decode_snapshot(&record.payload)?;
-            identity.validate(&snapshot.agent)?;
-            return Ok(());
+    if record.payload.version() == SNAPSHOT_VERSION {
+        let snapshot = super::decode_snapshot(&record.payload)?;
+        identity.validate(&snapshot.agent)?;
+        return Ok(());
+    }
+    #[cfg(not(feature = "current-migration"))]
+    {
+        Err(unsupported_version(record.payload.version()))
+    }
+    #[cfg(feature = "current-migration")]
+    {
+        let version = record.payload.version();
+        let snapshot = upgrade_snapshot(&record.payload, identity, delegation_available)?;
+        record.payload = super::encode_snapshot(&snapshot)?;
+        if version != BASE_METADATA_LESS_VERSION {
+            // Older payloads used positional instruction facts. Version 4 already uses the
+            // canonical layout; adding base metadata does not change its rendered context.
+            migrate_context_sources(state, &snapshot);
         }
+        Ok(())
+    }
+}
+
+fn unsupported_version(version: u32) -> anyhow::Error {
+    #[cfg(not(feature = "current-migration"))]
+    if matches!(
+        version,
+        LEGACY_SNAPSHOT_VERSION
+            | PREVIOUS_SNAPSHOT_VERSION
+            | PLATFORM_SNAPSHOT_VERSION
+            | BASE_METADATA_LESS_VERSION
+    ) {
+        return anyhow::anyhow!(
+            "saved instruction snapshot version {version} requires maintenance with a migration-enabled build; original checkpoint preserved"
+        );
+    }
+    anyhow::anyhow!("unsupported saved instruction snapshot version {version}")
+}
+
+#[cfg(feature = "current-migration")]
+fn upgrade_snapshot(
+    payload: &OpaquePayload,
+    identity: &VerifiedAgentIdentity,
+    delegation_available: bool,
+) -> Result<InstructionSnapshot> {
+    Ok(match payload.version() {
         BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
-            let snapshot = decode_metadata_less(&record.payload, delegation_available)?;
+            let snapshot = decode_metadata_less(payload, delegation_available)?;
             identity.validate(&snapshot.agent)?;
             snapshot
         }
         PREVIOUS_SNAPSHOT_VERSION => {
-            upgrade_previous_snapshot(&record.payload, identity, delegation_available)?
+            upgrade_previous_snapshot(payload, identity, delegation_available)?
         }
         LEGACY_SNAPSHOT_VERSION => {
-            upgrade_legacy_snapshot(&record.payload, identity, delegation_available)?
+            upgrade_legacy_snapshot(payload, identity, delegation_available)?
         }
-        _ => bail!("unsupported saved instruction snapshot version {version}"),
-    };
-    record.payload = super::encode_snapshot(&snapshot)?;
-    if version != BASE_METADATA_LESS_VERSION {
-        // Older payloads used positional instruction facts. Version 4 already uses the
-        // canonical layout; adding base metadata does not change its rendered context.
-        migrate_context_sources(state, &snapshot);
-    }
-    Ok(())
+        version => return Err(unsupported_version(version)),
+    })
 }
 
 /// The current context is a replay input. Historical requests and Core's saved in-flight state
@@ -138,6 +174,7 @@ pub(crate) fn discard_frozen_remote_project_documents(state: &mut ThreadSnapshot
 /// This is the only place where Mode recovery reads a payload predating the current structure;
 /// the ordinary decoders reject obsolete versions. A payload without a Mode source returns
 /// `None`, and the caller decides whether that Mode can be recovered at all.
+#[cfg(feature = "current-migration")]
 pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(String, String)>> {
     if payload.format() != SNAPSHOT_FORMAT {
         bail!(
@@ -145,55 +182,45 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
             payload.format()
         );
     }
-    match payload.version() {
-        SNAPSHOT_VERSION | BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
-            let snapshot = if payload.version() == SNAPSHOT_VERSION {
-                super::decode_snapshot(payload)?
-            } else {
-                decode_metadata_less(payload, false)?
-            };
-            Ok(snapshot
-                .developer
-                .iter()
-                .find(|block| block.source.kind == InstructionSourceKind::ModeDefinition)
-                .map(|block| (block.source.label.clone(), block.content.clone())))
+    let snapshot = match payload.version() {
+        SNAPSHOT_VERSION => super::decode_snapshot(payload)?,
+        BASE_METADATA_LESS_VERSION | PLATFORM_SNAPSHOT_VERSION => {
+            decode_metadata_less(payload, false)?
         }
         PREVIOUS_SNAPSHOT_VERSION => {
             let snapshot = decode_previous(payload, false)?;
             snapshot::validate_v2(&snapshot)?;
-            Ok(snapshot
-                .developer
-                .iter()
-                .find(|block| block.source.kind == InstructionSourceKind::ModeDefinition)
-                .map(|block| (block.source.label.clone(), block.content.clone())))
+            snapshot
         }
         LEGACY_SNAPSHOT_VERSION => {
-            let legacy = decode_legacy(payload)?;
-            Ok(legacy
+            let legacy = old::decode_legacy(payload.content())?;
+            return Ok(legacy
                 .developer
                 .into_iter()
                 .find(|block| block.source.kind == LegacySourceKind::ExecutionProfile)
-                .map(|block| (block.source.label, block.content)))
+                .map(|block| (block.source.label, block.content)));
         }
-        version => bail!("unsupported saved instruction snapshot version {version}"),
-    }
+        version => return Err(unsupported_version(version)),
+    };
+    Ok(snapshot
+        .developer
+        .iter()
+        .find(|block| block.source.kind == InstructionSourceKind::ModeDefinition)
+        .map(|block| (block.source.label.clone(), block.content.clone())))
 }
 
+#[cfg(feature = "current-migration")]
 fn upgrade_legacy_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
     delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
-    let legacy = decode_legacy(payload)?;
+    let legacy = old::decode_legacy(payload.content())?;
     let role_kind = match identity.scope() {
         AgentDefinitionScope::Root => InstructionSourceKind::ModeDefinition,
         AgentDefinitionScope::Child => InstructionSourceKind::AgentDefinition,
     };
-    let base_kind = legacy
-        .base
-        .source
-        .kind
-        .current()
+    let base_kind = current_source(legacy.base.source.kind)
         .context("saved instruction base has no current source")?;
     let base = into_block(legacy.base, base_kind);
     let mut role_sources = 0_usize;
@@ -201,7 +228,7 @@ fn upgrade_legacy_snapshot(
         .developer
         .into_iter()
         .map(|block| {
-            let kind = match block.source.kind.current() {
+            let kind = match current_source(block.source.kind) {
                 Some(kind) => kind,
                 None => {
                     role_sources += 1;
@@ -220,10 +247,7 @@ fn upgrade_legacy_snapshot(
         .user
         .into_iter()
         .map(|block| {
-            let kind = block
-                .source
-                .kind
-                .current()
+            let kind = current_source(block.source.kind)
                 .context("saved instruction user context has no current source")?;
             Ok(into_block(block, kind))
         })
@@ -241,6 +265,7 @@ fn upgrade_legacy_snapshot(
     Ok(snapshot)
 }
 
+#[cfg(feature = "current-migration")]
 fn upgrade_previous_snapshot(
     payload: &OpaquePayload,
     identity: &VerifiedAgentIdentity,
@@ -270,12 +295,15 @@ fn upgrade_previous_snapshot(
     Ok(snapshot)
 }
 
+#[cfg(feature = "current-migration")]
 fn decode_previous(
     payload: &OpaquePayload,
     delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
-    let previous: PreviousInstructionSnapshot =
-        serde_json::from_str(payload.content()).context("decode version-2 instruction snapshot")?;
+    let previous =
+        old::decode_previous::<InstructionBlock, AgentDefinitionScope, AgentDefinitionOrigin>(
+            payload.content(),
+        )?;
     Ok(InstructionSnapshot {
         agent: AgentDefinitionIdentity {
             id: previous.agent.id,
@@ -297,12 +325,17 @@ fn decode_previous(
     })
 }
 
+#[cfg(feature = "current-migration")]
 fn decode_metadata_less(
     payload: &OpaquePayload,
     delegation_available: bool,
 ) -> Result<InstructionSnapshot> {
-    let saved: MetadataLessSnapshot = serde_json::from_str(payload.content())
-        .with_context(|| format!("decode version-{} instruction snapshot", payload.version()))?;
+    let saved = old::decode_metadata_less::<
+        AgentDefinitionIdentity,
+        AgentInstructionShape,
+        InstructionBlock,
+    >(payload.content())
+    .with_context(|| format!("decode version-{} instruction snapshot", payload.version()))?;
     let snapshot = InstructionSnapshot {
         agent: saved.agent,
         agent_shape: saved.agent_shape,
@@ -315,6 +348,7 @@ fn decode_metadata_less(
     Ok(snapshot)
 }
 
+#[cfg(feature = "current-migration")]
 fn migrated_base_metadata(
     base: &InstructionBlock,
     delegation_available: bool,
@@ -337,6 +371,7 @@ fn migrated_base_metadata(
     }
 }
 
+#[cfg(feature = "current-migration")]
 fn into_block(block: LegacyBlock, kind: InstructionSourceKind) -> InstructionBlock {
     InstructionBlock {
         source: InstructionSource {
@@ -348,120 +383,28 @@ fn into_block(block: LegacyBlock, kind: InstructionSourceKind) -> InstructionBlo
     }
 }
 
-fn decode_legacy(payload: &OpaquePayload) -> Result<LegacySnapshot> {
-    serde_json::from_str(payload.content()).context("decode legacy instruction snapshot")
-}
-
-/// Version 1 shape; only this migration boundary reads it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacySnapshot {
-    base: LegacyBlock,
-    #[serde(default)]
-    developer: Vec<LegacyBlock>,
-    #[serde(default)]
-    user: Vec<LegacyBlock>,
-}
-
-/// Versions 3 and 4 share the frozen Agent shape, but have no base metadata.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MetadataLessSnapshot {
-    agent: AgentDefinitionIdentity,
-    agent_shape: AgentInstructionShape,
-    base: InstructionBlock,
-    #[serde(default)]
-    developer: Vec<InstructionBlock>,
-    #[serde(default)]
-    user: Vec<InstructionBlock>,
-}
-
-/// Version 2 had the current block encoding but no frozen generic Agent shape.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PreviousInstructionSnapshot {
-    agent: PreviousAgentDefinitionIdentity,
-    base: InstructionBlock,
-    #[serde(default)]
-    developer: Vec<InstructionBlock>,
-    #[serde(default)]
-    user: Vec<InstructionBlock>,
-}
-
-/// Version-2 identity payload; it predates the frozen usage binding.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PreviousAgentDefinitionIdentity {
-    id: String,
-    scope: AgentDefinitionScope,
-    revision: String,
-    origin: AgentDefinitionOrigin,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyBlock {
-    source: LegacySource,
-    content: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacySource {
-    kind: LegacySourceKind,
-    label: String,
-    #[serde(default)]
-    path: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-enum LegacySourceKind {
-    BuiltInBase,
-    ModelBase,
-    ConfigBaseOverride,
-    ProfileBaseOverride,
-    /// The mixed Mode/child-Profile role source that the current structure splits apart.
-    ExecutionProfile,
-    DelegationPreference,
-    Platform,
-    ConfigDeveloper,
-    ProfileDeveloper,
-    Skills,
-    ToolGroup,
-    SubagentConstraint,
-    SubagentForce,
-    ConfigUser,
-    ProfileUser,
-    ProjectDoc,
-    WorkspaceFallback,
-    SkillInvocation,
-    SkillSuggestions,
-}
-
-impl LegacySourceKind {
-    /// Maps a legacy source that has no special handling; `None` is the mixed role source.
-    fn current(self) -> Option<InstructionSourceKind> {
-        Some(match self {
-            Self::ExecutionProfile => return None,
-            Self::DelegationPreference => InstructionSourceKind::DelegationPreference,
-            Self::BuiltInBase => InstructionSourceKind::BuiltInBase,
-            Self::ModelBase => InstructionSourceKind::ModelBase,
-            Self::ConfigBaseOverride => InstructionSourceKind::ConfigBaseOverride,
-            Self::ProfileBaseOverride => InstructionSourceKind::ProfileBaseOverride,
-            Self::Platform => InstructionSourceKind::Platform,
-            Self::ConfigDeveloper => InstructionSourceKind::ConfigDeveloper,
-            Self::ProfileDeveloper => InstructionSourceKind::ProfileDeveloper,
-            Self::Skills => InstructionSourceKind::Skills,
-            Self::ToolGroup => InstructionSourceKind::ToolGroup,
-            Self::SubagentConstraint => InstructionSourceKind::SubagentConstraint,
-            Self::SubagentForce => InstructionSourceKind::SubagentForce,
-            Self::ConfigUser => InstructionSourceKind::ConfigUser,
-            Self::ProfileUser => InstructionSourceKind::ProfileUser,
-            Self::ProjectDoc => InstructionSourceKind::ProjectDoc,
-            Self::WorkspaceFallback => InstructionSourceKind::WorkspaceFallback,
-            Self::SkillInvocation => InstructionSourceKind::SkillInvocation,
-            Self::SkillSuggestions => InstructionSourceKind::SkillSuggestions,
-        })
-    }
+/// Maps a legacy source that has no special handling; `None` is the mixed role source.
+#[cfg(feature = "current-migration")]
+fn current_source(source: LegacySourceKind) -> Option<InstructionSourceKind> {
+    Some(match source {
+        LegacySourceKind::ExecutionProfile => return None,
+        LegacySourceKind::DelegationPreference => InstructionSourceKind::DelegationPreference,
+        LegacySourceKind::BuiltInBase => InstructionSourceKind::BuiltInBase,
+        LegacySourceKind::ModelBase => InstructionSourceKind::ModelBase,
+        LegacySourceKind::ConfigBaseOverride => InstructionSourceKind::ConfigBaseOverride,
+        LegacySourceKind::ProfileBaseOverride => InstructionSourceKind::ProfileBaseOverride,
+        LegacySourceKind::Platform => InstructionSourceKind::Platform,
+        LegacySourceKind::ConfigDeveloper => InstructionSourceKind::ConfigDeveloper,
+        LegacySourceKind::ProfileDeveloper => InstructionSourceKind::ProfileDeveloper,
+        LegacySourceKind::Skills => InstructionSourceKind::Skills,
+        LegacySourceKind::ToolGroup => InstructionSourceKind::ToolGroup,
+        LegacySourceKind::SubagentConstraint => InstructionSourceKind::SubagentConstraint,
+        LegacySourceKind::SubagentForce => InstructionSourceKind::SubagentForce,
+        LegacySourceKind::ConfigUser => InstructionSourceKind::ConfigUser,
+        LegacySourceKind::ProfileUser => InstructionSourceKind::ProfileUser,
+        LegacySourceKind::ProjectDoc => InstructionSourceKind::ProjectDoc,
+        LegacySourceKind::WorkspaceFallback => InstructionSourceKind::WorkspaceFallback,
+        LegacySourceKind::SkillInvocation => InstructionSourceKind::SkillInvocation,
+        LegacySourceKind::SkillSuggestions => InstructionSourceKind::SkillSuggestions,
+    })
 }

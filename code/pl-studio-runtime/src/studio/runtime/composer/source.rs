@@ -8,18 +8,18 @@ use any_agent::context::ResourceReference;
 use anyhow::{Context, Result, ensure};
 use image::{ImageDecoder, ImageReader};
 use pl_model::attachment_delivery::{FileFacts, Phase};
-use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     sync::Mutex,
 };
 use tokio_util::sync::CancellationToken;
 
+use pl_studio_storage::resource_store::FileResourceStore;
+
 use crate::{
     AttachmentDomain, AttachmentLocationLifetime, AttachmentOriginKind, AttachmentRecord,
     AttachmentStorage, ComposerAttachmentSource, HostAttachmentAuthorization,
     LocationPreviewSnapshot, StudioAttachmentModality,
-    resource_store::FileResourceStore,
     studio::{
         new_id,
         store::attachment::{
@@ -447,7 +447,7 @@ pub(in crate::studio::runtime) async fn sources(
     for (slot, input) in inputs.iter().enumerate() {
         let source = tokio::select! {
             biased;
-            _ = operation.cancellation.cancelled() => anyhow::bail!("attachment preparation cancelled"),
+            _ = operation.cancellation().cancelled() => anyhow::bail!("attachment preparation cancelled"),
             result = prepare_source(operation, slot, input) => result?,
         };
         result.push(source);
@@ -497,8 +497,8 @@ async fn prepare_source(
             reference,
             filename,
         } => {
-            let lease = FileResourceStore::from_root(store_root.clone())
-                .open_file(reference.clone(), operation.cancellation.clone())
+            let lease = FileResourceStore::new(store_root.as_ref().clone())
+                .open_file(reference.clone(), operation.cancellation().clone())
                 .await?;
             let lease = tokio::fs::File::from_std(lease);
             let version = FileVersion::read(&lease).await?;
@@ -828,51 +828,6 @@ pub(in crate::studio::runtime) fn safe_filename(filename: &str) -> String {
         return "attachment".into();
     }
     clean.into()
-}
-
-pub(in crate::studio::runtime) fn input_fingerprint(
-    text: &str,
-    attachments: &[ComposerAttachmentSource],
-) -> String {
-    let mut hash = Sha256::new();
-    let mut part = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    };
-    part(text.as_bytes());
-    for input in attachments {
-        match input {
-            ComposerAttachmentSource::LocalFile {
-                path,
-                security_bookmark,
-            } => {
-                part(b"local-file");
-                part(path.as_os_str().as_encoded_bytes());
-                part(security_bookmark.as_deref().unwrap_or_default());
-            }
-            ComposerAttachmentSource::Bytes { filename, bytes } => {
-                part(b"bytes");
-                part(filename.as_bytes());
-                part(bytes);
-            }
-            ComposerAttachmentSource::RemoteUrl { url, filename } => {
-                part(b"url");
-                part(url.as_bytes());
-                part(filename.as_deref().unwrap_or_default().as_bytes());
-            }
-            ComposerAttachmentSource::Retained {
-                reference,
-                filename,
-                ..
-            } => {
-                part(b"retained");
-                part(reference.id().as_bytes());
-                part(&reference.byte_len().to_le_bytes());
-                part(filename.as_bytes());
-            }
-        }
-    }
-    hex::encode(hash.finalize())
 }
 
 #[cfg(test)]

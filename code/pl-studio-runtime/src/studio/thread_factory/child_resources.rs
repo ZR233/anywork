@@ -229,7 +229,10 @@ impl StudioThreadFactory {
                 backend: crate::AgentBackendKind::Acp,
             });
         }
-        self.bind_resource_scope(&request.id, &request.workspace_owner.native_resources())?;
+        self.bind_resource_scope(
+            &request.id,
+            &crate::session::native_preparation_scope(&request.workspace_owner.native_resources()),
+        )?;
         let PreparedChildWorkspace {
             caller_identity,
             child_identity,
@@ -382,15 +385,15 @@ impl StudioThreadFactory {
         let persistence = self
             .open_native_persistence(persisted_thread.clone(), "open child chat session")
             .await?;
-        let export_history = self
-            .open_native_export_history(&persisted_thread.id)
-            .await?;
         if let Some(exporter) = self.enrolled_exporter(&persisted_thread.root_thread_id) {
+            let export_history = self
+                .open_native_export_history(&persisted_thread.id)
+                .await?;
             Self::publish_enrolled_member(
                 exporter,
                 &persisted_thread.root_thread_id,
                 &request.id,
-                crate::studio::runtime::run_export::NewMemberRegistration {
+                pl_studio_protocol::run_capture::NewMemberRegistration {
                     root_thread_id: persisted_thread.root_thread_id.clone(),
                     thread_id: request.id.clone(),
                     agent_id: child_identity.agent_id.to_string(),
@@ -400,12 +403,7 @@ impl StudioThreadFactory {
                     workspace_id: persisted_thread.workspace_id.clone(),
                     spawn_tool_call_id: Some(request.call_id.clone()),
                     initial_effect_seq: 0,
-                    history: export_history,
-                    resources: self
-                        .services
-                        .store
-                        .session_resources(&request.id)
-                        .map_err(|error| resource_error("open export resources", error))?,
+                    history: export_history.issue_window().await,
                 },
                 prepared_tools.catalog.as_deref(),
             )
@@ -420,7 +418,7 @@ impl StudioThreadFactory {
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
             preparation_guard: prepared_tools.binding_guard.take(),
             agent_controls: Vec::new(),
-            max_model_steps: Self::CHILD_MODEL_STEP_LIMIT,
+            max_model_steps: pl_studio_session::child_factory::CHILD_MODEL_STEP_LIMIT,
             id: request.id.clone(),
             parent_id: Some(request.caller.clone()),
             route: profile.route.clone(),

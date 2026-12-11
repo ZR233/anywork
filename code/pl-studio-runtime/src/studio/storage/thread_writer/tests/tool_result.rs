@@ -29,8 +29,8 @@ const QUERY: &str = "task";
 
 #[test]
 fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
-    use crate::resource_store::{FileResourceStore, LEAF_BYTES, ResourceReference};
-    use crate::studio::runtime::chat_item::publish_event_resources;
+    use pl_studio_storage::history::publish_event_resources;
+    use pl_studio_storage::resource_store::{FileResourceStore, LEAF_BYTES, ResourceReference};
 
     let root = tempfile::tempdir()?;
     let resources = FileResourceStore::new(root.path().join("resources"));
@@ -56,7 +56,7 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
             let path = root.path().join("resources").join(
                 reference
                     .id()
-                    .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+                    .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
                     .context("resource prefix")?,
             );
             assert_eq!(std::fs::read(path)?, serde_json::to_vec(&opaque)?);
@@ -70,9 +70,9 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
 
 #[tokio::test]
 async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Result<()> {
-    use crate::resource_store::{FileResourceStore, ResourceReference};
-    use crate::studio::runtime::chat_item::publish_event_resources;
     use any_agent::thread::{ToolDelivery, ToolDeliveryTarget};
+    use pl_studio_storage::history::publish_event_resources;
+    use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
 
     let root = tempfile::tempdir()?;
     let resources = FileResourceStore::new(root.path().join("resources"));
@@ -274,7 +274,7 @@ fn query_page(owner: &AgentHost, turn: &str) -> Result<Value> {
 }
 
 async fn finish_history(sink: &ThreadStorageSink, id: &str, sequence: u64) -> Result<()> {
-    let channel = &sink.0.channel;
+    let channel = sink.channel();
     let mut updates = channel.subscribe();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -298,8 +298,9 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
 -> Result<()> {
     let id = "attached-command-result";
     let fixture = Fixture::new(id).await?;
-    let paths = fixture.store.registered_session_paths(id)?;
-    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let paths = fixture.store.product().registered_session_paths(id)?;
+    let resources =
+        pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let stdout_bytes = b"complete retained stdout\0";
     let stderr_bytes = b"complete retained stderr\n";
     let stdout = resources
@@ -322,7 +323,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let owner =
         AgentHost::start_current(id.into(), Some(DynModelSession::new(Script { cursor: 0 })))?;
     owner
-        .attach_history(HistorySinkHandle::new(fixture.sink.clone()))
+        .attach_history(HistorySinkHandle::new(fixture.sink.clone().into_storage()))
         .await?;
     let projector = spawn_live_projection_for_thread(fixture.store.clone(), id);
     let command = any_agent::tool::opaque::RuntimeTool::new(CommandResult {
@@ -367,7 +368,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let current = owner.capture_current(CancellationToken::new()).await?;
     assert!(current.state.deliveries.is_empty());
     let current_file =
-        crate::agent_host::current_file::CurrentFile::new(paths.root().to_owned(), id.into());
+        crate::agent_host::current_file::current_file(paths.root().to_owned(), id.into());
     current_file.save(current).await?;
     finish_history(&fixture.sink, id, owner.snapshot().commit_sequence).await?;
     projector.await?;
@@ -437,11 +438,11 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
 
     let cold_sink = ThreadStorageSink::new(fixture.store.clone(), test_thread(id)).await?;
     let current = current_file
-        .load()
+        .read(crate::agent_host::current_file::CurrentRead::Strict)
         .await?
         .context("cold Current is absent")?;
     let cold = AgentHost::restore_current(current, Some(DynModelSession::new(Script { cursor })))?;
-    cold.attach_history(HistorySinkHandle::new(cold_sink.clone()))
+    cold.attach_history(HistorySinkHandle::new(cold_sink.clone().into_storage()))
         .await?;
     let reprojector = spawn_live_projection_for_thread(fixture.store.clone(), id);
     cold.register_tools(crate::test_fixture_binding_host::native_tools(
@@ -474,7 +475,6 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     use crate::history::{
         HistoryDemand, HistoryEventKind, HistoryEventsQuery, HistoryLimits, HistoryStore,
     };
-    use crate::studio::thread_projection::order::{tool_background_started_id, tool_id};
     use any_agent::{
         context::{AgentMessageKind, ContextRecord},
         thread::{
@@ -486,13 +486,15 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             task::{LifetimeOwner, TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
         },
     };
+    use pl_studio_session::thread_projection::order::{tool_background_started_id, tool_id};
 
     let id = "cold-process-archive-repair";
     let mut fixture = Fixture::new(id).await?;
-    let paths = fixture.store.registered_session_paths(id)?;
-    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
-    let channel = fixture.sink.0.channel.clone();
-    let history = fixture.sink.0.history.clone();
+    let paths = fixture.store.product().registered_session_paths(id)?;
+    let resources =
+        pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let channel = fixture.sink.channel().clone();
+    let history = fixture.store.history(id).await?;
     let frozen_task =
         |call_id: &str, tool_id: &str, kind, started_sequence| -> Result<TaskRecord> {
             Ok(TaskRecord {
@@ -723,7 +725,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             call_id: process.call_id.clone(),
             reference: reference.clone(),
         }]);
-        fixture.sink.admit(id, repair.clone())?;
+        fixture.sink.admit_export(id, repair.clone())?;
         assert!(channel.subscribe().borrow().committed_sequence < sequence);
         let prepared = fixture.project(&repair)?;
         assert!(prepared.history_events.is_empty());

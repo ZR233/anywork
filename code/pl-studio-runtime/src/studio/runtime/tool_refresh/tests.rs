@@ -5,12 +5,14 @@ use pl_provider_fixture::FixtureServer;
 
 use super::*;
 use crate::config::{ConfigPaths, ConfigStore};
-use crate::studio::bot_archive_test_host::BotArchiveTestHost;
+use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::discovery_fixture::{self, Probe};
 use crate::studio::runtime::thread_service::test_support::options;
 use crate::thread_assembler::ThreadAssemblyError;
+#[cfg(feature = "bot")]
 use crate::{BotSecretUpdate, SaveBotRequest};
 
+#[cfg(feature = "bot")]
 const BOT_TOOL_IDS: [&str; 4] = [
     "list_bots",
     "list_bot_conversations",
@@ -35,7 +37,11 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         .unwrap()
         .0
         .clone();
-    ConfigStore::new(ConfigPaths::from_config_dir(home.path())).save(&settings)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(home.path()),
+        crate::config::test_config_environment(),
+    )
+    .save(&settings)?;
     let runtime = StudioRuntime::initialize_acp_cli(crate::StudioRuntimeOptions {
         host: crate::StudioHostKind::Cli,
         ..options(home.path())
@@ -180,6 +186,7 @@ fn cancelled_or_superseded_catalog_refresh_does_not_settle_the_attempt() {
     }
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
@@ -239,6 +246,7 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
 -> anyhow::Result<()> {
@@ -327,6 +335,8 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
             &runtime.config_runtime,
             &snapshot,
             runtime.store.location_resolver(&record.id),
+            runtime.thread_factory.thread_modes(),
+            runtime.thread_factory.instructions().clone(),
         )?;
         let identity = configuration.model.identity().to_owned();
         anyhow::ensure!(snapshot.model_available);
@@ -383,6 +393,7 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
@@ -451,6 +462,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 async fn save_fixture_bot(
     runtime: &StudioRuntime,
     workspace_id: &str,
@@ -478,10 +490,15 @@ async fn discovery_host(home: &std::path::Path) -> anyhow::Result<(StudioRuntime
     let provider = FixtureServer::start(Vec::new()).await?;
     let mut config = discovery_fixture::configuration(&provider)?;
     config.skills.enabled = false;
-    ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(home),
+        crate::config::test_config_environment(),
+    )
+    .save(&config)?;
     Ok((StudioRuntime::initialize(options(home)).await?, provider))
 }
 
+#[cfg(feature = "bot")]
 async fn assert_bot_tools(
     provider: &mut FixtureServer,
     thread: &AgentHost,
@@ -497,6 +514,7 @@ async fn assert_bot_tools(
     Ok(())
 }
 
+#[cfg(feature = "bot")]
 #[tokio::test]
 #[ignore = "scale test; run via rust-scale-checks"]
 async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale()
@@ -530,7 +548,7 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
                 history_delta.agent_upserts.append(&mut delta.agent_upserts);
             }
             runtime.agent_facility.directory_state.commit_directory(history_delta).await?;
-            assert!(runtime.sessions.observed_threads().is_empty());
+            assert!(runtime.session_service.table().observed_threads().is_empty());
 
             let mut threads = Vec::new();
             for index in 0..active {
@@ -553,7 +571,7 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
             for (thread, revision) in threads.iter().zip(revisions).skip(1) {
                 assert_eq!(thread.snapshot().runtime_bundle.revision, revision);
             }
-            assert_eq!(runtime.sessions.observed_threads().len(), active);
+            assert_eq!(runtime.session_service.table().observed_threads().len(), active);
             assert_eq!(runtime.tool_refresh.scans.load(Ordering::Relaxed), active);
             eprintln!("catalog scope history={history} active={active} candidates={prepared} elapsed_us={}", elapsed.as_micros());
             Ok::<_, anyhow::Error>(())
@@ -597,7 +615,11 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
         .accounts
         .insert(other.clone(), model.clone());
     let home = root.path().join("home");
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&settings)?;
+    ConfigStore::new(
+        ConfigPaths::from_config_dir(&home),
+        crate::config::test_config_environment(),
+    )
+    .save(&settings)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
 
     let result = async {
@@ -905,7 +927,8 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
         let mut primary = config.subscribe_native_model(key.clone(), true)?;
         let replay = config.subscribe_native_model(key, false)?;
         let shared = config.subscribe_native_tools()?;
-        let plans_before = config.native_search_plan_calls()?;
+        // Check the cross-owner contract: only an affected worker learns about the edit
+        // and rebuilds its tools. Exact planner invocation counts are Config-private.
         let prepared_before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
@@ -918,7 +941,6 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
                 .insert("x-anywork-unused-account-test".into(), "changed".into());
             Ok(next)
         })?;
-        assert_eq!(config.native_search_plan_calls()?, plans_before);
         assert_eq!(
             runtime.tool_refresh.prepared.load(Ordering::Relaxed),
             prepared_before
@@ -947,7 +969,6 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
         replacement.base_url = format!("{}/replacement", provider.base_url());
         for backend in [Some(search), Some(replacement), None] {
             let before = thread.snapshot().runtime_bundle.revision;
-            let plans_before = config.native_search_plan_calls()?;
             let prepared_before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
             config.update(config.read()?.revision, |desired| {
                 let mut next = desired.clone();
@@ -961,7 +982,6 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
             tokio::time::timeout(REFRESH_TIMEOUT, primary.changed())
                 .await
                 .context("search-capable primary receives the new backend")??;
-            assert_eq!(config.native_search_plan_calls()?, plans_before + 2);
             assert!(!text_primary.has_changed()?);
             assert!(!replay.has_changed()?);
             assert!(!shared.has_changed()?);

@@ -6,7 +6,6 @@
 
 use anyhow::Result;
 
-use crate::studio::catalog::CatalogStore;
 use crate::studio::records::{ThreadRecord, thread_projection};
 use crate::studio::store::StudioStore;
 
@@ -21,81 +20,38 @@ impl StudioStore {
         &self,
         thread_id: &str,
     ) -> Result<Option<crate::studio::records::DirectoryMember>> {
-        let catalog = self.catalog();
-        catalog
-            .agent_by_thread(thread_id)
-            .map(|agent| {
-                let session = catalog
-                    .get_session(&agent.session_id)
-                    .ok_or_else(|| anyhow::anyhow!("directory Session is missing"))?;
-                crate::studio::records::DirectoryMember::resolve(session, agent, |id| {
-                    catalog.get_agent(id)
-                })
-            })
-            .transpose()
+        pl_studio_session::session_reads::read_catalog_member(self.product(), thread_id)
     }
 
     pub(in crate::studio) fn directory_members_for_project(
         &self,
         workspace_id: &str,
     ) -> Result<Vec<crate::studio::records::DirectoryMember>> {
-        let catalog = self.catalog();
-        catalog
-            .sessions()
-            .into_iter()
-            .filter(|session| session.workspace_id == workspace_id)
-            .flat_map(|session| {
-                catalog
-                    .agents_for_session(&session.session_id)
-                    .into_iter()
-                    .map(move |agent| (session.clone(), agent))
-            })
-            .map(|(session, agent)| {
-                crate::studio::records::DirectoryMember::resolve(session, agent, |id| {
-                    catalog.get_agent(id)
-                })
-            })
-            .collect()
+        pl_studio_session::session_reads::read_catalog_members_for_project(
+            self.product(),
+            workspace_id,
+        )
     }
 
     /// Cleanup reads the whole root tree including archived descendants, without replaying
     /// their journals. The catalog already carries the persisted status summary.
     pub async fn list_threads_for_root(&self, root_thread_id: &str) -> Result<Vec<ThreadRecord>> {
-        session_tree(self.catalog(), root_thread_id)
-            .into_iter()
-            .flat_map(|snapshot| {
-                snapshot.agents.into_iter().map(move |agent| {
-                    thread_projection(&snapshot.session, &agent, |id| {
-                        self.catalog().get_agent(id).map(|agent| agent.thread_id)
-                    })
-                    .map(ThreadRecord::from_directory_thread)
-                })
-            })
-            .collect()
+        pl_studio_session::session_reads::read_catalog_threads_for_root(
+            self.product(),
+            root_thread_id,
+        )
     }
 
-    /// Cold baseline for explicit archive restoration, including archived descendants.
     pub(in crate::studio) async fn read_directory_tree(
         &self,
         root_id: &str,
     ) -> Result<Vec<crate::studio::records::DirectoryMember>> {
-        session_tree(self.catalog(), root_id)
-            .into_iter()
-            .flat_map(|snapshot| {
-                snapshot.agents.into_iter().map(move |agent| {
-                    crate::studio::records::DirectoryMember::resolve(
-                        snapshot.session.clone(),
-                        agent,
-                        |id| self.catalog().get_agent(id),
-                    )
-                })
-            })
-            .collect()
+        pl_studio_session::session_reads::read_directory_tree(self.product(), root_id)
     }
 
     /// Project 归档 activation 一次性装载其完整 Thread 目录。
     pub async fn list_threads_for_project(&self, workspace_id: &str) -> Result<Vec<ThreadRecord>> {
-        let catalog = self.catalog();
+        let catalog = self.product().catalog();
         let mut snapshots = catalog
             .sessions()
             .into_iter()
@@ -129,36 +85,6 @@ impl StudioStore {
     }
 
     pub async fn read_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
-        let catalog = self.catalog();
-        catalog
-            .agent_by_thread(thread_id)
-            .and_then(|agent| {
-                catalog
-                    .get_session(&agent.session_id)
-                    .map(|session| (session, agent))
-            })
-            .map(|(session, agent)| {
-                thread_projection(&session, &agent, |id| {
-                    catalog.get_agent(id).map(|agent| agent.thread_id)
-                })
-                .map(ThreadRecord::from_directory_thread)
-            })
-            .transpose()
+        pl_studio_session::session_reads::read_catalog_thread(self.product(), thread_id)
     }
-}
-
-fn session_tree(catalog: &CatalogStore, root_id: &str) -> Vec<SessionDirectorySnapshot> {
-    let Some(session) = catalog
-        .agent_by_thread(root_id)
-        .filter(|agent| agent.is_root_agent())
-        .and_then(|agent| {
-            catalog
-                .get_session(&agent.session_id)
-                .filter(|session| session.root_agent_id == agent.agent_id)
-        })
-    else {
-        return Vec::new();
-    };
-    let agents = catalog.agents_for_session(&session.session_id);
-    vec![SessionDirectorySnapshot { session, agents }]
 }

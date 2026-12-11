@@ -1,83 +1,18 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
+//!
+//! 当前 wire 格式的编解码实现已迁入 `pl-studio-config`；本模块只保留产品装配用到的
+//! 转换契约与 Runtime 侧的回归测试，确认装配读到的仍是当前结构。
 
-use anyhow::{Result, ensure};
-pub(super) use pl_studio_migration::config::current_document::{
-    MainDocument, ProfileDocument, VERSION_KEY, decode_main, decode_profile, into_current,
-};
-
-pub(in crate::config) trait MainDocumentExt {
-    fn into_config(self) -> Result<crate::config::StudioConfig>;
-}
-
-impl MainDocumentExt for MainDocument {
-    fn into_config(self) -> Result<crate::config::StudioConfig> {
-        let mut value = toml::Value::try_from(self)?;
-        value
-            .as_table_mut()
-            .ok_or_else(|| anyhow::anyhow!("config DTO is not a table"))?
-            .insert(
-                VERSION_KEY.into(),
-                i64::from(crate::config::STUDIO_CONFIG_SCHEMA_VERSION).into(),
-            );
-        let config: crate::config::StudioConfig = value.try_into()?;
-        ensure!(
-            config
-                .models
-                .accounts
-                .values()
-                .all(|account| account.bearer_token.is_none()),
-            "current config forbids inline credentials"
-        );
-        config.validate_declarations()?;
-        Ok(config)
-    }
-}
-
-pub(in crate::config) fn main_from_config(
-    config: &crate::config::StudioConfig,
-) -> Result<MainDocument> {
-    let mut value = toml::Value::try_from(config)?;
-    value
-        .as_table_mut()
-        .ok_or_else(|| anyhow::anyhow!("config is not a table"))?
-        .remove(VERSION_KEY);
-    value.try_into().map_err(Into::into)
-}
-
-pub(in crate::config) trait ProfileDocumentExt {
-    fn into_profile(self) -> Result<crate::config::UserAgentProfile>;
-}
-
-impl ProfileDocumentExt for ProfileDocument {
-    fn into_profile(self) -> Result<crate::config::UserAgentProfile> {
-        Ok(crate::config::UserAgentProfile {
-            enabled: self.enabled,
-            display_name: self.display_name,
-            description: self.description,
-            when_to_use: self.when_to_use,
-            workspace_mode: into_current(&self.workspace_mode)?,
-            binding: self.binding.into(),
-        })
-    }
-}
-
-pub(in crate::config) fn profile_from_current(
-    profile: &crate::config::UserAgentProfile,
-) -> Result<ProfileDocument> {
-    Ok(ProfileDocument {
-        enabled: profile.enabled,
-        display_name: profile.display_name.clone(),
-        description: profile.description.clone(),
-        when_to_use: profile.when_to_use.clone(),
-        workspace_mode: into_current(&profile.workspace_mode)?,
-        binding: (&profile.binding).into(),
-    })
-}
+pub(in crate::config) use pl_studio_config::current_document::MainDocumentExt;
+pub(in crate::config) use pl_studio_config::current_document::main::main_from_config;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{AcpAgentConfig, AgentBinding};
+    use pl_studio_config::current_document::main::main_from_config;
+    use pl_studio_config::current_document::{
+        MainDocumentExt as _, VERSION_KEY, decode_main, decode_profile, profile_from_current,
+    };
     use std::path::Path;
 
     #[test]
@@ -87,7 +22,9 @@ mod tests {
         let original: toml::Table = toml::from_str(&encoded)?;
         assert_eq!(original[VERSION_KEY].as_integer(), Some(36));
         assert_eq!(
-            decode_main(Path::new("current.toml"), &encoded)?.into_config()?,
+            decode_main(Path::new("current.toml"), &encoded)?.into_config(|| {
+                crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())
+            })?,
             config
         );
         for version in [0, 17, 18, 33, 34, 35, -1, 37] {

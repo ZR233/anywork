@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Duration, Instant};
 
-use super::{AcpCloseOutcome, AcpResources, HostMcp};
+use super::{AcpCloseOutcome, AcpResources};
 use crate::studio::runtime::acp_host_mcp::{HostProgram, HostTransport};
 use crate::thread_assembler::{ClosePurpose, ThreadAssemblyError};
 use crate::{StudioError, StudioErrorCode as Kind};
@@ -478,11 +478,10 @@ impl AcpResources {
         };
         let tools_complete = {
             let (transport, program, tools) = match host.as_mut() {
-                Some(host) => (
-                    Some(&mut host.transport),
-                    Some(&mut host.program),
-                    Some(host.tools.as_ref()),
-                ),
+                Some(host) => {
+                    let (transport, program, tools) = host.close_parts();
+                    (Some(transport), Some(program), Some(tools))
+                }
                 None => (None, None, None),
             };
             // These dependents share the original join, but workflow persistence
@@ -501,17 +500,15 @@ impl AcpResources {
                         && self
                             .stage("hostTools", tools.is_some(), async {
                                 if let Some(tools) = tools {
-                                    HostMcp::close_attached_tools(tools).await.map_err(
-                                        |error| {
-                                            Failure::operation(
-                                                "hostTools",
-                                                Kind::Unavailable,
-                                                true,
-                                                "a Host tool could not close",
-                                                &error,
-                                            )
-                                        },
-                                    )?;
+                                    tools.await.map_err(|error| {
+                                        Failure::operation(
+                                            "hostTools",
+                                            Kind::Unavailable,
+                                            true,
+                                            "a Host tool could not close",
+                                            &error,
+                                        )
+                                    })?;
                                 }
                                 Ok(())
                             })

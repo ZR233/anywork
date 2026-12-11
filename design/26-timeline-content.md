@@ -2,6 +2,10 @@
 
 本文是 Native 时间线与实时状态栏架构的唯一权威源。线程主循环见 [03](./03-pipeline.md)，单一会话阅读流见 [07](./07-streaming.md)，存储与执行边界见 [15](./15-session-storage.md)，当前物理结构与迁移见 [17](./17-studio-storage.md)，客户端资源归 [25](./25-frontend-state.md)，视觉规范见 [19](./19-studio-ui.md)。ACP 内容仍由其外部协议定义，不转换成这里的 Native 元事件。
 
+### 工作组所有权迁移
+
+#833 将展示分组迁到 Flutter；下文的 Rust 分组实现随消费者迁移替换。Rust 继续提供固定提交切点、稳定身份和顺序、必要边界事实、分页与资源授权。Flutter 只对获得的事实做展示分组并持有展开等局部状态。分页和实时间的稳定接力不能依赖扫描全集。Bot 和 CLI 查询事实不经 Flutter；History、父子报告、导出和终态由业务所有者交付，不依赖界面是否订阅。
+
 ## 26.1 架构全景与职责边界
 
 Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并订阅最新的实时状态，经单一强类型 `ConversationFeed` 端口通过 FRB 向 Flutter 交付贴近 Flyer Chat `ChatOperation` 的增量补丁和实时状态栏快照：
@@ -118,7 +122,7 @@ stateDiagram-v2
     Accumulating --> Clean : 任意 Boundary 事件 -> 先封组 Append [WorkGroup, Boundary], 清空 pending_work
 ```
 
-冷打开和实时追加使用相同的折叠规则。冷读在固定切面上按工作事件索引扫描可见边界所涉及的区间，每批最多 64 条。每批归并后即释放原始事件。封组前只保留首尾序号、时间和每个独立成员的身份、类别、终态与工具名称。折叠阶段直接解码摘要字段，内存随该区间的独立成员数变化。界面按工作组摘要、成员页和单成员详情逐级请求，通过统一资源窗口 `read_resource_window` 按需分页读取 `ResourceContentRef` 对应的会话资源。封组后释放摘要。旧页固定原查询上界，分页交界使用游标记录的后继边界。同一游标重复读取返回同一组范围。新材料从已提交行序号之后补入。
+冷打开和实时追加使用相同的折叠规则。冷读在固定切面上按工作事件索引扫描可见边界所涉及的区间，每批最多 64 条。每批归并后即释放原始事件。封组前保留首尾序号、时间及用于归并同一工具多次更新的成员时序。折叠阶段按索引读取事件头，不加载正文。封存组不计算展示摘要、组状态或成员计数；成员级状态按展开需求读取。界面按工作组摘要、成员页和单成员详情逐级请求，通过统一资源窗口 `read_resource_window` 按需分页读取 `ResourceContentRef` 对应的会话资源。封组后释放摘要。旧页固定原查询上界，分页交界使用游标记录的后继边界。同一游标重复读取返回同一组范围。新材料从已提交行序号之后补入。
 
 ### 26.3.3 已提交时间线与瞬态状态
 
@@ -146,7 +150,7 @@ sequenceDiagram
 ## 26.4 资源引用分页、工作组折叠与单条回退
 
 1. **公共内容与统一资源分页**。有界消息与结构化骨架随 `anywork.event/3` 信封首次呈现；所有超过 32 KiB 的字符串叶子（或触发 64 KiB 事件聚合护栏的叶子）、流式工具大输出与二进制内容统一以 `ResourceReference`（`{ resourceId, bytes, mediaType }`）表示，Native、ACP、工具回执与客户端采用同一形状。非受控供应商 `toolData` 超过阈值时由 Studio 整块外置为顶层受控 `toolDataRef`（`application/json`）并清零生产者注入的同名键，避免在非受控子树内改写叶子。客户端仅通过统一的线程级接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)`（单窗 `1..=65536` 字节）与 `TimelineResourceRangeView` 分页阅读；服务端直接读取当前窗口，不扫描全文或计算资源摘要，对 UTF-8 文本自动回退最多 3 字节对齐字符边界，客户端游标严格按**实际返回的 UTF-8 或 Base64 解码字节数**推进，文件下载和复制沿原明确意图。存储与引用契约见 [Index、Head 与 Data](15-session-storage.md#1522-通用-indexhead-与-data)。
-2. **L1 时间线**。按提交 cut、现有边界、`timeline_role` 和公共生命周期读取直接消息及工作组摘要。摘要保持精确计数、状态、稳定身份与时序，直接消息保留作者、顺序和公共状态。用户与助手消息内联文本直接渲染，超限外置字段自动通过 `TimelineResourceRangeView` 按需展开。普通问答展开后按可见问题呈现，复制整个问答时按原顺序读取全文。实时状态栏继续消费内存投影。
+2. **L1 时间线**。按提交 cut、现有边界、`timeline_role` 和公共生命周期读取直接消息及工作组摘要。封存组提供稳定身份、首尾序号、展开边界与时长；进行中状态独立交付，成员级状态从成员页或详情读取。直接消息保留作者、顺序和公共状态。用户与助手消息内联文本直接渲染，超限外置字段自动通过 `TimelineResourceRangeView` 按需展开。普通问答展开后按可见问题呈现，复制整个问答时按原顺序读取全文。实时状态栏继续消费内存投影。
 3. **L2 成员页**。展开组以默认 32 条取得小型 Head。游标绑定原组边界、固定 cut 和已交付的最后一个 canonical member 的首序号。先取有限锚点，再批量查询公共元信息和可选作者预览，包括同一真实调用跨边界的起始头。SQL 选择通用信封位置。精确 ID、呈现契约及关系禁止截断。普通 Lua 转发经现有适配器核对父子、状态与同页资格；缺少同页关系保持原成员可访问。
 4. **L3 单成员详情与工具适配器**。签名 MemberRef 绑定 reader、库、会话、组界、cut 与成员首序号。首次以同一切面的索引定位真实起始及最新有效事实，交付稳定主卡与成员载荷（单次详情响应限定 1 MiB）。同一卡片内的多个 `ResourceReference` 各自独立分页（例如 `exec` 的 `stdoutRef` 与 `stderrRef` 彻底取消 64 KiB 截断上限，零字节流为 `null` 不渲染空白分页；`apply_patch` 直接消费结构化 `files` 增删统计与 `patchRef` 分页 diff，不在前端重解析输入）。先前阶段在实际展开时按有界序号游标读取，每项保留原身份、契约及内联/资源引用载荷。
 5. **引用鉴权、状态接力与局部失败**。`read_resource_window` 与整块附件读取共用线程级资源授权解析，授权来源及路径、长度边界见 [资源存储](17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。可见事件只从受控产品字段取得严格 `ResourceReference`，不从 `receiptRef` 或非受控 `toolData` 子树传递授权；显式保留事实、实时交付与附件所有权按同一解析入口核实。运行时与桥接层读取为线程级能力、不依赖 feed 句柄存活；UI 会话租约退休后仍丢弃迟到异步结果，同一租约内工作组实时工具行与历史归档行通过稳定 `callId` 接力展开态、窗口游标与滚动偏移（不使用跨父节点 `GlobalKey`，不缓存正文，底部实时状态栏仅作流式预览）。已认识的事件携带未知工具契约时以通用组件展示并可按需读取外置资源；真实损坏和不识别的事件格式在原行报告。详情失败只影响对应成员。组件的可见范围与代次控制见 [前端状态](25-frontend-state.md#2515-会话草稿与呈现分域)。
@@ -164,7 +168,6 @@ Flutter 侧 `TimelineSessionOwner` 与 `TimelineMessageController` 仅维持一�
 | `Reset` | `setMessages(mapped, animated: false)`（并更换 `Chat` widget key） | 仅切会话 / lag 重建时触发 |
 | `PrependOlder` | `insertAllMessages(mapped, index: 0, animated: false)` | **0**（反向列表顶部天然锚定不跳动） |
 | `Append` | `insertAllMessages(mapped, animated: false)` | **0**（尾部插入仅构建新增行） |
-| `Update` | `updateMessage(oldMsg, newMsg)` | **0**（仅目标单行重建） |
 | `Remove` | `removeMessage(oldMsg, animated: false)` | **0** |
 
 为根除整表重建，前端必须同时满足以下结构性约束：
@@ -173,5 +176,5 @@ Flutter 侧 `TimelineSessionOwner` 与 `TimelineMessageController` 仅维持一�
 - 直接使用 `ChatAnimatedList(reversed: true, ...)`（ACP 会话继续沿用其既有 Flyer Chat 反向列表与内容投影）；用户上滑进入历史浏览模式时暂停应用新到的 `Append`，将其暂存在有界缓冲队列（上限 64 条）并点亮“回到最新”提示；回到底缘时若未溢出直接增量 `insertAllMessages` 补齐，溢出才调用 `reset_to_latest`；
 - 时间线滚动条沿用 Flyer Chat 列表从 Flutter 滚动配置获得的桌面滚动条。用户滚动时显示滑块，停止后自动淡出，使用同一个列表滚动控制器。
 - 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，旧工具记录可用历史呈现或通用组件读取）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，零触碰主时间线）；
-- **连接断连／重连状态迁移与紧邻同故障配对**：同一次模型或 SSH 连接故障的 `connection_disconnected` 与 `connection_reconnected` 共享稳定故障 `entity_id` 并携带类型化 `reasonKind`、`transport`／`fallbackTransport` 与 `durationMs`。当两者在 `TimelineDataLayer` 内紧邻且中间无折叠工作组或其他 `Boundary` 时，冷加载阶段就地合并为单条 `TimelineItem::ConnectionNotice { incident_resolved: true }`，实时阶段则在收到匹配的 `connection_reconnected` 时发出 `TimelinePatch::Update` 原地收敛既有断连行；中间夹有工作组或不同 `entity_id` 时仍保留独立行。实时重试阶段由 `LiveStatusDataLayer` 通过 `LiveStatusPhase::Reconnecting` 传递 `transport`、`fallback_transport`、`reason_kind`、`started_at_ms` 与 `retry_after_ms`，供 `LiveStatusSurfaceView` 与主时间线 `TimelineConnectionStrip` 共用结构化详情面板与原始诊断复制。
+- **连接断连／重连状态迁移与紧邻同故障配对**：同一次模型或 SSH 连接故障的 `connection_disconnected` 与 `connection_reconnected` 共享稳定故障 `entity_id` 并携带类型化 `reasonKind`、`transport`／`fallbackTransport` 与 `durationMs`。Rust 按提交顺序交付两条独立的 `ConnectionNotice` 事实。Flutter 仅将同一冷读页内或实时追加时紧邻且同一 `entity_id` 的断连与恢复合并展示，沿用断连行的稳定 ID；中间夹有工作组、其他边界（含不显示的恢复提示边界）或不同故障时保持独立。旧页不跨分页接缝替换已显示的行。暂停缓冲未溢出时按序刷新，溢出则通过 Reset 重建，不跨丢弃的事实配对。实时重试阶段由 `LiveStatusDataLayer` 通过 `LiveStatusPhase::Reconnecting` 传递 `transport`、`fallback_transport`、`reason_kind`、`started_at_ms` 与 `retry_after_ms`，供 `LiveStatusSurfaceView` 与主时间线 `TimelineConnectionStrip` 共用结构化详情面板与原始诊断复制。
 - **连接信息的展示层级**：实时与历史首行以连接状态和有事实依据的耗时为主，不默认显示描述副行、传输徽章、重试预算或原始诊断。需要排查时展开现有详情。已有结构化连接事件承接的同次连接恢复，不再额外以模型请求恢复提示占据主时间线；实时和回读遵循同一展示边界。不能确认归属的重试仍保留，独立的非连接重试和未恢复的终止结果不因去重被隐藏。底层失败与重试事实仍保留。

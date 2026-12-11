@@ -757,68 +757,21 @@ mod tests {
             login_id: "save-login".into(),
             editor_id: "fixture-editor".into(),
         };
-        // Exercise the real login claim boundary with a real coordinated save that reports
-        // failure only after replacing the candidate config. The matching login stays eligible.
-        let baseline = runtime.config_runtime.read()?.config;
-        let fault_store = crate::config::ConfigStore::new(
-            crate::config::ConfigPaths::from_config_dir(home.path().join("fault-save")),
-        );
-        fault_store.save(&baseline)?;
-        let calls = std::cell::Cell::new(0);
+        // A failure returned by the save callback must release the claim without
+        // consuming the authorized login. Durable recovery is tested by the Config owner.
         let failed = runtime
             .chatgpt_auth
             .with_claim(&input.authentication, account_id, |claim| {
-                let record = claim.unwrap().record;
-                let mut candidate = baseline.clone();
-                let mut account = pl_model::config::builtin_account_catalog()?
-                    .templates
-                    .into_iter()
-                    .find(|entry| entry.id.as_str() == "openai")
-                    .unwrap()
-                    .account;
-                account.authentication = AccountAuthenticationMethod::ChatGpt;
-                account.base_url = pl_model_auth::chatgpt::CODEX_RESOURCE.into();
-                account.bearer_token_env = None;
-                account.chatgpt_account = Some(record.account.clone());
-                account.chatgpt_session = Some(
-                    runtime
-                        .config_runtime
-                        .chatgpt_session(account_id, &record)?,
-                );
-                account.chatgpt_credentials = Some(record);
-                candidate
-                    .models
-                    .accounts
-                    .insert(AccountId::new(account_id)?, account);
-                fault_store.commit_config_with(
-                    &baseline,
-                    &candidate,
-                    &crate::config::credential_commit::CredentialIntents::for_account(
-                        account_id,
-                        &input.authentication,
-                    ),
-                    &|path, bytes| {
-                        pl_tool::workspace::write_file_atomically(path, bytes)?;
-                        calls.set(calls.get() + 1);
-                        if calls.get() == 1 {
-                            return Err(crate::PureError::ConfigError(
-                                "injected post-replacement failure".into(),
-                            ));
-                        }
-                        Ok(())
-                    },
-                )?;
-                Ok(())
+                assert!(claim.is_some());
+                anyhow::bail!("injected settings save failure")
             });
+        let failed: anyhow::Result<()> = failed;
         assert!(
             failed
-                .as_ref()
                 .unwrap_err()
                 .to_string()
-                .contains("injected post-replacement failure"),
-            "{failed:?}"
+                .contains("injected settings save failure")
         );
-        assert_eq!(calls.get(), 2);
         assert!(
             !runtime
                 .chatgpt_auth
@@ -840,7 +793,6 @@ mod tests {
                 .record
                 .is_some()
         );
-        fault_store.load_for_startup().unwrap();
         runtime
             .create_account(CreateAccountRequest {
                 operation_id: "correct-save".into(),

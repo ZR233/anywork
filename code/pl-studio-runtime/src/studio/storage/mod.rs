@@ -1,13 +1,13 @@
 pub(crate) mod calls;
 pub(crate) mod coordinator;
 pub(crate) mod history_migration;
-pub(crate) mod saved_tools;
-pub(crate) mod sqlite_util;
+#[cfg(test)]
+mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;
-pub(crate) mod tool_result_upgrade;
 pub(crate) mod tool_task;
-pub(in crate::studio) mod write_behind;
+#[cfg(test)]
+mod write_behind_tests;
 
 #[cfg(test)]
 mod schema_admission_tests {
@@ -44,7 +44,15 @@ mod schema_admission_tests {
                 };
                 for generation in 0..2 {
                     match family {
-                        "product" => StudioStore::open(&path).await?.close().await?,
+                        // Reopening an existing installation requires both databases, so seed
+                        // the calls ledger next to the product database for the reopen checks.
+                        "product" => {
+                            StudioStore::open(&path).await?.product().close().await?;
+                            CallsStore::prepare(&paths.calls_database())
+                                .await?
+                                .close()
+                                .await?;
+                        }
                         "calls" => CallsStore::prepare(&path).await?.close().await?,
                         _ => {
                             crate::history::HistoryStore::open(

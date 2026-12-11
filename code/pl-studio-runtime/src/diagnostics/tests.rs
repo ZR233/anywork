@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -17,37 +17,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::prelude::*;
 
-#[derive(Clone, Default)]
-pub(crate) struct DiagnosticCapture(Arc<Mutex<Vec<u8>>>);
-
-impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for DiagnosticCapture {
-    type Writer = tracing_subscriber::fmt::writer::MutexGuardWriter<'writer, Vec<u8>>;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        tracing_subscriber::fmt::MakeWriter::make_writer(self.0.as_ref())
-    }
-}
-
-impl DiagnosticCapture {
-    pub(crate) fn install(&self, directives: &str) -> tracing::subscriber::DefaultGuard {
-        tracing::subscriber::set_default(self.subscriber(directives).with(
-            tracing_subscriber::filter::filter_fn(super::allow_studio_diagnostic),
-        ))
-    }
-
-    fn subscriber(&self, directives: &str) -> impl tracing::Subscriber + Send + Sync + 'static {
-        tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::new(directives))
-            .with_ansi(false)
-            .without_time()
-            .with_writer(self.clone())
-            .finish()
-    }
-
-    pub(crate) fn text(&self) -> Result<String> {
-        Ok(String::from_utf8(self.0.lock().unwrap().clone())?)
-    }
-}
+#[path = "../../tests/support/diagnostic_capture.rs"]
+mod diagnostic_capture;
+use diagnostic_capture::DiagnosticCapture;
 
 const SECRET: &str = "synthetic-mcp-status-answer-572ea7";
 const STATUS: &str = "anywork_interaction_status";
@@ -212,7 +184,9 @@ async fn mcp_response_is_private_in_diagnostics_with_debug_and_trace() -> Result
         ("trace,rmcp=trace", false, QUERY),
     ] {
         let filtered = DiagnosticCapture::default();
-        let _subscriber = filtered.install(directives);
+        let _subscriber = tracing::subscriber::set_default(filtered.subscriber(directives).with(
+            tracing_subscriber::filter::filter_fn(super::allow_studio_diagnostic),
+        ));
         let http = exercise_http(json_response, tool).await?;
         let stdio =
             tokio::time::timeout(Duration::from_secs(5), exercise_stdio_codec(tool)).await??;

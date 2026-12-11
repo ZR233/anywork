@@ -5,6 +5,7 @@ use crate::studio::worktree::worktree_lease::{WorktreeLease, WorktreeLeaseOwnerK
 use crate::{ObservedResource, ObservedResourceCommand, StateError, StateOperation};
 use pl_lifecycle::CancellationToken;
 pub use pl_studio_protocol::recovery_types::*;
+use pl_studio_session::session_reads::ThreadAccess;
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -115,9 +116,10 @@ pub struct StudioRecoveryRegistry {
     updates: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
-enum ThreadAccess {
-    Read,
-    Execute,
+impl pl_studio_session::session_reads::RecoveryReadFacts for StudioRecoveryRegistry {
+    fn recovery_issues(&self) -> Vec<StudioRecoveryIssue> {
+        self.snapshot()
+    }
 }
 
 impl StudioRecoveryRegistry {
@@ -168,66 +170,12 @@ impl StudioRecoveryRegistry {
         workspace_id: &str,
         access: ThreadAccess,
     ) -> anyhow::Result<()> {
-        use crate::{StudioRecoveryImpact as Impact, StudioRecoveryIssueScope as Scope};
-        let issues = self
-            .snapshot()
-            .into_iter()
-            .filter(|issue| {
-                let applies = match issue.scope {
-                    Scope::Application => true,
-                    Scope::Project => false,
-                    Scope::Thread => {
-                        issue.thread_id.as_deref() == Some(thread_id)
-                            && (issue.workspace_id.is_none()
-                                || workspace_id.is_empty()
-                                || issue.workspace_id.as_deref() == Some(workspace_id))
-                    }
-                };
-                applies
-                    && match issue.impact {
-                        Impact::Advisory => false,
-                        Impact::ExecutionBlocked => matches!(access, ThreadAccess::Execute),
-                        Impact::AccessBlocked => true,
-                    }
-            })
-            .collect::<Vec<_>>();
-        if issues.is_empty() {
-            return Ok(());
-        }
-        Err(crate::StudioError::new(
-            crate::StudioErrorCode::Unavailable,
-            match access {
-                ThreadAccess::Execute => "Thread execution is blocked by recovery",
-                ThreadAccess::Read => "Thread access is blocked by recovery",
-            },
-            true,
+        pl_studio_session::session_reads::require_thread_access(
+            self.snapshot(),
+            thread_id,
+            workspace_id,
+            access,
         )
-        .with_details(serde_json::to_value(issues)?)
-        .into())
-    }
-
-    pub(crate) fn ensure_project_execution_access(&self, workspace_id: &str) -> anyhow::Result<()> {
-        use crate::{StudioRecoveryImpact as Impact, StudioRecoveryIssueScope as Scope};
-        let issues = self
-            .snapshot()
-            .into_iter()
-            .filter(|issue| {
-                (issue.scope == Scope::Application
-                    || (issue.scope == Scope::Project
-                        && issue.workspace_id.as_deref() == Some(workspace_id)))
-                    && issue.impact != Impact::Advisory
-            })
-            .collect::<Vec<_>>();
-        if issues.is_empty() {
-            return Ok(());
-        }
-        Err(crate::StudioError::new(
-            crate::StudioErrorCode::Unavailable,
-            "Project execution preparation is blocked by recovery",
-            true,
-        )
-        .with_details(serde_json::json!({"workspaceId": workspace_id, "issues": issues}))
-        .into())
     }
 
     pub(crate) fn apply_execution_workspace_check(

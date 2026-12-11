@@ -7,16 +7,8 @@ use crate::session::SessionRuntime;
 use crate::thread_assembler::ThreadAssemblyError;
 
 impl StudioRuntime {
-    /// 目录已有身份时只返回已物化代次。目录没有这一行时，才看尚未写入目录的在途准备。
     pub(super) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
-        if let Some((identity, _, _)) = self
-            .agent_facility
-            .directory_state
-            .agent_execution_identity(thread_id)
-        {
-            return self.sessions.get(&identity.session_id);
-        }
-        self.sessions.holding(thread_id)
+        self.session_reads.session_of(thread_id)
     }
 
     pub(super) fn require_session(
@@ -33,23 +25,15 @@ impl StudioRuntime {
         &self,
         roots: &[String],
     ) -> Result<SessionRuntime, ThreadAssemblyError> {
-        let mut session_id = None;
-        for root in roots {
-            let (identity, _, _) = self
-                .agent_facility
-                .directory_state
-                .agent_execution_identity(root)
-                .ok_or_else(|| ThreadAssemblyError::Identity(root.clone()))?;
-            match &session_id {
-                None => session_id = Some(identity.session_id),
-                Some(existing) if existing != &identity.session_id => {
-                    return Err(ThreadAssemblyError::Identity(root.clone()));
-                }
-                Some(_) => {}
-            }
-        }
-        let session_id = session_id
-            .ok_or_else(|| ThreadAssemblyError::Identity("archive scope is empty".into()))?;
-        self.sessions.materialize(&session_id)
+        self.session_service.session_for_roots(roots)
     }
+}
+
+/// 目录已有身份时只返回已物化代次。目录没有这一行时，才看尚未写入目录的在途准备。
+pub(super) fn locate_session(
+    sessions: &crate::session::SessionTable,
+    directory: &crate::studio::StudioDirectoryState,
+    thread_id: &str,
+) -> Option<SessionRuntime> {
+    sessions.resident_for_thread(directory, thread_id)
 }

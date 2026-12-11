@@ -5,47 +5,14 @@
 use super::cost::BridgeCostSummary;
 use serde::{Deserialize, Serialize};
 
-// 活动/存储 DTO 定义在兄弟模块 `thread_activity`，由 `types` 重导出；这里显式引入，不复制定义，
-// 也不做 `pub use` 以免与 `thread_activity::*` 产生同名 glob 歧义。
 use super::{
-    BridgeAgentExecution, BridgeCurrentCollectionRef, BridgeCurrentPlanHead,
-    BridgeCurrentStateField, BridgeDelegationMode, BridgeDelegationPreference,
-    BridgeNewThreadModelRoute, BridgeThreadActivity, BridgeThreadStorageState,
-    BridgeWorkflowStateKind,
+    BridgeAgentExecution, BridgeCurrentStateField, BridgeDelegationMode,
+    BridgeDelegationPreference, BridgeNewThreadModelRoute, BridgeWorkflowStateKind,
 };
 
 pub mod item;
 
 pub use item::*;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct BridgeThreadSnapshot {
-    pub schema_version: u32,
-    pub revision: u64,
-    pub thread: BridgeThread,
-    pub business_refs: BridgeThreadBusinessRefs,
-    pub active_turn: Option<BridgeTurn>,
-    pub interactions: Vec<BridgeInteractionRequest>,
-    pub model_route: Option<BridgeThreadModelRouteSnapshot>,
-    pub runtime: Option<BridgeThreadRuntimeSnapshot>,
-    /// 当前执行活动的权威小摘要；`None` 表示当前没有活动。
-    pub activity: Option<BridgeThreadActivity>,
-    /// Thread 存储状态；`None` 表示没有可报告的存储事实（不是“健康”）。
-    pub storage: Option<BridgeThreadStorageState>,
-    pub runtime_availability: BridgeThreadRuntimeAvailability,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeThreadBusinessRefs {
-    pub plan: Option<BridgeCurrentPlanHead>,
-    pub interactions: Option<BridgeCurrentCollectionRef>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BridgeThreadRuntimeAvailability {
-    Active,
-    Inactive,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

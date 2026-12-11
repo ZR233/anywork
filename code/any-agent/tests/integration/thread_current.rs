@@ -410,6 +410,36 @@ fn known_deliveries_win_unknown_pairs_and_nested_results_are_not_redispatched() 
 }
 
 #[test]
+fn clean_close_does_not_treat_an_applied_model_call_as_interrupted_work() {
+    use any_agent::thread::{ContinuationReason, ThreadLifecycle};
+
+    let epoch = RuntimeEpoch::new();
+    let mut current = ThreadCurrent::new("thread".into(), epoch);
+    current.state.lifecycle = ThreadLifecycle::Closed;
+    current.model_call = Some(saved_call(epoch, SavedModelPhase::Applied));
+    let restored: ThreadCurrent =
+        serde_json::from_slice(&serde_json::to_vec(&current).unwrap()).unwrap();
+    assert!(
+        restored.recovery_continuation().is_none(),
+        "an applied call alone is not unfinished work in a cleanly closed checkpoint"
+    );
+
+    // A real unfinished call without a live executor must still offer explicit continuation.
+    current.model_call = Some(saved_call(
+        epoch,
+        SavedModelPhase::Preparing {
+            pending_step_input: None,
+        },
+    ));
+    assert_eq!(
+        current
+            .recovery_continuation()
+            .and_then(|point| point.reason),
+        Some(ContinuationReason::ProcessInterrupted)
+    );
+}
+
+#[test]
 fn background_ack_keeps_original_message_identity_and_never_gets_second_tool_result() {
     let epoch = RuntimeEpoch::new();
     let mut current = ThreadCurrent::new("thread".into(), epoch);

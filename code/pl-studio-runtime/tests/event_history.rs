@@ -249,7 +249,7 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                 }
             }
         }
-        let reader = env.runtime.open_history_reader(&id, HISTORY_PROTOCOL_VERSION).await?;
+        let reader = env.runtime.sessions().open_history_reader(&id, HISTORY_PROTOCOL_VERSION).await?;
         let page = reader
             .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
             .await?;
@@ -453,7 +453,7 @@ return {first, second}"#});
                         .get("content")
                         .and_then(serde_json::Value::as_object)
                         .context("named question content")?;
-                    let resources = pl_studio_runtime::resource_store::FileResourceStore::new(
+                    let resources = pl_studio_storage::resource_store::FileResourceStore::new(
                         saved.root.join("resources"),
                     );
                     for (key, value) in contents {
@@ -463,7 +463,7 @@ return {first, second}"#});
                         let text = if let Some(text) = value.as_str() {
                             text.to_owned()
                         } else {
-                            let reference: pl_studio_runtime::resource_store::ResourceReference =
+                            let reference: pl_studio_storage::resource_store::ResourceReference =
                                 serde_json::from_value(value.clone())?;
                             ensure!(
                                 reader.timeline_resource(reference.id()).await?
@@ -617,6 +617,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         env.runtime.synchronize_thread_observation(&id).await?;
         let archive = env
             .runtime
+            .sessions()
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let before_deltas = archive.head().await?;
@@ -708,6 +709,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         .await?;
         let history = env
             .runtime
+            .sessions()
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let originals = history
@@ -859,6 +861,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
         ensure!(env.root_provider.recorded().len() == 1);
         let history = env
             .runtime
+            .sessions()
             .open_history_reader(id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let old_cut = history.capture().await?;
@@ -894,6 +897,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
             .await?;
         let route = paused.model_route.context("saved route")?.revision;
         env.runtime
+            .sessions()
             .submit_prompt_command(
                 id.clone(),
                 SubmitPromptRequest {
@@ -965,6 +969,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
         std::fs::create_dir(&path)?;
         let submitted = env
             .runtime
+            .sessions()
             .submit_prompt_command(
                 id.clone(),
                 SubmitPromptRequest {
@@ -1062,6 +1067,7 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
         ensure!(receipt["status"] == "running" && program_id != pid);
         let reader = env
             .runtime
+            .sessions()
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let check_originals = async {

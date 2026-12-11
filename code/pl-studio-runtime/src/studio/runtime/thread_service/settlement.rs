@@ -13,9 +13,9 @@ use crate::session::SessionRuntime;
 use crate::thread_assembler::ArchiveScopeSeal;
 
 use super::super::StudioRuntime;
-use super::super::residency::ThreadResidencyPins;
 use super::super::thread_title::ThreadTitleCancellationCause;
 use crate::studio::store::thread_archive::{ArchivePhase, ThreadArchiveOperation};
+use pl_studio_session::residency::ThreadResidencyPins;
 
 /// Pins for one sealed tree. The owner
 /// must retain it through directory publication.
@@ -31,12 +31,11 @@ impl TreeSettlementPipeline {
         let mut ids = ids.into_iter().collect::<Vec<_>>();
         ids.sort();
         ids.dedup();
-        let pins = runtime.residency.pin_many(ids.iter().cloned());
+        let pins = runtime
+            .session_service
+            .residency()
+            .pin_many(ids.iter().cloned());
         Self { _pins: pins, ids }
-    }
-
-    pub(super) fn ids(&self) -> &[String] {
-        &self.ids
     }
 
     pub(super) fn extend_ids(&mut self, extra: impl IntoIterator<Item = String>) {
@@ -53,23 +52,6 @@ impl TreeSettlementPipeline {
         for id in &self.ids {
             runtime.title_tasks.cancel(id, cause).await;
         }
-    }
-
-    /// Joins one sealed scope inside the archive close budget. The timeout error
-    /// keeps the caller's context; the inner join error is unchanged.
-    pub(super) async fn join_scope(
-        &self,
-        session: &SessionRuntime,
-        scope: &ArchiveScopeSeal,
-        timeout_context: &'static str,
-    ) -> Result<()> {
-        tokio::time::timeout(
-            super::super::ARCHIVE_TREE_SETTLE_TIMEOUT,
-            session.drain_archive_preparations(scope),
-        )
-        .await
-        .context(timeout_context)??;
-        Ok(())
     }
 
     /// Project archive joins every sealed root inside one shared close budget.

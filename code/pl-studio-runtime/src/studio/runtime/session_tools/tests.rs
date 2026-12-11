@@ -33,6 +33,7 @@ fn tool(
     Ok(SessionTool {
         definition: ToolDefinition::json(operation.name(), "Fixture", json!({"type": "object"}))?,
         bots: fixture.runtime.bots.clone(),
+        host: Arc::downgrade(fixture.runtime.connector_turn_backend.resources_for_test()),
         source_thread_id: SOURCE.into(),
         connector: source,
         operation,
@@ -40,32 +41,39 @@ fn tool(
     })
 }
 
-async fn call(tool: &SessionTool, fixture: &Fixture, id: &str, args: Value) -> Result<Value> {
-    let input = OpaquePayload::new("application/json", 1, args.to_string())?;
-    let result = timeout(
-        DEADLINE,
-        tool.run_admitted(
-            &fixture.runtime,
-            BOT,
-            input,
-            CallContext {
-                thread_id: SOURCE.into(),
-                turn_id: "bot-turn".into(),
-                call_id: id.into(),
-                cancellation: CancellationToken::new(),
-                grant: Default::default(),
-                context: Default::default(),
-                history_fence: 0,
-                model_projection: None,
-                tasks: None,
-                extensions: Default::default(),
-                catalog: Default::default(),
-                extension_sequence: 0,
-            },
-        ),
-    )
-    .await??;
-    result.data().cloned().context("JSON session tool result")
+// This fixture repeatedly drives the dispatcher without the tool registry's normal boxed
+// executor boundary. Preserve that boundary instead of inlining every dispatch into one test.
+fn call<'a>(
+    tool: &'a SessionTool,
+    id: &'a str,
+    args: Value,
+) -> futures::future::BoxFuture<'a, Result<Value>> {
+    Box::pin(async move {
+        let input = OpaquePayload::new("application/json", 1, args.to_string())?;
+        let result = timeout(
+            DEADLINE,
+            tool.run_admitted(
+                BOT,
+                input,
+                CallContext {
+                    thread_id: SOURCE.into(),
+                    turn_id: "bot-turn".into(),
+                    call_id: id.into(),
+                    cancellation: CancellationToken::new(),
+                    grant: Default::default(),
+                    context: Default::default(),
+                    history_fence: 0,
+                    model_projection: None,
+                    tasks: None,
+                    extensions: Default::default(),
+                    catalog: Default::default(),
+                    extension_sequence: 0,
+                },
+            ),
+        )
+        .await??;
+        result.data().cloned().context("JSON session tool result")
+    })
 }
 
 #[tokio::test]
@@ -125,12 +133,12 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         let read = tool(&fixture, source.clone(), Operation::Read)?;
         let search = tool(&fixture, source.clone(), Operation::Search)?;
         let list_tool = tool(&fixture, source, Operation::List)?;
-        let list = call(&list_tool, &fixture, "list", json!({"limit": 100})).await?;
+        let list = call(&list_tool, "list", json!({"limit": 100})).await?;
         assert!(
             list["state"]["data"]["value"].get("nextCursor").is_none(),
             "final list_sessions page must omit nextCursor: {list}"
         );
-        let null_list_err = call(&list_tool, &fixture, "list-null", json!({"cursor": null}))
+        let null_list_err = call(&list_tool, "list-null", json!({"cursor": null}))
             .await
             .unwrap_err()
             .downcast::<ToolError>()?;
@@ -138,7 +146,6 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         assert_eq!(null_list_err.diagnostic().path.as_deref(), Some("cursor"));
         let null_search_err = call(
             &search,
-            &fixture,
             "search-null",
             json!({"query": "x", "cursor": null}),
         )
@@ -166,7 +173,7 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
                 .context("uniform status field")?
                 .is_null()
         );
-        let hot = call(&get, &fixture, "hot", json!({"sessionId": id})).await?;
+        let hot = call(&get, "hot", json!({"sessionId": id})).await?;
         assert_eq!(hot["current"]["status"], "idle");
         assert_eq!(hot["current"]["executionPresent"], true);
         runtime.close_acp_session(target).await?;
@@ -182,7 +189,7 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         let hot_id = &hot_peer.target.thread_id;
         let spawns = tokio::fs::read(fixture.home.path().join("spawns")).await?;
         let rpc = tokio::fs::read(fixture.home.path().join("calls")).await?;
-        let cold = call(&get, &fixture, "cold", json!({"sessionId": id})).await?;
+        let cold = call(&get, "cold", json!({"sessionId": id})).await?;
         assert_eq!(cold["directory"]["threadId"], id);
         assert_eq!(cold["current"]["executionPresent"], false);
         assert!(cold["current"]["status"].is_null());
@@ -190,14 +197,13 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         let scope = json!({"queryClass": {"kind":"all"}});
         let page = call(
             &read,
-            &fixture,
             "cold-history",
             json!({"sessionId": id, "scope": scope}),
         )
         .await?;
         assert_eq!(page["availability"]["code"], "sessionNotOpen");
         assert!(page["historyPage"].is_null());
-        let page = call(&search, &fixture, "search", json!({"query": QUERY})).await?;
+        let page = call(&search, "search", json!({"query": QUERY})).await?;
         assert_eq!(page["unscannedSessions"][0]["sessionId"], id);
         assert_eq!(page["complete"], true);
         assert_eq!(page["coverageComplete"], false);
@@ -212,7 +218,6 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         }
         let native_page = call(
             &read,
-            &fixture,
             "native-history",
             json!({
                 "sessionId": native.id, "scope": scope
@@ -242,6 +247,20 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
     result?;
     shutdown?;
     provider_result?;
+    // The Runtime still holds its backend. A retained host must reject a late read
+    // once the actual shutdown latch is committed.
+    assert!(
+        runtime
+            .connector_turn_backend
+            .resources_for_test()
+            .ensure_open()
+            .is_err()
+    );
+    let list = tool(&fixture, connector(&fixture), Operation::List)?;
+    let closed = call(&list, "after-shutdown", json!({"limit": 100}))
+        .await
+        .unwrap_err();
+    assert!(format!("{closed:#}").contains("closed"), "{closed:#}");
     Ok(())
 }
 
@@ -255,8 +274,8 @@ async fn running_send_preserves_origin_and_delivers_retained_attachment_once() -
         Fixture::ready(&mut opened).await?;
         let target = opened.target.clone();
         let id = target.thread_id.clone();
-        let row = acp::directory_row(runtime, &id)?.context("ACP directory row")?;
-        let resident = acp::resident(runtime, &row)?.context("ACP owner")?;
+        let row = acp::directory_row(runtime.session_reads(), &id)?.context("ACP directory row")?;
+        let resident = acp::resident(runtime.session_reads(), &row)?.context("ACP owner")?;
         let mut activity = resident.resources.session()?.activity_changes();
         tokio::fs::write(root.join("mode"), "prompt-hold").await?;
         let first = runtime.acp_submit_composer(
@@ -276,7 +295,7 @@ async fn running_send_preserves_origin_and_delivers_retained_attachment_once() -
         source_mut.attachments.insert("retained".into(), ("picture.png".into(), attachment));
         let send = tool(&fixture, source, Operation::Send)?;
         let args = json!({"sessionId": id, "text": "接替上一轮", "attachmentIds": ["retained"]});
-        let replace = call(&send, &fixture, "replacement", args.clone());
+        let replace = call(&send, "replacement", args.clone());
         tokio::pin!(replace);
         let until_cancel = timeout(DEADLINE, activity.wait_for(|state| *state == Some(PromptActivity::Cancelling)));
         tokio::select! {
@@ -289,7 +308,7 @@ async fn running_send_preserves_origin_and_delivers_retained_attachment_once() -
         let receipt = replace.await?;
         assert_eq!(receipt["accepted"], true);
         assert_eq!(receipt["duplicate"], false);
-        let replay = call(&send, &fixture, "replacement", args).await?;
+        let replay = call(&send, "replacement", args).await?;
         assert_eq!(replay["inputId"], receipt["inputId"]);
         assert_eq!(replay["duplicate"], true);
         let observation = opened.observation.as_mut().context("ACP observation")?;
@@ -334,8 +353,8 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
         runtime
             .acp_submit_composer(target.clone(), "input".into(), "start".into(), vec![])
             .await?;
-        let row = acp::directory_row(runtime, &id)?.context("ACP directory row")?;
-        let resident = acp::resident(runtime, &row)?.context("ACP owner")?;
+        let row = acp::directory_row(runtime.session_reads(), &id)?.context("ACP directory row")?;
+        let resident = acp::resident(runtime.session_reads(), &row)?.context("ACP owner")?;
         let host = resident
             .resources
             .workflow_plan
@@ -379,15 +398,15 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
         let answer = tool(&fixture, source.clone(), Operation::Answer)?;
         let approve = tool(&fixture, source.clone(), Operation::ApprovePlan)?;
         let revise = tool(&fixture, source, Operation::RevisePlan)?;
-        let pending = call(&get, &fixture, "get-question", json!({"sessionId": id})).await?;
+        let pending = call(&get, "get-question", json!({"sessionId": id})).await?;
         assert_eq!(pending["pending"][0]["summary"][0]["id"], "city");
         assert!(!pending.to_string().contains("请选择城市"));
         let interaction = pending["pending"][0]["interactionId"].clone();
         let read_args = json!({"sessionId": id, "interactionId": interaction});
-        let full = call(&read, &fixture, "read-question", read_args.clone()).await?;
+        let full = call(&read, "read-question", read_args.clone()).await?;
         assert_eq!(full["detail"]["questions"][0]["question"], "请选择城市");
         assert!(
-            call(&approve, &fixture, "wrong-kind", read_args)
+            call(&approve, "wrong-kind", read_args)
                 .await
                 .is_err()
         );
@@ -395,7 +414,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
             "sessionId": id, "interactionId": interaction, "answers": {"city": ["上海"]}
         });
         for call_id in ["answer", "answer-retry"] {
-            let receipt = call(&answer, &fixture, call_id, answer_args.clone()).await?;
+            let receipt = call(&answer, call_id, answer_args.clone()).await?;
             assert_eq!(receipt["status"], "resolved");
             assert_eq!(receipt["interactionId"], interaction);
         }
@@ -404,16 +423,14 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
         assert!(
             format!(
                 "{:#}",
-                call(&answer, &fixture, "changed", changed)
+                call(&answer, "changed", changed)
                     .await
                     .unwrap_err()
             )
             .contains("conflict")
         );
         let wrong_kind = call(
-            &approve,
-            &fixture,
-            "resolved-wrong-kind",
+            &approve, "resolved-wrong-kind",
             json!({"sessionId": id, "interactionId": interaction}),
         )
         .await
@@ -445,7 +462,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
                 .await?
                 .into_parts()?;
             assert_eq!(reply["status"], "pending");
-            let summary = call(&get, &fixture, plan_id, json!({"sessionId": id})).await?;
+            let summary = call(&get, plan_id, json!({"sessionId": id})).await?;
             assert_eq!(
                 summary["pending"][0]["purpose"]["kind"],
                 "agentSessionPlanConfirmation"
@@ -453,7 +470,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
             assert!(!summary.to_string().contains("验证工具确认"));
             let mut args =
                 json!({"sessionId": id, "interactionId": summary["pending"][0]["interactionId"]});
-            let detail = call(&read, &fixture, plan_id, args.clone()).await?;
+            let detail = call(&read, plan_id, args.clone()).await?;
             assert_eq!(
                 detail["detail"]["plan"]["markdown"],
                 "# ACP 计划\n\n验证工具确认。"
@@ -461,19 +478,19 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
             if matches!(decision.operation, Operation::RevisePlan) {
                 args["feedback"] = json!("请拆分验证范围。");
             }
-            let receipt = call(decision, &fixture, plan_id, args.clone()).await?;
+            let receipt = call(decision, plan_id, args.clone()).await?;
             assert_eq!(receipt["status"], "resolved");
             let mut retry = args.clone();
             if matches!(decision.operation, Operation::RevisePlan) {
                 retry["feedback"] = json!("  请拆分验证范围。  ");
                 let mut different_feedback = args.clone();
                 different_feedback["feedback"] = json!("请替换验证范围。");
-                let conflict = call(&revise, &fixture, "different-feedback", different_feedback)
+                let conflict = call(&revise, "different-feedback", different_feedback)
                     .await
                     .unwrap_err();
                 assert!(format!("{conflict:#}").contains("conflict"));
             }
-            let receipt = call(decision, &fixture, "retry-plan-decision", retry).await?;
+            let receipt = call(decision, "retry-plan-decision", retry).await?;
             assert_eq!(receipt["status"], "resolved");
             let other = if matches!(decision.operation, Operation::RevisePlan) {
                 &approve
@@ -484,7 +501,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
             if matches!(other.operation, Operation::RevisePlan) {
                 args["feedback"] = json!("请拆分验证范围。");
             }
-            let conflict = call(other, &fixture, "opposite-plan-decision", args)
+            let conflict = call(other, "opposite-plan-decision", args)
                 .await
                 .unwrap_err();
             assert!(format!("{conflict:#}").contains("conflict"));
@@ -529,7 +546,6 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
         let scope = json!({"queryClass":{"kind":"all"}});
         let page = call(
             &read,
-            &fixture,
             "first",
             json!({
                 "sessionId": thread, "scope": scope, "demand": {"maxItems": 1, "maxBytes": 2048}
@@ -540,11 +556,10 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
         let cursor = &page["historyPage"]["next"];
         assert_eq!(first["kind"], "assistant");
         assert!(cursor.is_string());
-        let get = call(&get, &fixture, "get", json!({"sessionId": thread})).await?;
+        let get = call(&get, "get", json!({"sessionId": thread})).await?;
         assert_eq!(get["recentMessages"][0]["eventId"], first["eventId"]);
         let search = call(
             &search,
-            &fixture,
             "search",
             json!({
                 "sessionId": thread, "query": "跨项目文本"
@@ -562,7 +577,6 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
 
         let body = call(
             &read,
-            &fixture,
             "body",
             json!({
                 "sessionId": thread, "readScope": page["readScope"], "itemId": first["eventId"],
@@ -576,7 +590,6 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
 
         call(
             &send,
-            &fixture,
             "live",
             json!({"sessionId": thread, "text": "new turn"}),
         )
@@ -596,7 +609,6 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
 
         let second = call(
             &read,
-            &fixture,
             "next",
             json!({
                 "sessionId": thread, "readScope": page["readScope"], "before": cursor
@@ -611,7 +623,6 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
         assert!(second["historyPage"]["next"].is_null());
         call(
             &read,
-            &fixture,
             "close-scope",
             json!({
                 "sessionId": thread, "readScope": page["readScope"], "closeReadScope": true,
@@ -672,8 +683,10 @@ async fn prepare_permission(
 }
 
 async fn wait_for_pending_permission(fixture: &Fixture, thread: &str) -> Result<()> {
-    let row = acp::directory_row(&fixture.runtime, thread)?.context("ACP directory row")?;
-    let resident = acp::resident(&fixture.runtime, &row)?.context("resident ACP owner")?;
+    let row = acp::directory_row(fixture.runtime.session_reads(), thread)?
+        .context("ACP directory row")?;
+    let resident =
+        acp::resident(fixture.runtime.session_reads(), &row)?.context("resident ACP owner")?;
     timeout(
         DEADLINE,
         resident
@@ -763,9 +776,12 @@ async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Re
                 updated_at: 1,
             },
         );
-        let paths = runtime.store.registered_session_paths(&thread_id)?;
+        let paths = runtime
+            .store
+            .product()
+            .registered_session_paths(&thread_id)?;
         tokio::fs::create_dir_all(paths.root()).await?;
-        crate::agent_host::current_file::CurrentFile::new(paths.root().into(), thread_id.clone())
+        crate::agent_host::current_file::current_file(paths.root().into(), thread_id.clone())
             .save(current)
             .await?;
         let read = tool(&fixture, connector(&fixture), Operation::ReadInteraction)?;
@@ -777,7 +793,6 @@ async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Re
             .interaction_id;
         let detail = call(
             &read,
-            &fixture,
             "read-native",
             json!({"sessionId": thread_id, "interactionId": id}),
         )
@@ -821,33 +836,33 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
             prepare_permission(&fixture, options, raw_input.as_ref()).await?;
             runtime.acp_submit_composer(opened.target.clone(), attempt.into(), attempt.into(), Vec::new()).await?;
             wait_for_pending_permission(&fixture, &thread).await?;
-            let card = call(&get, &fixture, "get", json!({"sessionId": thread})).await?;
+            let card = call(&get, "get", json!({"sessionId": thread})).await?;
             assert_eq!(card["current"]["status"], "waitingInteraction");
             assert_eq!(card["pending"][0]["kind"], "toolApproval");
             assert_eq!(card["pending"][0]["summary"]["tool"], "fixture_tool");
             let id = card["pending"][0]["interactionId"].clone();
-            let detail = call(&read, &fixture, "read", json!({"sessionId": thread, "interactionId": id})).await?;
+            let detail = call(&read, "read", json!({"sessionId": thread, "interactionId": id})).await?;
             assert_tool_approval_detail(&detail, json!({
                 "name": "fixture_tool", "arguments": raw_input,
                 "workingDirectory": null, "parentAgentId": null
             }));
             wait_for_acp_event(&mut opened, |event| matches!(event, crate::AcpSessionEvent::Permission { .. })).await?;
-            let invalid = call(&decide, &fixture, "invalid-new-denial", json!({
+            let invalid = call(&decide, "invalid-new-denial", json!({
                 "sessionId": thread, "interactionId": id, "approve": false, "reason": " "
             })).await.unwrap_err();
             assert!(format!("{invalid:#}").contains("denials require a reason"));
 
             let mut args = json!({"sessionId": thread, "interactionId": id, "approve": approve, "reason": "fixture"});
             if attempt == "no-allow-once" {
-                let error = call(&decide, &fixture, attempt, args.clone()).await.unwrap_err();
+                let error = call(&decide, attempt, args.clone()).await.unwrap_err();
                 assert!(format!("{error:#}").contains("AllowOnce"));
-                let pending = call(&get, &fixture, "still-pending", json!({"sessionId": thread})).await?;
+                let pending = call(&get, "still-pending", json!({"sessionId": thread})).await?;
                 assert_eq!(pending["pending"][0]["interactionId"], id);
                 args["approve"] = json!(false);
             }
             let (first_call, concurrent) = tokio::join!(
-                call(&decide, &fixture, attempt, args.clone()),
-                call(&decide, &fixture, "concurrent", args.clone())
+                call(&decide, attempt, args.clone()),
+                call(&decide, "concurrent", args.clone())
             );
             assert_eq!(first_call?["status"], "resolved");
             assert_eq!(concurrent?["status"], "resolved");
@@ -859,22 +874,22 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
             }
             let mut retry = args.clone();
             retry["reason"] = json!("  fixture  ");
-            let duplicate = call(&decide, &fixture, "duplicate", retry).await?;
+            let duplicate = call(&decide, "duplicate", retry).await?;
             assert_eq!(duplicate["status"], "resolved");
             for (key, value) in [("approve", json!(!args["approve"].as_bool().unwrap())), ("reason", json!("changed"))] {
                 let mut changed = args.clone();
                 changed[key] = value;
-                let conflict = call(&decide, &fixture, "changed", changed).await.unwrap_err();
+                let conflict = call(&decide, "changed", changed).await.unwrap_err();
                 assert!(format!("{conflict:#}").contains("conflict"), "{key}: {conflict:#}");
             }
             let wrong_kind = tool(&fixture, connector(&fixture), Operation::ApprovePlan)?;
-            let conflict = call(&wrong_kind, &fixture, "wrong-kind", json!({"sessionId": thread, "interactionId": id}))
+            let conflict = call(&wrong_kind, "wrong-kind", json!({"sessionId": thread, "interactionId": id}))
                 .await.unwrap_err();
             assert!(format!("{conflict:#}").contains("conflict"));
             first.get_or_insert(args);
         }
 
-        let row = acp::directory_row(runtime, &thread)?.context("ACP member")?;
+        let row = acp::directory_row(runtime.session_reads(), &thread)?.context("ACP member")?;
         runtime.close_acp_session(opened.target.clone()).await?;
         drop(opened);
         let mut reopened = runtime.open_acp_session(recover_request(&fixture, &row)?).await?;
@@ -882,15 +897,15 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
         prepare_permission(&fixture, &[("persist", "allow_always")], None).await?;
         runtime.acp_submit_composer(reopened.target.clone(), "fresh".into(), "fresh".into(), Vec::new()).await?;
         wait_for_pending_permission(&fixture, &thread).await?;
-        let stale = call(&decide, &fixture, "stale", first.context("first permission")?).await.unwrap_err();
+        let stale = call(&decide, "stale", first.context("first permission")?).await.unwrap_err();
         assert!(format!("{stale:#}").contains("no longer pending in this instance"));
-        let pending = call(&get, &fixture, "fresh-pending", json!({"sessionId": thread})).await?;
+        let pending = call(&get, "fresh-pending", json!({"sessionId": thread})).await?;
         assert_eq!(pending["pending"].as_array().unwrap().len(), 1);
-        let permission = runtime.acp_pending_permissions(&reopened.target)?[0].id;
+        let permission = runtime.session_reads().acp_pending_permissions(&reopened.target)?[0].id;
         runtime.answer_acp_permission(reopened.target.clone(), crate::AcpPermissionId {
             instance: permission.instance, sequence: permission.sequence,
         }, Some("persist".into())).await?;
-        let desktop_replay = call(&decide, &fixture, "desktop-replay", json!({
+        let desktop_replay = call(&decide, "desktop-replay", json!({
             "sessionId": thread, "interactionId": pending["pending"][0]["interactionId"], "approve": true
         })).await?;
         assert_eq!(desktop_replay["status"], "resolved");
@@ -899,9 +914,9 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
         prepare_permission(&fixture, &[("once", "allow_once")], None).await?;
         let running = runtime.acp_submit_composer(reopened.target.clone(), "interrupt".into(), "interrupt".into(), Vec::new()).await?;
         wait_for_pending_permission(&fixture, &thread).await?;
-        let pending = call(&get, &fixture, "before-interrupt", json!({"sessionId": thread})).await?;
+        let pending = call(&get, "before-interrupt", json!({"sessionId": thread})).await?;
         runtime.interrupt_acp_session(reopened.target.clone(), running.run).await?;
-        let cancelled = call(&decide, &fixture, "cancelled", json!({
+        let cancelled = call(&decide, "cancelled", json!({
             "sessionId": thread, "interactionId": pending["pending"][0]["interactionId"], "approve": false, "reason": "interrupt"
         })).await.unwrap_err();
         assert!(format!("{cancelled:#}").contains("conflict: already cancelled"));
@@ -936,8 +951,8 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
             prepare_permission(&fixture, options, None).await?;
             runtime.acp_submit_composer(opened.target.clone(), attempt.into(), attempt.into(), vec![]).await?;
             wait_for_pending_permission(&fixture, &thread).await?;
-            let key = call(&get, &fixture, attempt, json!({"sessionId": thread})).await?["pending"][0]["interactionId"].clone();
-            let permission = runtime.acp_pending_permissions(&opened.target)?[0].id;
+            let key = call(&get, attempt, json!({"sessionId": thread})).await?["pending"][0]["interactionId"].clone();
+            let permission = runtime.session_reads().acp_pending_permissions(&opened.target)?[0].id;
             let permission = crate::AcpPermissionId { instance: permission.instance, sequence: permission.sequence };
             let args = |approve: bool, reason: Option<&str>| {
                 json!({"sessionId": thread, "interactionId": key, "approve": approve, "reason": reason})
@@ -952,13 +967,13 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
                     (false, false, None, json!({"outcome": "selected", "optionId": "deny"}))
                 }
                 "bot-fallback" => {
-                    let receipt = call(&decide, &fixture, attempt, args(false, Some("deny once"))).await?;
+                    let receipt = call(&decide, attempt, args(false, Some("deny once"))).await?;
                     assert_eq!(receipt["status"], "resolved");
                     (false, false, Some("deny once"), json!({"outcome": "cancelled"}))
                 }
                 _ => {
                     let desktop = runtime.answer_acp_permission(opened.target.clone(), permission, None);
-                    let bot = call(&decide, &fixture, attempt, args(true, None));
+                    let bot = call(&decide, attempt, args(true, None));
                     let (desktop, bot) = if attempt == "race-cancel-first" {
                         tokio::join!(biased; desktop, bot)
                     } else {
@@ -980,7 +995,7 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
                 }
             };
             for approve in [false, true] {
-                let replay = call(&decide, &fixture, "retry", args(approve, reason)).await;
+                let replay = call(&decide, "retry", args(approve, reason)).await;
                 if !cancelled && approve == approved {
                     assert_eq!(replay?["status"], "resolved", "{attempt}");
                 } else {
@@ -1009,7 +1024,7 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
         let old = opened.target.clone();
-        let row = acp::directory_row(runtime, &old.thread_id)?.context("ACP member")?;
+        let row = acp::directory_row(runtime.session_reads(), &old.thread_id)?.context("ACP member")?;
         let request = recover_request(&fixture, &row)?;
         runtime.close_acp_session(old.clone()).await?;
         drop(opened);
@@ -1018,13 +1033,13 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         let send = tool(&fixture, source.clone(), Operation::Send)?;
         let get = tool(&fixture, source.clone(), Operation::Get)?;
         let decide = tool(&fixture, source, Operation::DecideApproval)?;
-        let receipt = call(&send, &fixture, "cold-send", json!({
+        let receipt = call(&send, "cold-send", json!({
             "sessionId": old.thread_id, "text": "cold Bot input"
         })).await?;
         assert_eq!(receipt["accepted"], true);
         wait_for_pending_permission(&fixture, &old.thread_id).await?;
-        let opened_row = acp::directory_row(runtime, &old.thread_id)?.context("parked member")?;
-        let resident = acp::resident(runtime, &opened_row)?.context("parked owner")?;
+        let opened_row = acp::directory_row(runtime.session_reads(), &old.thread_id)?.context("parked member")?;
+        let resident = acp::resident(runtime.session_reads(), &opened_row)?.context("parked owner")?;
         let session = resident.resources.session()?.clone();
         assert!(!session.has_observation());
         let pending_run = session.snapshot().await?.active_run.context("parked active run")?;
@@ -1046,8 +1061,8 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         assert!(session.has_observation());
         Fixture::ready(&mut desktop).await?;
         wait_for_acp_event(&mut desktop, |event| matches!(event, crate::AcpSessionEvent::Permission { .. })).await?;
-        let pending = call(&get, &fixture, "pending", json!({"sessionId": old.thread_id})).await?;
-        call(&decide, &fixture, "allow", json!({
+        let pending = call(&get, "pending", json!({"sessionId": old.thread_id})).await?;
+        call(&decide, "allow", json!({
             "sessionId": old.thread_id, "interactionId": pending["pending"][0]["interactionId"], "approve": true
         })).await?;
         wait_for_acp_event(&mut desktop, |event| matches!(event, crate::AcpSessionEvent::Completed { .. })).await?;
@@ -1065,12 +1080,12 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         assert!(closed.local_complete && !closed.cleanup_timed_out, "{closed:?}");
         drop(desktop);
         prepare_permission(&fixture, &[("once", "allow_once")], None).await?;
-        call(&send, &fixture, "cold-close", json!({
+        call(&send, "cold-close", json!({
             "sessionId": old.thread_id, "text": "pending when closed"
         })).await?;
         wait_for_pending_permission(&fixture, &old.thread_id).await?;
-        let current_row = acp::directory_row(runtime, &old.thread_id)?.context("ACP member")?;
-        let resident = acp::resident(runtime, &current_row)?.context("retained ACP owner")?;
+        let current_row = acp::directory_row(runtime.session_reads(), &old.thread_id)?.context("ACP member")?;
+        let resident = acp::resident(runtime.session_reads(), &current_row)?.context("retained ACP owner")?;
         let closed = runtime.close_acp_session(resident.target.clone()).await?;
         assert!(closed.local_complete && !closed.cleanup_timed_out && closed.owner_failures.is_empty(), "{closed:?}");
         let outcome: Value = serde_json::from_slice(
@@ -1103,7 +1118,6 @@ async fn cold_send_reports_load_rejection_without_creating_or_prompting() -> Res
         let send = tool(&fixture, connector(&fixture), Operation::Send)?;
         let error = call(
             &send,
-            &fixture,
             "rejected",
             json!({
                 "sessionId": target.thread_id, "text": "must never reach the peer"

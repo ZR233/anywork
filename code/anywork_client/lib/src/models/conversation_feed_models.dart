@@ -177,8 +177,6 @@ final class SessionMetaSnapshot {
   ]);
 }
 
-enum WorkGroupStatus { active, completed, failed, cancelled }
-
 sealed class TimelineItem {
   const TimelineItem({required this.id});
   final String id;
@@ -300,21 +298,17 @@ final class TimelineWorkGroup extends TimelineItem {
     required this.lastSeq,
     this.afterBoundarySeq,
     this.beforeBoundarySeq,
-    required this.memberCount,
-    required this.summary,
-    required this.status,
-    this.startedAtMs,
-    this.finishedAtMs,
+    this.firstEventAtMs,
+    this.lastEventAtMs,
   });
   final int firstSeq;
   final int lastSeq;
   final int? afterBoundarySeq;
   final int? beforeBoundarySeq;
-  final int memberCount;
-  final String summary;
-  final WorkGroupStatus status;
-  final int? startedAtMs;
-  final int? finishedAtMs;
+
+  /// Timestamps of the first and last work facts in commit order, not tool lifetimes.
+  final int? firstEventAtMs;
+  final int? lastEventAtMs;
   @override
   int get seq => lastSeq;
   @override
@@ -326,11 +320,8 @@ final class TimelineWorkGroup extends TimelineItem {
           lastSeq == other.lastSeq &&
           afterBoundarySeq == other.afterBoundarySeq &&
           beforeBoundarySeq == other.beforeBoundarySeq &&
-          memberCount == other.memberCount &&
-          summary == other.summary &&
-          status == other.status &&
-          startedAtMs == other.startedAtMs &&
-          finishedAtMs == other.finishedAtMs;
+          firstEventAtMs == other.firstEventAtMs &&
+          lastEventAtMs == other.lastEventAtMs;
   @override
   int get hashCode => Object.hashAll([
     TimelineWorkGroup,
@@ -339,11 +330,8 @@ final class TimelineWorkGroup extends TimelineItem {
     lastSeq,
     afterBoundarySeq,
     beforeBoundarySeq,
-    memberCount,
-    summary,
-    status,
-    startedAtMs,
-    finishedAtMs,
+    firstEventAtMs,
+    lastEventAtMs,
   ]);
 }
 
@@ -443,6 +431,7 @@ final class TimelineConnectionNotice extends TimelineItem {
   const TimelineConnectionNotice({
     required super.id,
     required this.seq,
+    this.previousBoundarySeq,
     this.turnId,
     this.entityId,
     required this.scope,
@@ -458,13 +447,10 @@ final class TimelineConnectionNotice extends TimelineItem {
     this.reason,
     this.reasonRef,
     this.durationMs,
-    this.incidentResolved = false,
-    this.disconnectedAtMs,
-    this.disconnectAttempt,
-    this.reconnectedAtMs,
     this.occurredAtMs,
   });
   final int seq;
+  final int? previousBoundarySeq;
   final String? turnId;
   final String? entityId;
   final String scope;
@@ -480,10 +466,6 @@ final class TimelineConnectionNotice extends TimelineItem {
   final String? reason;
   final ResourceContentRef? reasonRef;
   final int? durationMs;
-  final bool incidentResolved;
-  final int? disconnectedAtMs;
-  final int? disconnectAttempt;
-  final int? reconnectedAtMs;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -491,6 +473,7 @@ final class TimelineConnectionNotice extends TimelineItem {
       other is TimelineConnectionNotice &&
           id == other.id &&
           seq == other.seq &&
+          previousBoundarySeq == other.previousBoundarySeq &&
           turnId == other.turnId &&
           entityId == other.entityId &&
           scope == other.scope &&
@@ -506,16 +489,13 @@ final class TimelineConnectionNotice extends TimelineItem {
           reason == other.reason &&
           reasonRef == other.reasonRef &&
           durationMs == other.durationMs &&
-          incidentResolved == other.incidentResolved &&
-          disconnectedAtMs == other.disconnectedAtMs &&
-          disconnectAttempt == other.disconnectAttempt &&
-          reconnectedAtMs == other.reconnectedAtMs &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
     TimelineConnectionNotice,
     id,
     seq,
+    previousBoundarySeq,
     turnId,
     entityId,
     scope,
@@ -531,10 +511,6 @@ final class TimelineConnectionNotice extends TimelineItem {
     reason,
     reasonRef,
     durationMs,
-    incidentResolved,
-    disconnectedAtMs,
-    disconnectAttempt,
-    reconnectedAtMs,
     occurredAtMs,
   ]);
 }
@@ -1239,16 +1215,6 @@ final class TimelineAppend extends TimelinePatch {
       other is TimelineAppend && listEquals(items, other.items);
   @override
   int get hashCode => Object.hashAll([TimelineAppend, Object.hashAll(items)]);
-}
-
-final class TimelineUpdate extends TimelinePatch {
-  const TimelineUpdate({required this.item});
-  final TimelineItem item;
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) || other is TimelineUpdate && item == other.item;
-  @override
-  int get hashCode => Object.hashAll([TimelineUpdate, item]);
 }
 
 final class TimelineRemove extends TimelinePatch {

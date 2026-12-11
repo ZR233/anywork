@@ -134,6 +134,7 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     };
     runtime
         .store
+        .product()
         .persist_directory_summaries(&DirectoryDelta::upsert_project(owner))
         .await?;
     assert!(
@@ -147,11 +148,12 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     );
     let before_entry = runtime
         .store
+        .product()
         .workspaces()
         .get("project-canonical-standalone")
         .context("canonical owner")?;
     let before_document =
-        tokio::fs::read_to_string(runtime.store.paths().workspaces_file()).await?;
+        tokio::fs::read_to_string(runtime.store.product().paths().workspaces_file()).await?;
 
     let project = runtime
         .prepare_standalone_workspace_at(Some(temp.path().join("ignored-root")))
@@ -168,13 +170,14 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     assert_eq!(
         runtime
             .store
+            .product()
             .workspaces()
             .get(&project.id)
             .context("replayed owner")?,
         before_entry
     );
     assert_eq!(
-        tokio::fs::read_to_string(runtime.store.paths().workspaces_file()).await?,
+        tokio::fs::read_to_string(runtime.store.product().paths().workspaces_file()).await?,
         before_document,
         "event repair must not alter the canonical document or its revision"
     );
@@ -260,7 +263,13 @@ async fn standalone_threads_use_exclusive_directories_and_restore_without_rebind
         first.workspace_path
     );
     assert_eq!(
-        runtime.store.read_project(&project.id).await?.unwrap().kind,
+        runtime
+            .store
+            .product()
+            .read_project(&project.id)
+            .await?
+            .unwrap()
+            .kind,
         WorkspaceKind::Standalone
     );
     runtime
@@ -386,8 +395,9 @@ async fn standalone_draft_recovers_the_same_workspace_after_interrupted_promotio
     let project = runtime
         .prepare_standalone_workspace_at(Some(temp.path().join("standalone")))
         .await?;
-    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime.sessions().get_or_create_session_draft().await?;
     let draft = runtime
+        .sessions()
         .save_session_draft(
             draft.identity.thread_id.clone(),
             draft.revision,
@@ -410,6 +420,7 @@ async fn standalone_draft_recovers_the_same_workspace_after_interrupted_promotio
     };
     let target = runtime
         .store
+        .product()
         .paths()
         .session_paths(&project.id, draft.identity.thread_id.as_str())?
         .root()
@@ -466,8 +477,9 @@ async fn rejected_standalone_acp_draft_can_edit_without_removing_its_workspace()
     let project = runtime
         .prepare_standalone_workspace_at(Some(fixture.home.path().join("standalone")))
         .await?;
-    let original = runtime.get_or_create_session_draft().await?;
+    let original = runtime.sessions().get_or_create_session_draft().await?;
     let saved = runtime
+        .sessions()
         .save_session_draft(
             original.identity.thread_id,
             original.revision,
@@ -511,12 +523,13 @@ async fn rejected_standalone_acp_draft_can_edit_without_removing_its_workspace()
     assert!(individual_root.is_dir());
     let sentinel = individual_root.join("user-content.txt");
     std::fs::write(&sentinel, b"keep workspace data")?;
-    let reopened = runtime.reopen_session_draft(request).await?;
+    let reopened = runtime.sessions().reopen_session_draft(request).await?;
     assert_ne!(reopened.identity, saved.identity);
     assert_eq!(reopened.content, saved.content);
     assert_eq!(std::fs::read(sentinel)?, b"keep workspace data");
     assert_eq!(
         runtime
+            .sessions()
             .read_session_draft_attachment(
                 reopened.identity.thread_id,
                 reopened.attachments[0].id.clone(),

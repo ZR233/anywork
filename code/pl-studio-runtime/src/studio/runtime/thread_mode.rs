@@ -1,6 +1,7 @@
 //! Product Mode changes are a single idle core transaction followed by directory projection.
 use super::StudioRuntime;
 use crate::instruction::INSTRUCTIONS_EXTENSION;
+use crate::mode::SavedThreadModeExt;
 use crate::mode::{MODE_EXTENSION, RegisteredThreadMode, ThreadModeId};
 use crate::studio::model_binding::{self, NativeBundleOwner, NativeModelConfiguration};
 use any_agent::thread::{AgentHost, RuntimeBundle, ThreadSnapshot};
@@ -127,6 +128,8 @@ impl StudioRuntime {
             &self.config_runtime,
             &candidate,
             self.store.location_resolver(thread_id),
+            &self.thread_modes,
+            self.thread_factory.instructions().clone(),
         )?;
         if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());

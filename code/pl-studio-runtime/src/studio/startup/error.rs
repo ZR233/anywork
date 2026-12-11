@@ -1,4 +1,6 @@
-use sea_orm::{DbErr, RuntimeErr, SqlxError};
+use pl_studio_storage::migration_policy as storage_policy;
+use pl_studio_storage::studio_objects::PersistentDataError;
+use sea_orm::DbErr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioStartupErrorKind {
@@ -10,6 +12,22 @@ pub enum StudioStartupErrorKind {
     Cancelled,
     Internal,
 }
+
+/// The home has a pending recovery, but this startup cannot resume it.
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(
+    feature = "config-document-migration",
+    error(
+        "unfinished startup recovery; use a host that supports interactive startup recovery; original materials preserved"
+    )
+)]
+#[cfg_attr(
+    not(feature = "config-document-migration"),
+    error(
+        "unfinished startup recovery; use a full build on a host that supports interactive startup recovery; original materials preserved"
+    )
+)]
+pub(crate) struct PendingStartupRecovery;
 
 /// A startup step failed before the runtime was published. Its source retains the original cause.
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +55,13 @@ impl StudioStartupError {
     pub(crate) fn input(step: &'static str, source: impl Into<anyhow::Error>) -> Self {
         let source = source.into();
         let kind = if source.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<crate::ConfigRuntimeError>(),
+                Some(crate::ConfigRuntimeError::MaintenanceRequired(_))
+            )
+        }) {
+            StudioStartupErrorKind::RecoveryRequired
+        } else if source.chain().any(|cause| {
             matches!(
                 cause.downcast_ref::<crate::ConfigRuntimeError>(),
                 Some(crate::ConfigRuntimeError::RequiredConfiguration { .. })
@@ -70,42 +95,11 @@ impl StudioStartupError {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("invalid persistent data: {0}")]
-struct PersistentDataError(String);
+pub(crate) use pl_studio_storage::migration_policy::{
+    StorageMigrationFailed, data_error, migration_error,
+};
 
-/// Domain context around the official migrator error; the original cause remains in the chain.
-#[derive(Debug, thiserror::Error)]
-#[error("{storage} SQLite migration step {step} failed; existing data preserved")]
-struct StorageMigrationFailed {
-    storage: &'static str,
-    step: String,
-}
-
-pub(crate) fn migration_error(
-    storage: &'static str,
-    step: impl Into<String>,
-    error: impl Into<anyhow::Error>,
-) -> anyhow::Error {
-    error.into().context(StorageMigrationFailed {
-        storage,
-        step: step.into(),
-    })
-}
-
-pub(crate) fn data_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
-    let error = error.into();
-    let message = error.to_string();
-    error.context(PersistentDataError(message))
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("startup resource cleanup failed")]
-struct CleanupFailure;
-
-pub(crate) fn cleanup_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
-    error.into().context(CleanupFailure)
-}
+use pl_studio_storage::product_database::CleanupFailure;
 
 /// Mark errors originating in a decoder/validator, while preserving access failures.
 pub(crate) fn input_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
@@ -173,61 +167,21 @@ fn is_data_error(error: &anyhow::Error) -> bool {
                 || cause
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|error| error.kind() == std::io::ErrorKind::InvalidData)
-                || cause.downcast_ref::<DbErr>().is_some_and(sqlite_data_error)
+                || cause
+                    .downcast_ref::<DbErr>()
+                    .is_some_and(storage_policy::sqlite_data_error)
         })
 }
 
 fn has_environment_error(error: &anyhow::Error) -> bool {
     let storage_migration = is_storage_migration(error);
     error.is::<CleanupFailure>()
+        || storage_policy::has_environment_error(error, storage_migration)
         || error.chain().any(|cause| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() != std::io::ErrorKind::InvalidData)
-                || cause.downcast_ref::<crate::PureError>().is_some_and(|error| {
-                    matches!(error, crate::PureError::Io(io) if io.kind() != std::io::ErrorKind::InvalidData)
-                })
-                || cause
-                    .downcast_ref::<DbErr>()
-                    .is_some_and(|error| {
-                        !sqlite_data_error(error)
-                            && !(storage_migration && sqlite_constraint_error(error))
-                    })
+            cause.downcast_ref::<crate::PureError>().is_some_and(|error| {
+                matches!(error, crate::PureError::Io(io) if io.kind() != std::io::ErrorKind::InvalidData)
+            })
         })
-}
-
-fn sqlite_constraint_error(error: &DbErr) -> bool {
-    match error {
-        DbErr::Conn(RuntimeErr::SqlxError(error))
-        | DbErr::Exec(RuntimeErr::SqlxError(error))
-        | DbErr::Query(RuntimeErr::SqlxError(error)) => match error.as_ref() {
-            SqlxError::Database(error) => error
-                .code()
-                .as_deref()
-                .and_then(|code| code.parse::<i32>().ok())
-                .is_some_and(|code| code & 0xff == 19),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn sqlite_data_error(error: &DbErr) -> bool {
-    match error {
-        DbErr::Conn(RuntimeErr::SqlxError(error))
-        | DbErr::Exec(RuntimeErr::SqlxError(error))
-        | DbErr::Query(RuntimeErr::SqlxError(error)) => match error.as_ref() {
-            SqlxError::Database(error) => error
-                .code()
-                .as_deref()
-                .and_then(|code| code.parse::<i32>().ok())
-                .is_some_and(|code| matches!(code & 0xff, 11 | 26)),
-            SqlxError::ColumnDecode { .. } | SqlxError::Decode(_) => true,
-            _ => false,
-        },
-        DbErr::Type(_) | DbErr::Json(_) => true,
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -291,7 +245,7 @@ mod tests {
             .execute_unprepared("INSERT INTO guarded_input VALUES (0)")
             .await
             .expect_err("the actual SQLite CHECK constraint must reject the value");
-        assert!(sqlite_constraint_error(&unscoped));
+        assert!(storage_policy::sqlite_constraint_error(&unscoped));
         assert_eq!(
             StudioStartupError::input("history", unscoped).kind,
             StudioStartupErrorKind::Environment,
@@ -318,7 +272,7 @@ mod tests {
             .execute_unprepared("INSERT INTO guarded_input VALUES (1)")
             .await
             .expect_err("the actual query-only connection must reject the valid write");
-        assert!(!sqlite_constraint_error(&read_only));
+        assert!(!storage_policy::sqlite_constraint_error(&read_only));
         assert_eq!(
             StudioStartupError::input(
                 "history",

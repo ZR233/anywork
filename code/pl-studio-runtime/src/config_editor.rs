@@ -262,13 +262,17 @@ impl AccountEdit {
     /// reverting an unrelated route.  Single account commands are deliberately
     /// constrained to an existing id or a new id; identity changes have their
     /// own explicit removal/rename workflow and cannot silently rewrite routes.
-    pub fn to_single_config(&self, current: &StudioConfig) -> Result<StudioConfig> {
+    pub fn to_single_config(
+        &self,
+        current: &StudioConfig,
+        agents: &dyn crate::config::AgentDefinitionCatalog,
+    ) -> Result<StudioConfig> {
         let account_key = self.account_key()?;
         let account_id = AccountId::new(account_key)?;
         let edited = self.to_account_config(current.models.accounts.get(&account_id))?;
         let mut next = current.clone();
         next.models.accounts.insert(edited.id, edited.config);
-        next.validate_declarations()?;
+        next.validate_declarations(|| crate::config::system_profile_ids(agents))?;
         Ok(next)
     }
 }
@@ -280,6 +284,7 @@ pub fn remove_account(
     current: &StudioConfig,
     account_key: &str,
     replacement_key: Option<&str>,
+    agents: &dyn crate::config::AgentDefinitionCatalog,
 ) -> Result<StudioConfig> {
     if current.models.accounts.len() <= 1 {
         return Err(PureError::ConfigError(
@@ -357,7 +362,7 @@ pub fn remove_account(
     for route in next.mode_model_routes.values_mut() {
         migrate_route(route)?;
     }
-    next.validate_declarations()?;
+    next.validate_declarations(|| crate::config::system_profile_ids(agents))?;
     Ok(next)
 }
 

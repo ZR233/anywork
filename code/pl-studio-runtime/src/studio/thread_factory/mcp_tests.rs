@@ -142,32 +142,34 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
         .services
         .worktrees
         .reserve_workspace(&owner.thread_id, WorkspaceEndpoint::Local)?;
-    scope.prepare_binding(ToolBinding {
-        assignment: None,
-        workspace_usage: usage.downgrade(),
-        lifetime: lifetime.clone(),
-        incarnation: incarnation.clone(),
-        authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
-        catalog: None,
-        policy_key: String::new(),
-        policies: BTreeMap::new(),
-        project: WorkspaceRecord {
-            id: "early-close-project".into(),
-            kind: crate::WorkspaceKind::Project,
-            name: "early-close-project".into(),
-            path: root.to_string_lossy().into_owned(),
-            ssh_alias: None,
-            updated_at: 0,
-        },
-        workspace: ToolWorkspace::new(pl_tool::workspace::AgentWorkspace::local(root)),
-        execution_facts: Vec::new(),
-        workspace_unavailable: false,
-        workspace_authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
-        remote: None,
-        ssh_profile: None,
-        lsp_lease: None,
-        lsp_binding_id: None,
-    })?;
+    scope
+        .tool_binding
+        .prepare_binding(any_agent::thread::RuntimeBinding::new(ToolBinding {
+            assignment: None,
+            workspace_usage: usage.downgrade(),
+            lifetime: lifetime.clone(),
+            incarnation: incarnation.clone(),
+            authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
+            catalog: None,
+            policy_key: String::new(),
+            policies: BTreeMap::new(),
+            project: WorkspaceRecord {
+                id: "early-close-project".into(),
+                kind: crate::WorkspaceKind::Project,
+                name: "early-close-project".into(),
+                path: root.to_string_lossy().into_owned(),
+                ssh_alias: None,
+                updated_at: 0,
+            },
+            workspace: ToolWorkspace::new(pl_tool::workspace::AgentWorkspace::local(root)),
+            execution_facts: Vec::new(),
+            workspace_unavailable: false,
+            workspace_authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
+            remote: None,
+            ssh_profile: None,
+            lsp_lease: None,
+            lsp_binding_id: None,
+        }))?;
     scope.mcp.attach(&owner);
     factory.bind_resource_scope(&owner.thread_id, &scope)?;
     if fail_watcher {
@@ -643,7 +645,9 @@ mod refresh_tests {
         let other_before = fixture.config.mcp_catalog_snapshot(&other_scope)?;
         let host_state = host.read_snapshot();
         let other_state = other.read_snapshot();
-        let paths = ConfigPaths::from_config_dir(store.paths().home().join("isolated-test-config"));
+        let paths = ConfigPaths::from_config_dir(
+            store.product().paths().home().join("isolated-test-config"),
+        );
         std::fs::create_dir_all(paths.mcp_host_dir())?;
         let peer = temp.path().join("peer.py");
         std::fs::write(&peer, mcp_stdio::STDIO_MCP_SCRIPT)?;
@@ -755,7 +759,7 @@ mod refresh_tests {
         let fixture = close_factory(&store)?;
         let factory = &fixture.factory;
         let paths = crate::config::ConfigPaths::from_config_dir(
-            store.paths().home().join("isolated-test-config"),
+            store.product().paths().home().join("isolated-test-config"),
         );
         let directory = paths.mcp_host_dir();
         let saved_directory = directory.with_extension("saved");

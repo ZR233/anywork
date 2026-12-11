@@ -19,6 +19,13 @@ pub(crate) struct EvaluationGroup {
 }
 
 impl EvaluationGroup {
+    pub(crate) fn storage_group(&self) -> pl_studio_storage::agent_evaluations::EvaluationGroup {
+        pl_studio_storage::agent_evaluations::EvaluationGroup {
+            scope: self.scope.clone(),
+            model_id: self.model_id.clone(),
+        }
+    }
+
     pub(super) fn for_route(
         config: &crate::StudioConfig,
         route: &pl_model::config::ResolvedModelRoute,
@@ -113,3 +120,6 @@ fn service_address(base_url: &str) -> Option<String> {
         url.path().trim_end_matches('/')
     ))
 }
+
+#[cfg(test)]
+mod tests;

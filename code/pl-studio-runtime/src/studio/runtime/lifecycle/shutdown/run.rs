@@ -59,25 +59,6 @@ impl StudioRuntime {
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct ShutdownLatch {
-    committed: tokio_util::sync::CancellationToken,
-}
-
-impl ShutdownLatch {
-    pub(crate) fn arm(&self) {
-        self.committed.cancel();
-    }
-
-    pub(crate) fn is_committed(&self) -> bool {
-        self.committed.is_cancelled()
-    }
-
-    pub(crate) async fn committed(&self) {
-        self.committed.cancelled().await;
-    }
-}
-
 /// 同一次退出关闭运行的共享完成句柄。
 ///
 /// `report` 是一个共享的 `watch` 完成状态，不引用 runtime，因此不会与持有它的

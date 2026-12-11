@@ -153,11 +153,8 @@ TimelineItem _timelineItemFromFrb(
       row.beforeBoundarySeq,
       'next boundary sequence',
     ),
-    memberCount: row.memberCount,
-    summary: row.summary,
-    status: WorkGroupStatus.values.byName(row.status.name),
-    startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
-    finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
+    firstEventAtMs: _timelineMillisFromFrb(row.firstEventAtMs),
+    lastEventAtMs: _timelineMillisFromFrb(row.lastEventAtMs),
   ),
   final frb_presentation.BridgeTimelineItem_Compaction row =>
     TimelineCompaction(
@@ -196,6 +193,10 @@ TimelineItem _timelineItemFromFrb(
     TimelineConnectionNotice(
       id: row.id,
       seq: exactTimelineInt(row.seq, 'sequence'),
+      previousBoundarySeq: _exactNullableTimelineInt(
+        row.previousBoundarySeq,
+        'previous boundary sequence',
+      ),
       turnId: row.turnId,
       entityId: row.entityId,
       scope: row.scope,
@@ -216,10 +217,6 @@ TimelineItem _timelineItemFromFrb(
         row.durationMs,
         'connection duration',
       ),
-      incidentResolved: row.incidentResolved,
-      disconnectedAtMs: _timelineMillisFromFrb(row.disconnectedAtMs),
-      disconnectAttempt: row.disconnectAttempt,
-      reconnectedAtMs: _timelineMillisFromFrb(row.reconnectedAtMs),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_TurnOutcome row =>
@@ -457,9 +454,6 @@ TimelinePatch _timelinePatchFromFrb(
     ),
   frb_presentation.BridgeTimelinePatch_Append(:final items) => TimelineAppend(
     items: items.map(_timelineItemFromFrb),
-  ),
-  frb_presentation.BridgeTimelinePatch_Update(:final item) => TimelineUpdate(
-    item: _timelineItemFromFrb(item),
   ),
   frb_presentation.BridgeTimelinePatch_Remove(:final itemId) => TimelineRemove(
     itemId: itemId,

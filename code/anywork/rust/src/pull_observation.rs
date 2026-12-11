@@ -1,10 +1,11 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pl_lifecycle::ManagedResource;
+use pl_lifecycle::{Managed, ManagedResource, ScopeHandle};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::api::studio::subscription::error::{close_error, open_error};
 use crate::api::studio::types::BridgeError;
 
 /// Source capability required by [`ManagedPullObservation`].
@@ -105,6 +106,57 @@ impl<S: PullObservationSource> ManagedResource for ManagedPullObservation<S> {
     }
 }
 
+/// 桥接侧唯一的拉取句柄：作用域登记、单飞准入与关闭重试只在这里实现一次。
+///
+/// FRB 只能导出具体类型，所以各观察仍保留自己的具名句柄，但它们只做委托；
+/// 登记先于首帧、Busy 错误、关闭与重试语义不再随类型复制。
+pub(crate) struct BridgePullObservation<S: PullObservationSource> {
+    inner: Managed<ManagedPullObservation<S>>,
+}
+
+impl<S: PullObservationSource> BridgePullObservation<S> {
+    /// 先在 `scope` 登记创建工作再构造源；迟到的源仍归同一作用域，失败的关闭保留原资源。
+    ///
+    /// `create` 拿到本次登记的作用域 token：异步源在创建期间即可被同一作用域取消，
+    /// 同步源可以忽略该 token 直接返回就绪的源。
+    pub(crate) async fn open<F, Fut>(
+        scope: &ScopeHandle<BridgeError>,
+        label: &'static str,
+        busy_message: &'static str,
+        create: F,
+    ) -> Result<Self, BridgeError>
+    where
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<S, BridgeError>> + Send + 'static,
+    {
+        let inner = scope
+            .open(label, move |shutdown| async move {
+                let source = create(shutdown.clone()).await?;
+                Ok(ManagedPullObservation::new(source, shutdown, busy_message))
+            })
+            .await
+            .map_err(open_error)?;
+        Ok(Self { inner })
+    }
+
+    pub(crate) async fn next(&self) -> Result<Option<S::Frame>, BridgeError> {
+        self.inner.get().next().await
+    }
+
+    pub(crate) fn source(&self) -> &S {
+        &self.inner.get().source
+    }
+
+    pub(crate) fn request_close(&self) {
+        self.inner.request_close();
+    }
+
+    /// 取消或超时保留同一个已登记 owner，供显式重试。
+    pub(crate) async fn close(&self) -> Result<(), BridgeError> {
+        self.inner.retry_close().await.map_err(close_error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,12 +235,8 @@ mod tests {
         }
     }
 
-    fn observation(
-        fail_first_close: bool,
-        shutdown: CancellationToken,
-    ) -> (ManagedPullObservation<Source>, watch::Sender<u64>) {
-        let (updates, receiver) = watch::channel(0);
-        let source = Source {
+    fn source(fail_first_close: bool, receiver: watch::Receiver<u64>) -> Source {
+        Source {
             receiver: Mutex::new(Some(receiver)),
             cancellation: CancellationToken::new(),
             drained: Notify::new(),
@@ -206,11 +254,114 @@ mod tests {
                 correlation_id: "original-source-attempt".into(),
                 details_json: Some(r#"{"receiver":"original"}"#.into()),
             },
-        };
+        }
+    }
+
+    fn observation(
+        fail_first_close: bool,
+        shutdown: CancellationToken,
+    ) -> (ManagedPullObservation<Source>, watch::Sender<u64>) {
+        let (updates, receiver) = watch::channel(0);
         (
-            ManagedPullObservation::new(source, shutdown, "one read only"),
+            ManagedPullObservation::new(
+                source(fail_first_close, receiver),
+                shutdown,
+                "one read only",
+            ),
             updates,
         )
+    }
+
+    // The scope-owned source must stay observable to the test after registration moved it.
+    impl PullObservationSource for std::sync::Arc<Source> {
+        type Frame = u64;
+
+        async fn next(&self) -> Result<Option<u64>, BridgeError> {
+            (**self).next().await
+        }
+
+        fn request_close(&self) {
+            (**self).request_close();
+        }
+
+        async fn close(&self) -> Result<(), BridgeError> {
+            (**self).close().await
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_handle_retries_a_failed_release_of_the_registered_source() {
+        use pl_lifecycle::ScopeOwner;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let owner = ScopeOwner::new("bridge-pull", tokio::runtime::Handle::current());
+        let (updates, receiver) = watch::channel(0);
+        let registered = Arc::new(source(true, receiver));
+        let created = registered.clone();
+        let handle = BridgePullObservation::open(
+            &owner.handle(),
+            "directoryObservations",
+            "one read only",
+            move |_| async move { Ok(created) },
+        )
+        .await
+        .unwrap();
+
+        updates.send(4).unwrap();
+        assert_eq!(handle.next().await.unwrap(), Some(4));
+
+        // A failed release keeps the same registered source for an explicit retry.
+        assert_eq!(handle.close().await, Err(registered.error.clone()));
+        assert_eq!(updates.receiver_count(), 1);
+        assert_eq!(handle.next().await.unwrap(), None);
+        handle.close().await.unwrap();
+        assert_eq!(registered.close_calls.load(Ordering::Acquire), 2);
+        assert_eq!(updates.receiver_count(), 0);
+
+        let report = owner
+            .close(tokio::time::Instant::now() + Duration::from_secs(5))
+            .await;
+        assert!(report.is_clean(), "{report:?}");
+    }
+
+    #[tokio::test]
+    async fn bridge_handle_scope_shutdown_reaches_the_registered_source() {
+        use pl_lifecycle::ScopeOwner;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let owner = ScopeOwner::new("bridge-pull", tokio::runtime::Handle::current());
+        let (updates, receiver) = watch::channel(0);
+        let registered = Arc::new(source(false, receiver));
+        let created = registered.clone();
+        let handle = BridgePullObservation::open(
+            &owner.handle(),
+            "directoryObservations",
+            "one read only",
+            move |_| async move { Ok(created) },
+        )
+        .await
+        .unwrap();
+
+        let mut next = Box::pin(handle.next());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        assert_eq!(registered.reads_started.load(Ordering::Acquire), 1);
+
+        // The scope token registered with the source must wake an admitted read without joining it.
+        owner.request_close();
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        assert!(registered.woke.load(Ordering::Acquire));
+        assert!(registered.reading.load(Ordering::Acquire));
+        registered.drained.notify_one();
+        assert_eq!(next.await.unwrap(), None);
+
+        handle.close().await.unwrap();
+        assert_eq!(updates.receiver_count(), 0);
+        let report = owner
+            .close(tokio::time::Instant::now() + Duration::from_secs(5))
+            .await;
+        assert!(report.is_clean(), "{report:?}");
     }
 
     #[tokio::test]

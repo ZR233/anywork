@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use pl_studio_protocol::WorkspaceKind;
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
@@ -64,38 +64,7 @@ pub fn load_document(path: &Path, content: &str) -> Result<LoadedDocument<Worksp
     })
 }
 
-pub fn validate(document: &WorkspacesDocument) -> Result<()> {
-    ensure!(
-        document.revision >= 1,
-        "Studio workspaces revision is invalid"
-    );
-    let mut seen = std::collections::BTreeSet::new();
-    for entry in &document.workspaces {
-        ensure!(
-            !entry.id.is_empty() && !entry.path.is_empty(),
-            "Studio workspace identity is incomplete"
-        );
-        ensure!(
-            seen.insert(entry.id.as_str()),
-            "Studio workspaces contain a duplicate Project identity"
-        );
-    }
-    let mut standalone_count = 0;
-    for entry in &document.workspaces {
-        if entry.kind == WorkspaceKind::Standalone {
-            standalone_count += 1;
-            ensure!(
-                entry.ssh_alias.is_none() && !entry.closed,
-                "Studio workspaces contain an invalid standalone owner"
-            );
-        }
-    }
-    ensure!(
-        standalone_count <= 1,
-        "Studio workspaces contain an invalid standalone owner"
-    );
-    Ok(())
-}
+pub use pl_studio_storage::workspaces::validate;
 
 impl IntoDomain<WorkspacesV2> for WorkspacesV2 {
     fn into_domain(self) -> WorkspacesV2 {

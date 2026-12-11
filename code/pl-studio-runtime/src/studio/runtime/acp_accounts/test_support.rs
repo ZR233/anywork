@@ -14,7 +14,7 @@ pub(in crate::studio::runtime) async fn test_runtime(
     let home = tempfile::tempdir()?;
     let config = StudioConfig::default_config()?;
     let paths = ConfigPaths::from_config_dir(home.path());
-    ConfigStore::new(paths.clone()).save(&config)?;
+    ConfigStore::new(paths.clone(), crate::config::test_config_environment()).save(&config)?;
     configure(&paths)?;
     let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
         studio_home: Some(home.path().to_owned()),

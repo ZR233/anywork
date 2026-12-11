@@ -14,7 +14,9 @@ use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 use pl_studio_statistics::{AgentKey, AgentStatisticsSnapshot, Evidence};
 use serde::{Deserialize, Serialize};
 
-use super::{AgentStatisticsEvent, AgentStatisticsFeed, StatisticsService};
+use super::{
+    AgentStatisticsEvent, AgentStatisticsFeed, StatisticsService, studio_error_from_statistics,
+};
 use crate::{StudioError, StudioErrorCode, StudioResult};
 
 /// `TokenSpeed` 的来源：live rate 优先，其次最近终态；两者都不可用时为未知。
@@ -119,7 +121,7 @@ impl PullSignal for AgentStatisticsSignal {
             // Owner 侧终态（Deleted 之后或订阅关闭）：信号结束，观察随之结束。
             Ok(None) => Err(SignalClosed),
             Err(error) => {
-                self.store(Pending::Failed(error));
+                self.store(Pending::Failed(error.into()));
                 Ok(())
             }
         }
@@ -232,7 +234,10 @@ pub(crate) async fn observe_token_speed(
     cancellation: CancellationToken,
     runtime_cancellation: CancellationToken,
 ) -> StudioResult<TokenSpeedObservation> {
-    let feed = owner.open_agent_statistics_feed(key.clone()).await?;
+    let feed = owner
+        .open_agent_statistics_feed(key.clone())
+        .await
+        .map_err(studio_error_from_statistics)?;
     let pending = Arc::new(Mutex::new(None));
     let signal = AgentStatisticsSignal {
         feed,
@@ -251,16 +256,14 @@ pub(crate) async fn observe_token_speed(
 
 #[cfg(test)]
 mod tests {
-    use super::super::agent_projection::Publication;
-    use super::super::{AgentStatisticsFeedInner, AgentStatisticsSubscription};
     use super::*;
     use crate::studio::StudioStore;
     use pl_protocol::{AgentId, SessionId};
+    use pl_studio_statistics::service::test_support::{StatisticsPublisher, agent_feed};
     use pl_studio_statistics::{
         ActiveStatistics, CompletedStatistics, LiveRate, ObservationUnit, Outcome, Source,
         StatisticsPhase, UsageCosts, UsageCounters, UsageReportStatus,
     };
-    use tokio::sync::watch;
 
     fn agent() -> AgentKey {
         AgentKey {
@@ -313,7 +316,7 @@ mod tests {
     }
 
     struct Harness {
-        sender: Option<watch::Sender<Publication>>,
+        sender: Option<StatisticsPublisher>,
         observation: TokenSpeedObservation,
         caller: CancellationToken,
         runtime: CancellationToken,
@@ -321,10 +324,18 @@ mod tests {
 
     impl Harness {
         /// AgentSlot 的下一次发布。
-        fn publish(&self, publication: Publication) {
-            if let Some(sender) = &self.sender {
-                sender.send_replace(publication);
-            }
+        fn publish(&self, snapshot: AgentStatisticsSnapshot) {
+            self.sender
+                .as_ref()
+                .expect("publisher is live")
+                .snapshot(snapshot);
+        }
+
+        fn delete(&self, revision: u64) {
+            self.sender
+                .as_ref()
+                .expect("publisher is live")
+                .deleted(revision);
         }
 
         /// 领域终态之后槽被释放、发布端退役：`AgentStatisticsFeed` 稳定返回
@@ -337,21 +348,7 @@ mod tests {
     /// 以真实订阅类型与共享门控装配观察；发布源是 AgentSlot 实际使用的同一
     /// watch 通道。
     fn harness(baseline: AgentStatisticsSnapshot) -> Harness {
-        let (sender, receiver) =
-            watch::channel(Publication::Snapshot(Arc::new(baseline.clone()), None));
-        let subscription = AgentStatisticsSubscription {
-            agent: agent(),
-            receiver,
-            baseline: Some(Arc::new(baseline)),
-            last_revision: None,
-        };
-        let feed = AgentStatisticsFeed {
-            inner: Arc::new(AgentStatisticsFeedInner {
-                agent: agent(),
-                subscription: tokio::sync::Mutex::new(Some(subscription)),
-                cancellation: CancellationToken::new(),
-            }),
-        };
+        let (sender, feed) = agent_feed(baseline);
         let pending = Arc::new(Mutex::new(None));
         let signal = AgentStatisticsSignal {
             feed,
@@ -451,7 +448,7 @@ mod tests {
         // 同 epoch、投影未变（revision 变化）：不得重复交付。
         let mut same = baseline;
         same.revision = 2;
-        harness.publish(Publication::Snapshot(Arc::new(same), None));
+        harness.publish(same);
         let mut waiting = Box::pin(harness.observation.next());
         assert!(
             futures::poll!(&mut waiting).is_pending(),
@@ -471,7 +468,7 @@ mod tests {
         let mut upgraded = baseline.clone();
         upgraded.revision = 2;
         upgraded.active = Some(active(Some((3.0, Evidence::Measured))));
-        harness.publish(Publication::Snapshot(Arc::new(upgraded), None));
+        harness.publish(upgraded);
         let frame = harness
             .observation
             .next()
@@ -489,7 +486,7 @@ mod tests {
         switched.revision = 3;
         switched.active = Some(active(None));
         switched.last_completed = Some(completed(Some(3.0), Evidence::Measured));
-        harness.publish(Publication::Snapshot(Arc::new(switched), None));
+        harness.publish(switched);
         let frame = harness
             .observation
             .next()
@@ -513,7 +510,7 @@ mod tests {
         let mut rebuilt = baseline;
         rebuilt.owner_epoch = "epoch-2".into();
         rebuilt.revision = 2;
-        harness.publish(Publication::Snapshot(Arc::new(rebuilt), None));
+        harness.publish(rebuilt);
         let frame = harness
             .observation
             .next()
@@ -531,7 +528,7 @@ mod tests {
     async fn deleted_is_the_last_frame_and_then_the_owner_ends_the_observation() {
         let mut harness = harness(snapshot("epoch-1", 1));
         let _ = harness.observation.next().await.expect("owner read");
-        harness.publish(Publication::Deleted(9));
+        harness.delete(9);
         let frame = harness
             .observation
             .next()
@@ -574,7 +571,7 @@ mod tests {
             Err(error) => assert_eq!(error.code, StudioErrorCode::Busy),
             Ok(frame) => panic!("concurrent read must be busy, got {frame:?}"),
         }
-        harness.publish(Publication::Deleted(9));
+        harness.delete(9);
         let frame = first.await.expect("owner read").expect("deleted frame");
         assert!(matches!(
             frame,
@@ -636,7 +633,7 @@ mod tests {
         let _ = harness.observation.next().await.expect("owner read");
         let mut updated = snapshot("epoch-1", 2);
         updated.active = Some(active(Some((5.0, Evidence::Measured))));
-        harness.publish(Publication::Snapshot(Arc::new(updated), None));
+        harness.publish(updated);
         harness.observation.request_close();
         assert!(
             harness
@@ -675,7 +672,7 @@ mod tests {
     async fn real_owner_rejects_an_unknown_agent() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-        let service = StatisticsService::open(store, "epoch-1".into());
+        let service = super::super::open_statistics_service(&store, "epoch-1".into()).await?;
         let Err(error) = observe_token_speed(
             &service,
             agent(),

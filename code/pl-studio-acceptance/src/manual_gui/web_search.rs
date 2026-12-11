@@ -213,7 +213,9 @@ pub(super) fn write_config(home: &Path, ready: &FixtureReady, fault: WebSearchFa
     let mut headers = BTreeMap::new();
     headers.insert("Authorization".to_string(), format!("Bearer {mcp_key}"));
 
-    config.validate()?;
+    config.validate(|| {
+        pl_studio_runtime::config::system_profile_ids(&pl_studio_runtime::config::BuiltinAgentIds)
+    })?;
     let file = home.join("config.toml");
     fs::write(&file, toml::to_string_pretty(&config)?)
         .with_context(|| format!("failed to create isolated config: {}", file.display()))?;

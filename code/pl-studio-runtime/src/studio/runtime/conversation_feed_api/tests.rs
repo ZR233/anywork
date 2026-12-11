@@ -32,7 +32,10 @@ async fn cold_session_meta_reports_corrupt_history_but_accepts_absence() -> Resu
         .await?
         .flush_current(owner.runtime_epoch())
         .await?;
-    let paths = runtime.store.registered_session_paths(&thread.id)?;
+    let paths = runtime
+        .store
+        .product()
+        .registered_session_paths(&thread.id)?;
     let history = runtime.store.history(&thread.id).await?;
     runtime.shutdown_runtime().await?;
     // Fault injection starts only after the writer's WAL and both pools have finished closing.
@@ -123,15 +126,19 @@ impl ColdConversation {
             .create_thread_command(project.id, request(mode), None)
             .await?;
         let thread_id = started.thread.id;
-        let paths = runtime.store.registered_session_paths(&thread_id)?;
+        let paths = runtime
+            .store
+            .product()
+            .registered_session_paths(&thread_id)?;
         runtime.shutdown_runtime().await?;
         drop(runtime);
         let current_path = paths.current_file();
         let current = ThreadCurrent::from_json(&tokio::fs::read(&current_path).await?, &thread_id)?;
         let history_path = paths.history_database();
-        assert!(
-            !crate::history::requires_history_upgrade(&history_path, &thread_id, paths.root())
-                .await?
+        assert_eq!(
+            pl_studio_migration::history::inspect_history(&history_path, &thread_id, paths.root())
+                .await?,
+            pl_studio_migration::history::HistoryMaintenance::Current
         );
         Ok(Self {
             _temporary: temporary,
@@ -786,7 +793,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
         .worktrees
         .get(id)
         .context("child worktree lease")?;
-    let paths = runtime.store.registered_session_paths(id)?;
+    let paths = runtime.store.product().registered_session_paths(id)?;
     let history_owner = runtime.store.history(id).await?;
     owner.close(id).await?;
     // Capture bytes after the writer and reader pools close and SQLite folds in the WAL.
@@ -866,6 +873,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
 }
 
 #[tokio::test]
+#[cfg(feature = "current-migration")]
 async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -> Result<()> {
     let saved = ColdConversation::new(ThreadWorkspaceMode::Local).await?;
     let mut legacy = serde_json::to_value(&saved.current)?;

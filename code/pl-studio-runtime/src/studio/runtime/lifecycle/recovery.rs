@@ -1,3 +1,4 @@
+use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -36,6 +37,17 @@ async fn background_git_output(
         .await
 }
 
+/// Shared preview and publication for workspace recovery. The Session table owns
+/// the callback, which borrows this publisher through a weak reference.
+pub(in crate::studio::runtime) struct WorkspaceRecovery {
+    pub(super) store: crate::studio::StudioStore,
+    pub(super) worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
+    pub(super) directory: crate::studio::StudioDirectoryState,
+    pub(super) sessions: crate::session::SessionTable,
+    pub(super) recovery: crate::studio::StudioRecoveryRegistry,
+    pub(super) ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
+}
+
 impl StudioRuntime {
     /// Schedule only explicit Native source obligations, including sessions that are not resident.
     /// Opening these histories does not activate an execution, a model or a workspace.
@@ -43,7 +55,7 @@ impl StudioRuntime {
         &self,
         issues: &mut Vec<StudioRecoveryIssue>,
     ) {
-        let catalog = self.store.catalog();
+        let catalog = self.store.product().catalog();
         for entry in catalog.agents() {
             if matches!(entry.backend, crate::AgentBackend::Acp { .. }) {
                 continue;
@@ -75,7 +87,8 @@ impl StudioRuntime {
                     return Ok(());
                 }
                 let session = self
-                    .sessions
+                    .session_service
+                    .table()
                     .materialize(&crate::SessionId::new(entry.session_id.clone())?)?;
                 session.recover_saved_review_deliveries(&child).await?;
                 Ok(())
@@ -119,7 +132,7 @@ impl StudioRuntime {
                 session_ids.insert(identity.session_id);
                 continue;
             }
-            match self.store.catalog().get_agent(&record.agent_id) {
+            match self.store.product().catalog().get_agent(&record.agent_id) {
                 Some(agent) => match crate::SessionId::new(agent.session_id) {
                     Ok(session_id) => {
                         session_ids.insert(session_id);
@@ -133,7 +146,7 @@ impl StudioRuntime {
             }
         }
         for session_id in session_ids {
-            match self.sessions.materialize(&session_id) {
+            match self.session_service.table().materialize(&session_id) {
                 Ok(session) => {
                     if let Err(error) = session.resume_agent_closes().await {
                         failures.push(format!("{}: {error:#}", session_id.as_str()));
@@ -154,8 +167,7 @@ impl StudioRuntime {
         issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
         for record in self.store.agent_closes().await? {
-            if let Some(issue) =
-                crate::studio::store::agent_close::agent_close_recovery_issue(&record)
+            if let Some(issue) = pl_studio_session::agent_close::agent_close_recovery_issue(&record)
             {
                 issues.push(issue);
             }
@@ -274,19 +286,19 @@ impl StudioRuntime {
             return if self.agent_facility.worktrees.is_durable(lease) {
                 None
             } else {
-                Some(self.worktree_issue(
+                Some(self.workspace_recovery.worktree_issue(
                     lease,
                     &WorktreeIssueFacts {
                         observation: Err(WorktreeError::InvalidResource(
                             "physical cleanup completed; durable completion acknowledgement is pending".into(),
                         ).into()),
-                        owner: self.worktree_owner_facts(&lease.owner_thread_id).await,
+                        owner: self.workspace_recovery.worktree_owner_facts(&lease.owner_thread_id).await,
                     },
                     worktree_state_message(lease),
                 ))
             };
         }
-        let facts = self.worktree_issue_facts(lease).await;
+        let facts = self.workspace_recovery.worktree_issue_facts(lease).await;
         // Archiving intentionally retains the original workspace. A confirmed, healthy
         // binding with an existing owner is normal even when that owner is archived.
         // Local content affects deletion eligibility, not whether recovery is needed.
@@ -297,13 +309,21 @@ impl StudioRuntime {
         {
             return None;
         }
-        let mut issue = self.worktree_issue(lease, &facts, worktree_state_message(lease));
-        if self.thread_requires_execution_workspace(lease, &facts) && facts.observation.is_err() {
+        let mut issue =
+            self.workspace_recovery
+                .worktree_issue(lease, &facts, worktree_state_message(lease));
+        if self
+            .workspace_recovery
+            .thread_requires_execution_workspace(lease, &facts)
+            && facts.observation.is_err()
+        {
             issue.impact = StudioRecoveryImpact::ExecutionBlocked;
         }
         Some(issue)
     }
+}
 
+impl WorkspaceRecovery {
     /// Observation never changes lease state. Existence is established only by backend stat.
     async fn worktree_issue_facts(&self, lease: &WorktreeLease) -> WorktreeIssueFacts {
         let observation = async {
@@ -375,10 +395,7 @@ impl StudioRuntime {
         }) && !matches!(
             lease.state,
             WorktreeLeaseState::Cleaned | WorktreeLeaseState::CleanupRequested
-        ) && !self
-            .agent_facility
-            .worktrees
-            .is_creating(&lease.owner_thread_id);
+        ) && !self.worktrees.is_creating(&lease.owner_thread_id);
         StudioRecoveryIssue {
             id: worktree_issue_id(&lease.owner_thread_id),
             scope: StudioRecoveryIssueScope::Thread,
@@ -414,7 +431,9 @@ impl StudioRuntime {
             }),
         }
     }
+}
 
+impl StudioRuntime {
     pub async fn cleanup_preserved_worktree(
         &self,
         owner_kind: StudioRecoveryWorktreeOwner,
@@ -433,21 +452,6 @@ impl StudioRuntime {
                 .await
         })
         .await
-    }
-
-    /// Execution relevance is separate from physical cleanup eligibility. A closed or healthy
-    /// preserved child must not turn a root's unrelated workspace into an execution dependency.
-    fn thread_requires_execution_workspace(
-        &self,
-        lease: &WorktreeLease,
-        facts: &WorktreeIssueFacts,
-    ) -> bool {
-        facts.owner.as_ref().is_ok_and(|owner| owner.retained)
-            && !self
-                .store
-                .catalog()
-                .get_agent(&lease.owner_thread_id)
-                .is_some_and(|entry| entry.explicitly_closed)
     }
 
     /// The retained lifecycle worker owns admission and the owner guard through every flush/Git
@@ -499,6 +503,7 @@ impl StudioRuntime {
         // eligible for explicit cleanup.
         anyhow::ensure!(
             !self
+                .workspace_recovery
                 .worktree_owner_facts(&lease.owner_thread_id)
                 .await?
                 .retained,
@@ -525,6 +530,7 @@ impl StudioRuntime {
             Some(project) => project,
             None => self
                 .store
+                .product()
                 .read_project(&lease.workspace_id)
                 .await?
                 .ok_or_else(|| {
@@ -576,88 +582,40 @@ impl StudioRuntime {
             .remove_issue(&worktree_issue_id(owner_thread_id));
         Ok(())
     }
+}
 
-    async fn worktree_manager(&self, lease: &WorktreeLease) -> Result<WorktreeManager> {
-        crate::studio::worktree::workspace_preparation::manager_from_lease(
-            &self.store,
-            &self.ssh_manager,
-            lease,
-            None,
-        )
-        .await
-    }
-
-    /// Hot facts precede write-behind rows; query failure cannot disprove retained ownership.
-    async fn worktree_owner_facts(&self, thread_id: &str) -> Result<WorktreeOwnerFacts> {
-        // A retained execution/shutdown owner is stronger evidence than a missing or archived
-        // directory row. Never infer inactivity while an in-process incarnation still exists.
-        if self
-            .session_of(thread_id)
-            .and_then(|session| session.observed_thread(thread_id))
-            .is_some()
-        {
-            return Ok(WorktreeOwnerFacts {
-                exists: true,
-                retained: true,
-            });
-        }
-        if let Some(thread) = self
-            .agent_facility
-            .directory_state
-            .directory_member(thread_id)?
-        {
-            return Ok(WorktreeOwnerFacts {
-                exists: true,
-                retained: !thread.session.archived,
-            });
-        }
-        let record = self.store.directory_member(thread_id)?;
-        Ok(WorktreeOwnerFacts {
-            exists: record.is_some(),
-            retained: record.is_some_and(|record| !record.session.archived),
-        })
-    }
-
-    /// Publishes the Recovery a failed `worktree` session activation must leave behind.
-    ///
-    /// The issue carries revision, branch, base and path whenever a durable lease still
-    /// exists; a missing lease is reported without inventing ownership.
-    pub(in crate::studio::runtime) async fn publish_session_workspace_issue(
+impl WorkspaceRecovery {
+    /// The caller has settled the physical lease. Clear the creation window before
+    /// publishing, so periodic recovery and explicit publication observe the same fact.
+    pub(in crate::studio::runtime) async fn settle_session_worktree_failure(
         &self,
-        thread: &crate::Thread,
-        error: &anyhow::Error,
+        thread_id: &str,
+        reason: Option<&str>,
     ) {
-        let issue_id = worktree_issue_id(&thread.id);
-        let without_lease = || StudioRecoveryIssue {
-            id: issue_id.clone(),
-            scope: StudioRecoveryIssueScope::Thread,
-            category: StudioRecoveryIssueCategory::Repository,
-            impact: StudioRecoveryImpact::ExecutionBlocked,
-            action: StudioRecoveryIssueAction::Retry,
-            workspace_id: Some(thread.workspace_id.clone()),
-            thread_id: Some(thread.id.clone()),
-            message: String::new(),
-            worktree: None,
+        self.worktrees.clear_creating(thread_id);
+        let Some(lease) = self.worktrees.get(thread_id) else {
+            return;
         };
-        // 只要该 owner 还有 durable lease，就必须发布它的完整 preview（不论归属类型）；
-        // 只有确实没有 lease 时才退化为无 preview 的诊断。
-        let mut issue = match self.agent_facility.worktrees.get(&thread.id) {
-            Some(lease) => {
-                let facts = self.worktree_issue_facts(&lease).await;
-                self.worktree_issue(&lease, &facts, String::new())
-            }
-            None => without_lease(),
-        };
-        issue.id = issue_id.clone();
-        issue.impact = StudioRecoveryImpact::ExecutionBlocked;
-        issue.thread_id = Some(thread.id.clone());
-        let diagnostic = super::shutdown::redacted_chain(error);
-        issue.message = bounded_diagnostic(&format!(
-            "Thread cannot use its saved workspace and was not moved to the main workspace: {diagnostic}; {}",
-            issue.message
-        ));
-        self.recovery
-            .update_if_current(&issue_id, Some(issue), || true);
+        if lease.state != WorktreeLeaseState::Preserved {
+            return;
+        }
+        self.publish_worktree_recovery(reason, &lease).await;
+    }
+
+    /// Execution relevance is separate from physical cleanup eligibility. A closed or healthy
+    /// preserved child must not turn a root's unrelated workspace into an execution dependency.
+    fn thread_requires_execution_workspace(
+        &self,
+        lease: &WorktreeLease,
+        facts: &WorktreeIssueFacts,
+    ) -> bool {
+        facts.owner.as_ref().is_ok_and(|owner| owner.retained)
+            && !self
+                .store
+                .product()
+                .catalog()
+                .get_agent(&lease.owner_thread_id)
+                .is_some_and(|entry| entry.explicitly_closed)
     }
 
     /// Publishes (or refreshes) the Recovery of one worktree lease from its **current**
@@ -687,11 +645,117 @@ impl StudioRuntime {
             .update_if_current(&issue_id, Some(issue), || true);
     }
 
+    async fn worktree_manager(&self, lease: &WorktreeLease) -> Result<WorktreeManager> {
+        crate::studio::worktree::workspace_preparation::manager_from_lease(
+            &self.store,
+            &self.ssh_manager,
+            lease,
+            None,
+        )
+        .await
+    }
+
+    /// Hot facts precede write-behind rows; query failure cannot disprove retained ownership.
+    async fn worktree_owner_facts(&self, thread_id: &str) -> Result<WorktreeOwnerFacts> {
+        // A retained execution/shutdown owner is stronger evidence than a missing or archived
+        // directory row. Never infer inactivity while an in-process incarnation still exists.
+        if super::super::session_entry::locate_session(&self.sessions, &self.directory, thread_id)
+            .and_then(|session| session.observed_thread(thread_id))
+            .is_some()
+        {
+            return Ok(WorktreeOwnerFacts {
+                exists: true,
+                retained: true,
+            });
+        }
+        if let Some(thread) = self.directory.directory_member(thread_id)? {
+            return Ok(WorktreeOwnerFacts {
+                exists: true,
+                retained: !thread.session.archived,
+            });
+        }
+        let record = self.store.directory_member(thread_id)?;
+        Ok(WorktreeOwnerFacts {
+            exists: record.is_some(),
+            retained: record.is_some_and(|record| !record.session.archived),
+        })
+    }
+
+    pub(super) fn scheduled_publisher(
+        self: &std::sync::Arc<Self>,
+    ) -> crate::thread_assembler::WorkspaceRecoveryPublisher {
+        let publisher = std::sync::Arc::downgrade(self);
+        std::sync::Arc::new(move |thread, error| {
+            let publisher = publisher.clone();
+            Box::pin(async move {
+                if let Some(publisher) = publisher.upgrade() {
+                    publisher
+                        .publish_session_workspace_issue(thread, error)
+                        .await;
+                }
+            })
+        })
+    }
+
+    /// Publishes the Recovery a failed `worktree` session activation must leave behind.
+    ///
+    /// The issue carries revision, branch, base and path whenever a durable lease still
+    /// exists; a missing lease is reported without inventing ownership.
+    pub(in crate::studio::runtime) async fn publish_session_workspace_issue(
+        &self,
+        thread: &crate::Thread,
+        error: &anyhow::Error,
+    ) {
+        let issue_id = worktree_issue_id(&thread.id);
+        let without_lease = || StudioRecoveryIssue {
+            id: issue_id.clone(),
+            scope: StudioRecoveryIssueScope::Thread,
+            category: StudioRecoveryIssueCategory::Repository,
+            impact: StudioRecoveryImpact::ExecutionBlocked,
+            action: StudioRecoveryIssueAction::Retry,
+            workspace_id: Some(thread.workspace_id.clone()),
+            thread_id: Some(thread.id.clone()),
+            message: String::new(),
+            worktree: None,
+        };
+        // 只要该 owner 还有 durable lease，就必须发布它的完整 preview（不论归属类型）；
+        // 只有确实没有 lease 时才退化为无 preview 的诊断。
+        let mut issue = match self.worktrees.get(&thread.id) {
+            Some(lease) => {
+                let facts = self.worktree_issue_facts(&lease).await;
+                self.worktree_issue(&lease, &facts, String::new())
+            }
+            None => without_lease(),
+        };
+        issue.id = issue_id.clone();
+        issue.impact = StudioRecoveryImpact::ExecutionBlocked;
+        issue.thread_id = Some(thread.id.clone());
+        let diagnostic = super::shutdown::redacted_chain(error);
+        issue.message = bounded_diagnostic(&format!(
+            "Thread cannot use its saved workspace and was not moved to the main workspace: {diagnostic}; {}",
+            issue.message
+        ));
+        self.recovery
+            .update_if_current(&issue_id, Some(issue), || true);
+    }
+}
+
+impl StudioRuntime {
+    pub(in crate::studio::runtime) async fn publish_worktree_recovery(
+        &self,
+        reason: Option<&str>,
+        lease: &WorktreeLease,
+    ) {
+        self.workspace_recovery
+            .publish_worktree_recovery(reason, lease)
+            .await;
+    }
+
     pub(in crate::studio::runtime) async fn append_unavailable_project_recovery_issues(
         &self,
         recovery_issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
-        for project in self.store.list_projects().await? {
+        for project in self.store.product().list_projects().await? {
             if project.ssh_alias.is_some() {
                 continue;
             }
@@ -723,7 +787,7 @@ impl StudioRuntime {
         &self,
         issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
-        let catalog = self.store.catalog();
+        let catalog = self.store.product().catalog();
         let sessions: std::collections::BTreeMap<_, _> = catalog
             .sessions()
             .into_iter()

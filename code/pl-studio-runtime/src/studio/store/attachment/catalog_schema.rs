@@ -1,13 +1,9 @@
 use anyhow::Result;
-pub(in crate::studio) use pl_studio_migration::attachment::catalog_schema::{
-    ENTITY, VERSION_KEY, decode_v4_table, encode,
-};
+pub(in crate::studio) use pl_studio_storage::attachments::{ENTITY, VERSION_KEY, decode_v4_table};
+#[cfg(test)]
+pub(in crate::studio) use pl_studio_storage::attachments::{decode, encode};
 
 use super::{ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog};
-
-pub(super) fn decode(path: &std::path::Path, content: &str) -> Result<AttachmentCatalog> {
-    pl_studio_migration::attachment::catalog_schema::decode(path, content)
-}
 
 /// Upgrade under the catalog reader/writer gate; only the current decoder is used afterward.
 pub(super) fn prepare_v3(
@@ -55,8 +51,8 @@ pub(super) fn prepare_v3(
             .and_then(toml::Value::as_integer)
             .and_then(|len| u64::try_from(len).ok())
             .context("invalid legacy attachment length")?;
-        let id = crate::resource_migration::materialize(root, &digest, len)?;
-        let key = crate::resource_store::resource_key(&id)?;
+        let id = pl_studio_migration::resource::materialize(root, &digest, len)?;
+        let key = pl_studio_storage::resource_store::resource_key(&id)?;
         archive_paths.insert(root.join(digest), root.join(key));
         snapshot.insert("resourceId".into(), id.into());
     }
@@ -71,23 +67,6 @@ pub(super) fn prepare_v3(
         }
     }
     Ok(Some(catalog))
-}
-
-pub(super) fn backup_v3(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let backup = path
-        .with_file_name("migration-backups")
-        .join("attachment-catalog-v3");
-    crate::resource_store::prepare_resource_directory(&backup)?;
-    let backup = backup.join("attachments.original.toml");
-    if backup.try_exists()? {
-        anyhow::ensure!(
-            std::fs::read(backup)? == bytes,
-            "attachment catalog backup differs from source"
-        );
-    } else {
-        pl_tool::workspace::write_file_atomically(&backup, bytes)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -122,7 +101,10 @@ mod tests {
         let encoded = encode(&expected)?;
         let table: toml::Table = toml::from_str(&encoded)?;
         assert_eq!(table[VERSION_KEY].as_integer(), Some(4));
-        let loaded = decode(std::path::Path::new("attachments.toml"), &encoded)?;
+        let loaded = decode::<crate::HostAttachmentAuthorization>(
+            std::path::Path::new("attachments.toml"),
+            &encoded,
+        )?;
         assert_eq!(loaded.thread_id, expected.thread_id);
         assert_eq!(loaded.records, expected.records);
         Ok(())
@@ -137,7 +119,7 @@ mod tests {
         thread.workspace_id = "project-test".into();
         thread.agent_path = thread.id.clone();
         crate::test_support::storage::register_test_thread(&store, &thread).await?;
-        let session = store.registered_session_paths(&thread.id)?;
+        let session = store.product().registered_session_paths(&thread.id)?;
         let resources = session.resources_dir();
         std::fs::create_dir_all(&resources)?;
         let bytes = b"version three attachment";
@@ -171,13 +153,13 @@ byteSize = {}
         assert_eq!(actual, bytes);
         assert_eq!(media_type, "text/plain");
         let upgraded = std::fs::read_to_string(&path)?;
-        let catalog = decode(&path, &upgraded)?;
+        let catalog = decode::<crate::HostAttachmentAuthorization>(&path, &upgraded)?;
         assert_eq!(catalog.schema_version, 4);
         let crate::AttachmentStorage::Snapshot { resource_id, .. } = &catalog.records[0].storage
         else {
             anyhow::bail!("upgraded record is not a snapshot");
         };
-        let key = crate::resource_store::resource_key(resource_id)?;
+        let key = pl_studio_storage::resource_store::resource_key(resource_id)?;
         assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
         assert_eq!(std::fs::read(legacy_file)?, bytes);
         assert_eq!(
@@ -188,7 +170,7 @@ byteSize = {}
             )?,
             original,
         );
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -198,8 +180,11 @@ byteSize = {}
             "schemaVersion = 99\nthreadId = 'thread-a'\nrecords = []\n",
             "threadId = 'thread-a'\nrecords = []\n",
         ] {
-            let error =
-                decode(std::path::Path::new("attachments.toml"), input).expect_err("must reject");
+            let error = decode::<crate::HostAttachmentAuthorization>(
+                std::path::Path::new("attachments.toml"),
+                input,
+            )
+            .expect_err("must reject");
             assert!(error.chain().any(|cause| {
                 cause
                     .downcast_ref::<crate::toml_schema::DocumentMigrationFailed>()

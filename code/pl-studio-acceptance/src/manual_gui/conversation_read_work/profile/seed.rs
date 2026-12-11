@@ -268,6 +268,7 @@ async fn seed_batches(
         for batch in 2..=GUI_TIMELINE_READ_PROFILE_SEED_BATCHES {
             checkpoint(interrupt)?;
             runtime
+                .sessions()
                 .submit_prompt_command(
                     id.clone(),
                     SubmitPromptRequest {
@@ -392,7 +393,9 @@ async fn count(
     };
     let reader = cancellable(
         interrupt,
-        runtime.open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION),
+        runtime
+            .sessions()
+            .open_history_reader(thread_id, HISTORY_PROTOCOL_VERSION),
     )
     .await?;
     let result = cancellable(interrupt, async {

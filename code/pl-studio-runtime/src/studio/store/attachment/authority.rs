@@ -33,6 +33,29 @@ pub struct HostAttachmentAuthorization {
     file_identity: Option<FileIdentity>,
 }
 
+/// 目录完整性校验只读取授权条目的归属事实；签发与原件校验仍在宿主。
+impl pl_studio_storage::attachments::AttachmentAuthorization for HostAttachmentAuthorization {
+    fn thread_id(&self) -> &str {
+        &self.thread_id
+    }
+
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn attachment_id(&self) -> &str {
+        &self.attachment_id
+    }
+
+    fn authorization_id(&self) -> &str {
+        &self.authorization_id
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum FileIdentity {
@@ -208,7 +231,7 @@ impl HostAttachmentAuthorization {
 pub(in crate::studio) struct ComposerDestination {
     pub(in crate::studio) session_id: String,
     pub(in crate::studio) resources: PathBuf,
-    pub(in crate::studio) resource_store: crate::resource_store::FileResourceStore,
+    pub(in crate::studio) resource_store: pl_studio_storage::resource_store::FileResourceStore,
     pub(in crate::studio) uploads: PathBuf,
     pub(in crate::studio) uploads_domain: AttachmentDomain,
     pub(in crate::studio) remote: bool,
@@ -226,6 +249,7 @@ impl StudioStore {
         authorization_id: &str,
     ) -> Result<HostAttachmentAuthorization> {
         let agent = self
+            .product()
             .catalog()
             .agent_by_thread(thread_id)
             .context("unknown Thread")?;
@@ -234,6 +258,7 @@ impl StudioStore {
             "Host attachment authority is outside the active session"
         );
         let session = self
+            .product()
             .catalog()
             .get_session(session_id)
             .context("unknown session")?;
@@ -255,6 +280,7 @@ impl StudioStore {
     /// Private transfer staging, outside both execution domains.
     pub fn session_transfer_staging_dir(&self, thread_id: &str) -> Result<PathBuf> {
         Ok(self
+            .product()
             .registered_session_paths(thread_id)?
             .temp_dir()
             .join("transfers"))
@@ -270,20 +296,24 @@ impl StudioStore {
         thread_id: &str,
     ) -> Result<ComposerDestination> {
         let agent = self
+            .product()
             .catalog()
             .agent_by_thread(thread_id)
             .context("unknown Thread")?;
         let session = self
+            .product()
             .catalog()
             .get_session(&agent.session_id)
             .context("unknown session")?;
         let project = self
+            .product()
             .workspaces()
             .get(&session.workspace_id)
             .context("unknown workspace")?;
         let remote = project.ssh_alias.is_some();
         let root = if remote {
-            self.paths()
+            self.product()
+                .paths()
                 .host_execution_workspace(&session.workspace_id, thread_id)?
         } else {
             PathBuf::from(&session.workspace_path)
@@ -295,8 +325,8 @@ impl StudioStore {
         };
         Ok(ComposerDestination {
             session_id: agent.session_id,
-            resources: self.session_resources_dir(thread_id)?,
-            resource_store: self.session_resources(thread_id)?,
+            resources: self.product().session_resources_dir(thread_id)?,
+            resource_store: self.product().session_resources(thread_id)?,
             uploads: root.join(files.uploads()),
             uploads_domain: if remote {
                 AttachmentDomain::Host
@@ -305,7 +335,7 @@ impl StudioStore {
             },
             remote,
             upload_anchor: if remote {
-                self.paths().home().to_owned()
+                self.product().paths().home().to_owned()
             } else {
                 root.clone()
             },
@@ -342,7 +372,7 @@ impl LocationResolver for ThreadLocations {
         // ThreadModel supplies only source identities from the accepted Core media facts.
         // The actual catalog ownership and readability are checked before any path is disclosed.
         let eligible = source_id.starts_with("attachment-")
-            || crate::resource_store::resource_key(source_id).is_ok();
+            || pl_studio_storage::resource_store::resource_key(source_id).is_ok();
         LocationAvailability {
             may_disclose: eligible,
             readable: eligible,
@@ -369,7 +399,7 @@ impl ThreadLocations {
     async fn location(&self, file: &FileFacts, cancellation: CancellationToken) -> Result<String> {
         let destination = self.store.composer_destination(&self.thread_id)?;
         let source_id = file.source_id.as_ref();
-        if let Ok(key) = crate::resource_store::resource_key(source_id) {
+        if let Ok(key) = pl_studio_storage::resource_store::resource_key(source_id) {
             let path = destination.resources.join(key);
             let path = tokio::fs::canonicalize(path).await?;
             let authorities = self

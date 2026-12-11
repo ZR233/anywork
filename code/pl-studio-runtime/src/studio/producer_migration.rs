@@ -1,20 +1,68 @@
 //! Pure producer normalization shared by recovery and active Current loading.
 use crate::studio::session_data_error::SessionDataError;
-use crate::thread_assembler::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
-use any_agent::{
-    context::OpaquePayload,
-    thread::{extensions::ExtensionRecord, permissions::PermissionRecord},
-};
-use anyhow::{Context, Result, ensure};
-use serde_json::value::{RawValue, to_raw_value};
+use any_agent::thread::{extensions::ExtensionRecord, permissions::PermissionRecord};
+use anyhow::Result;
 use std::collections::BTreeMap;
-
-mod model_current;
 
 pub(crate) fn prepare_model_current(
     current: &mut any_agent::thread::current::ThreadCurrent,
 ) -> Result<()> {
-    model_current::prepare(current).map_err(|source| SessionDataError::Model(source).into())
+    #[cfg(feature = "current-migration")]
+    let result = {
+        use pl_studio_migration::current::model_producer::{PlanMigration, prepare};
+        prepare(
+            current,
+            &PlanMigration {
+                extension: crate::plan_tool::PLAN_EXTENSION,
+                payload_format: pl_studio_protocol::plan_types::PLAN_PAYLOAD_FORMAT,
+                confirmation_format: crate::plan_tool::PLAN_CONFIRMATION_FORMAT,
+                upgrade: crate::plan_tool::migrate_plan_payload,
+            },
+            |revision, source| SessionDataError::PreparedRequest { revision, source }.into(),
+        )
+    };
+    #[cfg(not(feature = "current-migration"))]
+    let result = validate_current_model(current);
+    result.map_err(|source| SessionDataError::Model(source).into())
+}
+
+#[cfg(not(feature = "current-migration"))]
+fn validate_current_model(current: &any_agent::thread::current::ThreadCurrent) -> Result<()> {
+    use any_agent::context::ContextContent;
+    use any_agent::thread::current::SavedModelPhase;
+    use pl_model::runtime::migration::{
+        validate_current_assistant_record, validate_current_checkpoint_payload,
+    };
+    for record in current.state.context.records.iter() {
+        validate_current_assistant_record(record)?;
+        for item in &record.content {
+            if let ContextContent::Opaque { payload } = item
+                && payload.format() == "pl.model.compaction"
+            {
+                validate_current_checkpoint_payload(payload)?;
+            }
+        }
+    }
+    if let Some(call) = &current.model_call {
+        if let Some(payload) = &call.prepared_parameters {
+            validate_current_checkpoint_payload(payload).map_err(|source| {
+                SessionDataError::PreparedRequest {
+                    revision: payload.version(),
+                    source,
+                }
+            })?;
+        }
+        if let SavedModelPhase::Streaming { stream } = &call.phase {
+            anyhow::ensure!(
+                stream.format() == pl_model::completion::MODEL_STREAM_CURRENT_FORMAT,
+                "unsupported saved model stream format: {}",
+                stream.format(),
+            );
+            validate_current_checkpoint_payload(stream)?;
+        }
+    }
+    current.validate(&current.thread_id)?;
+    Ok(())
 }
 
 /// Prepare the Plan extension in the caller's in-memory view of a saved Current.
@@ -26,88 +74,54 @@ pub(crate) fn prepare_plan_current(
     };
     let revision = record.payload.version();
     let plan_error = |source| SessionDataError::Plan { revision, source };
-    let migrated = crate::plan_tool::migrate_plan_payload(&record.payload).map_err(plan_error)?;
-    crate::plan_tool::decode_plan_state(migrated.as_ref().unwrap_or(&record.payload))
-        .map_err(|source| plan_error(source.into()))?;
-    if let Some(current) = migrated {
-        record.payload = current;
+    #[cfg(feature = "current-migration")]
+    {
+        let migrated =
+            crate::plan_tool::migrate_plan_payload(&record.payload).map_err(plan_error)?;
+        crate::plan_tool::decode_plan_state(migrated.as_ref().unwrap_or(&record.payload))
+            .map_err(|source| plan_error(source.into()))?;
+        if let Some(current) = migrated {
+            record.payload = current;
+        }
     }
-    Ok(())
-}
-
-// Open producer envelopes retain unknown fields and exact numeric tokens. Serde owns JSON parsing;
-// only schema-known object paths are edited, never recursive key/string discovery.
-pub(crate) type RawObject = std::collections::BTreeMap<String, Box<RawValue>>;
-pub(crate) fn field<'a>(object: &'a RawObject, key: &str) -> Result<&'a RawValue> {
-    object
-        .get(key)
-        .map(Box::as_ref)
-        .with_context(|| format!("missing producer field {key}"))
-}
-pub(crate) fn edit(
-    object: &mut RawObject,
-    key: &str,
-    change: impl FnOnce(&mut RawObject) -> Result<()>,
-) -> Result<()> {
-    let mut nested = serde_json::from_str(field(object, key)?.get())?;
-    change(&mut nested)?;
-    object.insert(key.into(), to_raw_value(&nested)?);
+    #[cfg(not(feature = "current-migration"))]
+    {
+        if record.payload.format() == pl_studio_protocol::plan_types::PLAN_PAYLOAD_FORMAT
+            && revision == 1
+        {
+            return Err(plan_error(anyhow::anyhow!(
+                "retained Plan requires current-migration maintenance"
+            ))
+            .into());
+        }
+        crate::plan_tool::decode_plan_state(&record.payload)
+            .map_err(|source| plan_error(source.into()))?;
+    }
     Ok(())
 }
 
 pub(crate) fn permission_responses<'a>(
     permissions: impl IntoIterator<Item = &'a mut PermissionRecord>,
 ) -> Result<()> {
-    for record in permissions {
-        let Some(payload) = record.response.as_mut() else {
-            continue;
-        };
-        if payload.format() != APPROVAL_RESPONSE_FORMAT || payload.version() != 1 {
-            continue;
-        }
-        // Only the retired flat shape decodes as the protocol decision alone. The canonical
-        // nested shape stays byte-for-byte intact. The projection reports malformed payloads.
-        if let Ok(decision) =
-            serde_json::from_str::<crate::ToolApprovalResolutionPayload>(payload.content())
-        {
-            let current = StoredApprovalDecision {
-                decision,
-                operation_id: None,
-            };
-            *payload = OpaquePayload::new(
-                APPROVAL_RESPONSE_FORMAT,
-                1,
-                serde_json::to_string(&current)?,
-            )?;
-        }
-    }
-    Ok(())
-}
+    #[cfg(feature = "current-migration")]
+    return pl_studio_migration::current::approval::permission_responses(permissions);
 
-fn migrate_billing_accounting(version: u32, owner: &mut RawObject) -> Result<()> {
-    use pl_model::completion::legacy_billing::{
-        LegacyInferenceAccountingV1, LegacyPricingOutcomeV1,
-    };
-    let content = field(owner, "accounting")?.get();
-    if serde_json::from_str::<crate::InferenceAccounting>(content).is_ok() {
-        return Ok(());
+    #[cfg(not(feature = "current-migration"))]
+    {
+        // Only the encoding marker is needed to reject the obsolete flat response. Its
+        // decision, reason and other unrecognized producer content are not interpreted.
+        for record in permissions {
+            if let Some(payload) = record.response.as_ref()
+                && payload.format() == pl_studio_protocol::APPROVAL_RESPONSE_FORMAT
+                && payload.version() == 1
+                && serde_json::from_str::<serde_json::Value>(payload.content())
+                    .ok()
+                    .and_then(|shape| shape.get("decision").map(serde_json::Value::is_string))
+                    .unwrap_or(false)
+            {
+                anyhow::bail!("retained approval response requires current-migration maintenance");
+            }
+        }
+        Ok(())
     }
-    let original: LegacyInferenceAccountingV1 = serde_json::from_str(content)?;
-    ensure!(
-        version >= 3 || !matches!(original.pricing, LegacyPricingOutcomeV1::NoCharge),
-        "no-charge accounting requires historical receipt version 3",
-    );
-    let current = crate::InferenceAccounting {
-        usage: original.usage.clone(),
-        costs: crate::studio::thread_projection::legacy_receipt_costs(&original.pricing),
-        request_started_at: original.request_started_at,
-    };
-    ensure!(
-        !owner.contains_key("legacyAccounting"),
-        "conflicting persisted legacy accounting"
-    );
-    let raw = owner.remove("accounting").expect("read above");
-    owner.insert("legacyAccounting".into(), raw);
-    owner.insert("accounting".into(), to_raw_value(&current)?);
-    Ok(())
 }

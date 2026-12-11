@@ -4,10 +4,11 @@ use any_agent::thread::current::RuntimeEpoch;
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pl_studio_runtime::history::*;
-use pl_studio_runtime::resource_store::{
+use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
+use pl_studio_storage::history::RunHistoryLease;
+use pl_studio_storage::resource_store::{
     FileResourceStore, ResourceReference, spill_oversized_json_leaves,
 };
-use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -505,12 +506,15 @@ async fn failed_transaction_rolls_back_and_corrupt_resources_are_not_eof() -> Re
     let reader = store.reader();
     let db = raw(&path).await?;
     db.execute_unprepared("CREATE TRIGGER reject_test_write BEFORE INSERT ON history_events WHEN NEW.event_id='retained' BEGIN SELECT RAISE(ABORT,'injected database failure'); END;").await?;
-    let event = single(
-        "retained",
-        RuntimeEpoch::new(),
-        &resources,
-        &b"original".repeat(5000),
-    );
+    // The first archive handoff has already captured A from the writer's published head.
+    let run = RuntimeEpoch::new();
+    let a = single("archived-a", run, &resources, b"first archive batch");
+    assert_eq!(store.accept_batch(&[a]).await?, [1]);
+    let lease = RunHistoryLease::new(&store, resources.clone());
+    let frozen_a = lease.issue_published_window()?;
+    assert_eq!(frozen_a.position().sequence, 1);
+
+    let event = single("retained", run, &resources, &b"original".repeat(5000));
     let first = HistoryEvent::new(
         "prefix",
         HistoryEventKind::RunStarted,
@@ -521,18 +525,33 @@ async fn failed_transaction_rolls_back_and_corrupt_resources_are_not_eof() -> Re
     let batch = [first, event];
     assert!(store.accept_batch(&batch).await.is_err());
     assert!(reader.timeline_resource(body.id()).await?.is_none());
-    assert_eq!(reader.head().await?, 0);
+    assert_eq!(reader.head().await?, 1);
+    assert_eq!(lease.issue_published_window()?.position().sequence, 1);
     db.execute_unprepared("DROP TRIGGER reject_test_write")
         .await?;
-    assert_eq!(store.accept_batch(&batch).await?, [1, 2]);
-    assert_eq!(reader.head().await?, 2);
+    assert_eq!(store.accept_batch(&batch).await?, [2, 3]);
+
+    // The failed B transaction published nothing. A retry with the same A capability
+    // must still read A, even though a newly issued capability can now read B.
+    let frozen_b = lease.issue_published_window()?;
+    assert_eq!(frozen_b.position().sequence, 3);
+    assert_eq!(frozen_a.head().await?, 3);
+    assert_eq!(frozen_a.position().sequence, 1);
+    let page = frozen_a.originals(0).await?;
+    assert!(!page.has_more);
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].event.event_id, "archived-a");
+    let later = frozen_b.originals(1).await?;
+    assert!(!later.has_more);
+    assert_eq!(later.records.len(), 1);
+    assert_eq!(later.records[0].event.event_id, "retained");
     assert_eq!(
         reader.timeline_resource(body.id()).await?,
         Some(body.clone())
     );
     let hash = body
         .id()
-        .strip_prefix(pl_studio_runtime::resource_store::RESOURCE_ID_PREFIX)
+        .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
         .context("resource key")?;
     let path = temp.path().join("resources").join(hash);
     let first = resources.read_range(&body, 0, 64).await?;

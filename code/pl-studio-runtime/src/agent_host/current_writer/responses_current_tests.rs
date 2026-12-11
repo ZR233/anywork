@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use super::CurrentSource;
 use crate::agent_host::current_file::CURRENT_FILE_NAME;
 use crate::studio::{
-    StudioStore, storage::coordinator::ThreadPersistenceCoordinator,
+    StudioStore, storage::coordinator::new_storage_coordinator,
     thread_factory::recovery::load_current_for_recovery,
 };
 
@@ -276,11 +276,12 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     record.agent_path = THREAD.into();
     record.root_thread_id = THREAD.into();
     crate::test_support::storage::register_test_thread(&studio, &record).await?;
-    let paths = studio.registered_session_paths(THREAD)?;
+    let paths = studio.product().registered_session_paths(THREAD)?;
     std::fs::create_dir_all(paths.root())?;
     let current_path = paths.root().join(CURRENT_FILE_NAME);
     let history_path = paths.history_database();
-    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let resources =
+        pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let reference = resources
         .retain_bytes(
             Arc::from(b"original tool artifact".as_slice()),
@@ -333,7 +334,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     ])).await.context("start local Responses fixture timed out")??;
 
     let executions = Arc::new(AtomicUsize::new(0));
-    let coordinator = ThreadPersistenceCoordinator::default();
+    let coordinator = new_storage_coordinator();
     let mut store = studio.state_for(&record.workspace_id, THREAD)?;
     let mut owners = Vec::new();
     let mut turn: Option<TurnTask> = None;
@@ -425,14 +426,31 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         check_saved(&final_current, &final_stream, epoch, &commentary, &executions)?;
         ensure!(matches!(final_stream.state, ModelStreamCurrentState::Failed { .. }), "final JSON must contain the producer's cancelled handoff, not an earlier open capture");
         ensure!(final_stream.attempt_id == source_attempt, "close changed the producing attempt");
+        ensure!(tokio::fs::read(&history_path).await? == unreadable_history, "current touched independent history bytes");
+
+        #[cfg(not(feature = "history-migration"))]
+        {
+            // The independent writer has saved Current. Product recovery, unlike a Current-only
+            // read, must reject an unrecognized History before attempting any writes.
+            let current_bytes = tokio::fs::read(&current_path).await?;
+            let error = load_current_for_recovery(&studio, &record)
+                .await
+                .expect_err("History-disabled recovery must reject the malformed database");
+            ensure!(format!("{error:#}").contains("file is not a database"), "{error:#}");
+            ensure!(tokio::fs::read(&current_path).await? == current_bytes);
+            ensure!(tokio::fs::read(&history_path).await? == unreadable_history);
+            // Retain the intentionally bad fixture, but use a missing History for recovery.
+            tokio::fs::rename(&history_path, history_path.with_extension("invalid-fixture")).await?;
+        }
         let final_loaded = load_current_for_recovery(&studio, &record).await?.context("load saved Current through Studio recovery")?;
+        #[cfg(feature = "history-migration")]
+        ensure!(tokio::fs::read(&history_path).await? == unreadable_history, "current touched independent history bytes");
         ensure!(final_loaded.schema_version == any_agent::thread::current::CURRENT_SCHEMA_VERSION && final_loaded.state.plan_tail.is_none());
         ensure!(final_loaded.state.deliveries.iter().any(|saved| saved.call_id == delivery.call_id &&
             saved.output.data() == delivery.output.data() && saved.output.details() == delivery.output.details()
             && saved.output.content() == delivery.output.content()));
         ensure!(final_loaded.state.inbox.iter().filter(|row| row.message.source_id == task_id).count() == 1);
         check_saved(&final_loaded, &stream_from_file(&final_loaded)?, epoch, &commentary, &executions)?;
-        ensure!(tokio::fs::read(&history_path).await? == unreadable_history, "current touched independent history bytes");
 
         let restored = AgentHost::restore_current(final_loaded, Some(factory.open_session().await?))?;
         owners.push(restored.clone());

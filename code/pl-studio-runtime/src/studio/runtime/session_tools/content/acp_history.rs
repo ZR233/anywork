@@ -1,13 +1,13 @@
 //! Bot history projection over the resident ACP owner. Tokens hold boundaries,
 //! not observer handles or a second copy of the transcript.
 
-use super::{ChatScope, ReadDemand, ReadInput, StudioRuntime, acp, decode, encode, output};
-use crate::resource_store::ResourceWindow;
+use super::{ChatScope, ReadDemand, ReadInput, SessionReadOwner, acp, decode, encode, output};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use pl_acp::session::{
     EntryKind, HistoryCut, HistoryEntry, HistoryHead, HistoryKind, schema::ContentBlock,
 };
+use pl_studio_storage::resource_store::ResourceWindow;
 use serde::{Deserialize, Serialize, ser::SerializeSeq};
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -95,8 +95,8 @@ fn head(resident: &acp::Resident, entry: HistoryHead) -> Result<Value> {
     }))
 }
 
-pub(super) fn recent(runtime: &StudioRuntime, resident: &acp::Resident) -> Result<Vec<Value>> {
-    let page = runtime
+pub(super) fn recent(product: &SessionReadOwner, resident: &acp::Resident) -> Result<Vec<Value>> {
+    let page = product
         .acp_history_page(&resident.target, None, None, 16)
         .map_err(acp::business_error)?;
     page.entries
@@ -123,7 +123,7 @@ pub(super) fn close_scope(session: &str, token: &str) -> Result<()> {
 }
 
 pub(super) fn read(
-    runtime: &StudioRuntime,
+    product: &SessionReadOwner,
     resident: &acp::Resident,
     args: ReadInput,
     demand: ReadDemand,
@@ -135,7 +135,7 @@ pub(super) fn read(
             Some(cut) => cut,
             None => Cut::new(
                 resident,
-                runtime
+                product
                     .acp_history_page(&resident.target, None, None, 1)
                     .map_err(acp::business_error)?
                     .cut,
@@ -149,7 +149,7 @@ pub(super) fn read(
             "item has no further body manifest page"
         );
         let index = event_index(resident, &item)?;
-        let entry = runtime
+        let entry = product
             .acp_history_entry(&resident.target, cut.sdk(), index)
             .map_err(acp::business_error)?;
         let (offset, max_bytes) = args.range.map_or((0, budget.min(1024)), |range| {
@@ -161,7 +161,10 @@ pub(super) fn read(
         let window = entry_window(
             &entry,
             offset,
-            max_bytes.clamp(1, crate::resource_store::RESOURCE_WINDOW_MAX_BYTES),
+            max_bytes.clamp(
+                1,
+                pl_studio_storage::resource_store::RESOURCE_WINDOW_MAX_BYTES,
+            ),
         )?;
         let value = json!({
             "readScope": encode(&cut)?, "itemId": item,
@@ -209,7 +212,7 @@ pub(super) fn read(
         .scope
         .or_else(|| cut.map(|cut| cut.scope.clone()))
         .context("scope is required when opening a history read")?;
-    let page = runtime
+    let page = product
         .acp_history_page(
             &resident.target,
             cut.map(Cut::sdk),

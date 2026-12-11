@@ -7,12 +7,13 @@ use pl_protocol::LabeledEnum;
 use super::StudioRuntime;
 use crate::agent::definition::{AgentDefinitionOrigin, AgentDefinitionScope};
 use crate::instruction::{self, InstructionBlock, InstructionSnapshot, InstructionSourceKind};
-use crate::studio::{model_route, thread_projection, workspace_receipt};
+use crate::studio::{model_route, workspace_receipt};
 use crate::{
     AgentIdentitySummary, AgentModeSummary, AgentRuntimeModelSummary, AgentWorkspaceSummary,
     NativeAgentInfoSnapshot, NativePromptInfo, NativePromptOrigin, NativePromptStatus,
     PromptSourceBlock, Thread,
 };
+use pl_studio_session::thread_projection;
 
 impl StudioRuntime {
     /// Reads the current Native Agent identity and frozen instructions without activating it.
@@ -63,6 +64,7 @@ impl StudioRuntime {
         };
         let project_root = if thread.parent_thread_id.is_none() {
             self.store
+                .product()
                 .read_project(&thread.workspace_id)
                 .await?
                 .map(|project| project.path)

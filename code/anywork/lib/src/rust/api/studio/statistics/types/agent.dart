@@ -6,7 +6,6 @@
 import '../../../../frb_generated.dart';
 import '../../types/billing.dart';
 import '../../types/cost.dart';
-import '../../types/error.dart';
 import '../../types/thread_stream.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -104,11 +103,6 @@ sealed class BridgeAgentStatisticsFeedEvent
     required BridgeAgentKey agent,
     required BigInt revision,
   }) = BridgeAgentStatisticsFeedEvent_Deleted;
-  const factory BridgeAgentStatisticsFeedEvent.failure({
-    required BridgeError error,
-  }) = BridgeAgentStatisticsFeedEvent_Failure;
-  const factory BridgeAgentStatisticsFeedEvent.closed() =
-      BridgeAgentStatisticsFeedEvent_Closed;
 }
 
 /// One page of agent history, newest first.

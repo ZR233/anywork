@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use version_migrate::{MigratesTo, Migrator, Versioned};
 
 use super::identity;
-use crate::config::current_document::profile::{ProfileAcp, ProfileBinding};
-use crate::config::current_document::{ProfileDocument, VERSION_KEY, profile_schema_version};
-use crate::config::document_wire::{
+use crate::toml_schema::{self, LoadedDocument};
+use pl_studio_config::current_document::profile::{ProfileAcp, ProfileBinding};
+use pl_studio_config::current_document::{ProfileDocument, VERSION_KEY, profile_schema_version};
+use pl_studio_config::document_wire::{
     AgentWorkspaceMode, ProfileNativeWire, ProfileRouteWire, default_true as enabled,
 };
-use crate::toml_schema::{self, LoadedDocument};
 
 const ENTITY: &str = "agent-profile";
 
@@ -209,7 +209,7 @@ pub fn load_profile(path: &Path, content: &str) -> Result<LoadedDocument<Profile
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::document_wire::AgentWorkspaceMode;
+    use pl_studio_config::document_wire::AgentWorkspaceMode;
 
     #[test]
     fn migration_chain_is_memoized() -> Result<()> {

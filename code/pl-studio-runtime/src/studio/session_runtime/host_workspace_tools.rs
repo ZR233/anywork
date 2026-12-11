@@ -123,7 +123,7 @@ pub(crate) fn workspace_lease(
     capabilities: &pl_tool::workspace::ToolCapabilityConfig,
     environment: pl_tool::environment::ExecutionEnvironment,
     archive: (
-        &crate::resource_store::FileResourceStore,
+        &pl_studio_storage::resource_store::FileResourceStore,
         std::path::PathBuf,
     ),
 ) -> pl_tool::execution_domain::ExecutionDomainLease {
@@ -159,7 +159,7 @@ pub(crate) fn workspace(
     binding: StudioCommandBinding,
     capabilities: &pl_tool::workspace::ToolCapabilityConfig,
     commands: CommandProcesses,
-    store: &crate::resource_store::FileResourceStore,
+    store: &pl_studio_storage::resource_store::FileResourceStore,
 ) -> Result<WorkspaceResources, ThreadAssemblyError> {
     let StudioCommandBinding { execution, domains } = binding;
     let workspace = domains.workspace().clone();

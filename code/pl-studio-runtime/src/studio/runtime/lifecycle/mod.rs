@@ -5,6 +5,7 @@ mod framework;
 mod initialization;
 mod project;
 mod recovery;
+pub(super) use recovery::WorkspaceRecovery;
 mod recovery_task;
 pub(crate) mod shutdown;
 mod snapshot;
