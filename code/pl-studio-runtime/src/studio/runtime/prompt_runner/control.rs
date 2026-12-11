@@ -1,10 +1,9 @@
-//! Native context compaction and the existing compatibility entry points for continuation.
+//! Native context compaction and execution-control integration tests.
 
 use anyhow::Result;
 
-use crate::{ContinuationOperationView, ContinueThreadRequest, ContinueThreadResponse};
 #[cfg(test)]
-use crate::{StopThreadRequest, StudioError};
+use crate::{ContinueThreadRequest, StopThreadRequest, StudioError};
 
 use super::super::StudioRuntime;
 
@@ -30,26 +29,6 @@ impl StudioRuntime {
             .await?;
         thread.flush().await?;
         Ok(())
-    }
-
-    /// Resume via the application's canonical Session command.
-    pub async fn continue_thread(
-        &self,
-        thread_id: String,
-        request: ContinueThreadRequest,
-    ) -> Result<ContinueThreadResponse> {
-        self.sessions().continue_thread(thread_id, request).await
-    }
-
-    pub async fn read_continuation_operation(
-        &self,
-        thread_id: String,
-        operation_id: String,
-        expected_continuation_token: String,
-    ) -> Result<ContinuationOperationView> {
-        self.sessions()
-            .read_continuation_operation(thread_id, operation_id, expected_continuation_token)
-            .await
     }
 }
 

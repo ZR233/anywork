@@ -71,6 +71,7 @@ pub async fn continue_thread(
     let bridge = active_bridge().await?;
     let response = bridge
         .studio
+        .sessions()
         .continue_thread(
             thread_id,
             pl_studio_runtime::ContinueThreadRequest {
@@ -97,6 +98,7 @@ pub async fn read_continuation_operation(
     let bridge = active_bridge().await?;
     let view = bridge
         .studio
+        .sessions()
         .read_continuation_operation(thread_id, operation_id, expected_continuation_token)
         .await?;
     Ok(BridgeContinuationOperationView {
