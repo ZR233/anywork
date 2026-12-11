@@ -1,9 +1,5 @@
 use pl_studio_storage::studio_store::StudioStorage;
 use std::path::PathBuf;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
-};
 
 use crate::history::HistoryStore;
 use crate::studio::storage::history_migration::prepare_history;
@@ -31,12 +27,12 @@ pub(in crate::studio) mod workspaces;
 
 // Session's weak projection registry remains local. The product state and all its write gates
 // are held by StudioStorage, never duplicated here.
-use crate::studio::conversation_store::ConversationStore;
+use pl_studio_session::conversation_store::{ConversationRegistry, ConversationStore};
 
 #[derive(Clone)]
 pub struct StudioStore {
     product: StudioStorage,
-    conversations: Arc<Mutex<BTreeMap<String, Weak<ConversationStore>>>>,
+    conversations: ConversationRegistry,
 }
 
 impl std::ops::Deref for StudioStore {
@@ -77,28 +73,12 @@ impl StudioStore {
         self.product.database_for_test()
     }
 
-    fn active_conversation(&self, thread_id: &str) -> Option<Arc<ConversationStore>> {
-        let mut conversations = self
-            .conversations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = conversations.get(thread_id).and_then(Weak::upgrade);
-        if active.is_none() {
-            conversations.remove(thread_id);
-        }
-        active
-    }
-
     pub(in crate::studio) fn forget_deleted_persistence(
         &self,
         thread_id: &str,
     ) -> anyhow::Result<()> {
-        self.thread_persistence().forget_deleted(thread_id, || {
-            self.conversations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(thread_id);
-        })
+        self.conversations
+            .forget_deleted(self.thread_persistence(), thread_id)
     }
 
     /// Admits or reuses a history writer. Cold queries must use `open_history_reader`.
@@ -263,19 +243,15 @@ impl StudioStore {
     pub(in crate::studio) fn observed_conversation_store_for_test(
         &self,
         id: &str,
-    ) -> Option<Arc<ConversationStore>> {
-        self.conversations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .and_then(Weak::upgrade)
+    ) -> Option<std::sync::Arc<ConversationStore>> {
+        self.conversations.resident(id)
     }
 
     pub(crate) async fn conversation_store(
         &self,
         thread_id: &str,
-    ) -> anyhow::Result<std::sync::Arc<crate::studio::conversation_store::ConversationStore>> {
-        if let Some(active) = self.active_conversation(thread_id) {
+    ) -> anyhow::Result<std::sync::Arc<ConversationStore>> {
+        if let Some(active) = self.conversations.resident(thread_id) {
             return Ok(active);
         }
         let paths = self.registered_session_paths(thread_id)?;
@@ -287,26 +263,15 @@ impl StudioStore {
         &self,
         workspace_id: &str,
         thread_id: &str,
-    ) -> anyhow::Result<std::sync::Arc<crate::studio::conversation_store::ConversationStore>> {
-        if let Some(active) = self.active_conversation(thread_id) {
-            return Ok(active);
-        }
-        let state = self.state_for(workspace_id, thread_id)?;
-        let session = crate::studio::conversation_store::ConversationStore::new(
-            self.history_for(workspace_id, thread_id).await?,
-            state,
-            self.thread_persistence().clone(),
-        )?;
-        let mut conversations = self
-            .conversations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(active) = conversations.get(thread_id).and_then(Weak::upgrade) {
-            return Ok(active);
-        }
-        conversations.retain(|_, session| session.strong_count() > 0);
-        conversations.insert(thread_id.to_owned(), Arc::downgrade(&session));
-        Ok(session)
+    ) -> anyhow::Result<std::sync::Arc<ConversationStore>> {
+        self.conversations
+            .open(
+                thread_id,
+                self.thread_persistence(),
+                || self.state_for(workspace_id, thread_id),
+                self.history_for(workspace_id, thread_id),
+            )
+            .await
     }
 
     pub(crate) fn state_for(

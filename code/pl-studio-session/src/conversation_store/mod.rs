@@ -1,6 +1,8 @@
 //! Per-Thread execution, Current publication and archive-admission lifetime.
 //! Current has no history cursor or completion publication allocator.
+mod registry;
 mod state;
+
 use crate::native_delivery::RetainedProjection;
 use futures::{
     FutureExt,
@@ -13,6 +15,7 @@ use pl_studio_storage::{
     history::HistoryStore,
     thread_writer::{HistoryChannel, ThreadStorageSink},
 };
+pub use registry::ConversationRegistry;
 pub use state::StateStore;
 use std::sync::{Arc, Mutex};
 
