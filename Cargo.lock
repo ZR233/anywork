@@ -4485,6 +4485,7 @@ dependencies = [
  "pl-studio-runtime",
  "pl-studio-update",
  "pl-tool",
+ "reqwest",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
