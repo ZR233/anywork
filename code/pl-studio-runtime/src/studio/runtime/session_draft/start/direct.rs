@@ -1,41 +1,7 @@
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::studio::runtime::composer::source::PreparedSource;
 use pl_studio_session::session_draft::{DirectStartInput, bind_direct_start};
-
-pub(in crate::studio::runtime) async fn retain_direct_native_input(
-    start: &Arc<DraftStart>,
-    sources: &[PreparedSource],
-    cancellation: &tokio_util::sync::CancellationToken,
-) -> Result<()> {
-    if sources.is_empty() {
-        return Ok(());
-    }
-    let draft_reader = start.clone();
-    let Some(mut draft) = tokio::task::spawn_blocking(move || {
-        if draft_reader.direct_request()?.is_none() {
-            return Ok::<_, anyhow::Error>(None);
-        }
-        Ok(Some(draft_reader.read_draft()?))
-    })
-    .await??
-    else {
-        return Ok(());
-    };
-    draft.attachments = retain_draft_attachments(
-        start.paths(),
-        start.target().join("resources"),
-        sources,
-        cancellation,
-    )
-    .await?;
-    let start = start.clone();
-    tokio::task::spawn_blocking(move || {
-        write_draft_at(start.paths(), &start.target().join("draft.json"), &draft)
-    })
-    .await?
-}
 
 impl StudioRuntime {
     /// Starts a root Thread with its first input without owning the desktop composer scope.

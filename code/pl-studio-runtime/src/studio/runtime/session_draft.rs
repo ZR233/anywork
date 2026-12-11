@@ -17,10 +17,8 @@ use pl_studio_storage::resource_store::FileResourceStore;
 mod migration;
 mod start;
 pub(super) use pl_studio_session::session_draft::{DraftStart, RunningStarts};
-pub(super) use start::retain_direct_native_input;
 pub use start::{DraftStartRequest, DraftStartState};
 
-use pl_studio_session::session_draft::write_draft_at;
 #[cfg(test)]
 use pl_studio_session::session_draft::{DraftScope, write_json};
 use pl_studio_session::session_draft::{
@@ -112,7 +110,7 @@ impl DraftWorkspaceHost for DraftWorkspaceAdapter {
     }
 }
 
-async fn retain_draft_attachments(
+pub(super) async fn retain_draft_attachments(
     paths: &StudioPaths,
     root: std::path::PathBuf,
     sources: &[super::composer::source::PreparedSource],

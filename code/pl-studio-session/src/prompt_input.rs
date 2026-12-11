@@ -7,6 +7,29 @@ use sha2::{Digest, Sha256};
 
 use crate::session_draft::StudioSubmitPromptResponse;
 
+/// Studio UI 提交 prompt 的请求。
+///
+/// runtime 只负责产品投影；Turn ID、FIFO、取消与 canonical Thread 全部由
+/// `any_agent::thread::AgentHost` 对应的 owner 管理。
+pub struct StudioSubmitPromptRequest {
+    pub thread_id: String,
+    pub input: StudioPromptInput,
+    pub options: StudioSubmitPromptOptions,
+}
+
+/// Studio UI 提交 prompt 的附加选项。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StudioSubmitPromptOptions {
+    pub presentation: MessagePresentation,
+    /// Existing-Thread user submissions carry the route revision observed by
+    /// their caller. Initial submission of an explicitly routed new Thread has
+    /// no prior Client mirror and remains in the same lifecycle transaction.
+    pub expected_model_route_revision: Option<u64>,
+    /// Tightens this input's model-step budget without changing the Thread default.
+    /// Child submissions remain bounded by the existing child policy.
+    pub max_model_steps: Option<std::num::NonZeroU32>,
+}
+
 pub fn validate_prompt_content(input: &StudioPromptInput) -> Result<()> {
     crate::composer_staging::validate_operation_id(&input.input_id)?;
     if input.text.trim().is_empty() && input.attachments.is_empty() {

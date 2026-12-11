@@ -46,12 +46,16 @@ async fn native_model_preparation_allows_other_admission_and_rejects_a_stale_rou
         let before =
             crate::studio::model_route::saved(&owner.snapshot())?.context("saved route")?;
         let (reached, release) = runtime.thread_factory.model_preparation_pause.arm(&a);
-        let prompt = runtime.submit_prompt(submission(&a, "stale-route", true));
+        let prompt = runtime
+            .sessions()
+            .submit_prompt(submission(&a, "stale-route", true));
         let overlap = async {
             timeout(DEADLINE, reached).await??;
             let accepted = timeout(
                 DEADLINE,
-                runtime.submit_prompt(submission(&b, "independent-prompt", false)),
+                runtime
+                    .sessions()
+                    .submit_prompt(submission(&b, "independent-prompt", false)),
             )
             .await??;
             assert_eq!(accepted.thread_id, b);
@@ -104,15 +108,38 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
     let a_owner = runtime.ensure_thread_owner(&a).await?;
     let b_owner = runtime.ensure_thread_owner(&b).await?;
     let (reached, release) = runtime.store.pause_attachment_write(&a);
-    let prompt = runtime.submit_prompt(submission(&a, "closing-prompt", true));
+    let prompt = runtime
+        .sessions()
+        .submit_prompt(submission(&a, "closing-prompt", true));
     let overlap = async {
         timeout(DEADLINE, reached).await??;
         let accepted = timeout(
             DEADLINE,
-            runtime.submit_prompt(submission(&b, "independent-attachment", true)),
+            runtime
+                .sessions()
+                .submit_prompt(submission(&b, "independent-attachment", true)),
         )
         .await??;
         assert_eq!(accepted.thread_id, b);
+        assert_eq!(runtime.store.list_thread_attachments(&b).await?.len(), 1);
+        let replay = timeout(
+            DEADLINE,
+            runtime
+                .sessions()
+                .submit_prompt(submission(&b, "independent-attachment", true)),
+        )
+        .await??;
+        assert_eq!(
+            replay, accepted,
+            "replay must return the original acceptance"
+        );
+        let mut conflicting = submission(&b, "independent-attachment", true);
+        conflicting.input.text.push_str(" changed");
+        let conflict = timeout(DEADLINE, runtime.sessions().submit_prompt(conflicting))
+            .await?
+            .err()
+            .context("changed input reused an accepted identity")?;
+        assert!(conflict.to_string().contains("input identity conflicts"));
         assert_eq!(runtime.store.list_thread_attachments(&b).await?.len(), 1);
         let close = runtime.shutdown_runtime();
         let release_after_b_closes = async {

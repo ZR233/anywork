@@ -2,6 +2,7 @@
 mod continuation;
 mod lifecycle;
 mod prompt;
+mod prompt_submit;
 use anyhow::{Context, Result};
 pub use lifecycle::{ThreadArchiveSelection, ThreadDeletePublication};
 use pl_protocol::ThreadId;
@@ -14,6 +15,10 @@ use pl_studio_storage::{
     history::{HistoryReader, HistoryTurnHead},
     studio_store::StudioStorage,
     thread_delete::ThreadDeleteOperation,
+};
+pub use prompt_submit::{
+    NativeAttachmentBatch, NativeAttachmentPart, NativeAttachmentPreparation,
+    NativeAttachmentPublication, NativeAttachmentWrite, NativePromptHost,
 };
 use std::{future::Future, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -123,6 +128,26 @@ impl<G: SessionGeneration> SessionReadLease<G> {
             .await
     }
 
+    fn validate_prompt_owner(
+        &self,
+        id: &str,
+        session: &G,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<()> {
+        let current = self
+            .resident_for_thread(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
+        if session.incarnation() != current.incarnation()
+            || !session
+                .native_thread(id)
+                .is_some_and(|owner| owner.same_instance(thread))
+        {
+            return Err(ThreadAssemblyError::Closed.into());
+        }
+        session.require_member_execution_open(id)?;
+        Ok(())
+    }
+
     pub fn weak_table(&self) -> &WeakSessionTable<G> {
         &self.sessions
     }
@@ -140,7 +165,7 @@ pub trait NativeSessionHost<G>: Send + Sync {
         generation: &'a G,
         id: &'a str,
         thread: &'a any_agent::thread::AgentHost,
-    ) -> futures::future::BoxFuture<'a, Result<()>>;
+    ) -> futures::future::BoxFuture<'a, Result<pl_model::config::ResolvedModelRoute>>;
     fn activate<'a>(
         &'a self,
         generation: G,
@@ -169,6 +194,7 @@ pub struct SessionService<G: SessionGeneration> {
     draft_workspaces: Arc<dyn DraftWorkspaceHost>,
     shutdown: ShutdownLatch,
     native: Arc<dyn NativeSessionHost<G>>,
+    prompt_host: Arc<dyn NativePromptHost>,
     config: pl_studio_config::ConfigRuntime,
     current_store: fn(PathBuf, &str) -> crate::conversation_store::StateStore,
 }
@@ -185,6 +211,7 @@ pub struct SessionServiceInputs<G: SessionGeneration> {
     pub draft_workspaces: Arc<dyn DraftWorkspaceHost>,
     pub shutdown: ShutdownLatch,
     pub native: Arc<dyn NativeSessionHost<G>>,
+    pub prompt_host: Arc<dyn NativePromptHost>,
     pub config: pl_studio_config::ConfigRuntime,
     pub current_store: fn(PathBuf, &str) -> crate::conversation_store::StateStore,
     pub check_history_format: Option<ColdHistoryFormatCheck>,
@@ -203,6 +230,7 @@ impl<G: SessionGeneration> SessionService<G> {
             draft_workspaces,
             shutdown,
             native,
+            prompt_host,
             config,
             current_store,
             check_history_format,
@@ -223,6 +251,7 @@ impl<G: SessionGeneration> SessionService<G> {
             draft_workspaces,
             shutdown,
             native,
+            prompt_host,
             config,
             current_store,
         }
@@ -386,25 +415,21 @@ impl<G: SessionGeneration> SessionService<G> {
         Ok((record, thread, session, permit))
     }
 
+    pub fn require_prompt_runtime_ready(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.native.runtime_is_ready(),
+            "Studio runtime is not ready"
+        );
+        Ok(())
+    }
+
     pub fn validate_prompt_owner(
         &self,
         id: &str,
         session: &G,
         thread: &any_agent::thread::AgentHost,
     ) -> Result<()> {
-        let current = self
-            .reads
-            .resident_for_thread(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        if session.incarnation() != current.incarnation()
-            || !session
-                .native_thread(id)
-                .is_some_and(|owner| owner.same_instance(thread))
-        {
-            return Err(ThreadAssemblyError::Closed.into());
-        }
-        session.require_member_execution_open(id)?;
-        Ok(())
+        self.reads.validate_prompt_owner(id, session, thread)
     }
 
     /// Stops exactly the observed execution of a Thread the user may access.

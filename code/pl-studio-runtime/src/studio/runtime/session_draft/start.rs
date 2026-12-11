@@ -8,7 +8,6 @@ use crate::studio::{
 };
 
 mod direct;
-pub(in crate::studio::runtime) use direct::retain_direct_native_input;
 #[cfg(test)]
 mod tests;
 
