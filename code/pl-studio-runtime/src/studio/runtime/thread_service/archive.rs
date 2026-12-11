@@ -18,9 +18,6 @@ use crate::studio::{
 };
 use pl_studio_session::archive::{ArchiveTempTarget, HostTempBinding};
 
-#[cfg(test)]
-use crate::studio::worktree::worktree_lease::WorkspaceIdentity;
-
 pub(super) use pl_studio_session::archive::ArchivePurpose;
 
 impl StudioRuntime {
@@ -322,6 +319,8 @@ pub(super) async fn clean_execution_temp(
 #[cfg(all(test, unix))]
 mod ssh_tests {
     use super::*;
+
+    use crate::studio::worktree::worktree_lease::WorkspaceIdentity;
 
     #[tokio::test]
     async fn archive_temp_ssh_identity_change_and_disconnect_preserve_cleanup_responsibility()
