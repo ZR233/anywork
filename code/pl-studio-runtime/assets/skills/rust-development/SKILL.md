@@ -25,10 +25,12 @@ mention development tools.
 
 ## Understand the code
 
-When semantic queries are useful (including explanation-only tasks), use the
-independent `lsp-code-navigation` skill. Supply the build context above when
-selecting rust-analyzer configuration; reuse the skill if already loaded. Derive server options from its installed
-version and [official manual](https://rust-analyzer.github.io/book/configuration.html),
+For cross-file call chains, definitions, references, types or implementations,
+load and follow the `lsp-code-navigation` skill before relying on text search
+alone, even for explanation-only tasks. If it is already loaded, continue with
+its status and query workflow. Supply the build context above when selecting
+rust-analyzer configuration. Derive server options from its installed version
+and [official manual](https://rust-analyzer.github.io/book/configuration.html),
 not a fixed option list from this skill. Querying one feature branch does not
 prove behavior in another.
 
