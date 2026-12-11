@@ -81,26 +81,6 @@ impl StudioStore {
             .await
     }
 
-    pub(in crate::studio) async fn begin_host_root_removal(
-        &self,
-        id: &str,
-        allocation_id: &str,
-    ) -> Result<()> {
-        self.host_execution()
-            .begin_host_root_removal(id, allocation_id)
-            .await
-    }
-
-    pub(in crate::studio) async fn confirm_host_root_removal(
-        &self,
-        id: &str,
-        allocation_id: &str,
-    ) -> Result<()> {
-        self.host_execution()
-            .confirm_host_root_removal(id, allocation_id)
-            .await
-    }
-
     pub(in crate::studio) async fn prepare_host_execution_workspace(
         &self,
         identity: &PreparationIdentity,

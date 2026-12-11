@@ -13,6 +13,7 @@ pub(in crate::studio) mod directory;
 mod error;
 pub(in crate::studio) mod host_execution;
 mod lifecycle;
+#[cfg(test)]
 pub(in crate::studio) mod object;
 pub(in crate::studio) use pl_studio_storage::studio_store::ProjectRow;
 pub(super) mod schema;
@@ -269,15 +270,6 @@ impl StudioStore {
                 .to_path_buf(),
             thread_id,
         ))
-    }
-
-    pub(in crate::studio) async fn deletion_storage_admission(
-        &self,
-    ) -> tokio::sync::RwLockWriteGuard<'_, ()> {
-        self.product()
-            .thread_persistence()
-            .history_maintenance()
-            .await
     }
 }
 

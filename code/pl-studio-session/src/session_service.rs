@@ -5,6 +5,12 @@ pub use archive_command::{
     StudioArchiveThreadResult, archive_native_work_busy,
 };
 mod continuation;
+mod delete_command;
+pub(crate) use delete_command::unresolved_removal;
+pub use delete_command::{
+    DeleteGeneration, DeleteHost, DeleteStage, DeleteThreadCommandReply, PrivateDeletionError,
+    StudioDeleteThreadResult, deletion_reason, deletion_step,
+};
 mod lifecycle;
 mod prompt;
 mod prompt_submit;

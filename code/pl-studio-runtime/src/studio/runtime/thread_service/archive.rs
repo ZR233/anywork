@@ -37,6 +37,7 @@ impl StudioRuntime {
         Ok(operation)
     }
 
+    #[cfg(test)]
     pub(super) async fn freeze_thread_removal(
         &self,
         scope: ArchiveScope,

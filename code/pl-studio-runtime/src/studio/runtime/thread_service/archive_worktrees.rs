@@ -2,7 +2,7 @@
 use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use anyhow::{Context, Result, ensure};
 
-use super::{super::StudioRuntime, archive_host::ArchivePhysical};
+use super::archive_host::ArchivePhysical;
 use crate::{
     agent::worktree::{WorktreeCleanupPolicy, WorktreeHandle},
     studio::{
@@ -13,29 +13,6 @@ use crate::{
         },
     },
 };
-
-impl StudioRuntime {
-    pub(super) async fn clean_deleted_worktrees(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        let mut failures = super::delete::DeletionFailures::default();
-        let host = self.archive_host();
-        for index in 0..operation.worktrees.len() {
-            let member = operation.worktrees[index].lease.owner_thread_id.clone();
-            failures.record(
-                "删除专属工作树",
-                super::delete::deletion_step(
-                    &member,
-                    "删除专属工作树",
-                    host.clean_archive_worktree(operation, index, true),
-                )
-                .await,
-            );
-        }
-        failures.finish()
-    }
-}
 
 impl ArchivePhysical {
     pub(super) async fn clean_archive_worktree(

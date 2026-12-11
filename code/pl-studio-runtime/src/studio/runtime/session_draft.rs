@@ -33,13 +33,6 @@ impl StudioRuntime {
         self.sessions().run_draft_command(command).await
     }
 
-    pub(in crate::studio::runtime) async fn retire_deleted_session_scope(
-        &self,
-        deletion: &crate::studio::store::thread_delete::ThreadDeleteOperation,
-    ) -> Result<()> {
-        self.sessions().retire_deleted_session_scope(deletion).await
-    }
-
     pub async fn add_session_draft_attachments(
         &self,
         thread_id: ThreadId,

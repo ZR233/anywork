@@ -38,10 +38,6 @@ impl TreeSettlementPipeline {
         Self { _pins: pins, ids }
     }
 
-    pub(super) fn ids(&self) -> &[String] {
-        &self.ids
-    }
-
     pub(super) fn extend_ids(&mut self, extra: impl IntoIterator<Item = String>) {
         self.ids.extend(extra);
         self.ids.sort();
@@ -56,23 +52,6 @@ impl TreeSettlementPipeline {
         for id in &self.ids {
             runtime.title_tasks.cancel(id, cause).await;
         }
-    }
-
-    /// Joins one sealed scope inside the archive close budget. The timeout error
-    /// keeps the caller's context; the inner join error is unchanged.
-    pub(super) async fn join_scope(
-        &self,
-        session: &SessionRuntime,
-        scope: &ArchiveScopeSeal,
-        timeout_context: &'static str,
-    ) -> Result<()> {
-        tokio::time::timeout(
-            super::super::ARCHIVE_TREE_SETTLE_TIMEOUT,
-            session.drain_archive_preparations(scope),
-        )
-        .await
-        .context(timeout_context)??;
-        Ok(())
     }
 
     /// Project archive joins every sealed root inside one shared close budget.

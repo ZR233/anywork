@@ -1,4 +1,6 @@
 //! Archive and removal binding decisions over the original journals.
+mod delete;
+mod delete_files;
 mod freeze;
 mod settle;
 pub use settle::{ArchiveCleanupHost, ArchiveTempTarget, HostTempBinding};

@@ -155,21 +155,7 @@ pub struct RenameThreadCommandReply {
     pub receipt: crate::StudioCommandReceipt,
 }
 
-/// Result of permanently deleting a root Thread and all its descendants.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioDeleteThreadResult {
-    pub deleted_root_id: String,
-    pub deleted_thread_ids: Vec<String>,
-    pub next_root: Option<crate::SessionDirectoryRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteThreadCommandReply {
-    pub result: StudioDeleteThreadResult,
-    pub receipt: crate::StudioCommandReceipt,
-}
+pub use pl_studio_session::session_service::DeleteThreadCommandReply;
 
 pub use pl_studio_protocol::StudioResolveInteractionResponse;
 

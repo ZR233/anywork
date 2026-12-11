@@ -92,7 +92,7 @@ impl<G: SessionGeneration> SessionService<G> {
 
     /// Close history admission before persisting the transition. Physical removal can only start
     /// after this returns, and previously admitted History pools still have to be joined.
-    pub async fn seal_thread_delete_storage(
+    pub(super) async fn seal_thread_delete_storage(
         &self,
         operation: &mut ThreadDeleteOperation,
     ) -> Result<()> {
@@ -109,7 +109,7 @@ impl<G: SessionGeneration> SessionService<G> {
 
     /// Publish removal and retire the operation's member journal only after the caller has
     /// completed physical removal and product retirement.
-    pub async fn publish_thread_delete_directory(
+    pub(super) async fn publish_thread_delete_directory(
         &self,
         workspace_id: &str,
         root: Option<&DirectoryMember>,

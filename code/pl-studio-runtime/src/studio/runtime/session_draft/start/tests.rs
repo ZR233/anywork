@@ -240,7 +240,10 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     ));
     std::fs::remove_dir(&scope)?;
     std::fs::write(&scope, saved)?;
-    runtime.retire_deleted_session_scope(&removal).await?;
+    runtime
+        .sessions()
+        .retire_deleted_session_scope(&removal)
+        .await?;
     assert!(read_draft_scope(&paths)?.is_none());
     assert!(start.target().is_dir());
     runtime.shutdown_runtime().await.with_context(|| {

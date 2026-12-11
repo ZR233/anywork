@@ -8,7 +8,6 @@ use crate::studio::{
 };
 use anyhow::Result;
 use futures::future::BoxFuture;
-pub(super) use pl_studio_session::archive::merge_host_execution;
 use pl_studio_session::archive::{ArchiveBindingHost, ArchiveDomain};
 use pl_studio_storage::{workspace_identity::WorkspaceIdentity, worktree_lease::WorktreeLease};
 use std::path::{Path, PathBuf};
@@ -81,6 +80,7 @@ mod host_allocation_tests {
     use super::*;
     use crate::studio::runtime::thread_service::test_support::{configure, options};
     use crate::studio::store::thread_archive::ArchiveMember;
+    use pl_studio_session::archive::merge_host_execution;
     use pl_studio_storage::{
         thread_preparation::PreparationIdentity, workspace_identity::WorkspaceEndpoint,
     };
