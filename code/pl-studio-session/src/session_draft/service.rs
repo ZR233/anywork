@@ -1,0 +1,607 @@
+//! Draft product owner: one scope lock, durable edit decisions and shared publication lifetime.
+use std::{future::Future, sync::Arc};
+
+use any_agent::context::ResourceReader;
+use anyhow::{Context, Result, ensure};
+use pl_protocol::{AgentId, AgentThreadIdentity, SessionId, ThreadId};
+use pl_studio_protocol::{
+    DraftAttachment, SessionDraft, SessionDraftContent, StudioError, StudioErrorCode,
+    ThreadWorkspaceMode, WorkspaceKind, new_id,
+};
+use pl_studio_storage::{
+    resource_store::FileResourceStore, studio_store::StudioStorage,
+    workspace_identity::WorkspaceIdentity,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{DraftStart, DraftStartRequest, RunningStarts, files::*};
+use crate::{
+    composer_staging::{AttachmentStaging, MAX_COMPOSER_ATTACHMENTS, Operation},
+    directory_state::StudioDirectoryState,
+};
+
+/// Physical worktree/SSH inspection and settlement only. Session decides whether an
+/// attempt can be reopened and whether to retain its workspace or reuse its identity.
+/// The lease is the host's existing exact handle, not a second lease registry.
+pub trait DraftWorkspaceHost: Clone + Send + Sync + 'static {
+    type Lease: Send + 'static;
+    fn worktree(&self, owner: &str) -> Option<Self::Lease>;
+    fn preserve_worktree(&self, lease: Self::Lease) -> impl Future<Output = Result<()>> + Send;
+    fn settle_resources(
+        &self,
+        owner: &str,
+        binding: Option<&WorkspaceIdentity>,
+        removing: bool,
+    ) -> Result<()>;
+}
+
+/// Concrete application-scoped draft service. All clones share the supplied runtime
+/// handles; this owner creates neither a new cancellation source nor another start map.
+#[derive(Clone)]
+pub struct SessionDraftService {
+    store: StudioStorage,
+    directory: StudioDirectoryState,
+    draft_lock: Arc<tokio::sync::Mutex<()>>,
+    draft_start: RunningStarts,
+    composer_staging: AttachmentStaging,
+}
+
+impl SessionDraftService {
+    pub fn new(
+        store: StudioStorage,
+        directory: StudioDirectoryState,
+        draft_start: RunningStarts,
+        composer_staging: AttachmentStaging,
+    ) -> Self {
+        Self {
+            store,
+            directory,
+            draft_lock: Arc::new(tokio::sync::Mutex::new(())),
+            draft_start,
+            composer_staging,
+        }
+    }
+    /// The one scope gate used by draft edits, first-input preparation and delete
+    /// retirement. First-input callers retain their existing lifecycle → scope order.
+    pub fn scope_lock(&self) -> &Arc<tokio::sync::Mutex<()>> {
+        &self.draft_lock
+    }
+
+    /// `closing` must observe the host's existing shutdown-committed latch. Admission
+    /// races that same signal, then transfers its owned scope guard to the existing
+    /// staging publication task; cancellation of the waiter cannot interrupt commit.
+    pub async fn run_command<T: Send + 'static>(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        command: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        let admission = tokio::select! {
+            biased;
+            () = closing => return Err(StudioError::new(
+                StudioErrorCode::RuntimeStopped, "Studio runtime is closing", false,
+            ).into()),
+            guard = self.draft_lock.clone().lock_owned() => guard,
+        };
+        self.composer_staging
+            .spawn_publication(async move {
+                let _admission = admission;
+                command.await
+            })?
+            .await?
+    }
+
+    pub async fn retire_deleted_session_scope(
+        &self,
+        deletion: &pl_studio_storage::thread_delete::ThreadDeleteOperation,
+    ) -> Result<()> {
+        let _scope = self.draft_lock.lock().await;
+        let paths = self.store.paths().clone();
+        let root = deletion.root_id.clone();
+        let member = deletion
+            .members
+            .iter()
+            .find(|member| member.identity.thread_id == root)
+            .map(|member| {
+                (
+                    member.identity.workspace_id.clone(),
+                    member.host_session.clone(),
+                    member.host_removal_started || member.host_deleted,
+                )
+            });
+        tokio::task::spawn_blocking(move || {
+            let Some(scope) =
+                read_draft_scope(&paths)?.filter(|scope| scope.thread_id.as_str() == root)
+            else {
+                return Ok(());
+            };
+            let conflict = || {
+                StudioError::new(
+                    StudioErrorCode::Conflict,
+                    "The active draft does not match the session being deleted",
+                    false,
+                )
+            };
+            ensure!(!scope.discarding && !scope.reopening, conflict());
+            let request = scope
+                .start
+                .filter(|request| request.thread_id == scope.thread_id)
+                .ok_or_else(conflict)?;
+            let (workspace, host_session, removal_started) = member.ok_or_else(conflict)?;
+            ensure!(request.workspace_id == workspace, conflict());
+            let start = DraftStart::bind(paths.clone(), request.clone())?;
+            let (source, target) = start.directory_presence()?;
+            ensure!(!source && (target || removal_started), conflict());
+            if target {
+                ensure!(start.root()? == host_session, conflict());
+                start.is_settled()?; // Check the journal's operation and identity even if still in flight.
+                let draft = start.read_draft()?;
+                ensure!(
+                    draft.content.workspace_id.as_deref() == Some(&workspace)
+                        && draft.revision == request.expected_revision,
+                    conflict()
+                );
+            }
+            retire_scope_if_matches(&paths, &request)
+        })
+        .await?
+    }
+
+    pub async fn get_or_create_session_draft<H: DraftWorkspaceHost>(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        host: H,
+    ) -> Result<SessionDraft> {
+        let paths = self.store.paths().clone();
+        let studio = self.clone();
+        self.run_command(closing, async move {
+            let initial_paths = paths.clone();
+            let active =
+                tokio::task::spawn_blocking(move || read_draft_scope(&initial_paths)).await??;
+            let active = match active {
+                Some(scope) if scope.reopening => {
+                    let request = scope
+                        .start
+                        .clone()
+                        .context("reopening draft lacks its original operation")?;
+                    let start = DraftStart::bind(paths.clone(), request)?;
+                    return studio.finish_reopening_draft(&host, start, scope).await;
+                }
+                active => active,
+            };
+            tokio::task::spawn_blocking(move || {
+                let scope = paths.draft_scope_file()?;
+                if let Some(active) = active {
+                    if !active.discarding {
+                        if let Some(request) = active.start {
+                            let start = DraftStart::bind(paths.clone(), request.clone())?;
+                            if start.is_settled()? {
+                                retire_scope_if_matches(&paths, &request)?;
+                            } else {
+                                let mut draft = start.read_draft()?;
+                                draft.active_start = Some(request);
+                                return Ok(draft);
+                            }
+                        } else {
+                            return read_draft(&paths, &active.thread_id);
+                        }
+                    } else {
+                        finish_discard(&paths, &scope, &active.thread_id)?;
+                    }
+                }
+                let draft = SessionDraft {
+                    identity: new_root_identity()?,
+                    revision: 0,
+                    content: SessionDraftContent::default(),
+                    attachments: Vec::new(),
+                    active_start: None,
+                };
+                let root = paths.draft_session_dir(draft.identity.thread_id.as_str())?;
+                validate_path(&paths, &root)?;
+                let parent = root.parent().context("draft directory has no parent")?;
+                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir(&root)?;
+                write_draft(&paths, &draft)?;
+                // A directory sync can fail after the pointer is already visible. Leave
+                // the complete document in place even when confirmation of the write fails.
+                write_json(
+                    &paths,
+                    &scope,
+                    &DraftScope {
+                        thread_id: draft.identity.thread_id.clone(),
+                        discarding: false,
+                        reopening: false,
+                        reopen_workspace: None,
+                        start: None,
+                    },
+                )?;
+                Ok(draft)
+            })
+            .await?
+        })
+        .await
+    }
+
+    pub async fn save_session_draft(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        thread_id: ThreadId,
+        expected_revision: u64,
+        mut content: SessionDraftContent,
+    ) -> Result<SessionDraft> {
+        if let Some(workspace_id) = &content.workspace_id {
+            let project = self
+                .directory
+                .project_snapshot()
+                .await
+                .into_iter()
+                .find(|project| &project.id == workspace_id)
+                .context("selected Project not found")?;
+            if project.kind == WorkspaceKind::Standalone {
+                content.workspace_mode = ThreadWorkspaceMode::Local;
+            }
+        }
+        let paths = self.store.paths().clone();
+        self.run_command(closing, async move {
+            tokio::task::spawn_blocking(move || {
+                let mut draft = load_editable_draft(&paths, &thread_id, expected_revision)?;
+                if draft.content != content {
+                    draft.content = content;
+                    save_edit(&paths, &mut draft)?;
+                }
+                Ok(draft)
+            })
+            .await?
+        })
+        .await
+    }
+
+    /// Source authorization and original-byte retention stay with the transport. Session
+    /// owns edit admission, attachment limits, revision CAS and the durable publication.
+    pub async fn add_session_draft_attachments<F>(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        thread_id: ThreadId,
+        expected_revision: u64,
+        operation: Operation,
+        source_count: usize,
+        retain: impl FnOnce(std::path::PathBuf, CancellationToken) -> F + Send + 'static,
+    ) -> Result<SessionDraft>
+    where
+        F: Future<Output = Result<Vec<DraftAttachment>>> + Send,
+    {
+        let paths = self.store.paths().clone();
+        self.run_command(closing, async move {
+            let read_paths = paths.clone();
+            let mut draft = tokio::task::spawn_blocking(move || {
+                load_editable_draft(&read_paths, &thread_id, expected_revision)
+            })
+            .await??;
+            if source_count == 0 {
+                return Ok(draft);
+            }
+            ensure!(
+                draft.attachments.len().saturating_add(source_count) <= MAX_COMPOSER_ATTACHMENTS,
+                StudioError::invalid_argument("too many draft attachments")
+            );
+            let root = paths
+                .draft_session_dir(draft.identity.thread_id.as_str())?
+                .join("resources");
+            let retained = retain(root, operation.cancellation().clone()).await?;
+            ensure!(
+                retained.len() == source_count,
+                "draft attachment retention count changed"
+            );
+            ensure!(
+                !operation.cancellation().is_cancelled(),
+                "draft attachment upload cancelled"
+            );
+            draft.attachments.extend(retained);
+            tokio::task::spawn_blocking(move || {
+                save_edit(&paths, &mut draft)?;
+                Ok(draft)
+            })
+            .await?
+        })
+        .await
+    }
+
+    pub async fn remove_session_draft_attachment(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        thread_id: ThreadId,
+        expected_revision: u64,
+        attachment_id: String,
+    ) -> Result<SessionDraft> {
+        let paths = self.store.paths().clone();
+        self.run_command(closing, async move {
+            tokio::task::spawn_blocking(move || {
+                let mut draft = load_editable_draft(&paths, &thread_id, expected_revision)?;
+                let previous_len = draft.attachments.len();
+                // The immutable blob can still be shared by another occurrence. Its
+                // lifetime is owned by the whole draft directory.
+                draft
+                    .attachments
+                    .retain(|attachment| attachment.id != attachment_id);
+                if draft.attachments.len() != previous_len {
+                    save_edit(&paths, &mut draft)?;
+                }
+                Ok(draft)
+            })
+            .await?
+        })
+        .await
+    }
+
+    pub async fn read_session_draft_attachment(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        thread_id: ThreadId,
+        attachment_id: String,
+    ) -> Result<Vec<u8>> {
+        let paths = self.store.paths().clone();
+        let store = self.store.clone();
+        self.run_command(closing, async move {
+            let read_paths = paths.clone();
+            let (root, reference) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let active = read_draft_scope(&read_paths)?
+                    .filter(|scope| !scope.discarding && scope.thread_id == thread_id);
+                let root = match active {
+                    Some(DraftScope {
+                        start: Some(request),
+                        ..
+                    }) => DraftStart::bind(read_paths.clone(), request)?
+                        .root()?
+                        .to_owned(),
+                    Some(_) => read_paths.draft_session_dir(thread_id.as_str())?,
+                    None => store
+                        .registered_session_paths(thread_id.as_str())?
+                        .root()
+                        .to_owned(),
+                };
+                let draft = read_draft_at(&read_paths, &root.join("draft.json"), &thread_id)?;
+                let attachment = draft
+                    .attachments
+                    .into_iter()
+                    .find(|attachment| attachment.id == attachment_id)
+                    .ok_or_else(|| StudioError::not_found("draft attachment"))?;
+                Ok((root.join("resources"), attachment.resource))
+            })
+            .await??;
+            pl_studio_storage::session_layout::safe_path(&paths, &root).await?;
+            let bytes = FileResourceStore::new(root)
+                .read(reference, tokio_util::sync::CancellationToken::new())
+                .await?;
+            Ok(bytes.to_vec())
+        })
+        .await
+    }
+
+    /// Reopens the input of an explicitly rejected attempt without removing its workspace.
+    pub async fn reopen_session_draft<H: DraftWorkspaceHost>(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        host: H,
+        request: DraftStartRequest,
+    ) -> Result<SessionDraft> {
+        let studio = self.clone();
+        self.run_command(closing, async move {
+            let paths = studio.store.paths().clone();
+            let project = studio
+                .directory
+                .project_snapshot()
+                .await
+                .into_iter()
+                .find(|project| project.id == request.workspace_id);
+            let (start, mut scope, lease, draft) = tokio::task::spawn_blocking({
+                let studio = studio.clone();
+                let host = host.clone();
+                let paths = paths.clone();
+                move || {
+                    let scope = active_scope(&paths, &request.thread_id)?;
+                    let start = DraftStart::bind(paths, request.clone())?;
+                    ensure!(
+                        !scope.discarding && scope.start.as_ref() == Some(&request),
+                        StudioError::new(
+                            StudioErrorCode::StaleRevision,
+                            "first input changed",
+                            false
+                        )
+                    );
+                    ensure!(
+                        !studio
+                            .draft_start.is_active(&request.thread_id),
+                        StudioError::new(StudioErrorCode::Busy, "first input is running", true)
+                    );
+                    if scope.reopening {
+                        return Ok((start, scope, None, None));
+                    }
+                    let draft = start.read_draft()?;
+                    let lease = host.worktree(request.thread_id.as_str());
+                    ensure!(
+                        draft.revision == request.expected_revision
+                            && start.can_reopen()?
+                            && studio
+                                .directory
+                                .directory_facts(request.thread_id.as_str())
+                                .is_none()
+                            && (draft.content.workspace_mode == ThreadWorkspaceMode::Worktree || lease.is_none()),
+                        StudioError::new(
+                            StudioErrorCode::Conflict,
+                            "first input still owns workspace or session resources",
+                            false
+                        )
+                    );
+                    Ok::<_, anyhow::Error>((start, scope, lease, Some(draft)))
+                }
+            })
+            .await??;
+
+            if scope.reopening {
+                return studio.finish_reopening_draft(&host, start, scope).await;
+            }
+            let binding = if lease.is_none() && let Some(project) = project.filter(|project| project.kind == WorkspaceKind::Project) {
+                match studio.rejected_draft_workspace(&host, &start, project.ssh_alias.is_some(), scope.thread_id.as_str()).await {
+                    Ok(binding) => Some(binding),
+                    Err(error) => {
+                        tracing::warn!(%error, "preserving the rejected ACP workspace while reopening input");
+                        None
+                    }
+                }
+            } else { None };
+            if binding.is_none() {
+                if let Some(lease) = lease {
+                    host.preserve_worktree(lease).await?;
+                }
+                // Keep the original workspace and publish a new editable draft
+                // after copying its verified attachment resources.
+                let mut draft = draft.context("rejected draft is missing")?;
+                let original = FileResourceStore::new(start.root()?.join("resources"));
+                draft.identity = new_root_identity()?;
+                let root = paths.draft_session_dir(draft.identity.thread_id.as_str())?;
+                pl_studio_storage::session_layout::safe_path(&paths, &root).await?;
+                let resources = FileResourceStore::new(root.join("resources"));
+                let cancellation = tokio_util::sync::CancellationToken::new();
+                for attachment in &mut draft.attachments {
+                    let file = original
+                        .open_file(attachment.resource.clone(), cancellation.clone())
+                        .await?;
+                    let media = attachment.resource.media_type().to_owned();
+                    attachment.resource = resources
+                        .retain_open_file(file, media, cancellation.clone())
+                        .await?;
+                }
+                return tokio::task::spawn_blocking(move || {
+                    save_edit(&paths, &mut draft)?;
+                    scope.thread_id = draft.identity.thread_id.clone();
+                    scope.start = None;
+                    write_json(&paths, &paths.draft_scope_file()?, &scope)?;
+                    Ok(draft)
+                })
+                .await?;
+            }
+            let scope = tokio::task::spawn_blocking(move || {
+                scope.reopening = true;
+                scope.reopen_workspace = binding.flatten();
+                write_json(&paths, &paths.draft_scope_file()?, &scope)?;
+                Ok::<_, anyhow::Error>(scope)
+            })
+            .await??;
+            studio.finish_reopening_draft(&host, start, scope).await
+        })
+        .await
+    }
+
+    async fn rejected_draft_workspace<H: DraftWorkspaceHost>(
+        &self,
+        host: &H,
+        start: &DraftStart,
+        remote: bool,
+        owner: &str,
+    ) -> Result<Option<WorkspaceIdentity>> {
+        use pl_studio_storage::workspace_identity::WorkspaceEndpoint;
+        let binding = self.store.workspace_identity(owner).await?;
+        if let Some(binding) = &binding {
+            ensure!(
+                if remote {
+                    matches!(binding.endpoint, WorkspaceEndpoint::Ssh { .. })
+                } else {
+                    binding.endpoint == WorkspaceEndpoint::Local
+                        && start.prepared_workspace()?.as_deref() == Some(binding.root.as_str())
+                },
+                "the rejected attempt's workspace binding could not be confirmed"
+            );
+        }
+        host.settle_resources(owner, binding.as_ref(), false)?;
+        Ok(binding)
+    }
+
+    async fn finish_reopening_draft<H: DraftWorkspaceHost>(
+        &self,
+        host: &H,
+        start: DraftStart,
+        scope: DraftScope,
+    ) -> Result<SessionDraft> {
+        let owner = scope.thread_id.as_str();
+        ensure!(
+            self.directory.directory_facts(owner).is_none() && host.worktree(owner).is_none(),
+            "a published session or worktree owns the rejected attempt"
+        );
+        let start = std::sync::Arc::new(start);
+        let stored = self.store.workspace_identity(owner).await?;
+        ensure!(
+            stored
+                .as_ref()
+                .is_none_or(|identity| scope.reopen_workspace.as_ref() == Some(identity)),
+            "draft recovery cannot verify its previous workspace identity"
+        );
+        host.settle_resources(owner, scope.reopen_workspace.as_ref(), true)?;
+        if let Some(identity) = stored {
+            self.store
+                .clear_rejected_workspace_identity(owner, &identity)
+                .await?;
+        }
+        start
+            .update_preparation(move |start| start.finish_reopen(scope))
+            .await
+    }
+
+    pub async fn discard_session_draft(
+        &self,
+        closing: impl Future<Output = ()> + Send,
+        thread_id: ThreadId,
+        expected_revision: u64,
+    ) -> Result<()> {
+        let paths = self.store.paths().clone();
+        let running = self.draft_start.clone();
+        self.run_command(closing, async move {
+            tokio::task::spawn_blocking(move || {
+                ensure!(
+                    !running.is_active(&thread_id),
+                    StudioError::new(StudioErrorCode::Busy, "first input is running", true)
+                );
+                let mut scope = active_scope(&paths, &thread_id)?;
+                let path = paths.draft_scope_file()?;
+                if !scope.discarding {
+                    if let Some(request) = scope.start {
+                        let start = DraftStart::bind(paths.clone(), request)?;
+                        ensure!(
+                            start.read_draft()?.revision == expected_revision,
+                            StudioError::new(
+                                StudioErrorCode::StaleRevision,
+                                "draft revision changed",
+                                false
+                            )
+                        );
+                        ensure!(
+                            start.can_abandon()?,
+                            StudioError::new(
+                                StudioErrorCode::Busy,
+                                "first input cannot be abandoned at this stage",
+                                true
+                            )
+                        );
+                        // The original operation and its files may still be needed to
+                        // reconcile side effects. Abandon the scope, not the session.
+                        std::fs::remove_file(&path)?;
+                        return Ok(());
+                    }
+                    load_revision(&paths, &thread_id, expected_revision)?;
+                    scope.discarding = true;
+                    write_json(&paths, &path, &scope)?;
+                }
+                finish_discard(&paths, &path, &thread_id)
+            })
+            .await?
+        })
+        .await
+    }
+}
+
+fn new_root_identity() -> Result<AgentThreadIdentity> {
+    Ok(AgentThreadIdentity {
+        session_id: SessionId::new(new_id("session"))?,
+        agent_id: AgentId::new(new_id("agent"))?,
+        parent_agent_id: None,
+        thread_id: ThreadId::new(new_id("thread"))?,
+    })
+}

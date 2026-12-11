@@ -419,7 +419,7 @@ impl StudioRuntime {
         request: DraftStartRequest,
     ) -> Result<Option<DraftStartState>> {
         let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
-        start.set_scope_lock(self.draft_lock.clone());
+        start.set_scope_lock(self.session_drafts.scope_lock().clone());
         let start = Arc::new(start);
         let studio = self.clone();
         self.composer_staging
@@ -428,7 +428,7 @@ impl StudioRuntime {
                 // owner is still responsible for publishing the remote/session result.
                 let admission = studio.admit_first_input(&start.request().thread_id).await?;
                 let (running, journal) = {
-                    let _scope = studio.draft_lock.lock().await;
+                    let _scope = studio.session_drafts.scope_lock().lock().await;
                     let running = studio.draft_start.active(&start.request().thread_id);
                     let storage = start.clone();
                     let active = running.is_some();
@@ -485,7 +485,7 @@ impl StudioRuntime {
         Box::pin(async move {
             Self::validate_operation_id(&request.operation_id)?;
             let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
-            start.set_scope_lock(self.draft_lock.clone());
+            start.set_scope_lock(self.session_drafts.scope_lock().clone());
             let start = Arc::new(start);
             let studio = self.clone();
             self.run_first_input(start.clone(), async move {

@@ -2,6 +2,7 @@
 mod direct;
 mod files;
 mod running;
+mod service;
 mod start;
 
 use crate::records::ThreadRecord;
@@ -13,6 +14,7 @@ pub use files::{
 };
 pub use pl_studio_protocol::DraftStartRequest;
 pub use running::{RunningStarts, StartClaim};
+pub use service::{DraftWorkspaceHost, SessionDraftService};
 pub use start::{DraftStart, DraftStartState, FrozenRoot, Journal};
 
 /// Studio 输入受理回执；实际 Turn 关联由 Thread 事实流提供。

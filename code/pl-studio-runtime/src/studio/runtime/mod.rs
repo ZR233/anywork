@@ -260,7 +260,7 @@ pub struct StudioRuntime {
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
-    draft_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    session_drafts: pl_studio_session::session_draft::SessionDraftService,
     draft_start: session_draft::RunningStarts,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。

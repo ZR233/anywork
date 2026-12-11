@@ -201,6 +201,12 @@ impl StudioRuntime {
         let shutdown_latch = super::shutdown::ShutdownLatch::default();
         let composer_staging = super::super::composer::AttachmentStaging::default();
         let draft_start = super::super::session_draft::RunningStarts::default();
+        let session_drafts = pl_studio_session::session_draft::SessionDraftService::new(
+            store.product().clone(),
+            (*directory_state).clone(),
+            draft_start.clone(),
+            composer_staging.clone(),
+        );
         let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
             owner_epoch: owner_epoch.clone(),
             sessions: sessions.clone(),
@@ -279,7 +285,7 @@ impl StudioRuntime {
             updater,
             activation: Default::default(),
             composer_staging,
-            draft_lock: Default::default(),
+            session_drafts,
             draft_start,
             ssh_manager,
             service_stops: Default::default(),
