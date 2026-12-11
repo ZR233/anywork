@@ -1,6 +1,6 @@
 ---
 name: rust-development
-description: Use when understanding, navigating, explaining, writing, debugging or reviewing Rust code in a Cargo project. Includes code questions without edits, definitions, references, call relationships, target platforms and features.
+description: Use when understanding, navigating, explaining, writing, debugging or reviewing Rust code in a Cargo project. Includes code questions without edits, definitions, references, call relationships, target platforms and features. 用于 Rust 工程理解、开发、审查、Cargo 工作区、目标平台与 feature 分析。
 category: development
 ---
 
@@ -25,10 +25,12 @@ mention development tools.
 
 ## Understand the code
 
-Load `lsp-code-navigation` and follow its shared preparation and query workflow,
-including for explanation-only tasks. Supply the build context above when
-selecting rust-analyzer configuration. Derive server options from its installed
-version and [official manual](https://rust-analyzer.github.io/book/configuration.html),
+For cross-file call chains, definitions, references, types or implementations,
+load and follow the `lsp-code-navigation` skill before relying on text search
+alone, even for explanation-only tasks. If it is already loaded, continue with
+its status and query workflow. Supply the build context above when selecting
+rust-analyzer configuration. Derive server options from its installed version
+and [official manual](https://rust-analyzer.github.io/book/configuration.html),
 not a fixed option list from this skill. Querying one feature branch does not
 prove behavior in another.
 

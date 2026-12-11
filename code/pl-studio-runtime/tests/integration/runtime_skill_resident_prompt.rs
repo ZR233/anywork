@@ -381,6 +381,14 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
                 "{call}: skills"
             );
             ensure!(
+                trusted.matches("`lsp-code-navigation`").count() == if enabled { 1 } else { 0 },
+                "{call}: LSP skill entry must be conditional on skill guidance"
+            );
+            ensure!(
+                !trusted.contains("# Semantic code navigation with LSP"),
+                "{call}: LSP skill body must stay on demand"
+            );
+            ensure!(
                 trusted.contains("# role guidance\n") == enabled,
                 "{call}: role guidance"
             );
