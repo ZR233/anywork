@@ -238,7 +238,11 @@ impl StudioThreadFactory {
     ) -> Result<PreparedChildClose> {
         self.validate_child_close_association(thread).await?;
         ensure!(
-            !self.services.store.has_legacy_retirement(&thread.id),
+            !self
+                .services
+                .store
+                .product()
+                .has_legacy_retirement(&thread.id),
             "old unpublished retirement facts require explicit recovery; original data preserved"
         );
         let identity = ChildCloseIdentity::native(thread)?;

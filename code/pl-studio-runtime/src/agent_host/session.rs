@@ -579,7 +579,7 @@ mod tests {
         statistics.end_native_execution(&session.execution).await;
         session.history.close().await?;
         statistics.close().await?;
-        store.close().await?;
+        store.product().close().await?;
         exercise?;
         stopped???;
         Ok(())
@@ -668,7 +668,7 @@ mod tests {
         model.release.cancel();
         let closed = session.close().await;
         let statistics_closed = statistics.close().await;
-        let store_closed = store.close().await;
+        let store_closed = store.product().close().await;
         result??;
         closed?;
         statistics_closed?;

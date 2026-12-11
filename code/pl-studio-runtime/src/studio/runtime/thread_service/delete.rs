@@ -54,7 +54,7 @@ impl StudioRuntime {
         // Return Busy while a publisher owns this root instead of joining it here.
         self.draft_start
             .ensure_first_input_admission(&root_id, None)?;
-        let previous = self.store.thread_delete(&root_id).await?;
+        let previous = self.store.product().thread_delete(&root_id).await?;
         if previous
             .as_ref()
             .is_some_and(|operation| operation.phase == DeletePhase::Published)
@@ -199,6 +199,7 @@ impl StudioRuntime {
             let close_result = session.close_tree_for_deletion(&root_id, &identities).await;
             for id in &ids {
                 self.store
+                    .product()
                     .thread_persistence()
                     .acknowledge_deleted_history_stop(id);
             }
@@ -246,7 +247,7 @@ impl StudioRuntime {
                     .members
                     .iter()
                     .map(|member| &member.identity.thread_id)
-                    .filter_map(|id| self.store.thread_persistence().shared_history(id))
+                    .filter_map(|id| self.store.product().thread_persistence().shared_history(id))
                     .collect::<Vec<_>>()
             };
             for id in operation
@@ -275,6 +276,7 @@ impl StudioRuntime {
             // producers have joined, not that each independent physical target has disappeared.
             if let Some(mut archive) = self
                 .store
+                .product()
                 .load_deletion_archive::<ThreadArchiveOperation>(
                     &ArchiveScope::Thread(root_id.clone()).key(),
                 )
@@ -302,7 +304,7 @@ impl StudioRuntime {
                     }
                 }
                 operation.changed()?;
-                self.store.save_thread_delete(&operation).await?;
+                self.store.product().save_thread_delete(&operation).await?;
             }
             failures.record(
                 "删除调用记录",
@@ -382,7 +384,7 @@ impl StudioRuntime {
             }
             operation.phase = DeletePhase::DataDeleted;
             operation.changed()?;
-            self.store.save_thread_delete(&operation).await?;
+            self.store.product().save_thread_delete(&operation).await?;
         }
         let published = self
             .sessions()
@@ -507,7 +509,7 @@ impl StudioRuntime {
                             let mut completed = operation.clone();
                             completed.members[index].execution_deleted = true;
                             completed.changed()?;
-                            self.store.save_thread_delete(&completed).await?;
+                            self.store.product().save_thread_delete(&completed).await?;
                             *operation = completed;
                             return Ok(());
                         }
@@ -536,7 +538,7 @@ impl StudioRuntime {
         let mut completed = operation.clone();
         completed.members[index].execution_deleted = true;
         completed.changed()?;
-        self.store.save_thread_delete(&completed).await?;
+        self.store.product().save_thread_delete(&completed).await?;
         *operation = completed;
         Ok(())
     }
@@ -558,13 +560,13 @@ impl StudioRuntime {
         let mut intent = operation.clone();
         intent.members[index].execution_removal_started = true;
         intent.changed()?;
-        self.store.save_thread_delete(&intent).await?;
+        self.store.product().save_thread_delete(&intent).await?;
         *operation = intent;
         if let Err(error) = backend.remove_session(&files).await {
             if error.definitely_not_started() {
                 operation.members[index].execution_removal_started = false;
                 operation.changed()?;
-                self.store.save_thread_delete(operation).await?;
+                self.store.product().save_thread_delete(operation).await?;
             }
             return Err(error.into());
         }
@@ -585,7 +587,7 @@ impl StudioRuntime {
             .as_ref()
             .context("missing host execution cleanup entry")?
             .clone();
-        let paths = self.store.paths();
+        let paths = self.store.product().paths();
         entry.require_root(&paths.host_execution_workspace(
             &member.identity.workspace_id,
             &member.identity.thread_id,
@@ -627,7 +629,7 @@ impl StudioRuntime {
                     .expect("host duty")
                     .temp_operation_id = Some(new_id.clone());
                 retained.changed()?;
-                self.store.save_thread_delete(&retained).await?;
+                self.store.product().save_thread_delete(&retained).await?;
                 *operation = retained;
                 operation_id = Some(new_id);
             }
@@ -694,7 +696,7 @@ impl StudioRuntime {
                 .expect("original archive intent")
                 .cleaned = true;
             reconciled.changed()?;
-            self.store.save_thread_delete(&reconciled).await?;
+            self.store.product().save_thread_delete(&reconciled).await?;
             *operation = reconciled;
         }
         if exists {
@@ -706,7 +708,7 @@ impl StudioRuntime {
                 .expect("frozen journal entry")
                 .removal_started = true;
             intent.changed()?;
-            self.store.save_thread_delete(&intent).await?;
+            self.store.product().save_thread_delete(&intent).await?;
             *operation = intent;
             self.store
                 .begin_host_root_removal(
@@ -725,7 +727,7 @@ impl StudioRuntime {
                         .expect("frozen journal entry")
                         .removal_started = false;
                     refused.changed()?;
-                    self.store.save_thread_delete(&refused).await?;
+                    self.store.product().save_thread_delete(&refused).await?;
                     *operation = refused;
                 }
                 return Err(error.into());
@@ -738,7 +740,7 @@ impl StudioRuntime {
             .expect("frozen journal entry")
             .cleaned = true;
         completed.changed()?;
-        self.store.save_thread_delete(&completed).await?;
+        self.store.product().save_thread_delete(&completed).await?;
         *operation = completed;
         if let Some(id) = &allocation_id {
             self.store
@@ -756,6 +758,7 @@ impl StudioRuntime {
         let member = operation.members[index].clone();
         let current = self
             .store
+            .product()
             .session_paths(&member.identity.workspace_id, &member.identity.thread_id)?;
         ensure!(
             current.root() == member.host_session,
@@ -770,7 +773,7 @@ impl StudioRuntime {
             let mut intent = operation.clone();
             intent.members[index].host_removal_started = true;
             intent.changed()?;
-            self.store.save_thread_delete(&intent).await?;
+            self.store.product().save_thread_delete(&intent).await?;
             *operation = intent;
             let anchor = member
                 .host_session
@@ -792,17 +795,19 @@ impl StudioRuntime {
                     if !started {
                         operation.members[index].host_removal_started = false;
                         operation.changed()?;
-                        self.store.save_thread_delete(operation).await?;
+                        self.store.product().save_thread_delete(operation).await?;
                     }
                     return Err(error.into());
                 }
             }
         }
-        self.store.forget_resources_at(&current.resources_dir());
+        self.store
+            .product()
+            .forget_resources_at(&current.resources_dir());
         let mut completed = operation.clone();
         completed.members[index].host_deleted = true;
         completed.changed()?;
-        self.store.save_thread_delete(&completed).await?;
+        self.store.product().save_thread_delete(&completed).await?;
         *operation = completed;
         Ok(())
     }

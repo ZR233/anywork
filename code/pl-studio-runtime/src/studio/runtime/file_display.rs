@@ -103,7 +103,7 @@ impl StudioRuntime {
         let reader = self.store.open_history_reader(thread_id).await?;
         let delivery = crate::studio::storage::tool_task::read_by_call(
             &reader,
-            &self.store.session_resources(thread_id)?,
+            &self.store.product().session_resources(thread_id)?,
             &call_id,
         )
         .await?
@@ -236,7 +236,7 @@ impl StudioRuntime {
                         && event.tool_name.as_deref() == Some(TOOL_SHOW_FILES),
                     "Item is not a completed file display"
                 );
-                let resources = self.store.session_resources(thread_id)?;
+                let resources = self.store.product().session_resources(thread_id)?;
                 let details = if let Some(task) =
                     crate::studio::storage::tool_task::read_by_call(&reader, &resources, call_id)
                         .await?

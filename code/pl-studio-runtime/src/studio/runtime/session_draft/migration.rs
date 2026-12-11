@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 impl StudioRuntime {
     pub(in crate::studio::runtime) async fn migrate_legacy_draft_scope(&self) -> Result<()> {
-        let paths = self.store.paths().clone();
+        let paths = self.store.product().paths().clone();
         let Some(request) = tokio::task::spawn_blocking({
             let paths = paths.clone();
             move || -> Result<_> {
@@ -45,7 +45,7 @@ impl StudioRuntime {
             return Ok(());
         };
         let root = request.thread_id.as_str();
-        let deletion = self.store.thread_delete(root).await?;
+        let deletion = self.store.product().thread_delete(root).await?;
         if deletion.as_ref().is_some_and(|operation| {
             matches!(
                 operation.phase,

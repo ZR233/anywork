@@ -32,7 +32,10 @@ async fn cold_session_meta_reports_corrupt_history_but_accepts_absence() -> Resu
         .await?
         .flush_current(owner.runtime_epoch())
         .await?;
-    let paths = runtime.store.registered_session_paths(&thread.id)?;
+    let paths = runtime
+        .store
+        .product()
+        .registered_session_paths(&thread.id)?;
     let history = runtime.store.history(&thread.id).await?;
     runtime.shutdown_runtime().await?;
     // Fault injection starts only after the writer's WAL and both pools have finished closing.
@@ -123,7 +126,10 @@ impl ColdConversation {
             .create_thread_command(project.id, request(mode), None)
             .await?;
         let thread_id = started.thread.id;
-        let paths = runtime.store.registered_session_paths(&thread_id)?;
+        let paths = runtime
+            .store
+            .product()
+            .registered_session_paths(&thread_id)?;
         runtime.shutdown_runtime().await?;
         drop(runtime);
         let current_path = paths.current_file();
@@ -787,7 +793,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
         .worktrees
         .get(id)
         .context("child worktree lease")?;
-    let paths = runtime.store.registered_session_paths(id)?;
+    let paths = runtime.store.product().registered_session_paths(id)?;
     let history_owner = runtime.store.history(id).await?;
     owner.close(id).await?;
     // Capture bytes after the writer and reader pools close and SQLite folds in the WAL.

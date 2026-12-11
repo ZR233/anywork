@@ -250,7 +250,8 @@ impl StudioStore {
         &self,
         scope: &ArchiveScope,
     ) -> Result<Option<ThreadArchiveOperation>> {
-        self.load_product_object(&scope.key())
+        self.product()
+            .load_product_object(&scope.key())
             .await
             .map_err(crate::studio::startup::input_error)
     }
@@ -260,12 +261,13 @@ impl StudioStore {
         operation: &ThreadArchiveOperation,
     ) -> Result<()> {
         operation.validate_owner(&operation.scope.key())?;
-        self.save_product_object(&operation.scope.key(), operation)
+        self.product()
+            .save_product_object(&operation.scope.key(), operation)
             .await
     }
 
     pub(in crate::studio) async fn thread_archives(&self) -> Result<Vec<ThreadArchiveOperation>> {
-        self.list_product_objects().await
+        self.product().list_product_objects().await
     }
 }
 

@@ -95,7 +95,7 @@ mod tests {
         thread.workspace_id = "project-test".into();
         thread.agent_path = thread.id.clone();
         crate::test_support::storage::register_test_thread(&store, &thread).await?;
-        let resources = store.session_resources_dir(&thread.id)?;
+        let resources = store.product().session_resources_dir(&thread.id)?;
         std::fs::create_dir_all(&resources)?;
         let bytes = b"archived ACP file";
         let digest = content_hash(bytes);
@@ -143,6 +143,7 @@ mod tests {
             .expect("owned resource");
         assert_eq!(
             store
+                .product()
                 .session_resources(&thread.id)?
                 .read(resolved, Default::default())
                 .await?
@@ -167,7 +168,7 @@ mod tests {
                 .await?
                 .expect("updated receipt row");
         assert_eq!(upgraded.schema_version, 2);
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 

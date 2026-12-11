@@ -328,6 +328,7 @@ impl StudioRuntime {
                     Err(error) => {
                         let error = StudioStartupError::input("prepare_storage", error);
                         store
+                            .product()
                             .close()
                             .await
                             .map_err(|close| environment("close_storage", close))?;
@@ -549,7 +550,7 @@ impl StudioRuntime {
         #[cfg(feature = "bot")]
         let bots = self.bots.shutdown().await;
         let storage = if sessions.is_ok() {
-            self.store.close().await
+            self.store.product().close().await
         } else {
             Err(anyhow::anyhow!(
                 "Session resources have not closed; storage retained"
@@ -596,7 +597,7 @@ async fn close_startup_resources(
     startup_error: StudioStartupError,
 ) -> StudioStartupError {
     let calls_close = calls.close().await;
-    let store_close = store.close().await;
+    let store_close = store.product().close().await;
     let mut cleanup_errors = Vec::new();
     if let Err(close_error) = calls_close {
         cleanup_errors.push(("close_calls_storage", close_error));

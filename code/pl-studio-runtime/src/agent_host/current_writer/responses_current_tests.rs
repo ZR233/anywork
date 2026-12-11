@@ -276,7 +276,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     record.agent_path = THREAD.into();
     record.root_thread_id = THREAD.into();
     crate::test_support::storage::register_test_thread(&studio, &record).await?;
-    let paths = studio.registered_session_paths(THREAD)?;
+    let paths = studio.product().registered_session_paths(THREAD)?;
     std::fs::create_dir_all(paths.root())?;
     let current_path = paths.root().join(CURRENT_FILE_NAME);
     let history_path = paths.history_database();

@@ -339,7 +339,7 @@ impl StudioRuntime {
         // ThreadHistoryCoordinator 的真实水位：逐 Thread 的 admitted/durable/fault 与未收束标识。
         // 全局确认水位取所有 owner 的**最小值**：只有每个 owner 都推进到该值才能对外声明
         // “已确认到此处”，绝不用某个 owner 的最大值冒充全局确认。
-        let snapshot = self.store.thread_persistence().snapshot();
+        let snapshot = self.store.product().thread_persistence().snapshot();
         let mut unresolved_thread_ids = Vec::new();
         let mut history_admitted_min: Option<u64> = None;
         let mut history_durable_min: Option<u64> = None;
@@ -840,7 +840,7 @@ impl StudioRuntime {
                 |runtime| async move {
                     // The write chain has finished export reconciliation against this ledger.
                     runtime.statistics.calls().close().await?;
-                    runtime.store.close().await
+                    runtime.store.product().close().await
                 },
             )
             .await;

@@ -160,6 +160,7 @@ mod tests {
                 .record_thread_preparation(owner.clone(), false)
                 .await?;
             let root = store
+                .product()
                 .paths()
                 .host_execution_workspace(&owner.workspace_id, &owner.thread_id)?;
             let allocation = HostExecutionAllocation {
@@ -216,7 +217,7 @@ mod tests {
                 tokio::fs::read(root.join("sentinel")).await?,
                 b"interrupted allocation"
             );
-            store.close().await?;
+            store.product().close().await?;
         }
         Ok(())
     }
@@ -271,7 +272,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -284,6 +285,7 @@ mod tests {
             .record_thread_preparation(owner.clone(), false)
             .await?;
         let root = store
+            .product()
             .paths()
             .host_execution_workspace(&owner.workspace_id, &owner.thread_id)?;
         tokio::fs::create_dir_all(root.join("temp")).await?;
@@ -319,7 +321,7 @@ mod tests {
             tokio::fs::read(root.join("temp/sentinel")).await?,
             b"unowned original"
         );
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -333,6 +335,7 @@ mod tests {
             .record_thread_preparation(owner.clone(), false)
             .await?;
         let root = store
+            .product()
             .paths()
             .host_execution_workspace(&owner.workspace_id, &owner.thread_id)?;
         store
@@ -425,7 +428,7 @@ mod tests {
                 .unwrap()
                 .retired
         );
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 }

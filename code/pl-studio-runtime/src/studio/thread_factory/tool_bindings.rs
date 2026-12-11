@@ -442,9 +442,10 @@ impl StudioThreadFactory {
                 ));
             }
         }
-        let resources = self.services.store.resources_at(
+        let resources = self.services.store.product().resources_at(
             self.services
                 .store
+                .product()
                 .session_resources_dir_for(&thread.workspace_id, &thread.id)
                 .map_err(|error| resource_error("resolve refreshed session resources", error))?,
         );

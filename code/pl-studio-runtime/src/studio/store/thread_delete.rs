@@ -44,7 +44,7 @@ impl StudioStore {
             "delete scope crosses workspaces"
         );
         let scope = ArchiveScope::Workspace(workspace.clone());
-        let tx = self.begin_thread_removal().await?;
+        let tx = self.product().begin_thread_removal().await?;
         if let Some(mut source) = tx
             .load_deletion_archive::<ThreadArchiveOperation>(&scope.key())
             .await?
@@ -115,7 +115,7 @@ impl StudioStore {
                         .is_none_or(|entry| entry.cleaned)),
             "delete phase precedes independent execution cleanup"
         );
-        let tx = self.begin_thread_removal().await?;
+        let tx = self.product().begin_thread_removal().await?;
         // A deletion already in Removing when this build starts may predate the
         // transfer transaction. Its published project projection still needs retirement.
         if let Some(member) = operation.members.first() {

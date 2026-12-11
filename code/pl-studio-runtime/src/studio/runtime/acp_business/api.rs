@@ -168,7 +168,8 @@ impl StudioRuntime {
                 last_user_message_at: None,
                 archived: false,
             };
-            root.prepare_manifest(&self.store, &session_record).await?;
+            root.prepare_manifest(self.store.product(), &session_record)
+                .await?;
             let owner = self
                 .session_service
                 .table()
@@ -594,9 +595,9 @@ impl StudioRuntime {
             .list(request)
             .await
             .map_err(projection::failure)?;
-        let probe_root = self.store.paths().acp_probe_root();
+        let probe_root = self.store.product().paths().acp_probe_root();
         let probe_root = dunce::simplified(&probe_root);
-        let paths = self.store.paths().clone();
+        let paths = self.store.product().paths().clone();
         let account_id = resources.account_summary.id.clone();
         let probes = tokio::task::spawn_blocking(move || {
             super::super::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)
@@ -791,6 +792,7 @@ impl SessionCommandOwner {
         );
         let project = self
             .store
+            .product()
             .read_project(&request.workspace_id)
             .await?
             .context("ACP workspace is missing")?;
@@ -943,7 +945,7 @@ impl SessionCommandOwner {
             && let AcpOpenIntent::Load { session_id } | AcpOpenIntent::Resume { session_id } =
                 &request.intent
         {
-            let paths = self.store.paths().clone();
+            let paths = self.store.product().paths().clone();
             let account_id = definition.id.clone();
             let probes = tokio::task::spawn_blocking(move || {
                 super::super::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)

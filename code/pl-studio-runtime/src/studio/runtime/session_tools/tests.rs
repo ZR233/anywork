@@ -776,7 +776,10 @@ async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Re
                 updated_at: 1,
             },
         );
-        let paths = runtime.store.registered_session_paths(&thread_id)?;
+        let paths = runtime
+            .store
+            .product()
+            .registered_session_paths(&thread_id)?;
         tokio::fs::create_dir_all(paths.root()).await?;
         crate::agent_host::current_file::current_file(paths.root().into(), thread_id.clone())
             .save(current)

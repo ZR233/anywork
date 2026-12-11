@@ -19,7 +19,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-cold-live", HistoryLimits::default()).await?;
     let studio = crate::studio::registered_test_store("thread-cold-live", temp.path()).await?;
-    let resources = studio.session_resources("thread-cold-live")?;
+    let resources = studio.product().session_resources("thread-cold-live")?;
 
     // Seed one completed user turn while still cold.
     let prior_bus = MetaEventBus::open(
@@ -277,7 +277,7 @@ async fn admission_keeps_public_text_and_attachments_separate_from_the_original_
     )
     .await?;
     let studio = crate::studio::registered_test_store("thread", temp.path()).await?;
-    let resources = studio.session_resources("thread")?;
+    let resources = studio.product().session_resources("thread")?;
     let thread = crate::Thread::placeholder("thread");
     let attachments: Vec<_> = (0..18).map(|i| serde_json::json!({
         "id":format!("asset-{i}"), "threadId":"thread", "modality":"image", "mediaType":"image/png",

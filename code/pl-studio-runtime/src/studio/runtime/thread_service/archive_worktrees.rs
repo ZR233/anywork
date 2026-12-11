@@ -72,7 +72,7 @@ impl StudioRuntime {
         if entry.identity.endpoint
             == crate::studio::worktree::worktree_lease::WorkspaceEndpoint::Local
         {
-            let home = self.store.paths().home().to_owned();
+            let home = self.store.product().paths().home().to_owned();
             let home = tokio::task::spawn_blocking(move || dunce::canonicalize(home)).await??;
             ensure!(
                 !home.starts_with(&entry.identity.root),

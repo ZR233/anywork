@@ -102,9 +102,10 @@ impl StudioThreadFactory {
         thread_id: &str,
         context: &'static str,
     ) -> Result<FileResourceStore, ThreadAssemblyError> {
-        Ok(self.services.store.resources_at(
+        Ok(self.services.store.product().resources_at(
             self.services
                 .store
+                .product()
                 .session_resources_dir_for(workspace_id, thread_id)
                 .map_err(|error| resource_error(context, error))?,
         ))
@@ -180,6 +181,7 @@ impl StudioThreadFactory {
                 history,
                 self.services
                     .store
+                    .product()
                     .session_resources(&thread_id)
                     .map_err(|error| resource_error(context, error))?,
                 binding.lifetime.cancellation.clone(),
@@ -202,6 +204,7 @@ impl StudioThreadFactory {
             .await
             .map_err(|error| resource_error("open export history", error))?;
         let resources = store
+            .product()
             .session_resources(thread_id)
             .map_err(|error| resource_error("open export resources", error))?;
         Ok(crate::history::RunHistoryLease::new(&history, resources))

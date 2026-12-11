@@ -55,7 +55,7 @@ impl StudioRuntime {
         &self,
         issues: &mut Vec<StudioRecoveryIssue>,
     ) {
-        let catalog = self.store.catalog();
+        let catalog = self.store.product().catalog();
         for entry in catalog.agents() {
             if matches!(entry.backend, crate::AgentBackend::Acp { .. }) {
                 continue;
@@ -132,7 +132,7 @@ impl StudioRuntime {
                 session_ids.insert(identity.session_id);
                 continue;
             }
-            match self.store.catalog().get_agent(&record.agent_id) {
+            match self.store.product().catalog().get_agent(&record.agent_id) {
                 Some(agent) => match crate::SessionId::new(agent.session_id) {
                     Ok(session_id) => {
                         session_ids.insert(session_id);
@@ -530,6 +530,7 @@ impl StudioRuntime {
             Some(project) => project,
             None => self
                 .store
+                .product()
                 .read_project(&lease.workspace_id)
                 .await?
                 .ok_or_else(|| {
@@ -611,6 +612,7 @@ impl WorkspaceRecovery {
         facts.owner.as_ref().is_ok_and(|owner| owner.retained)
             && !self
                 .store
+                .product()
                 .catalog()
                 .get_agent(&lease.owner_thread_id)
                 .is_some_and(|entry| entry.explicitly_closed)
@@ -753,7 +755,7 @@ impl StudioRuntime {
         &self,
         recovery_issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
-        for project in self.store.list_projects().await? {
+        for project in self.store.product().list_projects().await? {
             if project.ssh_alias.is_some() {
                 continue;
             }
@@ -785,7 +787,7 @@ impl StudioRuntime {
         &self,
         issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
-        let catalog = self.store.catalog();
+        let catalog = self.store.product().catalog();
         let sessions: std::collections::BTreeMap<_, _> = catalog
             .sessions()
             .into_iter()

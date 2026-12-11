@@ -286,6 +286,7 @@ mod checkpoint_tests {
 
         let checkpoint = ReadCheckpoint {
             directory: store
+                .product()
                 .registered_session_paths(&record.id)?
                 .root()
                 .to_path_buf(),
@@ -316,7 +317,7 @@ mod checkpoint_tests {
             Some(ThreadLifecycle::Closed)
         );
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 }

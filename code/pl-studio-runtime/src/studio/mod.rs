@@ -81,6 +81,6 @@ pub(crate) async fn registered_test_store(
         workspace_path: workspace_path.to_string_lossy().into_owned(),
         role: crate::config::ROOT_AGENT_ROUTE_KEY,
     });
-    store.persist_directory_summaries(&delta).await?;
+    store.product().persist_directory_summaries(&delta).await?;
     Ok(store)
 }

@@ -466,6 +466,7 @@ impl StudioThreadFactory {
         }
         self.services
             .store
+            .product()
             .read_project(id)
             .await
             .map_err(|error| errors::resource_error("read project association", error))?

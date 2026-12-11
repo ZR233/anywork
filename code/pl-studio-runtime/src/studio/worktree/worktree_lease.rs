@@ -80,6 +80,7 @@ impl WorktreeLeasePhysical for WorktreeLease {
 
 pub(in crate::studio) async fn load_leases(store: &StudioStore) -> Result<Vec<WorktreeLease>> {
     store
+        .product()
         .load_worktree_leases(
             pl_studio_migration::worktree_lease::normalize_historical_row::<WorktreeLease>,
             // Physical identity runs inside the same startup transaction, so one rejected row

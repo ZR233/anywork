@@ -70,6 +70,6 @@ impl SessionReadOwner {
     }
 
     pub(crate) fn session_resources(&self, thread_id: &str) -> Result<FileResourceStore> {
-        self.store.session_resources(thread_id)
+        self.store.product().session_resources(thread_id)
     }
 }

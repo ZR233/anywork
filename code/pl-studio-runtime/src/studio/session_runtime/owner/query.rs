@@ -46,7 +46,7 @@ impl StudioSessionOwner {
                 agent_id,
                 path,
                 || self.store.open_history_reader(&resolved_thread),
-                || self.store.session_resources(&resolved_thread),
+                || self.store.product().session_resources(&resolved_thread),
             )
             .await
         };
@@ -109,7 +109,7 @@ pub(in crate::studio::session_runtime) async fn read_native_report(
         payload["type"] == "parent_report",
         "invalid frozen report envelope"
     );
-    let resources = store.session_resources(thread_id)?;
+    let resources = store.product().session_resources(thread_id)?;
     let bytes =
         crate::studio::history_resources::read_material(&resources, &payload["deliveryRef"], None)
             .await?

@@ -79,6 +79,7 @@ impl StudioStore {
             return Ok(None);
         };
         let owner = self
+            .product()
             .catalog()
             .agent_by_thread(thread_id)
             .context("unknown attachment Thread")?;
@@ -195,6 +196,7 @@ impl StudioStore {
             .ok_or_else(|| crate::StudioError::invalid_argument("位置附件没有归档预览。"))?;
         let media_type = reference.media_type().to_owned();
         let bytes = self
+            .product()
             .session_resources(thread_id)?
             .read(reference, Default::default())
             .await?;

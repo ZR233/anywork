@@ -54,6 +54,7 @@ impl SessionRuntime {
         {
             let session = services
                 .store
+                .product()
                 .paths()
                 .session_paths(&record.identity.workspace_id, id)
                 .map_err(preparation_storage_error)?;

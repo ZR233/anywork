@@ -629,7 +629,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::PersistenceStateSnapshot> {
         super::storage::coordinator::projection::observe_persistence(
-            self.store.thread_persistence(),
+            self.store.product().thread_persistence(),
             self.agent_facility
                 .directory_state
                 .persistence_writer()
@@ -645,7 +645,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioPersistenceQueueStateSnapshot> {
         super::storage::coordinator::projection::observe_persistence_queue(
-            self.store.thread_persistence(),
+            self.store.product().thread_persistence(),
             self.statistics.calls().clone(),
             &self.owner_epoch,
             cancellation,
@@ -659,7 +659,7 @@ impl StudioRuntime {
             return Ok(self.read_persistence_state());
         };
         persistence.retry_now();
-        self.store.thread_persistence().retry_now();
+        self.store.product().thread_persistence().retry_now();
         Ok(self.read_persistence_state())
     }
 
@@ -670,6 +670,7 @@ impl StudioRuntime {
         fault_generation: u64,
     ) -> Result<crate::PersistenceQueueSnapshot> {
         self.store
+            .product()
             .thread_persistence()
             .retry_history(thread_id, fault_generation)
             .await?;
@@ -715,14 +716,14 @@ impl StudioRuntime {
     pub(super) fn read_persistence_state(&self) -> crate::PersistenceStateSnapshot {
         super::storage::coordinator::projection::read_persistence_state(
             self.agent_facility.directory_state.persistence_writer(),
-            self.store.thread_persistence(),
+            self.store.product().thread_persistence(),
         )
     }
 
     /// Read the current queue, including its owners' revision and change time.
     pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
         super::storage::coordinator::projection::queue_state_if_changed(
-            self.store.thread_persistence(),
+            self.store.product().thread_persistence(),
             self.statistics.calls(),
             None,
         )

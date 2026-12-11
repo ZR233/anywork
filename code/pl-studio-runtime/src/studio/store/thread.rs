@@ -51,7 +51,7 @@ impl StudioStore {
 
     /// Project 归档 activation 一次性装载其完整 Thread 目录。
     pub async fn list_threads_for_project(&self, workspace_id: &str) -> Result<Vec<ThreadRecord>> {
-        let catalog = self.catalog();
+        let catalog = self.product().catalog();
         let mut snapshots = catalog
             .sessions()
             .into_iter()

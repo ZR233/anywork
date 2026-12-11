@@ -298,7 +298,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
 -> Result<()> {
     let id = "attached-command-result";
     let fixture = Fixture::new(id).await?;
-    let paths = fixture.store.registered_session_paths(id)?;
+    let paths = fixture.store.product().registered_session_paths(id)?;
     let resources =
         pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let stdout_bytes = b"complete retained stdout\0";
@@ -490,7 +490,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
 
     let id = "cold-process-archive-repair";
     let mut fixture = Fixture::new(id).await?;
-    let paths = fixture.store.registered_session_paths(id)?;
+    let paths = fixture.store.product().registered_session_paths(id)?;
     let resources =
         pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let channel = fixture.sink.channel().clone();

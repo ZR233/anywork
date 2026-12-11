@@ -101,7 +101,7 @@ mod tests {
             assert_eq!(new.payload_hash, content_hash(new.payload_json.as_bytes()));
         }
         assert_eq!(load_leases(&store).await?, leases, "upgrade is idempotent");
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -171,7 +171,7 @@ mod tests {
             );
         }
         assert_eq!(load_leases(&store).await?, leases);
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -250,7 +250,7 @@ mod tests {
             leases,
             "mixed-version load is idempotent"
         );
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -333,7 +333,7 @@ mod tests {
                 before,
                 "{fault} must roll back the preceding valid upgrade"
             );
-            store.close().await?;
+            store.product().close().await?;
         }
         Ok(())
     }

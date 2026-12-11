@@ -133,7 +133,7 @@ mod projection {
             store.clone(),
             ThreadWriteBehindWriter::new(store.product().clone()),
         );
-        let calls = CallsStore::open(&store.paths().calls_database()).await?;
+        let calls = CallsStore::open(&store.product().paths().calls_database()).await?;
         let statistics =
             statistics::new_statistics_service(calls, events, "projection-test".into());
         Ok(Projection {

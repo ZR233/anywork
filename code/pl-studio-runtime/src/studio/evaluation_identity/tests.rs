@@ -94,11 +94,13 @@ async fn product_queries_share_confirmed_supplier_model_across_accounts_only() -
     ] {
         let (request, candidate) = evaluation(child, source, "turn", 0, 100);
         store
+            .product()
             .evaluations()
             .write(&request, candidate, &group.storage_group())
             .await?;
     }
     let shared = store
+        .product()
         .evaluations()
         .page(&coding.storage_group(), std::num::NonZeroU32::MIN)
         .await?
@@ -115,6 +117,7 @@ async fn product_queries_share_confirmed_supplier_model_across_accounts_only() -
     );
     assert_eq!(
         store
+            .product()
             .evaluations()
             .page(&other.storage_group(), std::num::NonZeroU32::MIN)
             .await?
@@ -123,11 +126,12 @@ async fn product_queries_share_confirmed_supplier_model_across_accounts_only() -
         "other-supplier"
     );
     let isolated = store
+        .product()
         .evaluations()
         .page(&custom.storage_group(), std::num::NonZeroU32::MIN)
         .await?
         .evaluations;
     assert_eq!(isolated.len(), 1);
     assert_eq!(isolated[0].agent_id, "recreated");
-    store.close().await
+    store.product().close().await
 }

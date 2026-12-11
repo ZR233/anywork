@@ -701,10 +701,11 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
                 root_thread_id: identity.thread_id.clone(),
             },
         });
-        let calls =
-            pl_studio_statistics::ledger::calls::CallsStore::open(&store.paths().calls_database())
-                .await
-                .expect("calls database");
+        let calls = pl_studio_statistics::ledger::calls::CallsStore::open(
+            &store.product().paths().calls_database(),
+        )
+        .await
+        .expect("calls database");
         calls.start().await;
         let service = StatisticsService::with_owner(calls, "acp-statistics-test".into(), directory);
         let cancellation = CancellationToken::new();
@@ -764,7 +765,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         pub(in crate::studio::runtime::acp_business::resources) async fn close(self) -> Result<()> {
             self.service.calls().stop_best_effort();
             self.service.close().await?;
-            self.store.close().await
+            self.store.product().close().await
         }
     }
 

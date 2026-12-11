@@ -739,7 +739,7 @@ mod tests {
             ));
             let path = runtime
                 .store
-                .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                .product().session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
                 .join("acp-plan.json");
             let installed: serde_json::Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
             assert_eq!(installed["state"], "approved");
@@ -856,7 +856,7 @@ mod tests {
             let plan = resources.workflow_plan.get().context("workflow owner")?;
             let plan_file = runtime
                 .store
-                .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                .product().session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
                 .join("acp-plan.json");
             let saved = plan_file.with_extension("saved.json");
             plan_backup = Some((plan_file.clone(), saved.clone()));

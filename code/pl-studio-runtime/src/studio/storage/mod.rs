@@ -47,7 +47,7 @@ mod schema_admission_tests {
                         // Reopening an existing installation requires both databases, so seed
                         // the calls ledger next to the product database for the reopen checks.
                         "product" => {
-                            StudioStore::open(&path).await?.close().await?;
+                            StudioStore::open(&path).await?.product().close().await?;
                             CallsStore::prepare(&paths.calls_database())
                                 .await?
                                 .close()

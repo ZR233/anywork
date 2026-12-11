@@ -139,7 +139,11 @@ impl StudioSessionOwner {
         let evaluation = match evaluation {
             Some(request) => {
                 let receipt = if self.store.agent_close(&target).await?.is_some() {
-                    self.store.evaluations().replay(&caller, &request).await?
+                    self.store
+                        .product()
+                        .evaluations()
+                        .replay(&caller, &request)
+                        .await?
                 } else {
                     self.evaluate_final(&owner, &caller, request, EvaluationAdmission::Closing)
                         .await?

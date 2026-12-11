@@ -89,7 +89,7 @@ async fn prepare_inner(paths: &StudioPaths) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    let product_close = store.close().await;
+    let product_close = store.product().close().await;
     if let Err(error) = calls_result {
         return Err(match product_close {
             Ok(()) => error,

@@ -48,6 +48,7 @@ impl StudioRuntime {
             }
             let resources_dir = self
                 .store
+                .product()
                 .session_resources_dir_for(&session.workspace_id, thread_id)?;
             return super::acp_business::AcpWorkflowPlanOwner::read_cold_graph(
                 &resources_dir,

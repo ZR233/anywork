@@ -640,7 +640,7 @@ mod tests {
     }
 
     async fn wait_history_projection(store: &StudioStore, id: &str) -> Result<()> {
-        let channel = store.thread_persistence().history_channel(id);
+        let channel = store.product().thread_persistence().history_channel(id);
         let mut status = channel.subscribe();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -716,7 +716,10 @@ mod tests {
                 .all(|item| item.role == crate::history::HistoryTimelineRole::Boundary),
             "default view must exclude work and hidden items"
         );
-        let path = store.registered_session_paths("root")?.history_database();
+        let path = store
+            .product()
+            .registered_session_paths("root")?
+            .history_database();
         let options = crate::studio::paths::sqlite_file_options(
             &path,
             crate::studio::paths::SqliteFileMode::ReadWrite,
@@ -826,7 +829,7 @@ mod tests {
         projection.await?;
         blocker.close().await?;
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -836,10 +839,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db_path = dir.path().join("data/studio.sqlite");
         let seed = StudioStore::prepare_database(&db_path).await?;
-        crate::studio::storage::calls::CallsStore::prepare(&seed.paths().calls_database())
-            .await?
-            .close()
-            .await?;
+        crate::studio::storage::calls::CallsStore::prepare(
+            &seed.product().paths().calls_database(),
+        )
+        .await?
+        .close()
+        .await?;
         // Build the actual schema-27 evaluation table in an isolated product database;
         // reopening below runs the current, named migration before the host tool reads it.
         {
@@ -864,7 +869,7 @@ mod tests {
                  PRAGMA user_version=27;",
             ).await?;
         }
-        seed.close().await?;
+        seed.product().close().await?;
         let store = StudioStore::open(&db_path).await?;
         for (id, parent) in [
             ("root", None),
@@ -939,7 +944,10 @@ mod tests {
             (page.history_through_seq, page.items.len(), page.has_more),
             (0, 0, false)
         );
-        let path = store.registered_session_paths("cold")?.history_database();
+        let path = store
+            .product()
+            .registered_session_paths("cold")?
+            .history_database();
         assert!(
             store
                 .state_for("query-project", "cold")?
@@ -1011,7 +1019,7 @@ mod tests {
         assert!(owner.thread("sibling").is_none());
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -1054,7 +1062,7 @@ mod tests {
         // Write layered Schema 29 events into child history (1 leading work, 2 boundaries with 2 work between,
         // 1 boundary with >16 KiB externalized Chinese body, and 1 hidden turn_ended).
         let child_history = store.history("child").await?;
-        let child_resources = store.session_resources("child")?;
+        let child_resources = store.product().session_resources("child")?;
 
         let make_text_event = |event_id: &str,
                                turn_id: &str,
@@ -1382,7 +1390,7 @@ mod tests {
         child_history.close().await?;
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 
@@ -1436,7 +1444,7 @@ mod tests {
 
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 }

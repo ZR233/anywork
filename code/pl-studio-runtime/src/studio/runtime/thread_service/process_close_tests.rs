@@ -211,7 +211,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         .clone();
     let history = runtime.store.history(id).await?;
     let reader = history.reader();
-    let resources = runtime.store.session_resources(id)?;
+    let resources = runtime.store.product().session_resources(id)?;
     let channel = session
         .projection_storage_binding(id)?
         .context("original History writer")?
@@ -221,6 +221,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         sqlite_file_options(
             &runtime
                 .store
+                .product()
                 .session_paths(&workspace.id, id)?
                 .history_database(),
             SqliteFileMode::ReadWrite,
@@ -479,8 +480,8 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         .clone();
     let history = runtime.store.history(id).await?;
     let reader = history.reader();
-    let resources = runtime.store.session_resources(id)?;
-    let paths = runtime.store.session_paths(&workspace.id, id)?;
+    let resources = runtime.store.product().session_resources(id)?;
+    let paths = runtime.store.product().session_paths(&workspace.id, id)?;
     let db = Database::connect(
         sqlite_file_options(
             &paths.history_database(),

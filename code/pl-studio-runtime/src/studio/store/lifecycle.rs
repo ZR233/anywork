@@ -66,7 +66,7 @@ mod major_version_storage_tests {
             let calls =
                 crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database()).await?;
             calls.close().await?;
-            store.close().await?;
+            store.product().close().await?;
             let path = if missing_calls {
                 paths.calls_database()
             } else {
@@ -141,8 +141,8 @@ mod major_version_storage_tests {
             .await?
             .close()
             .await?;
-        assert!(store.catalog().sessions().is_empty());
-        assert!(store.catalog().agents().is_empty());
+        assert!(store.product().catalog().sessions().is_empty());
+        assert!(store.product().catalog().agents().is_empty());
         assert!(tokio::fs::try_exists(paths.catalog_file()).await?);
         for (path, expected) in [
             (&old_session, b"old checkpoint".as_slice()),

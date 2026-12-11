@@ -220,7 +220,7 @@ pub(crate) async fn saved_obligations(
         )
         .await;
     reader.close().await;
-    let resources = FileResourceStore::new(store.session_resources_dir(&child.id)?);
+    let resources = FileResourceStore::new(store.product().session_resources_dir(&child.id)?);
     let mut frozen = Vec::new();
     for event in events? {
         frozen.push(read_frozen(&event, &resources, &child.id, store).await?);
@@ -266,10 +266,12 @@ impl SessionRuntime {
                 .context("terminal services unavailable")?;
             let channel = services
                 .store
+                .product()
                 .thread_persistence()
                 .history_channel(&child.id);
             let retained = services
                 .store
+                .product()
                 .thread_persistence()
                 .retain_terminal_material(
                     &child.id,
@@ -313,7 +315,13 @@ impl SessionRuntime {
             .agent_services
             .clone()
             .context("terminal services unavailable")?;
-        if services.store.catalog().agent_by_thread(child).is_none() {
+        if services
+            .store
+            .product()
+            .catalog()
+            .agent_by_thread(child)
+            .is_none()
+        {
             // No surviving source identity can discover an obligation on a future restart.
             return Ok(false);
         }
@@ -322,7 +330,8 @@ impl SessionRuntime {
             // Legacy originals are not inferred to be owed work.
             return Ok(false);
         };
-        let resources = FileResourceStore::new(services.store.session_resources_dir(child)?);
+        let resources =
+            FileResourceStore::new(services.store.product().session_resources_dir(child)?);
         let frozen = read_frozen(&event, &resources, child, &services.store).await?;
         ensure!(
             frozen.message == *original,
@@ -402,7 +411,8 @@ impl SessionRuntime {
             .context("terminal services unavailable")?;
         let history = services.store.history(child).await?;
         if let Some(event) = event_optional(&history, obligation_id(message_id)).await? {
-            let resources = FileResourceStore::new(services.store.session_resources_dir(child)?);
+            let resources =
+                FileResourceStore::new(services.store.product().session_resources_dir(child)?);
             let frozen = read_frozen(&event, &resources, child, &services.store).await?;
             self.settle_native_terminal(child, &frozen.message).await?;
         }
@@ -480,8 +490,9 @@ impl SessionRuntime {
                 let event = event_optional(&history, obligation_id(&message_id))
                     .await?
                     .context("review exception source obligation is missing")?;
-                let resources =
-                    FileResourceStore::new(services.store.session_resources_dir(child_id)?);
+                let resources = FileResourceStore::new(
+                    services.store.product().session_resources_dir(child_id)?,
+                );
                 let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
                 let report: TerminalReportIdentity =
                     serde_json::from_str(frozen.message.payload.content())?;
@@ -525,8 +536,9 @@ impl SessionRuntime {
                 let history = services.store.history(child_id).await?;
                 let id = pending.message().id.as_str();
                 if let Some(event) = event_optional(&history, obligation_id(id)).await? {
-                    let resources =
-                        FileResourceStore::new(services.store.session_resources_dir(child_id)?);
+                    let resources = FileResourceStore::new(
+                        services.store.product().session_resources_dir(child_id)?,
+                    );
                     let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
                     self.settle_native_terminal(child_id, &frozen.message)
                         .await?;

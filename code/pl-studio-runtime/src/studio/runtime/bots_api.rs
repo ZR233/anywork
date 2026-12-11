@@ -59,7 +59,7 @@ impl ConnectorTurnResources {
         &self,
         root: std::path::PathBuf,
     ) -> pl_studio_storage::resource_store::FileResourceStore {
-        self.store.resources_at(root)
+        self.store.product().resources_at(root)
     }
 
     pub(crate) async fn freeze_skills(
@@ -91,6 +91,7 @@ impl ConnectorTurnResources {
         )
         .await?;
         self.store
+            .product()
             .thread_persistence()
             .upgrade_current_for_recovery(&id, directory.clone())
             .await?;

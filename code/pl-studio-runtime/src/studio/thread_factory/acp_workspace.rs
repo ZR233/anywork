@@ -153,6 +153,7 @@ impl StudioThreadFactory {
             Ok(self
                 .services
                 .store
+                .product()
                 .session_scratch_dir_for(&project.id, id)?
                 .join("acp-cwd"))
         } else {
@@ -270,14 +271,16 @@ impl StudioThreadFactory {
             environment,
             lsp,
             skills,
-            store: self.services.store.resources_at(
+            store: self.services.store.product().resources_at(
                 self.services
                     .store
+                    .product()
                     .session_resources_dir_for(&project.id, id)?,
             ),
             host_scratch: self
                 .services
                 .store
+                .product()
                 .session_scratch_dir_for(&project.id, id)?,
             transfer,
         })

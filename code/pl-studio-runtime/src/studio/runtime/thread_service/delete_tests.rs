@@ -114,7 +114,12 @@ async fn host_execution_journal_preserves_artifacts_and_fences_delete_after_rest
         !host.exists(),
         "host domain removal did not reach its durable ACK boundary"
     );
-    let pending = runtime.store.thread_delete(&root.id).await?.unwrap();
+    let pending = runtime
+        .store
+        .product()
+        .thread_delete(&root.id)
+        .await?
+        .unwrap();
     let cleanup = pending.members[0]
         .host_execution
         .as_ref()
@@ -228,7 +233,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     .await??;
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
-            &runtime.store.paths().calls_database(),
+            &runtime.store.product().paths().calls_database(),
             SqliteFileMode::ReadWrite,
             |options| options,
         )
@@ -249,6 +254,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     assert_eq!(
         runtime
             .store
+            .product()
             .thread_delete(&root.id)
             .await?
             .context("durable deletion attempt")?
@@ -434,7 +440,12 @@ async fn permanent_delete_inherits_unacknowledged_archive_temp_and_preserves_rep
                 .await
                 .is_err()
         );
-        let pending = runtime.store.thread_delete(&root.id).await?.unwrap();
+        let pending = runtime
+            .store
+            .product()
+            .thread_delete(&root.id)
+            .await?
+            .unwrap();
         let entry = pending.members[0].host_execution.as_ref().unwrap();
         assert!(
             !entry.removal_started,
@@ -660,7 +671,12 @@ async fn permanent_delete_preflight_failure_retries_without_repairing_history() 
         .expect_err("wrong target kind must be preserved");
     let public = crate::error_mapping::studio_error_from_anyhow_ref(&error);
     assert!(public.message.contains("删除执行端目录"), "{public}");
-    let operation = runtime.store.thread_delete(&root.id).await?.unwrap();
+    let operation = runtime
+        .store
+        .product()
+        .thread_delete(&root.id)
+        .await?
+        .unwrap();
     assert!(
         operation
             .members
@@ -767,7 +783,14 @@ async fn permanent_delete_takes_pending_project_archive_atomically_and_preserves
             .await?
             .is_none()
     );
-    assert!(runtime.store.thread_delete(&root.id).await?.is_none());
+    assert!(
+        runtime
+            .store
+            .product()
+            .thread_delete(&root.id)
+            .await?
+            .is_none()
+    );
     runtime
         .store
         .database()
@@ -856,10 +879,19 @@ async fn permanent_delete_resumes_removing_with_a_previously_published_project_a
         .await?;
     // Prior producers could persist Removing while the published project still
     // retained its members. Recreate that durable cut using the original record.
-    let mut deletion = runtime.store.thread_delete(&root.id).await?.unwrap();
+    let mut deletion = runtime
+        .store
+        .product()
+        .thread_delete(&root.id)
+        .await?
+        .unwrap();
     deletion.phase = DeletePhase::Removing;
     deletion.changed()?;
-    runtime.store.save_thread_delete(&deletion).await?;
+    runtime
+        .store
+        .product()
+        .save_thread_delete(&deletion)
+        .await?;
     original.revision = runtime
         .store
         .thread_archive(&scope)
@@ -955,11 +987,15 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         "failed producer must remain retained before deletion"
     );
 
-    let host = runtime.store.session_paths(&project.id, &root.id)?;
+    let host = runtime
+        .store
+        .product()
+        .session_paths(&project.id, &root.id)?;
     let conversation = runtime.store.conversation_store(&root.id).await?;
     conversation.flush_current(owner.runtime_epoch()).await?;
     let current_writer = runtime
         .store
+        .product()
         .thread_persistence()
         .current_writer(&root.id, host.root().to_path_buf())
         .await?;
@@ -988,7 +1024,11 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         .error
         .map(|error| error.to_string())
         .context("blocked Current save failure")?;
-    let channel = runtime.store.thread_persistence().history_channel(&root.id);
+    let channel = runtime
+        .store
+        .product()
+        .thread_persistence()
+        .history_channel(&root.id);
     let unsaved_sequence = owner.snapshot().commit_sequence;
     assert!(runtime.thread_observations.meta_bus(&root.id).is_some());
 
@@ -1033,6 +1073,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
     assert!(
         runtime
             .store
+            .product()
             .thread_persistence()
             .shared_history(&root.id)
             .is_none()
@@ -1070,7 +1111,7 @@ async fn cold_child(
     let mut current = runtime.store.state_for(&child.workspace_id, &child.id)?;
     current
         .attach_current(
-            runtime.store.thread_persistence().clone(),
+            runtime.store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(owner.clone()),
@@ -1126,6 +1167,7 @@ async fn permanent_delete_cold_missing_or_unreadable_history_skips_storage_and_t
             crate::studio::records::thread_projection(&session, &agent, |id| {
                 runtime
                     .store
+                    .product()
                     .catalog()
                     .get_agent(id)
                     .map(|agent| agent.thread_id)
@@ -1134,7 +1176,10 @@ async fn permanent_delete_cold_missing_or_unreadable_history_skips_storage_and_t
         let neighbor = runtime
             .create_thread_with_id("keep-cold", &project.id, "neighbor")
             .await?;
-        let host = runtime.store.session_paths(&project.id, &root.id)?;
+        let host = runtime
+            .store
+            .product()
+            .session_paths(&project.id, &root.id)?;
         runtime
             .store
             .record_thread_preparation(
@@ -1183,6 +1228,7 @@ async fn permanent_delete_cold_missing_or_unreadable_history_skips_storage_and_t
         assert!(
             runtime
                 .store
+                .product()
                 .thread_persistence()
                 .shared_history(&root.id)
                 .is_none(),
@@ -1305,7 +1351,7 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
             .await?;
         let ids = [&root.id, &child.id, &grandchild.id, &private.thread_id];
         for id in ids {
-            let host = runtime.store.session_paths(&project.id, id)?;
+            let host = runtime.store.product().session_paths(&project.id, id)?;
             for name in ["notes", "plan", "reports", "resources", "attachments"] {
                 tokio::fs::create_dir_all(host.root().join(name)).await?;
                 tokio::fs::write(host.root().join(name).join("private"), b"delete this body")
@@ -1335,11 +1381,21 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
                 .context("archive reply")?;
         }
         let old_feed = runtime.open_conversation_feed(&root.id, 16).await?;
-        let root_host = runtime.store.session_paths(&project.id, &root.id)?;
-        let child_host = runtime.store.session_paths(&project.id, &child.id)?;
-        let grandchild_host = runtime.store.session_paths(&project.id, &grandchild.id)?;
+        let root_host = runtime
+            .store
+            .product()
+            .session_paths(&project.id, &root.id)?;
+        let child_host = runtime
+            .store
+            .product()
+            .session_paths(&project.id, &child.id)?;
+        let grandchild_host = runtime
+            .store
+            .product()
+            .session_paths(&project.id, &grandchild.id)?;
         let private_host = runtime
             .store
+            .product()
             .session_paths(&project.id, &private.thread_id)?;
         assert!(
             runtime
@@ -1467,7 +1523,12 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
                 .await?
                 .is_none()
         );
-        let operation = runtime.store.thread_delete(&root.id).await?.unwrap();
+        let operation = runtime
+            .store
+            .product()
+            .thread_delete(&root.id)
+            .await?
+            .unwrap();
         assert_eq!(operation.phase, DeletePhase::Published);
         assert!(operation.members.is_empty());
         runtime.shutdown_runtime().await?;
@@ -1522,7 +1583,13 @@ async fn permanent_delete_failure_is_durable_retries_original_binding_and_preser
             .is_err()
     );
     assert_eq!(
-        runtime.store.thread_delete(&root.id).await?.unwrap().phase,
+        runtime
+            .store
+            .product()
+            .thread_delete(&root.id)
+            .await?
+            .unwrap()
+            .phase,
         DeletePhase::Removing
     );
     assert!(runtime.store.history(&root.id).await.is_err());
@@ -1534,7 +1601,10 @@ async fn permanent_delete_failure_is_durable_retries_original_binding_and_preser
     runtime.shutdown_runtime().await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     // Retrying a durable host-deleted member must not re-delete a same-path replacement.
-    let host = runtime.store.session_paths(&project.id, &root.id)?;
+    let host = runtime
+        .store
+        .product()
+        .session_paths(&project.id, &root.id)?;
     tokio::fs::create_dir_all(host.root()).await?;
     tokio::fs::write(host.root().join("replacement"), b"preserve replacement").await?;
     let result = runtime
@@ -1576,7 +1646,10 @@ async fn permanent_delete_effect_before_ack_preserves_host_and_execution_replace
             .await?
             .flush()
             .await?;
-        let host = runtime.store.session_paths(&project.id, &root.id)?;
+        let host = runtime
+            .store
+            .product()
+            .session_paths(&project.id, &root.id)?;
         let target = if host_target {
             host.root().to_owned()
         } else {
@@ -1641,6 +1714,7 @@ async fn permanent_delete_effect_before_ack_preserves_host_and_execution_replace
         );
         let pending = runtime
             .store
+            .product()
             .thread_delete(&root.id)
             .await?
             .context("retained removal")?;
@@ -1826,6 +1900,7 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
                 crate::studio::records::thread_projection(&session, &agent, |id| {
                     runtime
                         .store
+                        .product()
                         .catalog()
                         .get_agent(id)
                         .map(|agent| agent.thread_id)
@@ -1958,7 +2033,12 @@ mod required {
                 format!("{error:#}").contains("pause sealed public deletion"),
                 "{error:#}"
             );
-            let deletion = runtime.store.thread_delete(&root.id).await?.unwrap();
+            let deletion = runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap();
             assert_eq!(deletion.phase, DeletePhase::Sealed);
             let scope = ArchiveScope::Thread(root.id.clone());
             let frozen = runtime.store.thread_archive(&scope).await?.unwrap();
@@ -2033,7 +2113,7 @@ mod required {
                 .drain_directory_writes()
                 .await?;
             let missing = if missing_root { &root.id } else { &leaf.id };
-            let catalog = runtime.store.catalog();
+            let catalog = runtime.store.product().catalog();
             // Remove the canonical row while keeping the originally frozen operation.
             catalog
                 .apply_delta(
@@ -2212,7 +2292,12 @@ mod required {
                 format!("{error:#}").contains("inspect private takeover"),
                 "{error:#}"
             );
-            let deletion = runtime.store.thread_delete(&root.id).await?.unwrap();
+            let deletion = runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap();
             assert_eq!(deletion.phase, DeletePhase::Sealed);
             let child = deletion
                 .members
@@ -2270,7 +2355,12 @@ mod required {
                     format!("{error:#}").contains("避免误删替换对象"),
                     "{error:#}"
                 );
-                let deletion = runtime.store.thread_delete(&root.id).await?.unwrap();
+                let deletion = runtime
+                    .store
+                    .product()
+                    .thread_delete(&root.id)
+                    .await?
+                    .unwrap();
                 assert_eq!(deletion.phase, DeletePhase::Removing);
                 let child = deletion
                     .members
@@ -2352,7 +2442,7 @@ mod required {
                 .store
                 .require_preparation_save(id, "departed-incarnation", 7)
                 .await?;
-            let host = runtime.store.session_paths(&project.id, id)?;
+            let host = runtime.store.product().session_paths(&project.id, id)?;
             tokio::fs::create_dir_all(host.root()).await?;
             tokio::fs::write(host.history_database(), b"unreadable private content").await?;
             let execution = workspace.join(SessionFiles::new(id).root());
@@ -2392,6 +2482,7 @@ mod required {
             assert!(
                 runtime
                     .store
+                    .product()
                     .thread_persistence()
                     .shared_history(id)
                     .is_none()
@@ -2457,7 +2548,7 @@ mod required {
                 )?,
             )
             .await?;
-        let host = runtime.store.session_paths(&project.id, id)?;
+        let host = runtime.store.product().session_paths(&project.id, id)?;
         tokio::fs::create_dir_all(host.root()).await?;
         let execution = workspace.join(SessionFiles::new(id).root());
         tokio::fs::create_dir_all(&execution).await?;
@@ -2485,7 +2576,12 @@ mod required {
             .delete_thread("continue-delete".into(), root.id.clone())
             .await
             .expect_err("one unsafe target");
-        let operation = runtime.store.thread_delete(&root.id).await?.unwrap();
+        let operation = runtime
+            .store
+            .product()
+            .thread_delete(&root.id)
+            .await?
+            .unwrap();
         assert_eq!(operation.phase, DeletePhase::Removing);
         let private = operation
             .members
@@ -2562,7 +2658,11 @@ mod required {
         )?;
         runtime.store.bind_thread_preparation(id, &binding).await?;
         let sink = ThreadStorageSink::new(runtime.store.clone(), private).await?;
-        let current_file = runtime.store.registered_session_paths(id)?.current_file();
+        let current_file = runtime
+            .store
+            .product()
+            .registered_session_paths(id)?
+            .current_file();
         tokio::fs::create_dir_all(&current_file).await?;
         let projection = spawn_live_projection_for_thread(runtime.store.clone(), id);
         let mut spec =
@@ -2586,11 +2686,13 @@ mod required {
         let conversation = runtime.store.conversation_store(id).await?;
         let current_writer = runtime
             .store
+            .product()
             .thread_persistence()
             .current_writer(
                 id,
                 runtime
                     .store
+                    .product()
                     .registered_session_paths(id)?
                     .root()
                     .to_path_buf(),
@@ -2720,6 +2822,7 @@ mod required {
                 crate::studio::records::thread_projection(&session, &agent, |id| {
                     runtime
                         .store
+                        .product()
                         .catalog()
                         .get_agent(id)
                         .map(|agent| agent.thread_id)
@@ -2764,7 +2867,10 @@ mod required {
             let execution = workspace.join(SessionFiles::new(&root.id).root());
             tokio::fs::create_dir_all(&execution).await?;
             tokio::fs::write(execution.join("marker"), b"remove").await?;
-            let host = runtime.store.session_paths(&project.id, &root.id)?;
+            let host = runtime
+                .store
+                .product()
+                .session_paths(&project.id, &root.id)?;
             tokio::fs::create_dir_all(host.root()).await?;
             tokio::fs::write(host.root().join("marker"), b"host").await?;
             runtime
@@ -2774,7 +2880,7 @@ mod required {
                 .await?;
             // Retirement must release resources without writing a child-failure projection.
             // The directory becomes writable again before actual deletion publication.
-            let catalog = runtime.store.paths().catalog_file();
+            let catalog = runtime.store.product().paths().catalog_file();
             let catalog_bytes = tokio::fs::read(&catalog).await?;
             tokio::fs::remove_file(&catalog).await?;
             tokio::fs::create_dir(&catalog).await?;
@@ -2809,6 +2915,7 @@ mod required {
             assert_eq!(
                 runtime
                     .store
+                    .product()
                     .catalog()
                     .get_agent(&root.id)
                     .unwrap()
@@ -2841,7 +2948,12 @@ mod required {
                         .contains("delete frozen SSH endpoint is no longer configured"),
                     "{error:#}"
                 );
-                let operation = runtime.store.thread_delete(&root.id).await?.unwrap();
+                let operation = runtime
+                    .store
+                    .product()
+                    .thread_delete(&root.id)
+                    .await?
+                    .unwrap();
                 assert_eq!(operation.phase, DeletePhase::Removing);
                 assert!(operation.members[0].host_deleted);
                 assert!(!operation.members[0].execution_deleted);
@@ -3108,7 +3220,7 @@ mod recovery {
                 .await?;
             let child = cold_child(&runtime, &root.clone().into(), "intent-child").await?;
             for id in [&root.id, &child.id] {
-                let host = runtime.store.session_paths(&project.id, id)?;
+                let host = runtime.store.product().session_paths(&project.id, id)?;
                 tokio::fs::create_dir_all(host.root()).await?;
                 tokio::fs::write(host.root().join("marker"), id).await?;
                 let execution = workspace.join(SessionFiles::new(id).root());
@@ -3133,7 +3245,12 @@ mod recovery {
                 format!("{error:#}").contains("one intent persistence failure"),
                 "{error:#}"
             );
-            let operation = runtime.store.thread_delete(&root.id).await?.unwrap();
+            let operation = runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap();
             assert_eq!(operation.phase, DeletePhase::Removing);
             let member = operation
                 .members
@@ -3423,7 +3540,12 @@ mod recovery {
                 .unwrap();
             assert!(second.removal_started && second.cleaned);
             assert!(!paths[1].exists());
-            let operation = runtime.store.thread_delete(&root.id).await?.unwrap();
+            let operation = runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap();
             assert!(operation.members.iter().all(|member| member.host_deleted));
             let member = operation
                 .members
@@ -3527,14 +3649,19 @@ mod recovery {
                 format!("{first:#}").contains("inspect frozen recovery"),
                 "{first:#}"
             );
-            let frozen = runtime.store.thread_delete(&root.id).await?.unwrap();
+            let frozen = runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap();
             let scope = ArchiveScope::Thread(root.id.clone());
             runtime
                 .agent_facility
                 .directory_state
                 .drain_directory_writes()
                 .await?;
-            let catalog = runtime.store.catalog();
+            let catalog = runtime.store.product().catalog();
             catalog
                 .apply_delta(
                     pl_studio_storage::catalog::CatalogDelta {
@@ -3562,7 +3689,12 @@ mod recovery {
                 format!("{error:#}").contains("inspect frozen recovery"),
                 "{error:#}"
             );
-            let restored = runtime.store.thread_delete(&root.id).await?.unwrap();
+            let restored = runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap();
             assert!(
                 runtime.store.thread_preparation(&root.id).await?.is_none(),
                 "durable deletion must not recreate an absent preparation as unbound"
@@ -3649,7 +3781,13 @@ mod recovery {
             );
             assert!(paths[0].join("marker").is_file());
             assert_eq!(
-                runtime.store.thread_delete(&root.id).await?.unwrap().phase,
+                runtime
+                    .store
+                    .product()
+                    .thread_delete(&root.id)
+                    .await?
+                    .unwrap()
+                    .phase,
                 DeletePhase::Sealed
             );
             // Restore the exact original owner only to release this fixture's managed resources.
@@ -3944,7 +4082,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
 
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
-            &runtime.store.paths().calls_database(),
+            &runtime.store.product().paths().calls_database(),
             SqliteFileMode::ReadWrite,
             |it| it,
         )

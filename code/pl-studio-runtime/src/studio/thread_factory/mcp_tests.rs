@@ -645,7 +645,9 @@ mod refresh_tests {
         let other_before = fixture.config.mcp_catalog_snapshot(&other_scope)?;
         let host_state = host.read_snapshot();
         let other_state = other.read_snapshot();
-        let paths = ConfigPaths::from_config_dir(store.paths().home().join("isolated-test-config"));
+        let paths = ConfigPaths::from_config_dir(
+            store.product().paths().home().join("isolated-test-config"),
+        );
         std::fs::create_dir_all(paths.mcp_host_dir())?;
         let peer = temp.path().join("peer.py");
         std::fs::write(&peer, mcp_stdio::STDIO_MCP_SCRIPT)?;
@@ -757,7 +759,7 @@ mod refresh_tests {
         let fixture = close_factory(&store)?;
         let factory = &fixture.factory;
         let paths = crate::config::ConfigPaths::from_config_dir(
-            store.paths().home().join("isolated-test-config"),
+            store.product().paths().home().join("isolated-test-config"),
         );
         let directory = paths.mcp_host_dir();
         let saved_directory = directory.with_extension("saved");

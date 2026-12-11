@@ -190,7 +190,7 @@ async fn strict_missing_configuration_closes_storage_and_never_creates_defaults(
         StudioHostKind::Cli,
     )?;
     let storage = crate::StudioStore::prepare_database(&paths.database()).await?;
-    storage.close().await?;
+    storage.product().close().await?;
     Ok(())
 }
 
@@ -210,7 +210,7 @@ async fn recover_defaults(
         std::fs::read(archived.join(broken.strip_prefix(home)?))?,
         original
     );
-    assert!(runtime.store.catalog().sessions().is_empty());
+    assert!(runtime.store.product().catalog().sessions().is_empty());
     let config = crate::config::ConfigStore::new(
         crate::config::ConfigPaths::from_config_dir(home),
         crate::config::test_config_environment(),
@@ -229,7 +229,12 @@ async fn recover_defaults(
 // Startup assertions need a durable fence while the runtime remains writable.
 // The production shutdown stage also stops the writer and cannot serve this role.
 async fn flush_current_writes(runtime: &StudioRuntime) -> Result<()> {
-    runtime.store.thread_persistence().wait_for_drain().await?;
+    runtime
+        .store
+        .product()
+        .thread_persistence()
+        .wait_for_drain()
+        .await?;
     let repository = runtime.agent_facility.persistence.lock().await.clone();
     if let Some(repository) = repository {
         repository
@@ -333,6 +338,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     // Model a stop between canonical publication and its asynchronous SQLite mirror.
     runtime
         .store
+        .product()
         .persist_directory_summaries(&DirectoryDelta::upsert_project(ProjectDirectoryRecord {
             id: "project-published".into(),
             kind: crate::WorkspaceKind::Project,
@@ -358,6 +364,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let persisted = runtime
         .store
+        .product()
         .catalog()
         .get_session(&thread.id)
         .expect("canonical Thread survived restart");
@@ -365,6 +372,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
     assert!(
         runtime
             .store
+            .product()
             .paths()
             .session_paths("project-published", &thread.id)?
             .history_database()
@@ -408,6 +416,7 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     let current = host
         .runtime
         .store
+        .product()
         .registered_session_paths(&old.id)?
         .current_file();
     host.runtime
@@ -505,8 +514,8 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
     );
     delta.session_upserts = thread_delta.session_upserts;
     delta.agent_upserts = thread_delta.agent_upserts;
-    store.persist_directory_summaries(&delta).await?;
-    store.close().await?;
+    store.product().persist_directory_summaries(&delta).await?;
+    store.product().close().await?;
     let session = cold_session(&paths)?;
     for (path, bytes) in [
         (home.join("agents/preserved.bin"), b"agent bytes".as_slice()),
@@ -534,6 +543,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     let paths = seed(&home).await?;
     let store = crate::StudioStore::prepare_database(&paths.database()).await?;
     store
+        .product()
         .persist_directory_summaries(
             &crate::studio::store::directory::DirectoryDelta::register_child_agent(
                 crate::studio::store::directory::RegisteredChildAgent {
@@ -551,7 +561,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
             ),
         )
         .await?;
-    store.close().await?;
+    store.product().close().await?;
 
     // Start from a real current catalog, then encode the supported V8 source shape and a
     // V8-only WaitingTool state. The 8 -> 9 migration must preserve identities and model data.
@@ -569,7 +579,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
 
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     assert!(runtime.startup_recovery.is_none());
-    let catalog = runtime.store.catalog();
+    let catalog = runtime.store.product().catalog();
     assert_eq!(catalog.sessions().len(), 1);
     assert_eq!(catalog.agents().len(), 2);
     let session = catalog.get_session("cold").expect("original root");
@@ -604,7 +614,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     assert_eq!(upgraded_doc["schemaVersion"].as_integer(), Some(9));
     let reopened = StudioRuntime::initialize(options(&home)).await?;
     assert!(reopened.startup_recovery.is_none());
-    assert_eq!(reopened.store.catalog().agents().len(), 2);
+    assert_eq!(reopened.store.product().catalog().agents().len(), 2);
     reopened.shutdown_runtime().await?;
     assert_eq!(tokio::fs::read(paths.catalog_file()).await?, upgraded);
     assert!(!home.join("startup-backups").exists());
@@ -668,6 +678,7 @@ async fn account_usage_v2_load_migration_preserves_unbound_money_and_survives_re
     assert_eq!(
         runtime
             .store
+            .product()
             .read_project("project-cold")
             .await?
             .expect("existing project survived")
@@ -720,7 +731,7 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
             let home = temp.path().join("home");
             let paths = StudioPaths::resolve(Some(home.clone()))?;
             let store = crate::StudioStore::prepare_database(&paths.database()).await?;
-            store.close().await?;
+            store.product().close().await?;
             // The reopen below runs on an existing installation, which requires both databases.
             CallsStore::prepare(&paths.calls_database())
                 .await?
@@ -737,7 +748,7 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
             let error = match failed {
                 Err(error) => error,
                 Ok(store) => {
-                    store.close().await?;
+                    store.product().close().await?;
                     panic!("{name} {case}: invalid document was admitted");
                 }
             };
@@ -765,7 +776,7 @@ async fn canonical_document_recovery_preserves_backup_and_is_not_repeated_after_
     let archived = recover_defaults(&home, &paths.catalog_file(), original).await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
     assert!(reopened.startup_recovery.is_none());
-    assert!(reopened.store.catalog().sessions().is_empty());
+    assert!(reopened.store.product().catalog().sessions().is_empty());
     reopened.shutdown_runtime().await?;
     assert_eq!(std::fs::read(archived.join("data/catalog.toml"))?, original);
     assert_eq!(std::fs::read_dir(home.join("startup-backups"))?.count(), 1);

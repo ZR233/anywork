@@ -2202,7 +2202,7 @@ pub(crate) mod archive_tests {
             owner
                 .close_tree_for_deletion(&protocol.id, &members)
                 .await?;
-            store.close().await?;
+            store.product().close().await?;
         }
         Ok(())
     }
@@ -2233,7 +2233,10 @@ pub(crate) mod archive_tests {
         protocol.workspace_id = "workspace".into();
         protocol.root_thread_id = protocol.id.clone();
         register_test_thread(&store, &protocol).await?;
-        let host_temp = store.registered_session_paths(&protocol.id)?.temp_dir();
+        let host_temp = store
+            .product()
+            .registered_session_paths(&protocol.id)?
+            .temp_dir();
         let pending_file = host_temp.join("pending-private-setup");
         tokio::fs::write(
             &pending_file,
@@ -2252,7 +2255,10 @@ pub(crate) mod archive_tests {
         // whether this is a legacy TOML import. The injected Current failure therefore lands at
         // the real setup-cleanup save boundary below.
         store.history(&protocol.id).await?.close().await?;
-        let current_file = store.registered_session_paths(&protocol.id)?.current_file();
+        let current_file = store
+            .product()
+            .registered_session_paths(&protocol.id)?
+            .current_file();
         tokio::fs::create_dir_all(&current_file).await?;
         let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
         let projection = spawn_live_projection_for_thread(store.clone(), &protocol.id);
@@ -2274,8 +2280,9 @@ pub(crate) mod archive_tests {
             .observed_thread(&protocol.id)
             .expect("original storage owner");
         assert_eq!(retained.snapshot().lifecycle, ThreadLifecycle::Closed);
-        let paths = store.registered_session_paths(&protocol.id)?;
+        let paths = store.product().registered_session_paths(&protocol.id)?;
         let writer = store
+            .product()
             .thread_persistence()
             .current_writer(&protocol.id, paths.root().to_path_buf())
             .await?;
@@ -3094,7 +3101,7 @@ mod control_tests {
             assert!(owner.observed_thread(id).is_none());
             assert!(owner.close_session().await.is_empty());
             services.shutdown().await?;
-            store.close().await?;
+            store.product().close().await?;
             Ok(())
         }
     }

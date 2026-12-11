@@ -64,6 +64,7 @@ impl StudioRuntime {
         };
         let project_root = if thread.parent_thread_id.is_none() {
             self.store
+                .product()
                 .read_project(&thread.workspace_id)
                 .await?
                 .map(|project| project.path)

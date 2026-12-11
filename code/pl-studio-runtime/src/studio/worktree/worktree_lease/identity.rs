@@ -14,7 +14,7 @@ impl crate::studio::StudioStore {
         &self,
         owner: &str,
     ) -> Result<Option<WorkspaceIdentity>> {
-        std::ops::Deref::deref(self)
+        self.product()
             .workspace_identity(owner)
             .await
             .map_err(|source| SessionDataError::WorkspaceIdentityStorage(source).into())
@@ -25,7 +25,7 @@ impl crate::studio::StudioStore {
         owner: &str,
         identity: &WorkspaceIdentity,
     ) -> Result<()> {
-        std::ops::Deref::deref(self)
+        self.product()
             .bind_workspace_identity(owner, identity)
             .await
             .map_err(|error| {

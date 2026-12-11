@@ -165,7 +165,7 @@ async fn saved_review_delivery(
         "saved review delivery History envelope mismatch"
     );
     let resources = pl_studio_storage::resource_store::FileResourceStore::new(
-        store.session_resources_dir(source)?,
+        store.product().session_resources_dir(source)?,
     );
     let bytes =
         crate::studio::history_resources::read_material(&resources, &envelope["deliveryRef"], None)
@@ -313,8 +313,8 @@ impl SessionRuntime {
         let registered_key = key.clone();
         operations.start(caller, key, || Ok(()), Box::pin(async move {
             let parent = terminal.thread.parent_thread_id.as_deref().context("terminal child has no parent")?;
-            let mut capacity = services.store.thread_persistence().subscribe_delivery_capacity();
-            let mut persistence = services.store.thread_persistence().subscribe();
+            let mut capacity = services.store.product().thread_persistence().subscribe_delivery_capacity();
+            let mut persistence = services.store.product().thread_persistence().subscribe();
             let mut first_failure = None;
             loop {
                 if dispatch.is_deleting(&terminal.thread.id) {
@@ -380,11 +380,13 @@ impl SessionRuntime {
     ) -> TerminalResources {
         let source = services
             .store
+            .product()
             .thread_persistence()
             .retained_history_channel(&terminal.thread.id)
             .or_else(|| terminal.channel.clone());
         let parent_channel = services
             .store
+            .product()
             .thread_persistence()
             .retained_history_channel(parent);
         let (source_incarnation, parent_incarnation) = {
@@ -406,7 +408,11 @@ impl SessionRuntime {
             )
         };
         TerminalResources {
-            process_bytes: services.store.thread_persistence().delivery_process_bytes(),
+            process_bytes: services
+                .store
+                .product()
+                .thread_persistence()
+                .delivery_process_bytes(),
             source_mark: source
                 .as_ref()
                 .map(|channel| channel.delivery_retry_mark().into()),
@@ -439,13 +445,17 @@ impl SessionRuntime {
             .authority
             .retained_bytes()
             .saturating_add(terminal.finish.as_deref().map_or(0, finish_material_bytes));
-        let _copy = services.store.thread_persistence().retain_review_delivery(
-            &terminal.thread.id,
-            (terminal.original.payload.content().len() as u64)
-                .saturating_mul(4)
-                .saturating_add(extra.saturating_mul(4))
-                .saturating_add(8192),
-        )?;
+        let _copy = services
+            .store
+            .product()
+            .thread_persistence()
+            .retain_review_delivery(
+                &terminal.thread.id,
+                (terminal.original.payload.content().len() as u64)
+                    .saturating_mul(4)
+                    .saturating_add(extra.saturating_mul(4))
+                    .saturating_add(8192),
+            )?;
         let original = terminal.original.as_ref().clone();
         let parent = terminal
             .thread
@@ -621,10 +631,12 @@ impl SessionRuntime {
         drop(checkpoint);
         let material_channel = services
             .store
+            .product()
             .thread_persistence()
             .history_channel(&reviewer.id);
         let material = services
             .store
+            .product()
             .thread_persistence()
             .retain_terminal_material(
                 &reviewer.id,

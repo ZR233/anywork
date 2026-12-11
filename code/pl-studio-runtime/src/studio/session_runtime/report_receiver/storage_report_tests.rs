@@ -96,6 +96,7 @@ impl StudioActivationFactory for ReactivationFactory {
     > {
         let paths = self
             .0
+            .product()
             .registered_session_paths(identity.id())
             .map_err(storage_error)?;
         let current = self
@@ -166,7 +167,10 @@ impl StudioActivationFactory for ReactivationFactory {
             tools: Vec::new(),
             resources: any_agent::context::ResourceAccess::new(
                 pl_studio_storage::resource_store::FileResourceStore::new(
-                    self.0.session_resources_dir(&id).map_err(storage_error)?,
+                    self.0
+                        .product()
+                        .session_resources_dir(&id)
+                        .map_err(storage_error)?,
                 ),
             ),
             capacity: Default::default(),
@@ -178,7 +182,10 @@ impl StudioActivationFactory for ReactivationFactory {
 async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Result<()> {
     register_test_thread(store, protocol).await?;
     let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
-    let channel = store.thread_persistence().history_channel(&protocol.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&protocol.id);
     let thread = AgentHost::start_current(protocol.id.clone(), None)?;
     thread
         .attach_history(HistorySinkHandle::new(sink.into_storage()))
@@ -187,7 +194,7 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
     let mut current_store = store.state_for(&protocol.workspace_id, &protocol.id)?;
     current_store
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread.clone()),
@@ -195,8 +202,18 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
         .await?;
     let assignment = crate::AgentWorkspaceAssignmentSnapshot {
         mode: crate::AgentWorkspaceMode::Directory,
-        project_root: store.paths().home().to_string_lossy().into_owned(),
-        root: store.paths().home().to_string_lossy().into_owned(),
+        project_root: store
+            .product()
+            .paths()
+            .home()
+            .to_string_lossy()
+            .into_owned(),
+        root: store
+            .product()
+            .paths()
+            .home()
+            .to_string_lossy()
+            .into_owned(),
         writable_paths: None,
         review_target: None,
         worktree: None,
@@ -266,7 +283,7 @@ async fn save_pending_report(
     let epoch = owner.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(owner.clone()),
@@ -574,7 +591,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         assert_eq!(
             history_parent_report(
                 &store.history("child").await?,
-                &store.session_resources("child")?,
+                &store.product().session_resources("child")?,
                 "child",
                 sequence
             )
@@ -665,7 +682,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
     assert_eq!(
         history_parent_report(
             &child_history,
-            &store.session_resources("child")?,
+            &store.product().session_resources("child")?,
             "child",
             saved.sequence
         )
@@ -711,12 +728,14 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
     // stopping channel behind the original writer that already detached.
     assert!(
         store
+            .product()
             .thread_persistence()
             .retained_history_channel("parent")
             .is_none()
     );
     let active = activate_parent(fixture).await?;
     let current = store
+        .product()
         .thread_persistence()
         .retained_history_channel("parent")
         .context("new active writer")?;
@@ -774,6 +793,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
         .context("retained exact binding after attachment and close")?;
     assert!(binding.channel.is_stopping());
     if let Some(retained) = store
+        .product()
         .thread_persistence()
         .retained_history_channel("parent")
     {
@@ -819,6 +839,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
     assert_eq!(receipt_digest, first_digest);
     assert!(
         store
+            .product()
             .thread_persistence()
             .retained_history_channel("parent")
             .is_none()

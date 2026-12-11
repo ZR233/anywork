@@ -70,7 +70,7 @@ impl NativeHistoryProjection for NativeProjection {
 
 impl ThreadStorageSink {
     pub(crate) async fn new(store: StudioStore, thread: crate::Thread) -> Result<Self> {
-        let catalog = store.catalog();
+        let catalog = store.product().catalog();
         let registered = catalog
             .agent_by_thread(&thread.id)
             .context("Thread is not registered in the Studio catalog")?;
@@ -80,7 +80,11 @@ impl ThreadStorageSink {
             .context("session is not registered in the Studio catalog")?;
         anyhow::ensure!(
             session_workspace == thread.workspace_id
-                && store.workspaces().get(&thread.workspace_id).is_some(),
+                && store
+                    .product()
+                    .workspaces()
+                    .get(&thread.workspace_id)
+                    .is_some(),
             "Thread {} Project identity is not registered in workspaces",
             thread.id
         );
@@ -88,11 +92,12 @@ impl ThreadStorageSink {
         // incarnation. Maintenance must never retire this initializer's channel.
         let history = store.history(&thread.id).await?;
         let registration = store
+            .product()
             .thread_persistence()
             .register_history_writer(&thread.id)?;
         let conversation = store.conversation_store(&thread.id).await?;
         conversation.validate_history(&history)?;
-        let resources = store.session_resources(history.thread_id())?;
+        let resources = store.product().session_resources(history.thread_id())?;
         let writer = StorageSink::start_registered(
             history,
             registration,

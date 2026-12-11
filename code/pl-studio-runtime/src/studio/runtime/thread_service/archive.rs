@@ -333,7 +333,7 @@ impl StudioRuntime {
         let Some(mut entry) = journal(operation, target).clone() else {
             return Ok(());
         };
-        let paths = self.store.paths();
+        let paths = self.store.product().paths();
         entry.require_root(
             &paths.host_execution_workspace(&identity.workspace_id, &identity.thread_id)?,
         )?;
@@ -560,6 +560,7 @@ impl StudioRuntime {
     async fn clean_recorded_host_temp(&self, binding: HostTempBinding<'_>) -> Result<()> {
         let current = self
             .store
+            .product()
             .session_paths(binding.workspace_id, binding.thread_id)?;
         ensure!(
             current.root() == binding.host_session && current.temp_dir() == binding.host_temp,
@@ -567,7 +568,9 @@ impl StudioRuntime {
             binding.mismatch
         );
         clean_host_temp(binding.host_session, binding.host_temp).await?;
-        self.store.forget_resources_at(&current.resources_dir());
+        self.store
+            .product()
+            .forget_resources_at(&current.resources_dir());
         Ok(())
     }
 

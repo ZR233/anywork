@@ -240,7 +240,7 @@ impl StudioRuntime {
         )?;
         session.delegation_mode = root.delegation.mode;
         session.delegation_preference = root.delegation.preference;
-        if let Err(error) = root.prepare_manifest(&self.store, &session).await {
+        if let Err(error) = root.prepare_manifest(self.store.product(), &session).await {
             self.settle_session_worktree_failure(
                 &agent.thread_id,
                 Some("the session manifest could not be saved"),

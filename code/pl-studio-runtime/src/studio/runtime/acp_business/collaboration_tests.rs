@@ -55,7 +55,7 @@ fn session_unchanged(
     title: &str,
     delegation: crate::DelegationSettings,
 ) -> Result<()> {
-    let sessions = fixture.runtime.store.catalog().sessions();
+    let sessions = fixture.runtime.store.product().catalog().sessions();
     let sessions = sessions
         .iter()
         .filter(|session| session.workspace_id == fixture.workspace.id)
@@ -2713,6 +2713,7 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
         );
         let saved = reopened
             .store
+            .product()
             .evaluations()
             .page(&frozen.storage_group(), std::num::NonZeroU32::MIN)
             .await?

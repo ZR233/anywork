@@ -513,6 +513,7 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
         .await??;
         let catalog = runtime
             .store
+            .product()
             .registered_session_paths(&target.thread_id)?
             .attachments_catalog();
         let prior_catalog = tokio::fs::read(&catalog).await?;
@@ -654,6 +655,7 @@ async fn acp_composer_settles_a_catalog_failure_after_replace_before_releasing_f
         .await??;
         let path = runtime
             .store
+            .product()
             .registered_session_paths(&target.thread_id)?
             .attachments_catalog();
         let previous = tokio::fs::read(&path).await?;
@@ -914,6 +916,7 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                         assert_ne!(sent, bytes);
                         let path = runtime
                             .store
+                            .product()
                             .session_resources_dir(&target.thread_id)?
                             .join(pl_studio_storage::resource_store::resource_key(
                                 resource_id,
@@ -1475,7 +1478,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
     let session_id = outcome?;
     shutdown?;
     let catalog = CatalogStore::load(
-        runtime.store.paths().catalog_file(),
+        runtime.store.product().paths().catalog_file(),
         pl_studio_migration::catalog::schema::load_document,
     )
     .await?;

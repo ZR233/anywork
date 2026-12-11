@@ -25,7 +25,7 @@ impl ObservationServices {
         NativeDelivery {
             config: self.config.clone(),
             statistics: self.statistics.clone(),
-            storage: (*self.store).clone(),
+            storage: self.store.product().clone(),
             run_export: self.run_export.clone(),
             products: Arc::new(ProductPublication {
                 id: id.into(),

@@ -57,7 +57,7 @@ pub(crate) async fn register_test_thread(
         delta.session_upserts = vec![session];
     }
     delta.agent_upserts = vec![agent];
-    store.persist_directory_summaries(&delta).await
+    store.product().persist_directory_summaries(&delta).await
 }
 
 pub(crate) struct CloseFactoryFixture {
@@ -110,9 +110,10 @@ impl CloseFactoryFixture {
         &self,
         owner: &crate::thread_assembler::SessionRuntime,
     ) -> Result<()> {
-        let calls =
-            crate::studio::storage::calls::CallsStore::open(&self.store.paths().calls_database())
-                .await?;
+        let calls = crate::studio::storage::calls::CallsStore::open(
+            &self.store.product().paths().calls_database(),
+        )
+        .await?;
         let statistics = crate::studio::runtime::statistics::new_statistics_service(
             calls,
             self.events.clone(),
@@ -145,7 +146,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     let config = crate::config::ConfigRuntime::initialize_current_for_test(
         crate::config::ConfigStore::new(
             crate::config::ConfigPaths::from_config_dir(
-                store.paths().home().join("isolated-test-config"),
+                store.product().paths().home().join("isolated-test-config"),
             ),
             crate::config::test_config_environment(),
         ),
@@ -154,7 +155,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     let source = crate::worker_assets::RemoteHelperSource::External;
     #[cfg(feature = "bot")]
     let bots = pl_studio_connectors::manager::ConnectorManager::new(
-        crate::connectors::connector_assembly(store.paths(), &config),
+        crate::connectors::connector_assembly(store.product().paths(), &config),
     )?;
     let worktrees =
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
@@ -170,7 +171,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry::new(),
         local_executor: pl_remote_helper::Executor::local()?,
         skills: crate::studio::runtime::SkillCatalogRuntime::new(
-            store.paths().home().join("isolated-test-skills"),
+            store.product().paths().home().join("isolated-test-skills"),
             pl_remote_helper::Executor::local()?,
             Default::default(),
         ),
@@ -197,7 +198,7 @@ pub(crate) fn spawn_live_projection_for_thread(
     store: StudioStore,
     id: &str,
 ) -> tokio::task::JoinHandle<()> {
-    let catalog = store.catalog();
+    let catalog = store.product().catalog();
     let agent = catalog.get_agent(id).expect("registered projection agent");
     let session = catalog
         .get_session(&agent.session_id)
@@ -210,7 +211,10 @@ pub(crate) fn spawn_live_projection_for_thread(
 }
 
 fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::JoinHandle<()> {
-    let channel = store.thread_persistence().history_channel(&thread.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&thread.id);
     tokio::spawn(async move {
         let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
         projection
@@ -268,7 +272,7 @@ async fn saved_current(
     store: &StudioStore,
     thread: &crate::Thread,
 ) -> Result<Option<any_agent::thread::current::ThreadCurrent>> {
-    let paths = store.registered_session_paths(&thread.id)?;
+    let paths = store.product().registered_session_paths(&thread.id)?;
     store
         .state_for(paths.workspace_id(), &thread.id)?
         .load_current()

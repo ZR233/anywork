@@ -112,6 +112,7 @@ async fn agent_info_native_root_reads_resident_then_saved_instructions_without_r
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let current_path = runtime
         .store
+        .product()
         .registered_session_paths(&thread.id)?
         .current_file();
     let current_bytes = std::fs::read(&current_path)?;
@@ -207,7 +208,11 @@ async fn agent_info_native_child_uses_frozen_route_and_distinguishes_write_permi
                 .insert(key.into(), ExtensionRecord { revision, payload });
         }
         current.state.extension_sequence = 2;
-        let path = runtime.store.session_paths(&project.id, id)?.current_file();
+        let path = runtime
+            .store
+            .product()
+            .session_paths(&project.id, id)?
+            .current_file();
         std::fs::create_dir_all(path.parent().unwrap())?;
         let saved = serde_json::to_vec(&current)?;
         std::fs::write(&path, &saved)?;

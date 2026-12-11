@@ -60,9 +60,14 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
         let owner = runtime.ensure_thread_owner(id).await?;
         entered.cancelled().await;
         runtime.synchronize_thread_observation(id).await?;
-        let path = runtime.store.registered_session_paths(id)?.current_file();
+        let path = runtime
+            .store
+            .product()
+            .registered_session_paths(id)?
+            .current_file();
         let current_writer = runtime
             .store
+            .product()
             .thread_persistence()
             .current_writer(id, path.parent().context("Current directory")?.to_owned())
             .await?;
@@ -224,7 +229,11 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
             .await?
             .flush_current(epoch)
             .await?;
-        let path = runtime.store.registered_session_paths(id)?.current_file();
+        let path = runtime
+            .store
+            .product()
+            .registered_session_paths(id)?
+            .current_file();
         let saved = std::fs::read_to_string(path)?;
         let current = any_agent::thread::current::ThreadCurrent::from_json(saved.as_bytes(), id)?;
         assert_eq!(current.saved_runtime_epoch, epoch);
@@ -409,7 +418,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             .probe()
             .fail_terminal_display
             .store(true, Ordering::Relaxed);
-        let persistence = runtime.store.thread_persistence();
+        let persistence = runtime.store.product().thread_persistence();
         archive.target(
             id.to_owned(),
             runtime.ensure_thread_owner(id).await?.runtime_epoch(),
@@ -596,7 +605,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             // Unopened cold sessions need their catalog records and indexed rows, not
             // thousands of physical manifests. Keep them Native so the measured owner
             // update still sees the full historical directory at each scale.
-            runtime.store.catalog().apply_delta(seed, crate::studio::unix_seconds()).await?;
+            runtime.store.product().catalog().apply_delta(seed, crate::studio::unix_seconds()).await?;
             runtime.agent_facility.directory_state.apply_thread_delta(cold_rows, vec![]).await?;
             runtime.thread_observations.synchronize(None).await?;
             let feed = runtime.open_conversation_feed(target, 8).await?;
@@ -731,6 +740,7 @@ async fn source_selection_follows_a_replaced_observation_without_reading_current
             .await?;
         let path = runtime
             .store
+            .product()
             .registered_session_paths(&thread.id)?
             .current_file();
         tokio::fs::write(&path, b"invalid current after replacement is ready").await?;
@@ -798,7 +808,10 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                     .and_then(|session| session.observed_thread(&thread.id))
                     .context("original execution must remain resident")?;
                 let history = store.history(&thread.id).await?;
-                let channel = store.thread_persistence().history_channel(&thread.id);
+                let channel = store
+                    .product()
+                    .thread_persistence()
+                    .history_channel(&thread.id);
                 let mut projection = LiveProjection::new();
                 projection.bind_execution(
                     channel.order_index(),

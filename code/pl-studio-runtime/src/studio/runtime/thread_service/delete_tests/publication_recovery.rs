@@ -35,6 +35,7 @@ async fn publication_retry(restart: bool) -> Result<()> {
     );
     let unfinished = runtime
         .store
+        .product()
         .thread_delete(&root.id)
         .await?
         .context("durable deletion survives publication failure")?;
@@ -68,7 +69,13 @@ async fn publication_retry(restart: bool) -> Result<()> {
     assert_eq!(completed.result.deleted_root_id, root.id);
     assert!(completed.result.deleted_thread_ids.contains(&root.id));
     assert_eq!(
-        runtime.store.thread_delete(&root.id).await?.unwrap().phase,
+        runtime
+            .store
+            .product()
+            .thread_delete(&root.id)
+            .await?
+            .unwrap()
+            .phase,
         DeletePhase::Published
     );
     assert!(
@@ -149,6 +156,7 @@ impl crate::thread_assembler::StudioActivationFactory for FailedRestoreFactory {
             })?;
         drop(spec);
         self.store
+            .product()
             .thread_persistence()
             .history_channel(&id)
             .stop_and_join()
@@ -257,7 +265,13 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             "{error:#}"
         );
         assert_eq!(
-            runtime.store.thread_delete(&root.id).await?.unwrap().phase,
+            runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap()
+                .phase,
             DeletePhase::Sealed
         );
         assert!(runtime.store.read_thread(&root.id).await?.is_some());
@@ -277,7 +291,13 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             .await?
             .context("delete retry")?;
         assert_eq!(
-            runtime.store.thread_delete(&root.id).await?.unwrap().phase,
+            runtime
+                .store
+                .product()
+                .thread_delete(&root.id)
+                .await?
+                .unwrap()
+                .phase,
             DeletePhase::Published
         );
         assert!(!session.s2_has_failed_preparation(&root.id));

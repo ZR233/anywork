@@ -2332,6 +2332,7 @@ mod tests {
                         .fixture
                         .runtime
                         .store
+                        .product()
                         .paths()
                         .home()
                         .join("transfer-host"),
@@ -2609,11 +2610,13 @@ mod tests {
                     fixture
                         .runtime
                         .store
+                        .product()
                         .session_resources_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
                 ),
                 host_scratch: fixture
                     .runtime
                     .store
+                    .product()
                     .session_scratch_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
                 transfer: None,
             };
@@ -2901,7 +2904,7 @@ return tools.transfer_file({
                             matches!(result.outcome, any_agent::thread::ToolOutcome::Succeeded),
                             "image transfer Program failed: {:?}", result.outcome
                         );
-                        let uploads = workspace.fixture.runtime.store.paths().home()
+                        let uploads = workspace.fixture.runtime.store.product().paths().home()
                             .join("transfer-host")
                             .join(SessionFiles::flat(&workspace.target.thread_id).uploads());
                         assert_eq!(tokio::fs::read(uploads.join("capture.png")).await?, png);

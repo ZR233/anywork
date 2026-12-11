@@ -17,7 +17,7 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
     let store = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
     let thread = test_thread("saved-tool-catalog");
     super::storage_fault_tests::register_test_thread(&store, &thread).await?;
-    let session = store.registered_session_paths(&thread.id)?;
+    let session = store.product().registered_session_paths(&thread.id)?;
     std::fs::create_dir_all(session.root())?;
     let path = session.current_file();
     let backups = session.root().join("migration-backups");
@@ -92,7 +92,7 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
     let store = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
     let thread = test_thread("legacy-current-recovery");
     super::storage_fault_tests::register_test_thread(&store, &thread).await?;
-    let session = store.registered_session_paths(&thread.id)?;
+    let session = store.product().registered_session_paths(&thread.id)?;
     let before = ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new());
     let mut legacy = serde_json::to_value(&before)?;
     legacy["schemaVersion"] = 1.into();
@@ -203,7 +203,7 @@ async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts(
             .await?;
         let document: serde_json::Value = serde_json::from_str(&detail.payload_json)?;
         let bytes = crate::studio::history_resources::read_material(
-            &fixture.store.session_resources(id)?,
+            &fixture.store.product().session_resources(id)?,
             &document["content"]["payload"],
             Some(64 * 1024),
         )
@@ -400,7 +400,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
     for version in [5, 6] {
         let thread = test_thread(&format!("assistant-source-v{version}"));
         super::storage_fault_tests::register_test_thread(&store, &thread).await?;
-        let paths = store.session_paths("project-test", &thread.id)?;
+        let paths = store.product().session_paths("project-test", &thread.id)?;
         tokio::fs::create_dir_all(paths.root()).await?;
         let mut calls = source.tool_calls.clone();
         let mut content = source.content.clone();
@@ -537,7 +537,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
                         ]))
         );
     }
-    store.close().await?;
+    store.product().close().await?;
     Ok(())
 }
 
@@ -633,9 +633,10 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     let fixture = Fixture::new(id).await?;
     let session = ModelFactory::new(model.clone()).open_session().await?;
     let owner = AgentHost::start_current(id.into(), Some(session))?;
-    let calls =
-        crate::studio::storage::calls::CallsStore::open(&fixture.store.paths().calls_database())
-            .await?;
+    let calls = crate::studio::storage::calls::CallsStore::open(
+        &fixture.store.product().paths().calls_database(),
+    )
+    .await?;
     let run_id = "manual-compaction-run";
     owner.install_api_call_sink(Arc::new(calls.native_call_sink_for_agent(
         id,
@@ -692,7 +693,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     assert_eq!(receipt.billing.purpose.as_deref(), Some("compaction"));
     assert_eq!(calls.thread_usage(id).await?.totals.total_tokens, 18);
     calls.close().await?;
-    fixture.store.close().await?;
+    fixture.store.product().close().await?;
     Ok(())
 }
 

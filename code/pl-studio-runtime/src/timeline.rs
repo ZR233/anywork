@@ -74,7 +74,7 @@ async fn resolve_thread_resource(
     thread_id: &str,
     id: &str,
 ) -> Result<Option<(FileResourceStore, ResourceReference)>> {
-    let resources = store.session_resources(thread_id)?;
+    let resources = store.product().session_resources(thread_id)?;
     let handle = sessions
         .upgrade()
         .and_then(|sessions| sessions.holding(thread_id))

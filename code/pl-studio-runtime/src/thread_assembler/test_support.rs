@@ -29,7 +29,7 @@ pub(crate) async fn current_message_identity(
     thread: &str,
     message: &str,
 ) -> Result<Option<SavedMessageIdentity>> {
-    let paths = store.registered_session_paths(thread)?;
+    let paths = store.product().registered_session_paths(thread)?;
     let Some(current) = store
         .state_for(paths.workspace_id(), thread)?
         .load_current()
@@ -76,7 +76,7 @@ impl CorruptCurrentAfterLoad {
     ) -> Result<Self> {
         use any_agent::thread::current::{CurrentModelCall, PendingStepInput, SavedModelPhase};
 
-        let paths = store.registered_session_paths(id)?;
+        let paths = store.product().registered_session_paths(id)?;
         let mut current = store
             .state_for(paths.workspace_id(), id)?
             .load_current()
@@ -341,7 +341,10 @@ impl Fixture {
         owner.observe_assembly(
             move |id, thread, _| {
                 let projection = spawn_live_projection_for_thread(observing.clone(), &id);
-                let channel = observing.thread_persistence().history_channel(&id);
+                let channel = observing
+                    .product()
+                    .thread_persistence()
+                    .history_channel(&id);
                 observed.lock().unwrap().insert(
                     id,
                     ObservedOwner {
@@ -423,7 +426,11 @@ impl Fixture {
         )
         .await
         .map_err(anyhow::Error::new)?;
-        let channel = self.store.thread_persistence().history_channel(id);
+        let channel = self
+            .store
+            .product()
+            .thread_persistence()
+            .history_channel(id);
         let conversation = self
             .store
             .conversation_store_for(&protocol.workspace_id, id)

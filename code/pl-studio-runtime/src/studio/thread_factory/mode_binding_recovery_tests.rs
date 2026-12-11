@@ -237,7 +237,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     let mut state = crate::studio::storage::state::state_store(state_directory.clone(), &thread.id);
     state
         .attach_current(
-            coordinator_store.thread_persistence().clone(),
+            coordinator_store.product().thread_persistence().clone(),
             None,
             epoch,
             source,
@@ -248,7 +248,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
         .await?;
     drop(state);
-    coordinator_store.close().await?;
+    coordinator_store.product().close().await?;
 
     let second_mode_id = crate::mode::ThreadModeId::new("mode.custom_check")?;
     tokio::fs::create_dir_all(home.join("modes")).await?;
@@ -313,6 +313,6 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     crate::context_preparation::decode_instruction_binding(
         &changed.extensions["studio.instructions.binding"],
     )?;
-    reopened.close().await?;
+    reopened.product().close().await?;
     Ok(())
 }

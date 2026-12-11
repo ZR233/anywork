@@ -21,7 +21,7 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
     };
     let result = runtime.submit_session_draft(first.clone(), None).await?;
     assert!(matches!(result, DraftStartState::Settled { .. }));
-    let paths = runtime.store.paths();
+    let paths = runtime.store.product().paths();
     assert!(read_draft_scope(paths)?.is_none());
     assert_eq!(runtime.read_draft_start(first.clone()).await?, Some(result));
     let newer = DraftStartRequest {
@@ -171,7 +171,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
         operation_id: "scope-delete-recovery".into(),
     };
     let state = runtime.submit_session_draft(request.clone(), None).await?;
-    let paths = runtime.store.paths().clone();
+    let paths = runtime.store.product().paths().clone();
     let start = DraftStart::bind(paths.clone(), request.clone())?;
     let root = request.thread_id.to_string();
     {
@@ -191,7 +191,14 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
             error.downcast_ref::<StudioError>().map(|error| error.code),
             Some(StudioErrorCode::Busy)
         );
-        assert!(runtime.store.thread_delete(&root).await?.is_none());
+        assert!(
+            runtime
+                .store
+                .product()
+                .thread_delete(&root)
+                .await?
+                .is_none()
+        );
         drop(in_flight);
     }
 
@@ -223,6 +230,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     );
     let removal = runtime
         .store
+        .product()
         .thread_delete(&root)
         .await?
         .context("sealed deletion")?;
@@ -238,7 +246,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     runtime.shutdown_runtime().await.with_context(|| {
         format!(
             "shutdown of sealed deletion: persistence {:?}",
-            runtime.store.thread_persistence().snapshot()
+            runtime.store.product().thread_persistence().snapshot()
         )
     })?;
 
@@ -260,7 +268,7 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     runtime.shutdown_runtime().await.with_context(|| {
         format!(
             "shutdown after resumed deletion: persistence {:?}",
-            runtime.store.thread_persistence().snapshot()
+            runtime.store.product().thread_persistence().snapshot()
         )
     })?;
     Ok(())
@@ -273,7 +281,7 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
         let home = temp.path().join("studio");
         let _provider = configure(&home).await?;
         let runtime = StudioRuntime::initialize(options(&home)).await?;
-        let paths = runtime.store.paths().clone();
+        let paths = runtime.store.product().paths().clone();
         let request = DraftStartRequest {
             thread_id: ThreadId::new("thread-123-1")?,
             workspace_id: "workspace-repro".into(),
@@ -411,7 +419,7 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
     );
     assert!(format!("{error:#}").contains("workspace directory not found"));
     std::fs::rename(unavailable, workspace)?;
-    let paths = runtime.store.paths();
+    let paths = runtime.store.product().paths();
     assert!(
         !paths
             .session_paths(&request.workspace_id, request.thread_id.as_str())?
@@ -495,7 +503,7 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     );
     assert!(runtime.read_draft_start(request.clone()).await?.is_none());
     let start = Arc::new(DraftStart::bind(
-        runtime.store.paths().clone(),
+        runtime.store.product().paths().clone(),
         request.clone(),
     )?);
     let root = start.begin(crate::DelegationSettings::default())?;
@@ -515,10 +523,12 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     )?;
     runtime
         .store
+        .product()
         .prepare_root_session_manifest(request.thread_id.as_str(), &session)
         .await?;
     let manifest = runtime
         .store
+        .product()
         .paths()
         .session_paths(&request.workspace_id, request.thread_id.as_str())?
         .session_manifest();
@@ -576,7 +586,7 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
             .await
             .is_err()
     );
-    let paths = runtime.store.paths().clone();
+    let paths = runtime.store.product().paths().clone();
     runtime.shutdown_runtime().await?;
 
     // Reproduce interruption after the input was accepted but before the journal receipt.
@@ -630,7 +640,7 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
         expected_revision: draft.revision,
         operation_id: "reserved-directory".into(),
     };
-    let start = DraftStart::bind(runtime.store.paths().clone(), request.clone())?;
+    let start = DraftStart::bind(runtime.store.product().paths().clone(), request.clone())?;
     start.begin(crate::DelegationSettings::default())?;
     let path = workspace.join("reserved");
     start.advance(DraftStartState::WorkspacePrepared {
@@ -709,7 +719,7 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
         expected_revision: draft.revision,
         operation_id: "native-accepted-attachment".into(),
     };
-    let paths = runtime.store.paths().clone();
+    let paths = runtime.store.product().paths().clone();
     let manifest = paths
         .session_paths(&request.workspace_id, request.thread_id.as_str())?
         .session_manifest();

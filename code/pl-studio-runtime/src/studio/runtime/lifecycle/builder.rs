@@ -56,7 +56,7 @@ impl StudioRuntime {
         let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
         #[cfg(feature = "bot")]
         let bots = pl_studio_connectors::manager::ConnectorManager::new(
-            crate::connectors::connector_assembly(store.paths(), &config_runtime),
+            crate::connectors::connector_assembly(store.product().paths(), &config_runtime),
         )?;
 
         // 唯一的统计服务持有全局性能/费用投影；runtime 与 session 服务只保留同一投影的句柄，
@@ -256,7 +256,7 @@ impl StudioRuntime {
         let connector_turn_backend = std::sync::Arc::new(
             crate::connectors::turn_backend::StudioConnectorTurnBackend::new(
                 config_runtime.clone(),
-                store.paths().home().to_path_buf(),
+                store.product().paths().home().to_path_buf(),
                 connector_turn_resources.clone(),
                 builtin.instructions().clone(),
             ),

@@ -124,6 +124,7 @@ impl StudioRuntime {
         } else {
             let directory = self
                 .store
+                .product()
                 .session_resources_dir_for(workspace_id, &target.thread_id)?;
             AcpWorkflowPlanOwner::read_cold_mode(&directory).await?
         };
@@ -147,7 +148,7 @@ impl StudioRuntime {
                 protocol_cwd,
             })
         } else if let Some(member) = &member {
-            let project = self.store.read_project(workspace_id).await?;
+            let project = self.store.product().read_project(workspace_id).await?;
             let root = self
                 .thread_factory
                 .acp_business_root(&target.thread_id, &member.session);

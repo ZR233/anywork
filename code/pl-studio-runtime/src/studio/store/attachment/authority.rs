@@ -249,6 +249,7 @@ impl StudioStore {
         authorization_id: &str,
     ) -> Result<HostAttachmentAuthorization> {
         let agent = self
+            .product()
             .catalog()
             .agent_by_thread(thread_id)
             .context("unknown Thread")?;
@@ -257,6 +258,7 @@ impl StudioStore {
             "Host attachment authority is outside the active session"
         );
         let session = self
+            .product()
             .catalog()
             .get_session(session_id)
             .context("unknown session")?;
@@ -278,6 +280,7 @@ impl StudioStore {
     /// Private transfer staging, outside both execution domains.
     pub fn session_transfer_staging_dir(&self, thread_id: &str) -> Result<PathBuf> {
         Ok(self
+            .product()
             .registered_session_paths(thread_id)?
             .temp_dir()
             .join("transfers"))
@@ -293,20 +296,24 @@ impl StudioStore {
         thread_id: &str,
     ) -> Result<ComposerDestination> {
         let agent = self
+            .product()
             .catalog()
             .agent_by_thread(thread_id)
             .context("unknown Thread")?;
         let session = self
+            .product()
             .catalog()
             .get_session(&agent.session_id)
             .context("unknown session")?;
         let project = self
+            .product()
             .workspaces()
             .get(&session.workspace_id)
             .context("unknown workspace")?;
         let remote = project.ssh_alias.is_some();
         let root = if remote {
-            self.paths()
+            self.product()
+                .paths()
                 .host_execution_workspace(&session.workspace_id, thread_id)?
         } else {
             PathBuf::from(&session.workspace_path)
@@ -318,8 +325,8 @@ impl StudioStore {
         };
         Ok(ComposerDestination {
             session_id: agent.session_id,
-            resources: self.session_resources_dir(thread_id)?,
-            resource_store: self.session_resources(thread_id)?,
+            resources: self.product().session_resources_dir(thread_id)?,
+            resource_store: self.product().session_resources(thread_id)?,
             uploads: root.join(files.uploads()),
             uploads_domain: if remote {
                 AttachmentDomain::Host
@@ -328,7 +335,7 @@ impl StudioStore {
             },
             remote,
             upload_anchor: if remote {
-                self.paths().home().to_owned()
+                self.product().paths().home().to_owned()
             } else {
                 root.clone()
             },

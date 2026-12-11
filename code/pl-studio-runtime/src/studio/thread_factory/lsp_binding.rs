@@ -55,7 +55,14 @@ impl StudioThreadFactory {
             host: Some(Arc::new(host)),
             defaults: (execution.executor().is_local()
                 && self.services.config_runtime.uses_user_configuration())
-            .then(|| self.services.store.paths().home().join("lsp/host")),
+            .then(|| {
+                self.services
+                    .store
+                    .product()
+                    .paths()
+                    .home()
+                    .join("lsp/host")
+            }),
         })
     }
 }

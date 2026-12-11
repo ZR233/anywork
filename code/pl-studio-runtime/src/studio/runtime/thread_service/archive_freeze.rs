@@ -261,25 +261,28 @@ impl StudioRuntime {
         purpose: ArchivePurpose,
     ) -> Result<ArchivePredecessor> {
         let mut previous = if purpose == ArchivePurpose::Delete {
-            self.store.load_deletion_archive(&scope.key()).await?
+            self.store
+                .product()
+                .load_deletion_archive(&scope.key())
+                .await?
         } else {
             self.store.thread_archive(scope).await?
         };
         let deletion = if purpose == ArchivePurpose::Delete
             && let ArchiveScope::Thread(root) = scope
         {
-            self.store.thread_delete(root).await?
+            self.store.product().thread_delete(root).await?
         } else {
             None
         };
         let missing_delete_progress = deletion.is_some() && previous.is_none();
         let archives = if purpose == ArchivePurpose::Delete {
-            self.store.list_deletion_archives().await?
+            self.store.product().list_deletion_archives().await?
         } else {
             self.store.thread_archives().await?
         };
         if purpose == ArchivePurpose::Preserve {
-            for deletion in self.store.thread_deletes().await? {
+            for deletion in self.store.product().thread_deletes().await? {
                 if deletion.phase == crate::studio::store::thread_delete::DeletePhase::Published {
                     continue;
                 }
@@ -625,6 +628,7 @@ impl StudioRuntime {
                 None => {
                     let project = self
                         .store
+                        .product()
                         .workspaces()
                         .get(&thread.session.workspace_id)
                         .context("archive workspace is not registered")?
@@ -646,6 +650,7 @@ impl StudioRuntime {
             };
             let session = self
                 .store
+                .product()
                 .session_paths(&thread.session.workspace_id, &thread.agent.thread_id)?;
             members.push(ArchiveMember {
                 association_only: !thread.is_native(),
@@ -801,6 +806,7 @@ impl StudioRuntime {
             } else {
                 let session = self
                     .store
+                    .product()
                     .session_paths(&identity.workspace_id, &identity.thread_id)?;
                 private_members.push(PrivateArchiveMember {
                     identity,
@@ -1046,12 +1052,14 @@ mod host_allocation_tests {
         };
         let host = runtime
             .store
+            .product()
             .paths()
             .host_execution_workspace(&owner.workspace_id, &owner.thread_id)?;
         tokio::fs::create_dir_all(host.join("temp")).await?;
         tokio::fs::write(host.join("temp/sentinel"), b"not allocated by Studio").await?;
         let session = runtime
             .store
+            .product()
             .session_paths(&owner.workspace_id, &owner.thread_id)?;
         let member = ArchiveMember {
             association_only: false,

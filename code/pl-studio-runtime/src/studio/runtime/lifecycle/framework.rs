@@ -52,7 +52,11 @@ impl StudioRuntime {
 
     /// 排空 agent framework 的 write-behind 队列并停止 writer。
     pub(super) async fn flush_persistence(&self) -> Result<()> {
-        self.store.thread_persistence().wait_for_drain().await?;
+        self.store
+            .product()
+            .thread_persistence()
+            .wait_for_drain()
+            .await?;
         let repository = self.agent_facility.persistence.lock().await.clone();
         if let Some(repository) = repository {
             repository
@@ -76,7 +80,13 @@ impl StudioRuntime {
     pub(super) async fn pending_persistence_commits(&self) -> usize {
         let repository = self.agent_facility.persistence.lock().await.clone();
         repository.map_or(0, |repository| repository.pending_commit_count())
-            + usize::try_from(self.store.thread_persistence().progress().pending_commits)
-                .unwrap_or(usize::MAX)
+            + usize::try_from(
+                self.store
+                    .product()
+                    .thread_persistence()
+                    .progress()
+                    .pending_commits,
+            )
+            .unwrap_or(usize::MAX)
     }
 }

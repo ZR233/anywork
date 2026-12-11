@@ -226,6 +226,6 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     executor.close().await?;
     writer.shutdown().await?;
-    store.close().await?;
+    store.product().close().await?;
     Ok(())
 }

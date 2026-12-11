@@ -288,7 +288,7 @@ impl Port {
             .map(quota::Lease::token)
     }
     fn session_id(&self) -> Result<String> {
-        let catalog = self.binding.store.catalog();
+        let catalog = self.binding.store.product().catalog();
         let agent = catalog
             .agent_by_thread(&self.binding.thread_id)
             .context("unknown transfer Thread")?;
@@ -302,6 +302,7 @@ impl Port {
         let workspace = self
             .binding
             .store
+            .product()
             .workspaces()
             .get(&session.workspace_id)
             .context("transfer workspace is unavailable")?;
@@ -346,7 +347,7 @@ impl Port {
             .binding
             .store
             .session_transfer_staging_dir(&self.binding.thread_id)?;
-        let anchor = self.binding.store.paths().home().to_owned();
+        let anchor = self.binding.store.product().paths().home().to_owned();
         let root = self
             .storage
             .spawn_blocking(move || {

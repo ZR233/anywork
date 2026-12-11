@@ -91,7 +91,7 @@ impl StudioThreadFactory {
                     Some(provider) => provider.is_legacy_session(&thread.root_thread_id).await?,
                     None => {
                         pl_studio_migration::legacy_bot_ownership::owns_thread(
-                            &self.services.store.paths().bots_dir(),
+                            &self.services.store.product().paths().bots_dir(),
                             &thread.root_thread_id,
                         )
                         .await?

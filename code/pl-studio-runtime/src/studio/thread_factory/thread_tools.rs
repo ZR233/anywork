@@ -292,6 +292,7 @@ impl StudioThreadFactory {
         let transfer_scratch = self
             .services
             .store
+            .product()
             .session_scratch_dir_for(&project.id, thread_id)
             .map_err(|error| resource_error("resolve host session transfer scratch", error))?;
         let mut capabilities = config.runtime.tool_capabilities.clone();

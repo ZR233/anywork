@@ -211,7 +211,10 @@ async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() 
             },
         )
         .await?;
-    let channel = store.thread_persistence().history_channel(&child.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&child.id);
     let through = channel.handoff_ticket();
     channel.await_handoff_durable(&child.id, through).await?;
 
@@ -307,7 +310,7 @@ async fn save_accepted_marker(
     let epoch = thread.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread.clone()),
@@ -589,7 +592,7 @@ async fn replay_after_recipient_acceptance(before_source_ack: bool) -> Result<()
     let epoch = thread.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread),
@@ -674,7 +677,7 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     let epoch = thread.runtime_epoch();
     state
         .attach_current(
-            store.thread_persistence().clone(),
+            store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(thread),
@@ -696,7 +699,7 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     reader.close().await;
     let envelope: serde_json::Value = serde_json::from_str(&event.payload_json)?;
     let resources = pl_studio_storage::resource_store::FileResourceStore::new(
-        store.session_resources_dir(&child.id)?,
+        store.product().session_resources_dir(&child.id)?,
     );
     let bytes = crate::studio::history_resources::read_material(
         &resources,
@@ -753,10 +756,14 @@ async fn live_terminal_waits_for_exact_source_history_handoff_before_recipient_a
             None,
         )
         .await?;
-    let channel = store.thread_persistence().history_channel(&child.id);
+    let channel = store
+        .product()
+        .thread_persistence()
+        .history_channel(&child.id);
     let authority = Arc::new(TerminalAuthority::capture(&write.state)?);
     sink.admit_export(&child.id, write.clone())?;
     let database = store
+        .product()
         .session_paths(&child.workspace_id, &child.id)?
         .history_database();
     let blocker = sea_orm::Database::connect(

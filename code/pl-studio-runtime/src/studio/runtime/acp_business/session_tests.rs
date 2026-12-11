@@ -319,6 +319,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         let before_spawns = std::fs::read(&spawn_log)?;
         let workflow_path = runtime
             .store
+            .product()
             .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
             .join("acp-workflow.json");
         let workflow = std::fs::read(&workflow_path)?;
@@ -475,7 +476,15 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
     }
     assert!(!fixture.home.path().join("pid").exists());
     assert!(!fixture.home.path().join("calls").exists());
-    assert!(!fixture.runtime.store.paths().acp_servers_root().exists());
+    assert!(
+        !fixture
+            .runtime
+            .store
+            .product()
+            .paths()
+            .acp_servers_root()
+            .exists()
+    );
     fixture.runtime.shutdown_runtime().await?;
     Ok(())
 }
@@ -601,6 +610,7 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     }
     let path = runtime
         .store
+        .product()
         .paths()
         .draft_session_dir(original.thread_id.as_str())?;
     assert_eq!(std::fs::read_dir(path.parent().unwrap())?.count(), 1);
@@ -707,7 +717,11 @@ async fn configuration_probe_filters_its_history_without_retiring_a_running_acco
     .await??;
     assert_eq!(fixture.pid("pid")?, original);
     assert_eq!(fixture.business_sessions()?.len(), 1);
-    let probe_dir = runtime.store.paths().acp_probe_dir("business-peer")?;
+    let probe_dir = runtime
+        .store
+        .product()
+        .paths()
+        .acp_probe_dir("business-peer")?;
     std::fs::write(
         fixture.home.path().join("listed.json"),
         serde_json::to_vec(&serde_json::json!([
@@ -757,7 +771,7 @@ async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> 
     let request = draft_request(&fixture, &draft, "acp-handoff-before-delete");
     let result = runtime.submit_session_draft(request.clone(), None).await?;
     assert!(matches!(result, crate::DraftStartState::AcpSettled { .. }));
-    let scope = runtime.store.paths().draft_scope_file()?;
+    let scope = runtime.store.product().paths().draft_scope_file()?;
     assert_eq!(std::fs::read(scope)?, b"null");
     assert_eq!(
         runtime.read_draft_start(request.clone()).await?,
@@ -786,7 +800,7 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
     let runtime = &fixture.runtime;
     let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
     let request = draft_request(&fixture, &draft, "acp-first-manifest-conflict");
-    let paths = runtime.store.paths();
+    let paths = runtime.store.product().paths();
     let source = paths.draft_session_dir(request.thread_id.as_str())?;
     let manifest = paths
         .session_paths(&request.workspace_id, request.thread_id.as_str())?
@@ -950,7 +964,7 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         .read_session_retry_input(draft.identity.thread_id.clone())
         .await?
         .context("saved retry input")?;
-    let scope = runtime.store.paths().draft_scope_file()?;
+    let scope = runtime.store.product().paths().draft_scope_file()?;
     assert_eq!(std::fs::read(scope)?, b"null");
     assert_eq!(
         runtime
@@ -1108,7 +1122,10 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
             .store
             .open_committed_history_reader(&target.thread_id)
             .await?;
-        let resources = restarted.store.session_resources(&target.thread_id)?;
+        let resources = restarted
+            .store
+            .product()
+            .session_resources(&target.thread_id)?;
         // The production reader resolves the committed event's receiptRef and reads its
         // original bytes from this member's resource store.
         let saved = crate::studio::storage::tool_task::read_by_call(
@@ -1157,6 +1174,7 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
         let manifest = fixture
             .runtime
             .store
+            .product()
             .paths()
             .session_paths(&fixture.workspace.id, draft.identity.thread_id.as_str())?
             .session_manifest();
@@ -1399,7 +1417,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
         runtime.shutdown_runtime().await?;
         let runtime = restart_fixture(&fixture).await?;
         let reopened = if interrupt_reopen {
-            let paths = runtime.store.paths();
+            let paths = runtime.store.product().paths();
             let scope = paths.draft_scope_file()?;
             let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&scope)?)?;
             value["reopening"] = true.into();
@@ -1904,6 +1922,7 @@ async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_own
         .await?;
     let source = runtime
         .store
+        .product()
         .paths()
         .draft_session_dir(draft.identity.thread_id.as_str())?;
     runtime.shutdown_runtime().await?;
@@ -1988,6 +2007,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     let source = fixture
         .runtime
         .store
+        .product()
         .paths()
         .draft_session_dir(id.as_str())?;
     use std::os::unix::fs::MetadataExt;
@@ -2023,6 +2043,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     let formal = fixture
         .runtime
         .store
+        .product()
         .paths()
         .session_paths(&fixture.workspace.id, id.as_str())?;
     assert_eq!(formal.root().metadata()?.ino(), original_inode);
@@ -2607,6 +2628,7 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     let native_paths = fixture
         .runtime
         .store
+        .product()
         .paths()
         .session_paths(&fixture.workspace.id, &target.thread_id)?;
     let tool_history = fixture.runtime.store.history(&target.thread_id).await?;
@@ -3668,7 +3690,7 @@ async fn cancelling_close_waiter_keeps_original_preparation_join_and_worker_tree
 async fn catalog_write_failure_retains_original_successful_reference_for_cleanup_retry()
 -> Result<()> {
     let fixture = Fixture::new("prompt-fail").await?;
-    let catalog = fixture.runtime.store.paths().catalog_file();
+    let catalog = fixture.runtime.store.product().paths().catalog_file();
     let original = std::fs::read(&catalog).ok();
     if original.is_some() {
         std::fs::remove_file(&catalog)?;
@@ -3947,6 +3969,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
     let native_history = fixture
         .runtime
         .store
+        .product()
         .session_paths(&fixture.workspace.id, &native.thread_id)?;
     let native_bytes = std::fs::read(native_history.session_manifest())?;
     let archive = fixture
@@ -3967,6 +3990,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
         fixture
             .runtime
             .store
+            .product()
             .catalog()
             .get_session(&target.session_id)
             .unwrap()
@@ -4031,6 +4055,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
         fixture
             .runtime
             .store
+            .product()
             .catalog()
             .agent_by_thread(&target.thread_id)
             .is_none()
@@ -4039,6 +4064,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
         fixture
             .runtime
             .store
+            .product()
             .catalog()
             .get_session(&target.session_id)
             .is_none()
@@ -4058,6 +4084,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
     let acp_paths = fixture
         .runtime
         .store
+        .product()
         .session_paths(&fixture.workspace.id, &target.thread_id)?;
     assert!(!acp_paths.session_manifest().exists());
     assert!(!acp_paths.history_database().exists());
@@ -4249,12 +4276,14 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     let native_paths = fixture
         .runtime
         .store
+        .product()
         .session_paths(&fixture.workspace.id, &child.thread_id)?;
     let manifest = std::fs::read_to_string(native_paths.session_manifest())?;
     assert!(manifest.contains(&root.agent.thread_id));
     let acp_paths = fixture
         .runtime
         .store
+        .product()
         .session_paths(&fixture.workspace.id, &root.agent.thread_id)?;
     assert!(!acp_paths.session_manifest().exists());
     let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
@@ -4287,6 +4316,7 @@ async fn project_archive_preserves_distinct_acp_session_namespace() -> Result<()
     let session = fixture
         .runtime
         .store
+        .product()
         .catalog()
         .get_session(&open.target.session_id)
         .unwrap();
@@ -4326,6 +4356,7 @@ async fn project_archive_cancels_unpublished_acp_preparation() -> Result<()> {
         fixture
             .runtime
             .store
+            .product()
             .catalog()
             .agent_by_thread(&open.target.thread_id)
             .is_none()
@@ -4340,6 +4371,7 @@ async fn project_archive_cancels_unpublished_acp_preparation() -> Result<()> {
     let unpublished = fixture
         .runtime
         .store
+        .product()
         .catalog()
         .agent_by_thread(&open.target.thread_id)
         .is_none();
@@ -4563,6 +4595,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         activity(Some(WaitingInteraction)).await?;
         let plan_file = runtime
             .store
+            .product()
             .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
             .join("acp-plan.json");
         let original = plan_file.with_extension("saved.json");

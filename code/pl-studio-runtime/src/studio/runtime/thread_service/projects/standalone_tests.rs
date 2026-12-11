@@ -134,6 +134,7 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     };
     runtime
         .store
+        .product()
         .persist_directory_summaries(&DirectoryDelta::upsert_project(owner))
         .await?;
     assert!(
@@ -147,11 +148,12 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     );
     let before_entry = runtime
         .store
+        .product()
         .workspaces()
         .get("project-canonical-standalone")
         .context("canonical owner")?;
     let before_document =
-        tokio::fs::read_to_string(runtime.store.paths().workspaces_file()).await?;
+        tokio::fs::read_to_string(runtime.store.product().paths().workspaces_file()).await?;
 
     let project = runtime
         .prepare_standalone_workspace_at(Some(temp.path().join("ignored-root")))
@@ -168,13 +170,14 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     assert_eq!(
         runtime
             .store
+            .product()
             .workspaces()
             .get(&project.id)
             .context("replayed owner")?,
         before_entry
     );
     assert_eq!(
-        tokio::fs::read_to_string(runtime.store.paths().workspaces_file()).await?,
+        tokio::fs::read_to_string(runtime.store.product().paths().workspaces_file()).await?,
         before_document,
         "event repair must not alter the canonical document or its revision"
     );
@@ -260,7 +263,13 @@ async fn standalone_threads_use_exclusive_directories_and_restore_without_rebind
         first.workspace_path
     );
     assert_eq!(
-        runtime.store.read_project(&project.id).await?.unwrap().kind,
+        runtime
+            .store
+            .product()
+            .read_project(&project.id)
+            .await?
+            .unwrap()
+            .kind,
         WorkspaceKind::Standalone
     );
     runtime
@@ -411,6 +420,7 @@ async fn standalone_draft_recovers_the_same_workspace_after_interrupted_promotio
     };
     let target = runtime
         .store
+        .product()
         .paths()
         .session_paths(&project.id, draft.identity.thread_id.as_str())?
         .root()

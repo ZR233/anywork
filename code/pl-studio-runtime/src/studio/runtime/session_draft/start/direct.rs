@@ -56,7 +56,7 @@ impl StudioRuntime {
             text: request.input.text.clone(),
         };
         let (start, seed) = bind_direct_start(
-            self.store.paths().clone(),
+            self.store.product().paths().clone(),
             content,
             &request.input,
             request_fingerprint(&request)?,
@@ -103,7 +103,7 @@ impl StudioRuntime {
             &request.config,
         ))?;
         let (mut start, seed) = bind_direct_start(
-            self.store.paths().clone(),
+            self.store.product().paths().clone(),
             content,
             &request.input,
             hex::encode(Sha256::digest(frozen)),

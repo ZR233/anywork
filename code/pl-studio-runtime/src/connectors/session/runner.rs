@@ -232,7 +232,7 @@ mod tests {
             resident.agent.close().await?;
         }
         statistics.close().await?;
-        studio.close().await?;
+        studio.product().close().await?;
         assert_eq!(*platform.0.lock().unwrap(), ["first reply", "next reply"]);
         let requests = provider.finish().await?;
         assert_eq!(

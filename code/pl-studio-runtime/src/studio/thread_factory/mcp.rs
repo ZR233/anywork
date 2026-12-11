@@ -1015,7 +1015,7 @@ impl StudioThreadFactory {
             .resolve_thread_mcp_snapshot(
                 &scope,
                 workspace.root(),
-                self.services.store.paths().home(),
+                self.services.store.product().paths().home(),
                 remote_binding.clone(),
             )
             .map_err(|error| resource_error("resolve Thread MCP servers", error))?;
@@ -1316,7 +1316,7 @@ impl StudioThreadFactory {
             .resolve_thread_mcp_snapshot(
                 &owner.scope,
                 &owner.workspace_root,
-                self.services.store.paths().home(),
+                self.services.store.product().paths().home(),
                 owner.remote_binding(),
             )
             .map_err(|_| anyhow::anyhow!("failed to resolve Thread MCP configuration"))

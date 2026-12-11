@@ -119,7 +119,7 @@ mod tests {
         thread.workspace_id = "project-test".into();
         thread.agent_path = thread.id.clone();
         crate::test_support::storage::register_test_thread(&store, &thread).await?;
-        let session = store.registered_session_paths(&thread.id)?;
+        let session = store.product().registered_session_paths(&thread.id)?;
         let resources = session.resources_dir();
         std::fs::create_dir_all(&resources)?;
         let bytes = b"version three attachment";
@@ -170,7 +170,7 @@ byteSize = {}
             )?,
             original,
         );
-        store.close().await?;
+        store.product().close().await?;
         Ok(())
     }
 

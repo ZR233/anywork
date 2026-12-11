@@ -53,7 +53,7 @@ impl StudioRuntime {
         let operation = self.composer_staging.begin(&upload_operation, &inputs)?;
         operation.start(&inputs)?;
         let sources = sources(&operation, &inputs).await?;
-        let paths = self.store.paths().clone();
+        let paths = self.store.product().paths().clone();
         self.sessions()
             .add_session_draft_attachments(
                 thread_id,

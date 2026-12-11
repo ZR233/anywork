@@ -356,7 +356,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
         .state_for(&protocol.workspace_id, &protocol.id)?;
     current_store
         .attach_current(
-            runtime.store.thread_persistence().clone(),
+            runtime.store.product().thread_persistence().clone(),
             None,
             epoch,
             crate::agent_host::current_writer::CurrentSource::from_thread(previous.clone()),
@@ -396,7 +396,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
         .await?
         .flush()
         .await?;
-    let catalog = runtime.store.catalog();
+    let catalog = runtime.store.product().catalog();
     let private_agent = catalog
         .get_agent("required-private")
         .context("seeded required-private catalog row")?;
@@ -456,6 +456,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
     if !receipt {
         let path = runtime
             .store
+            .product()
             .registered_session_paths(&protocol.id)?
             .current_file();
         tokio::fs::write(
@@ -756,7 +757,7 @@ async fn reject_changed_saved_projection(
     }
     // A filtered projection can lose P precisely because its canonical ownership changed.
     // Its absence must not be mistaken for a private identity that never had a catalog row.
-    let catalog = runtime.store.catalog();
+    let catalog = runtime.store.product().catalog();
     let canonical_agent = catalog.get_agent("required-private").unwrap();
     let canonical_session = catalog.get_session(&canonical_agent.session_id).unwrap();
     let canonical_sessions = catalog.sessions();
@@ -1007,6 +1008,7 @@ async fn archive_private_catalog_projection_retries_saved_cleaned_and_published_
                 assert!(
                     !runtime
                         .store
+                        .product()
                         .registered_session_paths(id)?
                         .temp_dir()
                         .exists(),

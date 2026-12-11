@@ -430,7 +430,11 @@ impl ThreadObservations {
     ) {
         let observed = thread.snapshot_shared();
         let projector = &self.0.projector;
-        let channel = projector.store.thread_persistence().history_channel(&id);
+        let channel = projector
+            .store
+            .product()
+            .thread_persistence()
+            .history_channel(&id);
         let delivery = projector.delivery_for(&id);
         let slot = self.observation_slot(&id);
         // Readers cannot observe a published source before its lifecycle is available to wait on.
@@ -500,6 +504,7 @@ impl ThreadObservations {
                 crate::studio::records::thread_projection(&member.session, &member.agent, |id| {
                     services
                         .store
+                        .product()
                         .catalog()
                         .get_agent(id)
                         .map(|agent| agent.thread_id)

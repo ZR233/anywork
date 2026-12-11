@@ -13,7 +13,11 @@ async fn fresh_home_initializes_current_layout_and_reopens_idempotently() -> Res
 
     // Open through StudioStore::prepare_database and initialize authoritative companion files,
     // then confirm a second prepare() leaves layout.toml intact.
-    StudioStore::open(&paths.database()).await?.close().await?;
+    StudioStore::open(&paths.database())
+        .await?
+        .product()
+        .close()
+        .await?;
     let runtime = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
         studio_home: Some(temp.path().to_owned()),
         host: crate::StudioHostKind::Test,

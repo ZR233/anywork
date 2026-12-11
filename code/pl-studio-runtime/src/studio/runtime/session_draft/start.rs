@@ -49,7 +49,12 @@ impl StudioRuntime {
         thread_id: &ThreadId,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         let admission = self.thread_lifecycle_admission().await?;
-        if let Some(deletion) = self.store.thread_delete(thread_id.as_str()).await? {
+        if let Some(deletion) = self
+            .store
+            .product()
+            .thread_delete(thread_id.as_str())
+            .await?
+        {
             use crate::studio::store::thread_delete::DeletePhase;
             return Err(if matches!(
                 deletion.phase,
@@ -352,7 +357,7 @@ impl StudioRuntime {
         &self,
         request: DraftStartRequest,
     ) -> Result<Option<DraftStartState>> {
-        let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
+        let mut start = DraftStart::bind(self.store.product().paths().clone(), request)?;
         start.set_scope_lock(self.sessions().draft_scope_lock().clone());
         let start = Arc::new(start);
         let studio = self.clone();
@@ -418,7 +423,7 @@ impl StudioRuntime {
         // future off their inline frame before they store or poll it.
         Box::pin(async move {
             Self::validate_operation_id(&request.operation_id)?;
-            let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
+            let mut start = DraftStart::bind(self.store.product().paths().clone(), request)?;
             start.set_scope_lock(self.sessions().draft_scope_lock().clone());
             let start = Arc::new(start);
             let studio = self.clone();

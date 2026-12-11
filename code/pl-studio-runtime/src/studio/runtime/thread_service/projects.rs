@@ -43,6 +43,7 @@ impl StudioRuntime {
         }
         Ok(self
             .store
+            .product()
             .find_project_by_path(path, alias)
             .await?
             .map(FoundProject::Stored))
@@ -199,6 +200,7 @@ impl StudioRuntime {
             .find(|project| project.kind == WorkspaceKind::Standalone);
         let canonical = published.is_none().then(|| {
             self.store
+                .product()
                 .workspaces()
                 .entries()
                 .into_iter()
@@ -311,6 +313,7 @@ impl StudioRuntime {
         );
         let existing = self
             .store
+            .product()
             .workspaces()
             .get(id)
             .context("Project directory entry not found")?;
@@ -376,6 +379,7 @@ impl StudioRuntime {
                 (has_pending_archive || threads.iter().any(|thread| !thread.session.archived))
                     .then(|| {
                         self.store
+                            .product()
                             .workspaces()
                             .get(workspace_id)
                             .map(|entry| entry.project())

@@ -7,11 +7,11 @@ pub(in crate::studio) use pl_studio_storage::settings::payload;
 
 impl StudioStore {
     pub async fn save_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.settings_store().put(key, value).await
+        self.product().settings_store().put(key, value).await
     }
 
     pub async fn load_setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.settings_store().get(key))
+        Ok(self.product().settings_store().get(key))
     }
 }
 

@@ -367,7 +367,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     );
 
     let child_row = {
-        let catalog = runtime.store.catalog();
+        let catalog = runtime.store.product().catalog();
         let agent = catalog.get_agent(&child_id).context("seeded child row")?;
         let session = catalog
             .get_session(&agent.session_id)
