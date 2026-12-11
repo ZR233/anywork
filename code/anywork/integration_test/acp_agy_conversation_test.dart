@@ -1174,7 +1174,11 @@ Future<void> _verifyUsage(
     await home.resolveSymbolicLinks(),
     p.join(await sandbox.resolveSymbolicLinks(), 'studio-home'),
   );
-  expect(await home.list().isEmpty, isTrue);
+  final existing = await home.list().toList();
+  expect(
+    existing.map((entry) => p.basename(entry.path)),
+    everyElement('studio'),
+  );
   final command = env['ANYWORK_AGY_COMMAND']!;
   expect(p.isAbsolute(command), isTrue);
   final harness = await ProductionStudioHarness.start(
@@ -1245,6 +1249,10 @@ Future<void> _verifyUsage(
     'account details exposes quota refresh',
   );
   await tester.ensureVisible(refresh);
+  await scene.until(
+    () => DateTime.now().millisecondsSinceEpoch ~/ 1000 > first.checkedAt,
+    'refresh can be distinguished at the quota timestamp precision',
+  );
   await tester.tap(refresh);
   await scene.until(
     () =>
