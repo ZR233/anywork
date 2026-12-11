@@ -213,5 +213,7 @@ async fn frozen_program_docs_track_eligible_declarations_not_instances() {
         .replace(vec![discover_tools::register().unwrap()])
         .unwrap();
     assert!(registry.freeze().program_catalog().is_empty());
+    drop(excluded);
+    drop(plan);
     registry.close().await.unwrap();
 }
