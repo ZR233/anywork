@@ -50,7 +50,7 @@ impl StudioRuntime {
         self.session_drafts
             .get_or_create_session_draft(
                 self.shutdown_latch.committed(),
-                DraftWorkspaceAdapter(self.clone()),
+                self.draft_workspace_adapter(),
             )
             .await
     }
@@ -131,7 +131,7 @@ impl StudioRuntime {
         self.session_drafts
             .reopen_session_draft(
                 self.shutdown_latch.committed(),
-                DraftWorkspaceAdapter(self.clone()),
+                self.draft_workspace_adapter(),
                 request,
             )
             .await
@@ -150,26 +150,36 @@ impl StudioRuntime {
             )
             .await
     }
+
+    fn draft_workspace_adapter(&self) -> DraftWorkspaceAdapter {
+        DraftWorkspaceAdapter {
+            worktrees: self.agent_facility.worktrees.clone(),
+            recovery: self.workspace_recovery.clone(),
+        }
+    }
 }
 
+/// Only the physical lease owner and its existing recovery publisher survive into
+/// the owned draft publication. No model, connector or whole Runtime lease is kept.
 #[derive(Clone)]
-struct DraftWorkspaceAdapter(StudioRuntime);
+struct DraftWorkspaceAdapter {
+    worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
+    recovery: std::sync::Arc<super::lifecycle::WorkspaceRecovery>,
+}
 
 impl DraftWorkspaceHost for DraftWorkspaceAdapter {
     type Lease = crate::studio::worktree::worktree_lease::WorktreeLease;
 
     fn worktree(&self, owner: &str) -> Option<Self::Lease> {
-        self.0.agent_facility.worktrees.get(owner)
+        self.worktrees.get(owner)
     }
 
     async fn preserve_worktree(&self, lease: Self::Lease) -> Result<()> {
         let retained = self
-            .0
-            .agent_facility
             .worktrees
             .preserve_failed_session_binding(&lease)
             .await?;
-        self.0
+        self.recovery
             .settle_session_worktree_failure(
                 &retained.owner_thread_id,
                 Some("The rejected draft was reopened with its worktree retained"),
@@ -184,9 +194,7 @@ impl DraftWorkspaceHost for DraftWorkspaceAdapter {
         binding: Option<&crate::studio::worktree::worktree_lease::WorkspaceIdentity>,
         removing: bool,
     ) -> Result<()> {
-        self.0
-            .agent_facility
-            .worktrees
+        self.worktrees
             .settle_rejected_workspace_resources(owner, binding, removing)
     }
 }

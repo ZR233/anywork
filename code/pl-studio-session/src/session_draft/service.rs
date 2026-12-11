@@ -597,7 +597,9 @@ impl SessionDraftService {
     }
 }
 
-fn new_root_identity() -> Result<AgentThreadIdentity> {
+/// Allocate the same root Session/Agent/Thread identity used by every Studio backend.
+/// Keep both the generation order and the existing prefix-based ID algorithm.
+pub fn new_root_identity() -> Result<AgentThreadIdentity> {
     Ok(AgentThreadIdentity {
         session_id: SessionId::new(new_id("session"))?,
         agent_id: AgentId::new(new_id("agent"))?,

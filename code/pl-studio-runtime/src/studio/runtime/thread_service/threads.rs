@@ -754,15 +754,9 @@ impl StudioRuntime {
         thread_id: &str,
         reason: Option<&str>,
     ) {
-        use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
-        self.agent_facility.worktrees.clear_creating(thread_id);
-        let Some(lease) = self.agent_facility.worktrees.get(thread_id) else {
-            return;
-        };
-        if lease.state != WorktreeLeaseState::Preserved {
-            return;
-        }
-        self.publish_worktree_recovery(reason, &lease).await;
+        self.workspace_recovery
+            .settle_session_worktree_failure(thread_id, reason)
+            .await;
     }
 
     /// 会话 worktree 的创建窗口结束：owner Thread 目录事实已提交（或失败路径已自行清除）。
