@@ -101,7 +101,7 @@ impl SessionRuntime {
             self.0.changed.notify_waiters();
             let owner = self.clone();
             tokio::spawn(async move {
-                let workspace_owner = super::WorkspacePreparationOwner::default();
+                let workspace_owner = super::child_resources::new_workspace_preparation();
                 let operation = std::panic::AssertUnwindSafe(async {
                     let _operation = owner.agent_operation(identity.id()).await;
                     if cancellation.is_cancelled()
@@ -138,7 +138,11 @@ impl SessionRuntime {
                         None => Vec::new(),
                     };
                     workspace_owner.bind_native_resources(resources);
-                    workspace_owner.bind_admission(&owner, identity.id(), &cancellation)?;
+                    owner.bind_workspace_preparation(
+                        &workspace_owner,
+                        identity.id(),
+                        &cancellation,
+                    )?;
                     let spec = factory
                         .prepare(ThreadPreparation {
                             workspace_owner: workspace_owner.clone(),

@@ -715,12 +715,9 @@ impl SessionRuntime {
                         .preparations()
                         .filter_map(|(_, preparation)| preparation.resources.native_scope()),
                 )
-                .chain(
-                    state
-                        .session
-                        .unpublished_children()
-                        .map(|(_, child)| child.workspace.native_resources()),
-                )
+                .chain(state.session.unpublished_children().map(|(_, child)| {
+                    crate::session::native_preparation_scope(&child.workspace.native_resources())
+                }))
                 .chain(
                     state
                         .session

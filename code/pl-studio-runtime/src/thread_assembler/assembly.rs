@@ -260,11 +260,10 @@ impl SessionRuntime {
             parent,
             |unpublished| {
                 let resources = resources.unwrap_or_else(|| {
-                    PreparedResources::Native(
-                        unpublished
-                            .map(|child| child.workspace.native_resources())
-                            .unwrap_or_default(),
-                    )
+                    PreparedResources::Native(unpublished.map_or_else(
+                        || Arc::new(crate::session::NativeResources::default()) as _,
+                        |child| child.workspace.native_resources(),
+                    ))
                 });
                 let cancellation = match &resources {
                     PreparedResources::Native(_) => Default::default(),

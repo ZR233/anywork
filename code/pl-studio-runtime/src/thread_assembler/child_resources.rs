@@ -2,22 +2,11 @@
 use super::{ThreadAssemblyError, children::ChildFactory};
 use std::sync::Arc;
 
-/// The actual preparation/unpublished owner retains its physical use independently of a caller
-/// waiting for preparation. A published Entry takes over before this owner is released.
-#[derive(Debug, Default)]
-struct PreparationResources {
-    native: Arc<crate::session::NativeResources>,
-    usage: Option<super::WorkspaceUsageLease>,
-    admission: Option<PreparationAdmission>,
+pub use pl_studio_session::workspace_preparation::WorkspacePreparationOwner;
+
+pub(crate) fn new_workspace_preparation() -> WorkspacePreparationOwner {
+    WorkspacePreparationOwner::new(Arc::new(crate::session::NativeResources::default()))
 }
-#[derive(Debug, Clone)]
-struct PreparationAdmission {
-    registry: std::sync::Weak<super::Registry>,
-    id: String,
-    cancellation: tokio_util::sync::CancellationToken,
-}
-#[derive(Debug, Clone, Default)]
-pub struct WorkspacePreparationOwner(Arc<std::sync::Mutex<PreparationResources>>);
 
 /// Serializes a binding handoff with the original preparation's close admission.
 pub(crate) trait WorkspaceBindingAdmission {
@@ -37,99 +26,38 @@ impl WorkspaceBindingAdmission for WorkspacePreparationOwner {
         WorkspacePreparationOwner::with_binding_admission(self, id, handoff)
     }
 }
-impl WorkspacePreparationOwner {
-    pub(crate) fn bind_admission(
+impl super::SessionRuntime {
+    pub(crate) fn bind_workspace_preparation(
         &self,
-        assembler: &super::SessionRuntime,
+        workspace: &WorkspacePreparationOwner,
         id: &str,
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<(), ThreadAssemblyError> {
-        let mut resources = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if resources.admission.is_some() {
-            return Err(ThreadAssemblyError::Identity(id.into()));
-        }
-        resources.admission = Some(PreparationAdmission {
-            registry: Arc::downgrade(&assembler.0),
-            id: id.into(),
-            cancellation: cancellation.clone(),
-        });
-        Ok(())
-    }
-    /// Only synchronous, IO-free handoffs may run here. Archive sealing uses this same lock.
-    pub(crate) fn with_binding_admission<T>(
-        &self,
-        id: &str,
-        handoff: impl FnOnce() -> anyhow::Result<T>,
-    ) -> anyhow::Result<T> {
-        let admission = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .admission
-            .clone()
-            .ok_or(ThreadAssemblyError::Closed)?;
-        if admission.id != id {
-            return Err(ThreadAssemblyError::Identity(id.into()).into());
-        }
-        let registry = admission
-            .registry
-            .upgrade()
-            .ok_or(ThreadAssemblyError::Closed)?;
-        let state = registry.state();
-        state
-            .session
-            .require_workspace_binding(id, &admission.cancellation)?;
-        handoff()
-    }
-
-    pub(crate) fn native_resources(&self) -> Arc<crate::session::NativeResources> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .native
-            .clone()
-    }
-    pub(crate) fn bind_native_resources(&self, native: Arc<crate::session::NativeResources>) {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .native = native;
-    }
-    pub(crate) fn retain(&self, usage: &super::WorkspaceUsageLease) {
-        let previous = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .usage
-            .replace(usage.clone());
-        drop(previous);
-    }
-    pub(crate) fn take(&self) -> Option<super::WorkspaceUsageLease> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .usage
-            .take()
+        let registry = Arc::downgrade(&self.0);
+        let member = id.to_owned();
+        let cancellation = cancellation.clone();
+        workspace.install_binding_gate(id, move |handoff| {
+            let registry = registry.upgrade().ok_or(ThreadAssemblyError::Closed)?;
+            let state = registry.state();
+            state
+                .session
+                .require_workspace_binding(&member, &cancellation)?;
+            handoff()
+        })
     }
 }
 
-pub(crate) use pl_studio_session::native_resources::CleanupGate;
+use pl_studio_session::unpublished_child::UnpublishedChild;
 
-type DisposalTask =
-    Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<(), ThreadAssemblyError>>>>>;
-
-#[derive(Debug, Clone)]
-pub(crate) struct UnpublishedChild {
-    pub(crate) retirement:
-        Arc<std::sync::Mutex<Option<pl_tool::collaboration::thread::WorkspaceRelease>>>,
-    pub(crate) workspace: WorkspacePreparationOwner,
-    pub(crate) parent: String,
-    pub(crate) factory: ChildFactory,
-    pub(crate) cleanup: Arc<CleanupGate>,
-    pub(crate) disposal: DisposalTask,
+pub(crate) fn unpublished_child(
+    parent: String,
+    workspace: WorkspacePreparationOwner,
+    factory: ChildFactory,
+) -> UnpublishedChild {
+    UnpublishedChild::new(parent, workspace, move |id, usage, disposition| {
+        let factory = factory.clone();
+        Box::pin(async move { factory.discard_unpublished(id, usage, disposition).await })
+    })
 }
 
 impl super::SessionRuntime {
@@ -163,22 +91,12 @@ impl super::SessionRuntime {
         let Some(pending) = pending else {
             return Ok(());
         };
-        let _cleanup = pending.cleanup.acquire().await;
-        let mut disposal = pending.disposal.lock().await;
-        if disposal.is_none() {
-            let owner = self.clone();
-            let id = id.to_owned();
-            let resources = pending.clone();
-            *disposal = Some(tokio::spawn(async move {
-                owner.dispose_unpublished(&id, resources).await
-            }));
-        }
-        let result = disposal.as_mut().unwrap().await;
-        disposal.take();
-        result.map_err(|source| ThreadAssemblyError::Resource {
-            operation: "join unpublished workspace cleanup",
-            source: Box::new(source),
-        })?
+        let owner = self.clone();
+        let id = id.to_owned();
+        let resources = pending.clone();
+        pending
+            .join_disposal(async move { owner.dispose_unpublished(&id, resources).await })
+            .await
     }
 
     async fn dispose_unpublished(
@@ -221,110 +139,21 @@ impl super::SessionRuntime {
         )
         .await?;
         let services = { self.0.state().agent_services.clone() };
-        let has_preparation = if let Some(services) = &services {
-            if purpose == super::ClosePurpose::Delete {
-                services.store.thread_preparation_for_deletion(id).await
-            } else {
-                services.store.thread_preparation(id).await
-            }
-            .map_err(retirement_error)?
-            .is_some()
-        } else {
-            false
-        };
-        if let Some(services) = &services
-            && has_preparation
-        {
-            if purpose == super::ClosePurpose::Delete {
-                services
-                    .store
-                    .confirm_preparation_stop_for_deletion(id)
-                    .await
-            } else {
-                services.store.confirm_preparation_stop(id).await
-            }
-            .map_err(retirement_error)?;
-        }
+        let stopped = UnpublishedChild::confirm_stopped(
+            id,
+            services.as_ref().map(|services| services.store.product()),
+            purpose,
+        )
+        .await?;
         let disposition = {
             let _state = self.0.state();
-            let mut retirement = pending
-                .retirement
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let disposition =
-                retirement.unwrap_or(pl_tool::collaboration::thread::WorkspaceRelease::Cleanup);
-            *retirement = Some(disposition);
-            disposition
+            pending.admit_retirement()
         };
-        let retain_disposition = async {
-            if let Some(services) = &services
-                && has_preparation
-            {
-                use crate::studio::store::thread_preparation::PreparationDisposition;
-                services
-                    .store
-                    .set_preparation_disposition(
-                        id,
-                        match disposition {
-                            pl_tool::collaboration::thread::WorkspaceRelease::Preserve => {
-                                PreparationDisposition::ArchivePreserve
-                            }
-                            pl_tool::collaboration::thread::WorkspaceRelease::Cleanup => {
-                                PreparationDisposition::Remove
-                            }
-                        },
-                    )
-                    .await
-                    .map_err(retirement_error)?;
-            }
-            Ok::<(), ThreadAssemblyError>(())
-        }
-        .await;
-        if let Err(error) = retain_disposition {
-            if disposition == pl_tool::collaboration::thread::WorkspaceRelease::Cleanup {
-                *pending
-                    .retirement
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            }
-            return Err(error);
-        }
-        let usage = pending.workspace.take();
-        if let Err(error) = pending
-            .factory
-            .discard_unpublished(id, usage.as_ref(), disposition)
-            .await
-        {
-            if let Some(usage) = &usage {
-                pending.workspace.retain(usage);
-            }
-            if disposition == pl_tool::collaboration::thread::WorkspaceRelease::Cleanup {
-                *pending
-                    .retirement
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            }
-            return Err(error);
-        }
-        if let Some(services) = services
-            && has_preparation
-        {
-            services
-                .store
-                .confirm_preparation_retirement(id)
-                .await
-                .map_err(retirement_error)?;
-        }
+        let usage = pending.retire_workspace(id, disposition, stopped).await?;
         let removed = { self.0.state().session.retire_unpublished_child(id) };
         drop(removed);
+        drop(usage);
         Ok(())
-    }
-}
-
-fn retirement_error(source: anyhow::Error) -> ThreadAssemblyError {
-    ThreadAssemblyError::Resource {
-        operation: "confirm private preparation retirement",
-        source: source.into_boxed_dyn_error(),
     }
 }
 

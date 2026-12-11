@@ -73,18 +73,15 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     owner.0.state().session.insert_unpublished_child_for_test(
         "unpublished-directory".into(),
-        super::super::child_resources::UnpublishedChild {
-            retirement: Default::default(),
-            workspace: preparation,
-            disposal: Default::default(),
-            parent: "parent".into(),
-            cleanup: Default::default(),
-            factory: super::super::children::ChildFactory::new(DelayedDisposal {
+        super::unpublished_child(
+            "parent".into(),
+            preparation,
+            super::super::children::ChildFactory::new(DelayedDisposal {
                 factory: resources.factory.clone(),
                 entered,
                 release: release.clone(),
             }),
-        },
+        ),
     );
     let caller_owner = owner.clone();
     let caller = tokio::spawn(async move {

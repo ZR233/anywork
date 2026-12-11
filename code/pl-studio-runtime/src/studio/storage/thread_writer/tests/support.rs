@@ -97,7 +97,7 @@ impl CloseFactoryFixture {
         let files = root.join(pl_tool::workspace::SessionFiles::new(id).root());
         tokio::fs::create_dir_all(files.join("scratch")).await?;
         tokio::fs::write(files.join("scratch/prepared"), b"unpublished owned file").await?;
-        let preparation = crate::thread_assembler::WorkspacePreparationOwner::default();
+        let preparation = crate::thread_assembler::child_resources::new_workspace_preparation();
         preparation.retain(&usage);
         Ok(preparation)
     }

@@ -174,22 +174,14 @@ impl SessionRuntime {
             }
             for id in &ids {
                 if let Some(pending) = state.session.unpublished_child(id)
-                    && *pending
-                        .retirement
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        == Some(WorkspaceRelease::Cleanup)
+                    && pending.is_cleanup_selected()
                 {
                     return Err(ThreadAssemblyError::Preparing(id.clone()));
                 }
             }
             for id in &ids {
                 if let Some(pending) = state.session.unpublished_child(id) {
-                    *pending
-                        .retirement
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(WorkspaceRelease::Preserve);
+                    pending.retain_for_archive();
                 }
             }
             let cancellation = state
@@ -451,7 +443,7 @@ mod archive_scope_tests {
     use super::*;
     use crate::thread_assembler::{
         ChildThreadRequest, EntryPurpose, Preparation, StudioChildFactory, StudioThreadSpec,
-        child_resources::{UnpublishedChild, WorkspacePreparationOwner},
+        child_resources::unpublished_child,
         children::{ChildFactory, PreparingChild},
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -644,19 +636,16 @@ mod archive_scope_tests {
             );
             state.session.insert_unpublished_child_for_test(
                 "unpublished-grandchild".into(),
-                UnpublishedChild {
-                    retirement: Default::default(),
-                    workspace: WorkspacePreparationOwner::default(),
-                    parent: "creating-child".into(),
-                    cleanup: Default::default(),
-                    disposal: Default::default(),
-                    factory: ChildFactory::new(Disposal {
+                unpublished_child(
+                    "creating-child".into(),
+                    crate::thread_assembler::child_resources::new_workspace_preparation(),
+                    ChildFactory::new(Disposal {
                         fail: fail.clone(),
                         calls: calls.clone(),
                         resource: resource.clone(),
                         gate: None,
                     }),
-                },
+                ),
             );
         }
         let scope = owner.seal_archive_scope(&["root".into()]).unwrap();
@@ -759,19 +748,16 @@ mod archive_scope_tests {
             );
             state.session.insert_unpublished_child_for_test(
                 "child".into(),
-                UnpublishedChild {
-                    retirement: Default::default(),
-                    workspace: Default::default(),
-                    parent: "root".into(),
-                    cleanup: Default::default(),
-                    disposal: Default::default(),
-                    factory: ChildFactory::new(Disposal {
+                unpublished_child(
+                    "root".into(),
+                    crate::thread_assembler::child_resources::new_workspace_preparation(),
+                    ChildFactory::new(Disposal {
                         fail: Arc::new(AtomicBool::new(false)),
                         calls: calls.clone(),
                         resource: resource.clone(),
                         gate: None,
                     }),
-                },
+                ),
             );
         }
         let scope = owner.seal_archive_scope(&["root".into()]).unwrap();
@@ -807,19 +793,16 @@ mod archive_scope_tests {
         let release = Arc::new(tokio::sync::Semaphore::new(0));
         owner.0.state().session.insert_unpublished_child_for_test(
             "child".into(),
-            UnpublishedChild {
-                retirement: Default::default(),
-                workspace: Default::default(),
-                parent: "root".into(),
-                cleanup: Default::default(),
-                disposal: Default::default(),
-                factory: ChildFactory::new(Disposal {
+            unpublished_child(
+                "root".into(),
+                crate::thread_assembler::child_resources::new_workspace_preparation(),
+                ChildFactory::new(Disposal {
                     fail: Arc::new(AtomicBool::new(false)),
                     calls: calls.clone(),
                     resource: resource.clone(),
                     gate: Some((entered, release.clone())),
                 }),
-            },
+            ),
         );
         let scope = owner.seal_archive_scope(&["root".into()]).unwrap();
         let caller = owner.clone();

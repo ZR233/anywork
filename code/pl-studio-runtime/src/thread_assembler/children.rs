@@ -1,5 +1,5 @@
 //! Product-selected child configuration and resource preparation.
-use super::child_resources::{CleanupGate, UnpublishedChild};
+use super::child_resources::unpublished_child;
 use super::{StudioThreadSpec, ThreadAssemblyError};
 use futures::future::BoxFuture;
 use pl_tool::collaboration::thread::WorkspaceRelease;
@@ -204,22 +204,13 @@ impl super::SessionRuntime {
     ) -> Result<(ChildFactory, ChildReservation), ThreadAssemblyError> {
         let mut state = self.0.state();
         let (caller, factory) = state.child_admission(context)?;
-        state
-            .session
-            .require_child_capacity(&caller, |child| &child.parent)?;
+        state.session.require_child_capacity(&caller)?;
         let id = crate::studio::new_id("thread");
         // Preparation belongs to the session; a published child must not inherit call cancellation.
         let cancellation = tokio_util::sync::CancellationToken::new();
-        let workspace = super::WorkspacePreparationOwner::default();
-        workspace.bind_admission(self, &id, &cancellation)?;
-        let unpublished = UnpublishedChild {
-            retirement: Default::default(),
-            workspace,
-            disposal: Default::default(),
-            parent: caller.clone(),
-            factory: factory.clone(),
-            cleanup: Arc::new(CleanupGate::default()),
-        };
+        let workspace = super::child_resources::new_workspace_preparation();
+        self.bind_workspace_preparation(&workspace, &id, &cancellation)?;
+        let unpublished = unpublished_child(caller.clone(), workspace, factory.clone());
         let registry = self.0.clone();
         let reservation =
             state

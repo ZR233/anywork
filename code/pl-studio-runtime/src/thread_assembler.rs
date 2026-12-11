@@ -135,8 +135,7 @@ pub(crate) use pl_studio_session::session_state::Preparation;
 /// Sub-owners never acquire independent locks: a commit spanning them remains atomic.
 #[derive(Debug)]
 pub(crate) struct State {
-    pub(crate) session:
-        pl_studio_session::session_state::SessionState<child_resources::UnpublishedChild>,
+    pub(crate) session: pl_studio_session::session_state::SessionState,
     pub(crate) storage_attachment: Arc<dyn close_storage::StorageAttachment>,
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,

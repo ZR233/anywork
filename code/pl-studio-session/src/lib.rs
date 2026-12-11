@@ -67,9 +67,11 @@ pub mod session_data_error;
 pub mod session_reads;
 pub mod session_state;
 pub mod shutdown;
+pub mod unpublished_child;
 pub mod user_input;
 pub mod wake_gate;
 pub mod wake_leases;
+pub mod workspace_preparation;
 pub mod workspace_receipt;
 
 use std::collections::BTreeMap;
