@@ -15,6 +15,7 @@ impl StudioRuntime {
 /// The host adapter contains physical Native construction only and connects existing
 /// observation/recovery publishers to Session's activation decisions.
 pub(in crate::studio::runtime) struct NativeActivationAdapter {
+    pub(in crate::studio::runtime) runtime_state: crate::studio::StudioRuntimeState,
     pub(in crate::studio::runtime) factory: crate::studio::thread_factory::StudioThreadFactory,
     pub(in crate::studio::runtime) recovery: std::sync::Arc<super::WorkspaceRecovery>,
     pub(in crate::studio::runtime) observations:
@@ -24,6 +25,24 @@ pub(in crate::studio::runtime) struct NativeActivationAdapter {
 impl pl_studio_session::session_service::NativeSessionHost<crate::session::SessionRuntime>
     for NativeActivationAdapter
 {
+    fn runtime_is_ready(&self) -> bool {
+        self.runtime_state.snapshot().state.is_ready()
+    }
+
+    fn prepare_input_model<'a>(
+        &'a self,
+        generation: &'a crate::session::SessionRuntime,
+        id: &'a str,
+        thread: &'a any_agent::thread::AgentHost,
+    ) -> futures::future::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            generation
+                .prepare_native_input(id, thread)
+                .await
+                .map(|_| ())
+        })
+    }
+
     fn activate(
         &self,
         generation: crate::session::SessionRuntime,

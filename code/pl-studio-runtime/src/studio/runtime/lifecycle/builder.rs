@@ -211,7 +211,10 @@ impl StudioRuntime {
                     },
                 ),
                 shutdown: shutdown_latch.clone(),
+                config: config_runtime.clone(),
+                current_store: crate::studio::storage::state::state_store,
                 native: std::sync::Arc::new(super::thread_activation::NativeActivationAdapter {
+                    runtime_state: runtime_state.clone(),
                     factory: thread_factory.clone(),
                     recovery: workspace_recovery.clone(),
                     observations: thread_observations.clone(),

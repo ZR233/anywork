@@ -1,4 +1,5 @@
 //! Application owner for cold reads, drafts, residency and the single generation table.
+mod continuation;
 mod lifecycle;
 mod prompt;
 use anyhow::{Context, Result};
@@ -130,6 +131,16 @@ impl<G: SessionGeneration> SessionReadLease<G> {
 /// Physical Native assembly and its existing recovery/observation publication. Session
 /// chooses the identity, ancestry, admission order and whether a member may be retired.
 pub trait NativeSessionHost<G>: Send + Sync {
+    /// Observe the application's existing readiness publication, without changing it.
+    fn runtime_is_ready(&self) -> bool;
+    /// Prepare the saved route's native model and instruction package for this exact Core.
+    /// The caller keeps the member operation permit and owns all revision/admission checks.
+    fn prepare_input_model<'a>(
+        &'a self,
+        generation: &'a G,
+        id: &'a str,
+        thread: &'a any_agent::thread::AgentHost,
+    ) -> futures::future::BoxFuture<'a, Result<()>>;
     fn activate<'a>(
         &'a self,
         generation: G,
@@ -158,6 +169,8 @@ pub struct SessionService<G: SessionGeneration> {
     draft_workspaces: Arc<dyn DraftWorkspaceHost>,
     shutdown: ShutdownLatch,
     native: Arc<dyn NativeSessionHost<G>>,
+    config: pl_studio_config::ConfigRuntime,
+    current_store: fn(PathBuf, &str) -> crate::conversation_store::StateStore,
 }
 
 /// Application assembly supplies already-existing domain and physical resources.
@@ -172,6 +185,8 @@ pub struct SessionServiceInputs<G: SessionGeneration> {
     pub draft_workspaces: Arc<dyn DraftWorkspaceHost>,
     pub shutdown: ShutdownLatch,
     pub native: Arc<dyn NativeSessionHost<G>>,
+    pub config: pl_studio_config::ConfigRuntime,
+    pub current_store: fn(PathBuf, &str) -> crate::conversation_store::StateStore,
     pub check_history_format: Option<ColdHistoryFormatCheck>,
 }
 
@@ -188,6 +203,8 @@ impl<G: SessionGeneration> SessionService<G> {
             draft_workspaces,
             shutdown,
             native,
+            config,
+            current_store,
             check_history_format,
         } = inputs;
         Self {
@@ -206,6 +223,8 @@ impl<G: SessionGeneration> SessionService<G> {
             draft_workspaces,
             shutdown,
             native,
+            config,
+            current_store,
         }
     }
 
