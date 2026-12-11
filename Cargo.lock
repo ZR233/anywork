@@ -4601,6 +4601,7 @@ dependencies = [
  "hmac 0.13.0",
  "http",
  "image",
+ "jiff 0.2.46",
  "keyring",
  "libc",
  "libsqlite3-sys",

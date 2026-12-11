@@ -6,6 +6,9 @@ import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
+import 'package:anywork/src/features/settings/accounts/state/account_presentations.dart';
+import 'package:anywork/src/features/settings/accounts/state/account_view_key_values.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/account_list_item.dart';
 import 'package:anywork/src/features/settings/settings_section.dart'
     as settings;
 import 'package:anywork/src/features/settings/statistics/widgets/statistics_formatters.dart';
@@ -53,6 +56,10 @@ void main() {
       }
       if (Platform.environment.containsKey('ANYWORK_AGY_RESTART_PHASE')) {
         await runAgyRestart(binding: binding, tester: tester);
+        return;
+      }
+      if (Platform.environment['ANYWORK_AGY_USAGE_ONLY'] == '1') {
+        await _verifyUsage(binding, tester);
         return;
       }
       final titleOnly = Platform.environment['ANYWORK_AGY_TITLE_ONLY'] == '1';
@@ -1154,3 +1161,128 @@ Map<String, Object?> _configuration(
       .map((mode) => {'id': mode.id.value, 'name': mode.name})
       .toList(),
 };
+
+// Uses the official CLI's existing host login and an isolated Studio home.
+Future<void> _verifyUsage(
+  IntegrationTestWidgetsFlutterBinding binding,
+  WidgetTester tester,
+) async {
+  final env = Platform.environment;
+  final home = Directory(env['ANYWORK_HOME']!);
+  final sandbox = Directory(env['ANYWORK_AGY_SANDBOX']!);
+  expect(
+    await home.resolveSymbolicLinks(),
+    p.join(await sandbox.resolveSymbolicLinks(), 'studio-home'),
+  );
+  final existing = await home.list().toList();
+  expect(
+    existing.map((entry) => p.basename(entry.path)),
+    everyElement('studio'),
+  );
+  final command = env['ANYWORK_AGY_COMMAND']!;
+  expect(p.isAbsolute(command), isTrue);
+  final harness = await ProductionStudioHarness.start(
+    binding: binding,
+    artifactsEnvironmentVariable: 'ANYWORK_AGY_ARTIFACTS',
+  );
+  addTearDown(harness.close);
+  final scene = await harness.mount(tester);
+  addTearDown(scene.dispose);
+  const accountId = 'agy-quota';
+  const accountName = 'Antigravity CLI';
+  final auth = harness.graph.acp.observeAuth();
+  addTearDown(auth.release);
+  final saved = await harness.graph.acp.save(
+    AcpAccountUpdateView(
+      accountId: accountId,
+      name: accountName,
+      command: command,
+      args: const ['acp'],
+    ),
+    expectedDocumentRevision: null,
+  );
+  expect(saved.failurePhase, isNull);
+  final context = tester.element(find.byKey(StudioDriverKeys.shell));
+  const SettingsRoute().go(context);
+
+  final acpCategory = find.byKey(
+    ValueKey<String>(
+      AccountViewKeyValues.categoryChip(AccountListCategory.acp.name),
+    ),
+  );
+  await scene.until(
+    () => acpCategory.evaluate().length == 1,
+    'account categories',
+  );
+  await tester.tap(acpCategory);
+  final card = find.widgetWithText(AccountListItem, accountName);
+  AcpUsageObservationView? usage() => harness
+      .graph
+      .acp
+      .auth
+      .value
+      .value
+      ?.accounts
+      .where((entry) => entry.accountId == accountId)
+      .firstOrNull
+      ?.usage;
+  await scene.until(
+    () => card.evaluate().length == 1 && usage() != null,
+    'account list automatically loads CLI quota',
+    timeout: const Duration(seconds: 90),
+  );
+  final first = usage()!;
+  expect(first.state, isA<AcpUsageReadyView>());
+  final groups = (first.state as AcpUsageReadyView).groups;
+  expect(groups, isNotEmpty);
+  expect(
+    groups.expand((group) => group.limits).map((limit) => limit.remaining),
+    contains(isA<AcpQuotaPercentageView>()),
+  );
+  await scene.until(
+    () => find
+        .descendant(of: card, matching: find.text(groups.first.name))
+        .evaluate()
+        .isNotEmpty,
+    'account list displays the CLI quota group',
+  );
+  debugPrint('AGY_USAGE list quota loaded automatically');
+  if (env['ANYWORK_PRESENTATION_SCREENSHOTS']?.isNotEmpty == true) {
+    await scene.capture('agy-account-list');
+  }
+
+  await tester.tap(
+    find.byKey(
+      ValueKey<String>(
+        AccountViewKeyValues.row(AccountKind.acp.name, accountId),
+      ),
+    ),
+  );
+  final refresh = find.byKey(
+    ValueKey<String>(
+      AccountViewKeyValues.acpAction(AcpAccountAction.queryUsage.name),
+    ),
+  );
+  await scene.until(
+    () => refresh.evaluate().length == 1,
+    'account details exposes quota refresh',
+  );
+  await tester.ensureVisible(refresh);
+  await scene.until(
+    () => DateTime.now().millisecondsSinceEpoch ~/ 1000 > first.checkedAt,
+    'refresh can be distinguished at the quota timestamp precision',
+  );
+  await tester.tap(refresh);
+  await scene.until(
+    () =>
+        usage()?.checkedAt != first.checkedAt &&
+        usage()?.state is AcpUsageReadyView,
+    'manual quota refresh produced a new successful observation',
+    timeout: const Duration(seconds: 45),
+  );
+  expect(find.text(groups.first.name), findsWidgets);
+  debugPrint('AGY_USAGE details quota refreshed');
+  if (env['ANYWORK_PRESENTATION_SCREENSHOTS']?.isNotEmpty == true) {
+    await scene.capture('agy-account-details');
+  }
+}

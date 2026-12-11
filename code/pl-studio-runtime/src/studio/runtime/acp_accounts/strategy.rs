@@ -3,24 +3,31 @@ use crate::{AcpAuthAction, AcpUsageState};
 
 use crate::config::{AcpLaunch, AcpProvider, AcpServiceDefinition};
 
+pub(super) mod agy_cli;
 mod antigravity;
 
 #[derive(Clone, Copy)]
 pub(super) enum AcpAgentStrategy {
     Generic,
     Antigravity,
+    AgyCli,
 }
 
 impl AcpAgentStrategy {
     pub(super) fn for_definition(definition: &AcpServiceDefinition) -> Self {
-        match definition.launch {
+        match &definition.launch {
+            AcpLaunch::Command { command, args }
+                if agy_cli::is_launch(std::path::Path::new(command), args) =>
+            {
+                Self::AgyCli
+            }
             AcpLaunch::Command { .. } => Self::Generic,
             AcpLaunch::Template(AcpProvider::Antigravity) => Self::Antigravity,
         }
     }
 
     pub(super) fn supports_usage(self) -> bool {
-        matches!(self, Self::Antigravity)
+        matches!(self, Self::Antigravity | Self::AgyCli)
     }
 
     pub(super) fn action(self, action: &AcpAuthAction) -> Option<pl_acp::auth::AuthAction> {
@@ -33,6 +40,7 @@ impl AcpAgentStrategy {
                     max_bytes: 256 * 1024,
                 }),
             ),
+            (Self::AgyCli, AcpAuthAction::QueryUsage) => Some(pl_acp::auth::AuthAction::Check),
             (Self::Generic, AcpAuthAction::QueryUsage) => None,
         }
     }
@@ -40,7 +48,7 @@ impl AcpAgentStrategy {
     pub(super) fn report(self, report: pl_acp::auth::ProbeReport) -> Option<AcpUsageState> {
         match self {
             Self::Antigravity => Some(antigravity::map_report(report)),
-            Self::Generic => None,
+            Self::Generic | Self::AgyCli => None,
         }
     }
 }

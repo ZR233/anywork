@@ -103,6 +103,7 @@ const ENV_ALLOWLIST: &[&str] = &[
 ];
 
 /// 启动官方程序的进程内请求；只含已校验的绝对程序路径与字面 argv。
+#[derive(Clone)]
 pub(super) struct AcpSpawnRequest {
     pub program: PathBuf,
     pub args: Vec<String>,

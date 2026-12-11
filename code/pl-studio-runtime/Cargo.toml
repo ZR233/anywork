@@ -70,6 +70,7 @@ hmac = { workspace = true }
 ring = "0.17.14"
 hex = { workspace = true }
 semver = { workspace = true }
+jiff = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v5", "v7"] }
 keyring = { workspace = true }

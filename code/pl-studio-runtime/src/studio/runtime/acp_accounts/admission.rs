@@ -589,7 +589,7 @@ impl AcpAccountInner {
         {
             return Err(acp_error(
                 StudioErrorCode::InvalidArgument,
-                "usage is only available for the managed template",
+                "usage is unavailable for this ACP command",
                 false,
             ));
         }

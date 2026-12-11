@@ -366,10 +366,19 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
     }
   }
 
+  AccountSummary? get _summary =>
+      _accounts.state.value.account(AcpAccountIdentity(_key.target.id));
+
+  bool get _supportsUsage {
+    final summary = _summary;
+    return summary != null &&
+        summary.acpConnectionRevision == _key.connectionRevision &&
+        summary.acpEnabled == true &&
+        summary.capabilities.queryUsage;
+  }
+
   bool get _currentConnection {
-    final summary = _accounts.state.value.account(
-      AcpAccountIdentity(_key.target.id),
-    );
+    final summary = _summary;
     if (!_accounts.state.value.loaded ||
         summary == null ||
         summary.acpConnectionRevision != _key.connectionRevision) {
@@ -506,8 +515,7 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
   /// Usage is owned by the ACP auth observation; this command only requests
   /// an explicit refresh and never creates a local quota cache.
   Future<void> queryUsage() async {
-    if (_provider == null ||
-        !(_account?.enabled ?? true) ||
+    if (!_supportsUsage ||
         _service.auth.value.stale ||
         _operationBusy ||
         _auth is! AcpVerifiedState ||
@@ -567,7 +575,7 @@ class AcpAccountViewModel extends _$AcpAccountViewModel {
         : projectAcpPhase(_connection, auth);
     final account = _account;
     final enabled = account?.enabled ?? true;
-    final supportsUsage = _provider != null && enabled;
+    final supportsUsage = _supportsUsage;
     final actions = <AcpAccountAction>[
       if (showInstall && !_service.install.value.stale) ...[
         if (install.isBusy && _cancelInstall?.operation != install.operationId)
