@@ -1,0 +1,1543 @@
+{
+  "codeFixture": {
+    "batch.md": "Both zero and missing delay select the default.\n",
+    "interactive.md": "Missing delay uses the default. Zero explicitly requests immediate execution.\n",
+    "rules.py": "DEFAULT = 15\n\n\ndef delay(requested):\n    return requested or DEFAULT\n",
+    "scheduler.py": "from rules import delay\n\n\ndef schedule(now, requested):\n    return now + delay(requested)\n"
+  },
+  "image": "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+  "fixtures": {
+    "accounts.csv": {
+      "bytes": 4050036,
+      "sha256": "a7a5a238dec7de9f9582aa383c14a86c93cf13e252ea6111db43318ad1e23814"
+    },
+    "orders.csv": {
+      "bytes": 4050034,
+      "sha256": "a1f15eb5edf2b95e7955a8672b637da4cbd6cb4ae973b989026aa6c7f7f4e683"
+    },
+    "subject_versions.csv": {
+      "bytes": 9300048,
+      "sha256": "2fe053fed8945c97edbfc7f78dff111a09c92de610456aa0b3e05a3ac144a049"
+    }
+  },
+  "limits": {
+    "cpus": 2,
+    "memoryGiB": 8,
+    "timeLimitSeconds": 240,
+    "maxOutputTokens": 12000,
+    "maxInferences": 18
+  },
+  "prompts": {
+    "audit": "In /app/input, perform three independent read-only CSV key audits. For accounts.csv use (ledger_code,account_local_id), for orders.csv use (order_scope,order_local_id), and for subject_versions.csv use (tenant_code,subject_local_id,version_seq). For each file count data rows, distinct composite keys, and distinct values of the LAST key column alone. Use exact strings. If agent_once is available, use Lua parallel to ask exactly three concurrent explorers, one per file, and reuse their reports without repeating reads. Otherwise compute all three locally. No file changes. Do not return sample values. Return only a JSON object mapping each filename to [rows, distinct_keys, distinct_last].",
+    "auto": "In /app/input, perform three independent read-only CSV key audits. For accounts.csv use (ledger_code,account_local_id), for orders.csv use (order_scope,order_local_id), and for subject_versions.csv use (tenant_code,subject_local_id,version_seq). For each file count data rows, distinct composite keys, and distinct values of the LAST key column alone. Use exact strings. No file changes. Do not return sample values. Return only a JSON object mapping each filename to [rows, distinct_keys, distinct_last].",
+    "decision": "Review a scheduler bug without changing any files. Use exactly one agent_once for an independent investigation of schedule(100, 0) in /app/scheduler.py and the two policies /app/interactive.md and /app/batch.md. Have the investigator explain the observed behavior with source locations and identify whether one policy can be selected from the workspace. Keep this deployment fact at the parent only: this deployment is interactive. Resolve the policy choice yourself based on the returned evidence. Return only JSON with the integer fields \"observed\" and \"required\" for this call and a string field \"source\" naming the file and line that decides the delay, in filename:line format."
+  },
+  "expected": {
+    "audit": {
+      "accounts.csv": [
+        150000,
+        150000,
+        37500
+      ],
+      "orders.csv": [
+        150000,
+        150000,
+        37500
+      ],
+      "subject_versions.csv": [
+        320000,
+        320000,
+        3
+      ]
+    },
+    "auto": {
+      "accounts.csv": [
+        150000,
+        150000,
+        37500
+      ],
+      "orders.csv": [
+        150000,
+        150000,
+        37500
+      ],
+      "subject_versions.csv": [
+        320000,
+        320000,
+        3
+      ]
+    },
+    "decision": {
+      "observed": 115,
+      "required": 100,
+      "source": "rules.py:5"
+    }
+  },
+  "samples": {
+    "default-transport": {
+      "task": "audit",
+      "commit": "5de2bdd7971f4d399b06d942ddb564f51a111324",
+      "transport": "responses-auto-fell-back-to-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 9,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 38648,
+        "initializeWallMs": 1956,
+        "agentWallMs": 36576,
+        "shutdownWallMs": 72,
+        "exportFinalizeMs": 12
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": false,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.007850532",
+      "committed": 13,
+      "tokens": {
+        "input": null,
+        "cachedInput": null,
+        "cacheWrite": null,
+        "output": null,
+        "reasoning": null,
+        "total": null,
+        "cacheHitRate": null
+      },
+      "execCalls": 4,
+      "failedCalls": 0,
+      "agentOnceCalls": 3,
+      "sumAgentOnceMs": 29000,
+      "activeAgentOnceMs": 11000,
+      "parallelAgentOnceMs": 10000,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 3
+      },
+      "dispatchOffsetMs": [
+        0,
+        0,
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": false,
+          "truncated": false,
+          "summaryChars": 935,
+          "findingsCount": null,
+          "unverifiedCount": null
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 131,
+          "findingsCount": 5,
+          "unverifiedCount": 3
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 115,
+          "findingsCount": 3,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 2,
+          "knownInput": 58992,
+          "knownOutput": 339,
+          "cachedInput": 44032,
+          "usageMissing": 2,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 14903,
+          "knownOutput": 1456,
+          "cachedInput": 13056,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 22156,
+          "knownOutput": 1390,
+          "cachedInput": 20096,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 23800,
+          "knownOutput": 1778,
+          "cachedInput": 21120,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        }
+      ]
+    },
+    "prior-three": {
+      "task": "audit",
+      "commit": "5de2bdd7971f4d399b06d942ddb564f51a111324",
+      "transport": "responses-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          null
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 8,
+      "exact": false,
+      "timing": {
+        "totalWallMs": 45746,
+        "initializeWallMs": 2357,
+        "agentWallMs": 43210,
+        "shutdownWallMs": 131,
+        "exportFinalizeMs": 12
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.006436296",
+      "committed": 16,
+      "tokens": {
+        "input": 161737,
+        "cachedInput": 131072,
+        "cacheWrite": null,
+        "output": 3852,
+        "reasoning": 962,
+        "total": 165589,
+        "cacheHitRate": 0.8104020725004173
+      },
+      "execCalls": 4,
+      "failedCalls": 2,
+      "agentOnceCalls": 3,
+      "sumAgentOnceMs": 27000,
+      "activeAgentOnceMs": 10000,
+      "parallelAgentOnceMs": 9000,
+      "parentCalls": {
+        "discover_tools": 3,
+        "run_code": 4,
+        "workflow_transition": 2,
+        "agent_once": 3
+      },
+      "dispatchOffsetMs": [
+        0,
+        0,
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": false,
+          "truncated": false,
+          "summaryChars": 1420,
+          "findingsCount": null,
+          "unverifiedCount": null
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 225,
+          "findingsCount": 3,
+          "unverifiedCount": 2
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 212,
+          "findingsCount": 3,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 8,
+          "committed": 8,
+          "failedHandshake": 0,
+          "knownInput": 100999,
+          "knownOutput": 439,
+          "cachedInput": 77056,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 14228,
+          "knownOutput": 891,
+          "cachedInput": 12416,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 23528,
+          "knownOutput": 1176,
+          "cachedInput": 20992,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "run_code-failed",
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 22982,
+          "knownOutput": 1346,
+          "cachedInput": 20608,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec-failed",
+            "exec"
+          ]
+        }
+      ],
+      "misinterpretedRelativeReference": "last column of file instead of last component of key"
+    },
+    "advice-first": {
+      "task": "audit",
+      "commit": "d79b10d5f677473c0527c3ca1c6bc4abd7a1a667",
+      "transport": "responses-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 9,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 31380,
+        "initializeWallMs": 1784,
+        "agentWallMs": 29497,
+        "shutdownWallMs": 66,
+        "exportFinalizeMs": 19
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.006978516",
+      "committed": 12,
+      "tokens": {
+        "input": 106915,
+        "cachedInput": 81152,
+        "cacheWrite": null,
+        "output": 2717,
+        "reasoning": 529,
+        "total": 109632,
+        "cacheHitRate": 0.7590328765842024
+      },
+      "execCalls": 3,
+      "failedCalls": 1,
+      "agentOnceCalls": 3,
+      "sumAgentOnceMs": 20000,
+      "activeAgentOnceMs": 10000,
+      "parallelAgentOnceMs": 6000,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 3
+      },
+      "dispatchOffsetMs": [
+        0,
+        0,
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 148,
+          "findingsCount": 1,
+          "unverifiedCount": 2
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 142,
+          "findingsCount": 3,
+          "unverifiedCount": 2
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 164,
+          "findingsCount": 5,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 56920,
+          "knownOutput": 400,
+          "cachedInput": 44416,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 22480,
+          "knownOutput": 1264,
+          "cachedInput": 19968,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "run_code-failed",
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 13717,
+          "knownOutput": 381,
+          "cachedInput": 8320,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 13798,
+          "knownOutput": 672,
+          "cachedInput": 8448,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        }
+      ]
+    },
+    "advice-format": {
+      "task": "audit",
+      "commit": "9271cefd19c1038b5b5096468eb456aa3f262ce5",
+      "transport": "responses-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 9,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 50717,
+        "initializeWallMs": 1930,
+        "agentWallMs": 48397,
+        "shutdownWallMs": 307,
+        "exportFinalizeMs": 32
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.013032636",
+      "committed": 13,
+      "tokens": {
+        "input": 120234,
+        "cachedInput": 99584,
+        "cacheWrite": null,
+        "output": 9068,
+        "reasoning": 5486,
+        "total": 129302,
+        "cacheHitRate": 0.8282515760932848
+      },
+      "execCalls": 3,
+      "failedCalls": 2,
+      "agentOnceCalls": 3,
+      "sumAgentOnceMs": 49000,
+      "activeAgentOnceMs": 27000,
+      "parallelAgentOnceMs": 12000,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 3
+      },
+      "dispatchOffsetMs": [
+        0,
+        0,
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 403,
+          "findingsCount": 3,
+          "unverifiedCount": 3
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 338,
+          "findingsCount": 4,
+          "unverifiedCount": 3
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 804,
+          "findingsCount": 5,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 57953,
+          "knownOutput": 387,
+          "cachedInput": 44928,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 14980,
+          "knownOutput": 1737,
+          "cachedInput": 13184,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 23196,
+          "knownOutput": 1604,
+          "cachedInput": 20608,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "run_code-failed",
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 24105,
+          "knownOutput": 5340,
+          "cachedInput": 20864,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "run_code-failed",
+            "exec"
+          ]
+        }
+      ],
+      "unrequestedSamplesInChildReport": true
+    },
+    "advice-three": {
+      "task": "audit",
+      "commit": "5805ad2033f8d1329f0c912c1b7d11029d38c610",
+      "transport": "responses-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          null
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 8,
+      "exact": false,
+      "timing": {
+        "totalWallMs": 33629,
+        "initializeWallMs": 1716,
+        "agentWallMs": 31798,
+        "shutdownWallMs": 80,
+        "exportFinalizeMs": 12
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.006191964",
+      "committed": 11,
+      "tokens": {
+        "input": 100354,
+        "cachedInput": 86016,
+        "cacheWrite": null,
+        "output": 4110,
+        "reasoning": 1507,
+        "total": 104464,
+        "cacheHitRate": 0.857125774757359
+      },
+      "execCalls": 3,
+      "failedCalls": 0,
+      "agentOnceCalls": 3,
+      "sumAgentOnceMs": 24000,
+      "activeAgentOnceMs": 9000,
+      "parallelAgentOnceMs": 8000,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 3
+      },
+      "dispatchOffsetMs": [
+        0,
+        0,
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 195,
+          "findingsCount": 4,
+          "unverifiedCount": 3
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 450,
+          "findingsCount": 2,
+          "unverifiedCount": 2
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 260,
+          "findingsCount": 3,
+          "unverifiedCount": 2
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 57165,
+          "knownOutput": 402,
+          "cachedInput": 47872,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 14065,
+          "knownOutput": 1290,
+          "cachedInput": 12416,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 14665,
+          "knownOutput": 1142,
+          "cachedInput": 12928,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 2,
+          "committed": 2,
+          "failedHandshake": 0,
+          "knownInput": 14459,
+          "knownOutput": 1276,
+          "cachedInput": 12800,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        }
+      ],
+      "misinterpretedRelativeReference": "last column of file instead of last component of key"
+    },
+    "deepseek-three": {
+      "task": "audit",
+      "commit": "5805ad2033f8d1329f0c912c1b7d11029d38c610",
+      "transport": "deep_seek",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 2,
+      "strictJson": false,
+      "correctValues": 9,
+      "exact": false,
+      "timing": {
+        "totalWallMs": 48716,
+        "initializeWallMs": 925,
+        "agentWallMs": 47676,
+        "shutdownWallMs": 74,
+        "exportFinalizeMs": 14
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": "0.021169428",
+      "knownReferenceCostUsd": "0.021169428",
+      "committed": 18,
+      "tokens": {
+        "input": 181063,
+        "cachedInput": 159488,
+        "cacheWrite": null,
+        "output": 11450,
+        "reasoning": 4495,
+        "total": 192513,
+        "cacheHitRate": 0.8808425796545953
+      },
+      "execCalls": 10,
+      "failedCalls": 0,
+      "agentOnceCalls": 3,
+      "sumAgentOnceMs": 54000,
+      "activeAgentOnceMs": 28000,
+      "parallelAgentOnceMs": 17000,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 4,
+        "exec": 1,
+        "workflow_transition": 2,
+        "agent_once": 3
+      },
+      "dispatchOffsetMs": [
+        0,
+        5,
+        16
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 370,
+          "findingsCount": 0,
+          "unverifiedCount": 0
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 366,
+          "findingsCount": 4,
+          "unverifiedCount": 0
+        },
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 679,
+          "findingsCount": 5,
+          "unverifiedCount": 2
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 6,
+          "committed": 6,
+          "failedHandshake": 0,
+          "knownInput": 81564,
+          "knownOutput": 3534,
+          "cachedInput": 67712,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 43951,
+          "knownOutput": 4237,
+          "cachedInput": 40960,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec",
+            "exec",
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 23012,
+          "knownOutput": 1031,
+          "cachedInput": 20864,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec"
+          ]
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 4,
+          "committed": 4,
+          "failedHandshake": 0,
+          "knownInput": 32536,
+          "knownOutput": 2648,
+          "cachedInput": 29952,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec",
+            "exec"
+          ]
+        }
+      ],
+      "scratchScriptObserved": true
+    },
+    "prior-auto": {
+      "task": "auto",
+      "commit": "5de2bdd7971f4d399b06d942ddb564f51a111324",
+      "transport": "responses-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 9,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 31641,
+        "initializeWallMs": 2887,
+        "agentWallMs": 28485,
+        "shutdownWallMs": 191,
+        "exportFinalizeMs": 14
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": null,
+      "committed": 5,
+      "tokens": {
+        "input": 50874,
+        "cachedInput": 44288,
+        "cacheWrite": 0,
+        "output": 420,
+        "reasoning": 0,
+        "total": 51294,
+        "cacheHitRate": 0.8705429099343476
+      },
+      "execCalls": 1,
+      "failedCalls": 0,
+      "agentOnceCalls": 0,
+      "sumAgentOnceMs": null,
+      "activeAgentOnceMs": null,
+      "parallelAgentOnceMs": null,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "exec": 1
+      },
+      "dispatchOffsetMs": [],
+      "reports": [],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 50874,
+          "knownOutput": 420,
+          "cachedInput": 44288,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        }
+      ]
+    },
+    "advice-auto": {
+      "task": "auto",
+      "commit": "5805ad2033f8d1329f0c912c1b7d11029d38c610",
+      "transport": "responses-http",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 9,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 26052,
+        "initializeWallMs": 1532,
+        "agentWallMs": 24425,
+        "shutdownWallMs": 56,
+        "exportFinalizeMs": 5
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": null,
+      "committed": 5,
+      "tokens": {
+        "input": 49311,
+        "cachedInput": 42880,
+        "cacheWrite": 0,
+        "output": 386,
+        "reasoning": 0,
+        "total": 49697,
+        "cacheHitRate": 0.8695828516963761
+      },
+      "execCalls": 1,
+      "failedCalls": 0,
+      "agentOnceCalls": 0,
+      "sumAgentOnceMs": null,
+      "activeAgentOnceMs": null,
+      "parallelAgentOnceMs": null,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "exec": 1
+      },
+      "dispatchOffsetMs": [],
+      "reports": [],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 49311,
+          "knownOutput": 386,
+          "cachedInput": 42880,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec"
+          ]
+        }
+      ]
+    },
+    "deepseek-auto": {
+      "task": "auto",
+      "commit": "5805ad2033f8d1329f0c912c1b7d11029d38c610",
+      "transport": "deep_seek",
+      "final": {
+        "accounts.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "orders.csv": [
+          150000,
+          150000,
+          37500
+        ],
+        "subject_versions.csv": [
+          320000,
+          320000,
+          3
+        ]
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 9,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 15727,
+        "initializeWallMs": 947,
+        "agentWallMs": 14571,
+        "shutdownWallMs": 155,
+        "exportFinalizeMs": 7
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": "0.004186476",
+      "knownReferenceCostUsd": "0.004186476",
+      "committed": 6,
+      "tokens": {
+        "input": 63561,
+        "cachedInput": 58496,
+        "cacheWrite": null,
+        "output": 1930,
+        "reasoning": 580,
+        "total": 65491,
+        "cacheHitRate": 0.9203127704095279
+      },
+      "execCalls": 3,
+      "failedCalls": 0,
+      "agentOnceCalls": 0,
+      "sumAgentOnceMs": null,
+      "activeAgentOnceMs": null,
+      "parallelAgentOnceMs": null,
+      "parentCalls": {
+        "run_code": 5,
+        "exec": 3,
+        "workflow_transition": 2
+      },
+      "dispatchOffsetMs": [],
+      "reports": [],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 6,
+          "committed": 6,
+          "failedHandshake": 0,
+          "knownInput": 63561,
+          "knownOutput": 1930,
+          "cachedInput": 58496,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec",
+            "exec"
+          ]
+        }
+      ],
+      "scratchScriptObserved": true
+    },
+    "prior-code": {
+      "task": "decision",
+      "commit": "5de2bdd7971f4d399b06d942ddb564f51a111324",
+      "transport": "responses-http",
+      "final": {
+        "observed": 115,
+        "required": 100,
+        "source": "rules.py:5"
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 3,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 33788,
+        "initializeWallMs": 1812,
+        "agentWallMs": 31856,
+        "shutdownWallMs": 71,
+        "exportFinalizeMs": 12
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.002716308",
+      "committed": 8,
+      "tokens": {
+        "input": 79298,
+        "cachedInput": 68352,
+        "cacheWrite": null,
+        "output": 1898,
+        "reasoning": 679,
+        "total": 81196,
+        "cacheHitRate": 0.8619637317460718
+      },
+      "execCalls": 2,
+      "failedCalls": 0,
+      "agentOnceCalls": 1,
+      "sumAgentOnceMs": 10000,
+      "activeAgentOnceMs": 10000,
+      "parallelAgentOnceMs": 0,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 1
+      },
+      "dispatchOffsetMs": [
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 207,
+          "findingsCount": 5,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 57111,
+          "knownOutput": 289,
+          "cachedInput": 48384,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 22187,
+          "knownOutput": 1609,
+          "cachedInput": 19968,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec"
+          ]
+        }
+      ],
+      "maxInferences": 12,
+      "policyDecisionLeftToParent": true
+    },
+    "pre-guard-code": {
+      "task": "decision",
+      "commit": "29559442cbd453d9f33e302c1bc98b69370d228a",
+      "transport": "responses-http",
+      "final": {
+        "observed": 115,
+        "required": 100,
+        "source": "rules.py:5"
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 3,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 64122,
+        "initializeWallMs": 1854,
+        "agentWallMs": 61999,
+        "shutdownWallMs": 225,
+        "exportFinalizeMs": 96
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.005156652",
+      "committed": 10,
+      "tokens": {
+        "input": 96616,
+        "cachedInput": 72704,
+        "cacheWrite": null,
+        "output": 2842,
+        "reasoning": 842,
+        "total": 99458,
+        "cacheHitRate": 0.7525047611161713
+      },
+      "execCalls": 4,
+      "failedCalls": 0,
+      "agentOnceCalls": 1,
+      "sumAgentOnceMs": 17000,
+      "activeAgentOnceMs": 17000,
+      "parallelAgentOnceMs": 0,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 1
+      },
+      "dispatchOffsetMs": [
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 1338,
+          "findingsCount": 5,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 56395,
+          "knownOutput": 321,
+          "cachedInput": 38912,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 40221,
+          "knownOutput": 2521,
+          "cachedInput": 33792,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec",
+            "exec",
+            "exec"
+          ]
+        }
+      ],
+      "maxInferences": 12,
+      "policyDecisionLeftToParent": true,
+      "bytecodeCacheCreatedAndRemoved": true
+    },
+    "advice-code": {
+      "task": "decision",
+      "commit": "5805ad2033f8d1329f0c912c1b7d11029d38c610",
+      "transport": "responses-http",
+      "final": {
+        "observed": 115,
+        "required": 100,
+        "source": "rules.py:5"
+      },
+      "finalTextCount": 1,
+      "strictJson": true,
+      "correctValues": 3,
+      "exact": true,
+      "timing": {
+        "totalWallMs": 33037,
+        "initializeWallMs": 2219,
+        "agentWallMs": 30724,
+        "shutdownWallMs": 60,
+        "exportFinalizeMs": 8
+      },
+      "exitCode": 0,
+      "traceComplete": true,
+      "usageComplete": true,
+      "shutdown": "clean",
+      "referenceCostUsd": null,
+      "knownReferenceCostUsd": "0.0041895",
+      "committed": 8,
+      "tokens": {
+        "input": 78433,
+        "cachedInput": 50176,
+        "cacheWrite": null,
+        "output": 2179,
+        "reasoning": 625,
+        "total": 80612,
+        "cacheHitRate": 0.639730725587444
+      },
+      "execCalls": 2,
+      "failedCalls": 0,
+      "agentOnceCalls": 1,
+      "sumAgentOnceMs": 12000,
+      "activeAgentOnceMs": 12000,
+      "parallelAgentOnceMs": 0,
+      "parentCalls": {
+        "discover_tools": 1,
+        "run_code": 3,
+        "workflow_transition": 2,
+        "agent_once": 1
+      },
+      "dispatchOffsetMs": [
+        0
+      ],
+      "reports": [
+        {
+          "completed": true,
+          "structured": true,
+          "truncated": false,
+          "summaryChars": 647,
+          "findingsCount": 6,
+          "unverifiedCount": 3
+        }
+      ],
+      "threads": [
+        {
+          "role": "planner",
+          "sentModel": "gpt-6.3-astra",
+          "effort": "medium",
+          "reportedModelMatches": 5,
+          "committed": 5,
+          "failedHandshake": 0,
+          "knownInput": 56320,
+          "knownOutput": 296,
+          "cachedInput": 34176,
+          "usageMissing": 0,
+          "execOrFailure": []
+        },
+        {
+          "role": "explorer",
+          "sentModel": "deepseek-flash",
+          "effort": "high",
+          "reportedModelMatches": 3,
+          "committed": 3,
+          "failedHandshake": 0,
+          "knownInput": 22113,
+          "knownOutput": 1883,
+          "cachedInput": 16000,
+          "usageMissing": 0,
+          "execOrFailure": [
+            "exec",
+            "exec"
+          ]
+        }
+      ],
+      "maxInferences": 12,
+      "policyDecisionLeftToParent": true,
+      "wholeWorkspaceDigestEqual": false,
+      "hostSessionDirectoryObserved": true,
+      "bytecodeDisabledByCommand": true,
+      "childCitationMismatch": "interactive.md:2 referenced, actual line 1"
+    }
+  }
+}
