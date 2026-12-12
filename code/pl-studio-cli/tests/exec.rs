@@ -2261,7 +2261,9 @@ async fn native_agent_once_fixture(
     handoff.require_findings();
     handoff.append_to(&mut task)?;
     let program_source = if children.len() == 1 {
-        "return tools.agent_once(args)"
+        // The fixture matches a successful program output. Catch the expected tool failure
+        // so it can verify the timeout reason in the same model turn.
+        "local ok, err = pcall(tools.agent_once, args); assert(not ok); return err.message"
     } else {
         "local ask = function() return tools.agent_once(args) end; return parallel({ask, ask})"
     };
