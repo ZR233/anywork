@@ -14,6 +14,7 @@ import '../../../../shared/studio_markdown.dart';
 import '../../workspace/conversation_workspace.dart';
 import '../views/markdown_document_body.dart';
 import 'timeline_media_connector.dart';
+import '../widgets/timeline_image_view.dart';
 import '../widgets/timeline_resource_reader.dart';
 import '../widgets/timeline_resource_range_view.dart';
 
@@ -464,10 +465,38 @@ class _WorkspaceImageState extends State<_WorkspaceImage> {
             child: CircularProgressIndicator(strokeWidth: 2),
           );
         }
-        return Image.memory(
-          data.requireData.bytes,
-          fit: BoxFit.contain,
-          errorBuilder: (_, _, _) => retry(),
+        final provider = MemoryImage(data.requireData.bytes);
+        final filename = widget.path.split('/').last;
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 240),
+          child: InkWell(
+            onTap: () {
+              if (!widget.links.active()) return;
+              unawaited(
+                showTimelineImagePreview(
+                  context: context,
+                  filename: filename,
+                  image: Image(
+                    image: provider,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, _, _) =>
+                        Text(context.l10n.workspaceUnavailableImage),
+                  ),
+                ),
+              );
+            },
+            child: Image(
+              image: ResizeImage(
+                provider,
+                width: 1440,
+                height: 720,
+                policy: ResizeImagePolicy.fit,
+              ),
+              semanticLabel: filename,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => retry(),
+            ),
+          ),
         );
       },
     );

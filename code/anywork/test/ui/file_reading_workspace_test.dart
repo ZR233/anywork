@@ -18,6 +18,7 @@ import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/chat_fixtures.dart';
@@ -116,6 +117,8 @@ class _AttachmentTransport extends RecordingDemoTransport {
 }
 
 class _DocumentFiles implements DesktopFiles {
+  _DocumentFiles({this.image});
+  final Uint8List? image;
   final reads = <(String, DesktopAction, String, DesktopSource?)>[];
 
   @override
@@ -130,7 +133,9 @@ class _DocumentFiles implements DesktopFiles {
     return DesktopFile(
       source: '/project/docs/guide.md',
       connection: 'original',
-      bytes: Uint8List.fromList(utf8.encode('text')),
+      bytes: action == DesktopAction.image
+          ? image!
+          : Uint8List.fromList(utf8.encode('text')),
       enabled: true,
       remote: true,
     );
@@ -143,6 +148,41 @@ class _DocumentFiles implements DesktopFiles {
 }
 
 void main() {
+  testWidgets(
+    'project images stay inline and open the full image without another read',
+    (tester) async {
+      const path = 'assets/branding/anywork-startup-cat.png';
+      final bytes = await tester.runAsync(() => rootBundle.load(path));
+      final files = _DocumentFiles(image: bytes!.buffer.asUint8List());
+      final links = WorkspaceLinks(files, 'thread', () => true);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(body: Center(child: links.image(path))),
+        ),
+      );
+      await tester.pump();
+      final thumbnail = find.byType(Image);
+      await tester.runAsync(
+        () => precacheImage(
+          tester.widget<Image>(thumbnail).image,
+          tester.element(thumbnail),
+        ),
+      );
+      await tester.pump();
+      expect(tester.getSize(thumbnail).height, greaterThan(0));
+      expect(tester.getSize(find.byType(Image)).height, lessThanOrEqualTo(240));
+      await tester.tap(find.byType(Image));
+      await tester.pumpAndSettle();
+      expect(find.text('anywork-startup-cat.png'), findsOneWidget);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(files.reads, [('thread', DesktopAction.image, path, null)]);
+      await tester.tap(find.byKey(StudioDriverKeys.timelineImageClose));
+      await tester.pumpAndSettle();
+      expect(find.byType(InteractiveViewer), findsNothing);
+    },
+  );
+
   testWidgets(
     'nested Markdown reads retain the original connection and document while active',
     (tester) async {
