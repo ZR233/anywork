@@ -1025,11 +1025,8 @@ mod tests {
 
     fn force_to_planning(owner_dir: &Path) -> TransitionInput {
         let workflow = workflow_on_disk(owner_dir);
-        let run = workflow.state.current_run.expect("active run");
         TransitionInput {
-            expected_run_id: run.run_id,
-            expected_revision: workflow.state.revision,
-            expected_state_id: run.current_state_id,
+            revision: workflow.state.revision,
             target_state_id: "planning".into(),
             force: true,
             completion: CompletionInput {
@@ -1098,9 +1095,7 @@ mod tests {
         let rejected = owner
             .workflow_transition(
                 TransitionInput {
-                    expected_run_id: current["runId"].as_str().unwrap().to_string(),
-                    expected_revision: current["revision"].as_u64().unwrap() + 1,
-                    expected_state_id: current["currentStateId"].as_str().unwrap().to_string(),
+                    revision: current["revision"].as_u64().unwrap() + 1,
                     target_state_id: "planning".into(),
                     force: true,
                     completion: CompletionInput {
@@ -1137,9 +1132,7 @@ mod tests {
             .current_run
             .context("active run before restart")?;
         let input = RestartInput {
-            expected_run_id: run.run_id.clone(),
-            expected_revision: before.state.revision,
-            expected_state_id: run.current_state_id,
+            revision: before.state.revision,
             reason: "Try another approach".into(),
         };
         let mut updates = owner.subscribe();

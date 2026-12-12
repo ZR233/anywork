@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from .artifacts import read_json
 from .diagnostics import aggregate_diagnostics, aggregate_tokens
 from .pricing import PricingTable
-from .summarize import aggregate, paired_bootstrap, read_trial
+from .summarize import COMPARISONS, aggregate, paired_bootstrap, read_trial
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 HISTORY_SCHEMA_PATH = REPO_ROOT / "benchmarks/harbor/schema/history-report.v1.schema.json"
@@ -184,7 +184,7 @@ def build_history_report(
             "interval95": comp["interval95"],
             "stableConclusionAllowed": comp["stableConclusionAllowed"],
         }
-        for left, right in (("A", "B"), ("B", "C"), ("C", "D"))
+        for left, right in COMPARISONS
         if left in plan["variants"] and right in plan["variants"]
         for comp in (paired_bootstrap(records, left, right, plan["passThreshold"]),)
     ]

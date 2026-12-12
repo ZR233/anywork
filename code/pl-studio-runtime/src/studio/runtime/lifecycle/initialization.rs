@@ -20,7 +20,7 @@ enum StartupPurpose {
 }
 
 enum StartupSource {
-    Options(crate::StudioRuntimeOptions, StartupPurpose),
+    Options(Box<crate::StudioRuntimeOptions>, StartupPurpose),
     Lease(crate::StudioInstanceLease),
 }
 
@@ -38,7 +38,7 @@ impl StudioRuntime {
         options: crate::StudioRuntimeOptions,
     ) -> Result<Self, StudioStartupError> {
         Self::initialize_source(
-            StartupSource::Options(options, StartupPurpose::AcpCli),
+            StartupSource::Options(Box::new(options), StartupPurpose::AcpCli),
             Arc::new(|_| {}),
         )
         .await
@@ -51,7 +51,7 @@ impl StudioRuntime {
         observer: Observer,
     ) -> Result<Self, StudioStartupError> {
         Self::initialize_source(
-            StartupSource::Options(options, StartupPurpose::Standard),
+            StartupSource::Options(Box::new(options), StartupPurpose::Standard),
             observer,
         )
         .await
@@ -365,6 +365,9 @@ impl StudioRuntime {
             (Err(storage), Err(config)) => return Err(prefer_environment(storage, config)),
             (Err(error), Ok(_)) => return Err(error),
         };
+        let config = config
+            .with_subagents_disabled(resolved.disable_subagents)
+            .with_run_budget(resolved.run_budget.clone());
         let calls_for_cleanup = calls.clone();
         let assembled = Self::assemble(super::builder::RuntimeAssemblyParts {
             store: store.clone(),

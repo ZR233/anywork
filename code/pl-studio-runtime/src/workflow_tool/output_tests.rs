@@ -137,9 +137,7 @@ async fn workflow_mutations_declare_distinct_acceptance_and_cas_rejection() {
     let (transition, definition) = invoke(
         WorkflowOperationKind::Transition,
         json!({
-            "expectedRunId": current["runId"],
-            "expectedRevision": 1,
-            "expectedStateId": "triage",
+            "revision": 1,
             "targetStateId": "simple",
             "completion": {"reason": "small task", "summary": "scope confirmed"}
         }),
@@ -176,9 +174,7 @@ async fn workflow_mutations_declare_distinct_acceptance_and_cas_rejection() {
     context.call_id = "workflow-restart".into();
 
     let mut restart = json!({
-        "expectedRunId": current["runId"],
-        "expectedRevision": 1,
-        "expectedStateId": "simple",
+        "revision": 1,
         "reason": "start a new task"
     });
     let (rejected, definition) =
@@ -208,7 +204,7 @@ async fn workflow_mutations_declare_distinct_acceptance_and_cas_rejection() {
         "string"
     );
 
-    restart["expectedRevision"] = json!(2);
+    restart["revision"] = json!(2);
     let (restarted, _) = invoke(WorkflowOperationKind::Restart, restart, &context).await;
     let data = restarted.data().unwrap();
     assert_eq!(data["code"], "restarted");
@@ -222,4 +218,55 @@ async fn workflow_mutations_declare_distinct_acceptance_and_cas_rejection() {
             ..
         }]
     ));
+}
+
+#[tokio::test]
+async fn incomplete_transition_reports_the_whole_input_shape_in_one_error() {
+    let context = call_context(true);
+    let (rejected, _) = invoke(
+        WorkflowOperationKind::Transition,
+        json!({"revision": 1, "targetStateId": "simple", "completion": {
+            "reason": "", "summary": " ", "evidence": [""]
+        }}),
+        &context,
+    )
+    .await;
+    assert!(rejected.extension_mutations().is_empty());
+    let error = &rejected.data().unwrap()["error"];
+    assert_eq!(error["code"], "invalidCompletion");
+    let message = error["message"].as_str().unwrap();
+    for field in [
+        "completion.reason",
+        "completion.summary",
+        "completion.evidence",
+    ] {
+        assert!(message.contains(field), "{field} missing from {message}");
+    }
+
+    let kind = WorkflowOperationKind::Transition;
+    let tool = ThreadWorkflowTool {
+        definition: kind.definition().unwrap(),
+        kind,
+        resolve_workflow: workflow_binding_from_snapshot,
+    };
+    let raw = OpaquePayload::new(
+        "application/json",
+        1,
+        json!({"targetStateId": "simple"}).to_string(),
+    )
+    .unwrap();
+    let diagnostic = tool.execute(raw, context).await.unwrap_err().diagnostic();
+    assert_eq!(diagnostic.code, "invalid_argument");
+    for field in [
+        "revision",
+        "targetStateId",
+        "completion",
+        "reason",
+        "summary",
+    ] {
+        assert!(
+            diagnostic.message.contains(field),
+            "{field} missing from {diagnostic}"
+        );
+    }
 }

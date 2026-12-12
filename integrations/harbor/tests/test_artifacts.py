@@ -186,3 +186,26 @@ def test_pre_root_startup_failure_has_no_required_artifacts(archive):
     assert not artifacts.complete
     assert artifacts.result["executionError"]["stage"] == "startup"
     assert artifacts.result["artifacts"]["status"] == "notApplicable"
+
+
+def test_cancelled_inference_export_contract():
+    from anywork_harbor.artifacts import _validators
+
+    validators = _validators()
+    for schema, name, data in [
+        ("native", "UsageIssue", {"field": "output", "reason": "nonTerminalSample"}),
+        (
+            "events",
+            "ModelRecoveryNotice",
+            {
+                "failureKind": None,
+                "reason": None,
+                "retryCount": 0,
+                "maxRetries": 5,
+                "effectiveWaitMillis": None,
+                "phase": "cancelled",
+            },
+        ),
+    ]:
+        validator = validators[schema]
+        validator.evolve(schema={"$ref": f"{validator.schema['$id']}#/$defs/{name}"}).validate(data)

@@ -756,3 +756,41 @@ async fn duplicated_edge_context_preserves_json_property_value() {
         "{\n  \"inserted\": true,\n    \"edge\": \"actual\"  \n}\n"
     );
 }
+
+#[tokio::test]
+async fn stale_hunk_reports_only_a_unique_line_without_disclosing_file_content() {
+    for (original, unique) in [
+        ("private first\n  unique marker\nprivate last\n", true),
+        ("unique marker\nprivate last\nunique marker\n", false),
+    ] {
+        let backend = TestBackend::new();
+        backend.write("file.txt", original);
+        let patch =
+            wrap_patch("*** Update File: file.txt\n@@\n-old\n+new\n unique marker\n-end\n+done");
+        let error = apply_patch(&patch, &backend).await.unwrap_err();
+        assert_eq!(error.message().contains("matches file line"), unique);
+        if unique {
+            assert!(
+                error
+                    .message()
+                    .contains("Expected line 2 matches file line 2")
+            );
+        }
+        assert!(!error.message().contains("private"));
+        assert_eq!(backend.read("file.txt"), original);
+    }
+}
+
+#[tokio::test]
+async fn stale_hunk_excerpt_is_bounded_at_a_utf8_boundary() {
+    let backend = TestBackend::new();
+    backend.write("file.txt", "original\n");
+    let patch = wrap_patch(&format!(
+        "*** Update File: file.txt\n@@\n-{}\n+new",
+        "雪".repeat(4096)
+    ));
+    let error = apply_patch(&patch, &backend).await.unwrap_err();
+    assert!(error.message().contains("雪…"));
+    assert!(error.message().len() < 1024);
+    assert_eq!(backend.read("file.txt"), "original\n");
+}

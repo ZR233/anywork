@@ -3,7 +3,7 @@ use super::thread::{
     AgentSpawn, AgentSpawnProfile, AgentSpawnSchemaError, AgentWorkspaceMode, DelegationMode,
     NewThreadModelRoute, ToolDefinition,
 };
-use schemars::{JsonSchema, Schema, SchemaGenerator};
+use schemars::JsonSchema;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,14 +14,7 @@ pub(super) fn declaration(
     if profiles.is_empty() {
         return Ok(None);
     }
-    // Inline the typed request's definitions so each cloned branch remains self-contained.
-    // Common fields keep exactly the parser's serde/schemars contract.
-    let template = schemars::generate::SchemaSettings::default()
-        .with(|settings| settings.inline_subschemas = true)
-        .into_generator()
-        .into_root_schema_for::<AgentSpawn>();
     let mut modes = BTreeMap::new();
-    let mut branches = Vec::with_capacity(profiles.len());
     for profile in profiles {
         if modes
             .insert(&profile.profile_id, profile.workspace_mode.label())
@@ -31,9 +24,8 @@ pub(super) fn declaration(
                 profile.profile_id.clone(),
             ));
         }
-        branches.push(branch(&template, profile, mode)?);
     }
-    let input_schema = top_level_schema(&template, branches)?;
+    let input_schema = spawn_schema(profiles, mode, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
             "当前 Native 分发模式为 automatic（自动）。Profile 仅决定角色和工作区；modelSelection 必须指定当前具备派发资格的 Native 账号和模型，不能将 Profile 路由当作自动选模结果。"
@@ -54,237 +46,138 @@ pub(super) fn declaration(
     ))
 }
 
-/// Close the object once, at the envelope. Each branch still rejects every known
-/// field it does not own, without rejecting fields a client adds to its envelope.
-/// The unmodified declaration admits exactly the original closed branches.
-fn top_level_schema(
-    template: &Schema,
-    mut branches: Vec<Schema>,
-) -> Result<Value, AgentSpawnSchemaError> {
-    let profile_template = template
-        .as_object()
-        .and_then(|object| object.get("properties"))
-        .and_then(Value::as_object)
-        .and_then(|properties| properties.get("profileId"))
-        .and_then(Value::as_object)
-        .ok_or(AgentSpawnSchemaError::Shape(
-            "profileId template must be a string schema",
-        ))?;
-    if profile_template.get("type").and_then(Value::as_str) != Some("string")
-        || profile_template.contains_key("const")
-        || profile_template.contains_key("enum")
-    {
-        return Err(AgentSpawnSchemaError::Shape(
-            "profileId template must be an unrestricted typed string schema",
-        ));
-    }
-    let mut properties = BTreeMap::<String, Value>::new();
-    let mut profile_ids = BTreeSet::new();
-    let mut common_required: Option<BTreeSet<String>> = None;
-    for branch in &branches {
-        let object = branch.as_object().ok_or(AgentSpawnSchemaError::Shape(
-            "spawn branch must be an object schema",
-        ))?;
-        if object.get("type").and_then(Value::as_str) != Some("object")
-            || object.get("additionalProperties").and_then(Value::as_bool) != Some(false)
-            || object.contains_key("patternProperties")
-        {
-            return Err(AgentSpawnSchemaError::Shape(
-                "spawn branch must close explicitly named properties",
-            ));
-        }
-        let fields = object.get("properties").and_then(Value::as_object).ok_or(
-            AgentSpawnSchemaError::Shape("spawn branch properties are missing"),
-        )?;
-        for (name, field) in fields {
-            if name == "profileId" {
-                let mut identity =
-                    field
-                        .as_object()
-                        .cloned()
-                        .ok_or(AgentSpawnSchemaError::Shape(
-                            "branch profileId must be a string schema",
-                        ))?;
-                let Some(Value::String(id)) = identity.remove("const") else {
-                    return Err(AgentSpawnSchemaError::Shape(
-                        "branch profileId constant is missing",
-                    ));
-                };
-                if identity != *profile_template || !profile_ids.insert(id) {
-                    return Err(AgentSpawnSchemaError::Shape(
-                        "branch profileId constants must be distinct and share the typed schema",
-                    ));
-                }
-            } else {
-                if !field.is_object() && !field.is_boolean() {
-                    return Err(AgentSpawnSchemaError::Shape(
-                        "branch properties must contain schemas",
-                    ));
-                }
-                match properties.get(name) {
-                    Some(existing) if existing != field => {
-                        return Err(AgentSpawnSchemaError::Shape(
-                            "same-named branch fields must have identical schemas",
-                        ));
-                    }
-                    Some(_) => {}
-                    None => {
-                        properties.insert(name.clone(), field.clone());
-                    }
-                }
-            }
-        }
-        let mut required = BTreeSet::new();
-        for field in
-            object
-                .get("required")
-                .and_then(Value::as_array)
-                .ok_or(AgentSpawnSchemaError::Shape(
-                    "branch required fields are missing",
-                ))?
-        {
-            let name = field.as_str().ok_or(AgentSpawnSchemaError::Shape(
-                "branch required fields must be strings",
-            ))?;
-            if !fields.contains_key(name) || !required.insert(name.to_owned()) {
-                return Err(AgentSpawnSchemaError::Shape(
-                    "branch required fields must name distinct properties",
-                ));
-            }
-        }
-        if !required.contains("profileId") {
-            return Err(AgentSpawnSchemaError::Shape(
-                "branch profileId must be required",
-            ));
-        }
-        match common_required.as_mut() {
-            Some(common) => common.retain(|name| required.contains(name)),
-            None => common_required = Some(required),
-        }
-    }
-    let required = common_required.ok_or(AgentSpawnSchemaError::Shape(
-        "spawn declaration must contain branches",
-    ))?;
-    let mut identity = profile_template.clone();
-    identity.insert(
-        "enum".into(),
-        Value::Array(profile_ids.into_iter().map(Value::String).collect()),
-    );
-    properties.insert("profileId".into(), Value::Object(identity));
-    for branch in &mut branches {
-        let object = branch.as_object_mut().ok_or(AgentSpawnSchemaError::Shape(
-            "spawn branch must be an object schema",
-        ))?;
-        object.remove("additionalProperties");
-        let fields = object
-            .get_mut("properties")
-            .and_then(Value::as_object_mut)
-            .ok_or(AgentSpawnSchemaError::Shape(
-                "spawn branch properties are missing",
-            ))?;
-        // The envelope already rejects names outside this union. A false property
-        // schema rejects the remaining names excluded by the original branch,
-        // including explicit nulls. Do not alter any nested object closure.
-        for name in properties.keys() {
-            fields.entry(name.clone()).or_insert(Value::Bool(false));
-        }
-    }
-    Ok(schemars::json_schema!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": false,
-        "oneOf": branches,
-    })
-    .to_value())
+/// The envelope owns every field type. Each profile only decides which of the
+/// mode-specific fields it allows, and which of those it requires.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Forbidden,
+    Optional,
+    Required,
 }
 
-fn branch(
-    template: &Schema,
-    profile: &AgentSpawnProfile,
+fn field(profile: &AgentSpawnProfile, mode: DelegationMode, name: &str) -> Field {
+    use Field::{Forbidden, Optional, Required};
+    let native = profile.backend == pl_protocol::AgentBackendKind::Native;
+    let review = native && profile.workspace_mode == AgentWorkspaceMode::Review;
+    match name {
+        "modelSelection" if native && mode == DelegationMode::Automatic => Required,
+        "reviewTargetAgentId" if review => Required,
+        "reviewFeedback" if review => Optional,
+        "writablePaths" if native && profile.workspace_mode == AgentWorkspaceMode::Directory => {
+            Optional
+        }
+        "acpConfig" if !native => Optional,
+        "modelSelection"
+        | "reviewTargetAgentId"
+        | "reviewFeedback"
+        | "writablePaths"
+        | "acpConfig" => Forbidden,
+        _ => Optional,
+    }
+}
+
+fn spawn_schema<'a>(
+    profiles: &[AgentSpawnProfile],
     mode: DelegationMode,
-) -> Result<Schema, AgentSpawnSchemaError> {
-    let mut schema = template.clone();
-    let object = schema
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<Value, AgentSpawnSchemaError> {
+    let mut generator = schemars::generate::SchemaSettings::default()
+        .with(|settings| settings.inline_subschemas = true)
+        .into_generator();
+    let mut template = AgentSpawn::json_schema(&mut generator).to_value();
+    let required: BTreeSet<String> = serde_json::from_value(template["required"].take())?;
+    let fields = template["properties"]
         .as_object_mut()
-        .ok_or(AgentSpawnSchemaError::Shape("request must be an object"))?;
-    object.remove("$schema");
-    object.remove("title");
-    let properties = object
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
         .ok_or(AgentSpawnSchemaError::Shape(
             "request properties are missing",
         ))?;
-    let identity = properties
+    // Option fields represent the union when deserializing. For the profiles
+    // accepting them, null is never a valid route, review target or feedback.
+    fields.insert(
+        "modelSelection".into(),
+        NewThreadModelRoute::json_schema(&mut generator).to_value(),
+    );
+    fields.insert(
+        "reviewTargetAgentId".into(),
+        String::json_schema(&mut generator).to_value(),
+    );
+    fields.insert(
+        "reviewFeedback".into(),
+        super::thread::ReviewFeedback::json_schema(&mut generator).to_value(),
+    );
+    fields.retain(|name, _| {
+        profiles
+            .iter()
+            .any(|profile| field(profile, mode, name) != Field::Forbidden)
+    });
+    fields
         .get_mut("profileId")
-        .and_then(Value::as_object_mut)
-        .ok_or(AgentSpawnSchemaError::Shape(
-            "profileId must be a string schema",
-        ))?;
-    identity.insert("const".into(), Value::String(profile.profile_id.clone()));
-    let native = profile.backend == pl_protocol::AgentBackendKind::Native;
-    if native {
-        properties.remove("acpConfig");
+        .ok_or(AgentSpawnSchemaError::Shape("profileId is missing"))?["enum"] =
+        Value::Array(ids.cloned().map(Value::String).collect());
+
+    let mut common: BTreeSet<_> = fields.keys().collect();
+    let mut branches = Vec::with_capacity(profiles.len());
+    for profile in profiles {
+        let mut properties = serde_json::Map::new();
+        let mut branch_required = required.clone();
+        for name in fields.keys() {
+            let rule = field(profile, mode, name);
+            let schema = if name == "profileId" {
+                serde_json::json!({"type":"string", "const":profile.profile_id})
+            } else {
+                Value::Bool(rule != Field::Forbidden)
+            };
+            properties.insert(name.clone(), schema);
+            if rule == Field::Required {
+                branch_required.insert(name.clone());
+            }
+        }
+        common.retain(|name| branch_required.contains(*name));
+        branches.push(serde_json::json!({
+            "type": "object",
+            "properties": properties,
+            "required": branch_required,
+        }));
     }
-    if !native || profile.workspace_mode != AgentWorkspaceMode::Directory {
-        properties.remove("writablePaths");
-    }
-    if native && profile.workspace_mode == AgentWorkspaceMode::Review {
-        properties.insert(
-            "reviewFeedback".into(),
-            super::thread::ReviewFeedback::json_schema(&mut SchemaGenerator::default()).to_value(),
-        );
-        // Option<String> is appropriate for parsing all modes, but a review branch requires a
-        // non-null target. The host still checks that the target is an authorized direct child.
-        properties.insert(
-            "reviewTargetAgentId".into(),
-            String::json_schema(&mut SchemaGenerator::default()).to_value(),
-        );
-        object
-            .get_mut("required")
-            .and_then(Value::as_array_mut)
-            .ok_or(AgentSpawnSchemaError::Shape("required fields are missing"))?
-            .push(Value::String("reviewTargetAgentId".into()));
-    } else {
-        properties.remove("reviewTargetAgentId");
-        properties.remove("reviewFeedback");
-    }
-    if native && mode == DelegationMode::Automatic {
-        let mut generator = schemars::generate::SchemaSettings::default()
-            .with(|settings| settings.inline_subschemas = true)
-            .into_generator();
-        object
-            .get_mut("properties")
-            .and_then(Value::as_object_mut)
-            .ok_or(AgentSpawnSchemaError::Shape(
-                "request properties are missing",
-            ))?
-            .insert(
-                "modelSelection".into(),
-                NewThreadModelRoute::json_schema(&mut generator).to_value(),
-            );
-        object
-            .get_mut("required")
-            .and_then(Value::as_array_mut)
-            .ok_or(AgentSpawnSchemaError::Shape("required fields are missing"))?
-            .push(Value::String("modelSelection".into()));
-    } else {
-        object
-            .get_mut("properties")
-            .and_then(Value::as_object_mut)
-            .ok_or(AgentSpawnSchemaError::Shape(
-                "request properties are missing",
-            ))?
-            .remove("modelSelection");
-    }
-    object.insert("additionalProperties".into(), Value::Bool(false));
-    Ok(schema)
+    Ok(serde_json::json!({
+        "type": "object",
+        "properties": fields,
+        "required": common,
+        "additionalProperties": false,
+        "oneOf": branches,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_review_profile_requires_its_route_and_target_in_the_envelope() {
+        let definition = declaration(
+            &[AgentSpawnProfile {
+                profile_id: "review".into(),
+                backend: pl_protocol::AgentBackendKind::Native,
+                workspace_mode: AgentWorkspaceMode::Review,
+            }],
+            DelegationMode::Automatic,
+        )
+        .unwrap()
+        .unwrap();
+        let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
+            panic!("spawn must declare JSON input");
+        };
+        assert_eq!(schema["required"], schema["oneOf"][0]["required"]);
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.iter().any(|name| name == "modelSelection"));
+        assert!(required.iter().any(|name| name == "reviewTargetAgentId"));
+        assert_eq!(
+            schema["properties"]["reviewTargetAgentId"]["type"],
+            "string"
+        );
+        assert!(schema["properties"].get("writablePaths").is_none());
+        assert!(schema["properties"].get("acpConfig").is_none());
+    }
 
     #[test]
     fn mixed_spawn_branches_share_one_closed_envelope_without_relaxing_fields() {
@@ -329,6 +222,8 @@ mod tests {
             assert_eq!(schema["additionalProperties"], false);
             assert!(!envelope.contains_key("toolSummary"));
             assert!(!envelope.contains_key("metadata"));
+            assert_eq!(envelope["handoff"]["additionalProperties"], false);
+            assert_eq!(envelope["handoff"]["properties"]["evidence"]["maxItems"], 8);
             for branch in branches {
                 assert!(branch.get("additionalProperties").is_none());
                 let fields = branch["properties"].as_object().unwrap();
@@ -341,6 +236,7 @@ mod tests {
                     assert_eq!(fields[field] == false, id != "review");
                 }
                 assert_eq!(fields["writablePaths"] == false, id != "native");
+                assert_eq!(fields["handoff"], true);
             }
             let native = branches
                 .iter()

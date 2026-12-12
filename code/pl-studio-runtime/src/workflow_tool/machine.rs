@@ -13,8 +13,8 @@ use super::output::{
     WorkflowHistorySnapshot, WorkflowMutationResponse, WorkflowNextSnapshot,
 };
 use super::state::{
-    archive_run, commit_operation_receipt, lifecycle_for_state, operation_receipt, trim_history,
-    validate_session_state_size,
+    archive_run, commit_operation_receipt, lifecycle_for_state, next_revision, operation_receipt,
+    trim_history, validate_session_state_size,
 };
 
 pub(super) const MAX_REASON_BYTES: usize = 2 * 1024;
@@ -179,7 +179,7 @@ impl WorkflowMachine {
         if let Some(response) = idempotent_response(self, &operation_id, &argument_hash) {
             return Ok(response);
         }
-        if let Some(response) = validate_cas(self, &input.cas()) {
+        if let Some(response) = validate_revision(self, input.revision) {
             return Ok(response);
         }
         if let Some(message) = validate_completion(&input.completion) {
@@ -187,7 +187,7 @@ impl WorkflowMachine {
                 "invalidCompletion",
                 Some(&input.target_state_id),
                 message,
-                message,
+                "Correct completion and retry with snapshot.revision.",
             ));
         }
         let run = self
@@ -262,7 +262,7 @@ impl WorkflowMachine {
         let target_id = input.target_state_id.clone();
         let forced = input.force;
         let mut state = self.state.clone();
-        let next_revision = state.revision.saturating_add(1);
+        let next_revision = next_revision(&state)?;
         let run = state
             .current_run
             .as_mut()
@@ -306,19 +306,24 @@ impl WorkflowMachine {
         if let Some(response) = idempotent_response(self, &operation_id, &argument_hash) {
             return Ok(response);
         }
-        if let Some(response) = validate_cas(self, &input.cas()) {
+        if let Some(response) = validate_revision(self, input.revision) {
             return Ok(response);
         }
         if input.reason.trim().is_empty() || input.reason.len() > MAX_REASON_BYTES {
-            let msg = "reason must be non-empty and within the documented limit";
-            return Ok(self.rejected("invalidReason", None, msg, msg));
+            let msg = format!("reason must be non-empty and at most {MAX_REASON_BYTES} bytes");
+            return Ok(self.rejected(
+                "invalidReason",
+                None,
+                msg,
+                "Correct reason and retry with snapshot.revision.",
+            ));
         }
         let mut state = self.state.clone();
         let old = state
             .current_run
             .take()
             .expect("validated CAS requires a run");
-        let next_revision = state.revision.saturating_add(1);
+        let next_revision = next_revision(&state)?;
         archive_run(&mut state, old, "restarted", input.reason.trim(), now_secs)?;
         let seed = format!("{operation_id}:{argument_hash}:{next_revision}");
         state.current_run = Some(new_run(&self.binding, None, &seed, now_secs));
@@ -440,29 +445,15 @@ pub struct EmptyInput {}
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransitionInput {
-    /// Current run returned by `workflow_current`.
-    pub expected_run_id: String,
-    /// Current workflow revision returned by `workflow_current`.
-    pub expected_revision: u64,
-    /// Current state returned by `workflow_current`.
-    pub expected_state_id: String,
+    /// Revision from the current thread workflow snapshot. The host binds the run and source state.
+    pub revision: u64,
     /// Target state ID (must be an outgoing edge from `workflow_next` unless `force` is true).
     pub target_state_id: String,
     /// Bypass workflow edge and terminal-state rules to jump to any valid state ID in the graph (default: false). Use only when intentionally overriding normal flow.
     #[serde(default)]
     pub force: bool,
-    /// Exactly three keys: reason explains why the selected guard holds; summary describes the phase outcome; evidence is an array of supporting records.
+    /// Required reason and summary of the phase outcome, with optional supporting evidence.
     pub completion: CompletionInput,
-}
-
-impl TransitionInput {
-    fn cas(&self) -> WorkflowCas<'_> {
-        WorkflowCas {
-            expected_run_id: &self.expected_run_id,
-            expected_revision: self.expected_revision,
-            expected_state_id: &self.expected_state_id,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -481,87 +472,47 @@ pub struct CompletionInput {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RestartInput {
-    pub expected_run_id: String,
-    pub expected_revision: u64,
-    pub expected_state_id: String,
+    /// Revision from the current thread workflow snapshot.
+    pub revision: u64,
     pub reason: String,
 }
 
-impl RestartInput {
-    fn cas(&self) -> WorkflowCas<'_> {
-        WorkflowCas {
-            expected_run_id: &self.expected_run_id,
-            expected_revision: self.expected_revision,
-            expected_state_id: &self.expected_state_id,
-        }
-    }
-}
-
-struct WorkflowCas<'a> {
-    expected_run_id: &'a str,
-    expected_revision: u64,
-    expected_state_id: &'a str,
-}
-
-fn validate_cas(
-    runtime: &WorkflowMachine,
-    cas: &WorkflowCas<'_>,
-) -> Option<WorkflowMutationResponse> {
+fn validate_revision(runtime: &WorkflowMachine, revision: u64) -> Option<WorkflowMutationResponse> {
     let state = runtime.state();
     let Some(run) = &state.current_run else {
         let msg = "Wait for the root Turn bootstrap before mutating workflow state.";
         return Some(runtime.rejected("workflowNotStarted", None, msg, msg));
     };
-    let mismatch = if run.run_id != cas.expected_run_id {
-        Some((
-            "runMismatch",
-            format!(
-                "expectedRunId `{}` does not match active run `{}`.",
-                cas.expected_run_id, run.run_id
-            ),
-        ))
-    } else if state.revision != cas.expected_revision {
-        Some((
+    if state.revision != revision {
+        return Some(runtime.rejected(
             "staleRevision",
-            format!(
-                "expectedRevision {} does not match current revision {}.",
-                cas.expected_revision, state.revision
-            ),
-        ))
-    } else if run.current_state_id != cas.expected_state_id {
-        Some((
-            "stateMismatch",
-            format!(
-                "expectedStateId `{}` does not match current state `{}`.",
-                cas.expected_state_id, run.current_state_id
-            ),
-        ))
-    } else if run.mode_id != runtime.binding.mode_id
-        || run.graph_hash != runtime.graph().graph_hash()
-    {
-        Some((
-            "modeSnapshotMismatch",
-            "active run mode or graph hash differs from frozen Mode snapshot.".to_string(),
-        ))
-    } else {
-        None
-    };
-    mismatch.map(|(code, msg)| {
-        runtime.rejected(
-            code,
             None,
-            msg,
-            "Call workflow_current and retry with its canonical runId, revision, and currentStateId.",
-        )
-    })
+            format!("Workflow revision {revision} is stale. Current revision is {}.", state.revision),
+            "Re-evaluate the returned snapshot and use snapshot.revision if the action still applies.",
+        ));
+    }
+    if run.mode_id != runtime.binding.mode_id || run.graph_hash != runtime.graph().graph_hash() {
+        return Some(runtime.rejected(
+            "modeSnapshotMismatch",
+            None,
+            "Active run mode or graph hash differs from the frozen Mode snapshot.",
+            "Wait for workflow reconciliation before retrying.",
+        ));
+    }
+    None
 }
 
-fn validate_completion(completion: &CompletionInput) -> Option<&'static str> {
+fn validate_completion(completion: &CompletionInput) -> Option<String> {
+    let mut errors = Vec::new();
     if completion.reason.trim().is_empty() || completion.reason.len() > MAX_REASON_BYTES {
-        return Some("reason must be non-empty and within the documented limit");
+        errors.push(format!(
+            "completion.reason must be non-empty and at most {MAX_REASON_BYTES} bytes"
+        ));
     }
     if completion.summary.trim().is_empty() || completion.summary.len() > MAX_SUMMARY_BYTES {
-        return Some("completion summary must be non-empty and within the documented limit");
+        errors.push(format!(
+            "completion.summary must be non-empty and at most {MAX_SUMMARY_BYTES} bytes"
+        ));
     }
     if completion.evidence.len() > MAX_EVIDENCE_ITEMS
         || completion
@@ -569,9 +520,9 @@ fn validate_completion(completion: &CompletionInput) -> Option<&'static str> {
             .iter()
             .any(|item| item.trim().is_empty() || item.len() > MAX_EVIDENCE_ITEM_BYTES)
     {
-        return Some("completion evidence is empty, too large, or contains too many items");
+        errors.push(format!("completion.evidence accepts up to {MAX_EVIDENCE_ITEMS} non-empty strings of at most {MAX_EVIDENCE_ITEM_BYTES} bytes each"));
     }
-    None
+    (!errors.is_empty()).then(|| errors.join(". "))
 }
 
 fn idempotent_response(

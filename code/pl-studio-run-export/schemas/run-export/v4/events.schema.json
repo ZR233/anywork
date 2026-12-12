@@ -749,6 +749,60 @@
         }
       ]
     },
+    "ModelRecoveryNotice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "failureKind",
+        "reason",
+        "retryCount",
+        "maxRetries",
+        "phase"
+      ],
+      "properties": {
+        "failureKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retryCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxRetries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "effectiveWaitMillis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+$"
+        },
+        "phase": {
+          "enum": [
+            "repairing",
+            "waiting",
+            "retrying",
+            "recovered",
+            "exhausted",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "failure": {
+          "$ref": "https://anywork.dev/schemas/run-export/v4/result.schema.json#/$defs/TurnFailure"
+        }
+      }
+    },
     "HistoryEventMeta": {
       "type": "object",
       "additionalProperties": false,
@@ -811,6 +865,9 @@
               "type": "null"
             }
           ]
+        },
+        "modelRecovery": {
+          "$ref": "#/$defs/ModelRecoveryNotice"
         },
         "singleVisibility": {
           "anyOf": [

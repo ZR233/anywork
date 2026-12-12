@@ -901,7 +901,7 @@ void main() {
         .lookupExact('builtin.workflow_transition@1')!
         .decodeInput(
           _zh,
-          '{"expectedRunId":"private","expectedRevision":1,"expectedStateId":"implement","targetStateId":"verify","completion":{"reason":"Implementation complete","summary":"One registry now owns matching","evidence":["Focused tests pass"]}}',
+          '{"revision":1,"targetStateId":"verify","completion":{"reason":"Implementation complete","summary":"One registry now owns matching","evidence":["Focused tests pass"]}}',
         );
     expect(
       transition.whereType<ToolDetailText>().map((value) => value.text),

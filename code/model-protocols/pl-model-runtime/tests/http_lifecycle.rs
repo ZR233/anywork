@@ -285,6 +285,59 @@ async fn http_read_idle_is_bounded_and_preserves_an_unsafe_attempt_without_repla
 }
 
 #[tokio::test]
+async fn independent_routes_charge_the_same_run_once_per_submitted_inference() {
+    use pl_model_runtime::runtime::{RunBudget, RunBudgetExceeded};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    for (budget, expected) in [
+        (
+            RunBudget::new(NonZeroU32::new(2), None),
+            RunBudgetExceeded::Inferences,
+        ),
+        (
+            RunBudget::new(None, None).with_max_output_tokens(NonZeroU64::new(10).unwrap()),
+            RunBudgetExceeded::OutputTokens,
+        ),
+    ] {
+        let fixture = FixtureServer::start(
+            (0..2)
+                .map(|index| {
+                    Step::prompt(
+                        Protocol::ResponsesHttp,
+                        "continue",
+                        index,
+                        Reply::Sse(responses_text("done", "ok", "http-model")),
+                    )
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+        let run = || {
+            let route = runtime(fixture.base_url(), false).with_run_budget(budget.clone());
+            async move {
+                route
+                    .complete(
+                        request(),
+                        ModelInvocationContext::new(ModelSession::default()),
+                    )
+                    .await
+            }
+        };
+        // Each response reports 5 output tokens, including its reasoning tokens.
+        for _ in 0..2 {
+            let response = run().await.unwrap();
+            assert_eq!(response.accounting.usage.output_tokens, Some(5));
+            assert_eq!(budget.exceeded(), None);
+        }
+        let denied = run().await.unwrap_err();
+        assert!(denied.settlements.is_empty());
+        assert_eq!(budget.exceeded(), Some(expected));
+        assert_eq!(fixture.finish().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn invalid_authentication_headers_do_not_settle_an_unsent_inference() {
     let fixture = FixtureServer::start(Vec::new()).await.unwrap();
     let mut endpoint =

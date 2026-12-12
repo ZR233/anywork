@@ -16,6 +16,8 @@ fn native_model_rejection(error: &pl_studio_config::ConfigRuntimeError) -> Strin
 
 #[derive(Debug, thiserror::Error)]
 pub enum ThreadAssemblyError {
+    #[error("cannot fork parent context: {0}")]
+    ContextFork(&'static str),
     #[error("Agent backend {backend:?} is not supported by the Native runtime")]
     UnsupportedBackend { backend: AgentBackendKind },
     #[error("Thread activation failed")]

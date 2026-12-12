@@ -133,6 +133,14 @@ uv run --project integrations/harbor anywk-bench run \
   --plan target/harbor/deepseek-plan/plan.json --output target/harbor/deepseek-run
 ```
 
+### 子智能体对照
+
+S 组与 B 组共用固定模型、任务、工具和二进制。S 额外向宿主传入 `--no-subagents`，回放时要求仅有一个根线程。在上面命令中将 `--variants A B --baseline-version 0.172.0` 改为 `--variants S B` 即可跳过 Codex。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对同一计划的所有原生组生效。二者均约束后续请求。
+
+开发集统一在冻结任务副本中声明实际的 1800 秒执行时限。对照历史成绩时需同时核对任务摘要、原始时间提示和运行预算。手动提前终止的探索实验应单独列出，不计入完整轮次的交付率。
+
+原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。
+
 ### 发布历史报告与 GitHub Pages 图表
 
 运行结束后，可执行 `anywk-bench-publish` 从运行目录生成脱敏单次报告 JSON（遵循 `benchmarks/harbor/schema/history-report.v1.schema.json`，包含 Anywork Harness 诊断指标与基于 `benchmarks/harbor/pricing/reference-rates.json` 折算的统一参考费用）：

@@ -10,6 +10,7 @@ from harbor.utils.trajectory_validator import TrajectoryValidator
 
 from .artifacts import CompletionOriginal, RunArtifacts
 from .costs import assessment_usd, decimal_text, harbor_number, sum_decimal, summarize_costs
+from .diagnostics import completion_inference, inference_links
 from .errors import AnywkArtifactError
 
 
@@ -133,6 +134,7 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
     if not members:
         raise AnywkArtifactError("尚无可转换的原生轨迹成员")
     run_id = artifacts.manifest["runId"]
+    links = inference_links(artifacts.events)
     trajectories, call_steps = {}, {}
     for thread, member in members.items():
         steps, inference_steps, tools = [], {}, {}
@@ -180,10 +182,8 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
                     }
                 )
                 continue
-            inference = header.get("attemptId")
             payload = original.payload
-            if atom["entityKind"] == "inference":
-                inference = payload.get("data", {}).get("inferenceId")
+            inference = completion_inference(event, payload, links)
             if atom["entityKind"] == "turnReceipt":
                 continue
             step = inference_steps.get(inference) if inference else None
@@ -234,6 +234,10 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
                     for content in opaque_contents
                     if content["role"] == "toolOutput"
                 ]
+                if native_state and native_state.get("kind") == "backgroundStarted":
+                    # Keep the original handoff in nativeEvents, but publish one observation
+                    # for the eventual result.
+                    continue
                 if output or native_state is not None or output_refs:
                     result_extra = {
                         "nativeState": native_state,

@@ -5,6 +5,7 @@ use super::{
         ReviewDeliverySource, ReviewFeedbackDelivery, ReviewFeedbackSettlement, ReviewForward,
         ReviewForwardReason, review_feedback_message,
     },
+    host_agent_tools::once::DirectReport,
     pending_delivery::PendingNativeDelivery,
     review_delivery::{ReviewDeliveryException, ReviewDeliveryFact, ReviewDeliveryFactExt},
 };
@@ -310,6 +311,9 @@ impl SessionRuntime {
         let owner = self.clone();
         let key = terminal.original.id.clone();
         let caller = terminal.thread.id.clone();
+        // Capture the recipient before the worker can race retirement on cancellation.
+        // Delivery retries must retain the same destination even after the member detaches.
+        let direct = self.direct_report_child(&caller);
         let registered_key = key.clone();
         operations.start(caller, key, || Ok(()), Box::pin(async move {
             let parent = terminal.thread.parent_thread_id.as_deref().context("terminal child has no parent")?;
@@ -326,7 +330,7 @@ impl SessionRuntime {
                 let result = tokio::select! {
                     biased;
                     () = dispatch.deletion_requested(&terminal.thread.id) => return Ok(()),
-                    result = Box::pin(owner.deliver_terminal_once(&services, &terminal)) => result,
+                    result = Box::pin(owner.deliver_terminal_once(&services, &terminal, direct.as_deref())) => result,
                 };
                 match result {
                     Ok(()) => return Ok(()),
@@ -430,6 +434,7 @@ impl SessionRuntime {
         &self,
         services: &super::owner::StudioSessionOwner,
         terminal: &TerminalDelivery,
+        direct: Option<&DirectReport>,
     ) -> Result<()> {
         // This fixed source cut must be durable before any phase lookup or recipient admission.
         // A cold record (None) was already read from History; never substitute a later live cut.
@@ -490,6 +495,18 @@ impl SessionRuntime {
                 any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
             )
         });
+        // Single-use callers own the result through the running Lua tool. History is already
+        // durable here. Do not also enqueue an Inbox turn for the same report. A cold recovery
+        // without a live recipient still follows the normal durable parent delivery path.
+        if let Some(recipient) = direct
+            && report.as_ref().is_none_or(|report| report.review.is_none())
+        {
+            self.settle_native_terminal(&terminal.thread.id, &original)
+                .await?;
+            self.settle_native_child_wake_leases(&terminal.thread.id, terminal.settlement);
+            recipient.deliver(&original, report.is_none() || is_failure);
+            return Ok(());
+        }
         let wake = terminal.wake
             && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
         if !self

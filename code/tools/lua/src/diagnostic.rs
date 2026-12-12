@@ -178,7 +178,7 @@ pub(super) fn capture(
         };
         let suggestion = match source {
             InputSource::RawText(_) => format!(
-                "Repair the Lua syntax near the token. Use key=value inside tables, check for a missing }} and check [[...]] / [=[...]=] delimiters. For text with escapes, use a named raw argument:\n{RAW_ARGUMENT_EXAMPLE}"
+                "Repair the Lua syntax near the token. Use key=value inside tables, check for a missing }} and check [[...]] / [=[...]=] delimiters. Use string.sub(s, -500) instead of s[-500:]. Put the whole shell script in a named raw argument:\n{RAW_ARGUMENT_EXAMPLE}"
             ),
             InputSource::StructuredWorker { .. } => format!(
                 "Repair the Lua syntax near the token. Lua table fields use key=value, for example stderr=r.stderr. Pass structured arguments in the JSON args object with return tools.<name>(args). Shell example: {COMMAND_EXAMPLE}"

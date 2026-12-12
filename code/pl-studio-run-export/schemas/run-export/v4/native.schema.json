@@ -705,7 +705,8 @@
           "enum": [
             "unreported",
             "inconsistent",
-            "overflow"
+            "overflow",
+            "nonTerminalSample"
           ]
         }
       }

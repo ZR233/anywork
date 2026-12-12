@@ -6,7 +6,7 @@ use pl_studio_runtime::{
     StudioRuntime, StudioRuntimeOptions,
 };
 use std::{
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
 };
 
@@ -130,6 +130,18 @@ pub struct ExecArgs {
     /// 收紧根输入的模型步数预算；不是整棵任务树的总预算。
     #[arg(long, value_name = "N")]
     pub max_model_steps: Option<NonZeroU32>,
+    /// 禁用本次运行的子智能体派发。
+    #[arg(long)]
+    pub no_subagents: bool,
+    /// 限制整棵任务树的模型请求次数（含重试）。
+    #[arg(long, value_name = "N")]
+    pub max_inferences: Option<NonZeroU32>,
+    /// 按已结算输出词元限制整棵任务树的后续模型请求。
+    #[arg(long, value_name = "N")]
+    pub max_output_tokens: Option<NonZeroU64>,
+    /// 整棵任务树的执行时限，单位秒，超时后仍执行正常回收。
+    #[arg(long, value_name = "SECONDS")]
+    pub time_limit: Option<NonZeroU32>,
     /// 关闭隐式用户技能来源；仍可用 --skill-dir 显式加入。
     #[arg(long)]
     pub no_default_user_skills: bool,
@@ -190,6 +202,9 @@ pub struct PreparedExec {
     pub mode: ThreadModeId,
     pub prompt: String,
     pub max_model_steps: Option<NonZeroU32>,
+    pub max_inferences: Option<NonZeroU32>,
+    pub max_output_tokens: Option<NonZeroU64>,
+    pub time_limit: Option<NonZeroU32>,
     pub export: Option<PreparedExport>,
 }
 
@@ -197,6 +212,7 @@ impl ExecArgs {
     /// Resolves input before acquiring product resources; authoritative startup loads configuration.
     pub fn prepare(self, startup_cwd: &Path, stdin: impl std::io::Read) -> Result<PreparedExec> {
         let (mut runtime, cwd) = self.host.prepare(startup_cwd)?;
+        runtime.disable_subagents = self.no_subagents;
         let studio_home = runtime.resolved_home()?;
         if self.direct.no_user_config {
             let config = self.direct.prepare(
@@ -245,6 +261,9 @@ impl ExecArgs {
             mode: ThreadModeId::new(self.mode)?,
             prompt,
             max_model_steps: self.max_model_steps,
+            max_inferences: self.max_inferences,
+            max_output_tokens: self.max_output_tokens,
+            time_limit: self.time_limit,
             export,
         })
     }
@@ -258,6 +277,17 @@ mod tests {
     fn task_sources_and_account_sources_are_unambiguous() {
         for arguments in [
             vec!["exec", "hello"],
+            vec![
+                "exec",
+                "--no-subagents",
+                "--max-inferences",
+                "3",
+                "--max-output-tokens",
+                "20",
+                "--time-limit",
+                "15",
+                "hello",
+            ],
             vec!["exec", "--prompt-file", "-"],
             vec!["exec", "--model", "model-id", "hello"],
             vec!["exec", "--account", "saved", "--model", "model-id", "hello"],
@@ -281,6 +311,9 @@ mod tests {
         }
         for arguments in [
             vec!["exec"],
+            vec!["exec", "--max-inferences", "0", "hello"],
+            vec!["exec", "--max-output-tokens", "0", "hello"],
+            vec!["exec", "--time-limit", "0", "hello"],
             vec!["exec", "hello", "--prompt-file", "-"],
             vec!["exec", "--account", "saved", "hello"],
             vec![

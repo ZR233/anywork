@@ -4406,9 +4406,7 @@ pub(super) async fn enter_acp_planning(owner: &super::AcpWorkflowPlanOwner) -> R
     let transition = owner
         .workflow_transition(
             serde_json::from_value(serde_json::json!({
-                "expectedRunId": current["runId"],
-                "expectedRevision": current["revision"],
-                "expectedStateId": "triage",
+                "revision": current["revision"],
                 "targetStateId": "planning",
                 "force": true,
                 "completion": { "reason": "prepare interactions", "summary": "plan", "evidence": ["e"] }
@@ -4941,13 +4939,10 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
         .context("resources1")?;
     let wp1 = resources1.workflow_plan.get().cloned().context("wp1")?;
     let cur = wp1.workflow_current_json().await?;
-    let run_id = cur["runId"].as_str().context("runId")?.to_owned();
     let rev1 = cur["revision"].as_u64().context("rev1")?;
     wp1.workflow_transition(
         serde_json::from_value(serde_json::json!({
-            "expectedRunId": run_id,
-            "expectedRevision": rev1,
-            "expectedStateId": "triage",
+            "revision": rev1,
             "targetStateId": "simple",
             "completion": { "reason": "start simple", "summary": "s", "evidence": ["e"] }
         }))?,
@@ -4961,9 +4956,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let escalated = wp1
         .workflow_transition(
             serde_json::from_value(serde_json::json!({
-                "expectedRunId": run_id,
-                "expectedRevision": rev1 + 1,
-                "expectedStateId": "simple",
+                "revision": rev1 + 1,
                 "targetStateId": "planning",
                 "completion": { "reason": "escalate", "summary": "p", "evidence": ["e"] }
             }))?,

@@ -482,7 +482,7 @@ async fn send_request(
     if let Some(admit) = &admission {
         admit()?;
     }
-    dispatch.submitting();
+    dispatch.submitting()?;
     timeout(
         RESPONSES_WEBSOCKET_SEND_TIMEOUT,
         connection.send(

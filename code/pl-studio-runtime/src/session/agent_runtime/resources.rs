@@ -7,6 +7,10 @@ use pl_studio_session::native_resources::{NativeBindingSlot, NativeToolCandidate
 
 #[derive(Default)]
 pub(crate) struct NativeResources {
+    /// Installed before admitting the initial message of a single-use Native child.
+    pub(crate) direct_report: std::sync::OnceLock<
+        Arc<crate::studio::session_runtime::host_agent_tools::once::DirectReport>,
+    >,
     pub(crate) tool_binding: NativeBindingSlot,
     pub(crate) mcp: ThreadMcpSlot,
     pub(crate) observations: Mutex<Vec<Arc<Observation>>>,
