@@ -393,6 +393,7 @@ mod binding_confirmation_tests {
 
     fn lease(id: &str) -> WorktreeLease {
         WorktreeLease {
+            git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
             revision: 4,
             state: WorktreeLeaseState::Active,
             owner_kind: WorktreeLeaseOwnerKind::Child,

@@ -91,13 +91,19 @@ mod tests {
                 .remove("projectId")
                 .context("old owner")?;
             old_payload["workspaceId"] = owner;
+            old_payload["gitPhase"] = match old_payload["state"].as_str() {
+                Some("active") => "bound",
+                Some("cleaned") => "removed",
+                _ => "legacyUnknown",
+            }
+            .into();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&new.payload_json)?,
                 old_payload
             );
             assert_eq!(new.revision, old.revision);
             assert_eq!(new.updated_at, old.updated_at);
-            assert_eq!(new.schema_version, 5);
+            assert_eq!(new.schema_version, 6);
             assert_eq!(new.payload_hash, content_hash(new.payload_json.as_bytes()));
         }
         assert_eq!(load_leases(&store).await?, leases, "upgrade is idempotent");
@@ -158,11 +164,17 @@ mod tests {
                 .remove("projectId")
                 .context("frozen owner")?;
             expected["workspaceId"] = owner;
+            expected["gitPhase"] = match expected["state"].as_str() {
+                Some("active") => "bound",
+                Some("cleaned") => "removed",
+                _ => "legacyUnknown",
+            }
+            .into();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&migrated.payload_json)?,
                 expected
             );
-            assert_eq!(migrated.schema_version, 5);
+            assert_eq!(migrated.schema_version, 6);
             assert_eq!(migrated.revision, original.revision);
             assert_eq!(migrated.updated_at, original.updated_at);
             assert_eq!(
@@ -231,17 +243,13 @@ mod tests {
                 .iter()
                 .find(|old| old.owner_id == row.owner_id)
                 .context("original SSH row")?;
-            if old.schema_version == 5 {
-                assert_eq!(&row, old, "current payload bytes must not be rewritten");
-                continue;
-            }
             let owner = &row.owner_id;
             let expected = format!(
-                r#"{{"revision":17,"state":"preserved","ownerKind":"child","ownerThreadId":"{owner}","rootThreadId":"root","workspaceId":"project","sshAlias":"saved-endpoint","repositoryRoot":"/repo","path":"/repo/.anywork/worktrees/root/{owner}","baseCommit":"frozen-base"}}"#
+                r#"{{"revision":17,"state":"preserved","ownerKind":"child","ownerThreadId":"{owner}","rootThreadId":"root","workspaceId":"project","sshAlias":"saved-endpoint","repositoryRoot":"/repo","path":"/repo/.anywork/worktrees/root/{owner}","baseCommit":"frozen-base","gitPhase":"legacyUnknown"}}"#
             );
-            assert_eq!(row.payload_json, expected, "canonical schema 5 bytes");
+            assert_eq!(row.payload_json, expected, "canonical schema 6 bytes");
             assert_eq!(row.payload_hash, content_hash(expected.as_bytes()));
-            assert_eq!(row.schema_version, 5);
+            assert_eq!(row.schema_version, 6);
             assert_eq!(row.revision, old.revision);
             assert_eq!(row.updated_at, old.updated_at);
         }

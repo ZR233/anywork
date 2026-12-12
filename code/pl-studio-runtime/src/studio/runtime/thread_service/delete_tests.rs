@@ -1849,6 +1849,7 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
             handle.path.to_string_lossy().into_owned(),
         )?;
         let mut lease = WorktreeLease {
+            git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
             revision: 1,
             state: WorktreeLeaseState::Prepared,
             owner_kind: if root_owned {
@@ -3353,6 +3354,7 @@ mod recovery {
             runtime.store.bind_thread_preparation(id, &identity).await?;
             runtime.store.bind_workspace_identity(id, &identity).await?;
             let mut lease = WorktreeLease {
+                git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
                 revision: 1,
                 state: WorktreeLeaseState::Prepared,
                 owner_kind: WorktreeLeaseOwnerKind::Child,
@@ -3403,7 +3405,7 @@ mod recovery {
     }
 
     #[tokio::test]
-    async fn permanent_delete_removes_only_its_locked_worktrees_and_preserves_refs() -> Result<()> {
+    async fn permanent_delete_preserves_locked_worktrees_and_refs() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let home = temp.path().join("home");
         let _endpoint = configure(&home).await?;
@@ -3455,17 +3457,20 @@ mod recovery {
         .await?;
         let original_refs = git_fixture(&repository, &ref_args).await?;
 
-        let reply = runtime
-            .delete_thread("delete-locked-worktrees".into(), root.id.clone())
-            .await?
-            .context("permanent delete reply")?;
-        assert_eq!(reply.result.deleted_root_id, root.id);
+        let locked_registrations = git_fixture(&repository, &list_args).await?;
+        assert_ne!(locked_registrations, outside_registrations);
+        assert!(
+            runtime
+                .delete_thread("delete-locked-worktrees".into(), root.id.clone())
+                .await
+                .is_err()
+        );
         for path in paths {
-            assert!(!path.exists(), "owned checkout still exists: {path:?}");
+            assert!(path.exists(), "locked checkout removed: {path:?}");
         }
         assert_eq!(
             git_fixture(&repository, &list_args).await?,
-            outside_registrations
+            locked_registrations
         );
         assert_eq!(git_fixture(&repository, &ref_args).await?, original_refs);
         assert_eq!(

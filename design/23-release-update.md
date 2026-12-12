@@ -72,7 +72,7 @@ PR 中可复用的工程工具和 remote helper 资源使用同次运行的明�
 
 镜像构建、冒烟与发布权限分离。PR 只能使用匹配的公开镜像或制作并验证自身候选，不持有镜像发布权限；跨作业候选只通过当前运行实例的不可变构件身份、归档摘要和 image ID 传递。受信分支在验证后以最小 package 写权限发布；正式应用发布及 RC 仅消费匹配源码的已发布环境，缺失时失败而非临时补装工具。构建环境不包含产品成品、用户数据、凭据或项目依赖缓存，不要求特权容器或宿主 Docker socket。它可供 Linux 服务端检查、辅助进程构建和 GUI 打包复用，不改变 Windows 或轻量发布策略作业的宿主。
 
-构建环境中的 Git 与 OpenSSH 必须满足现有工作树和 SSH 消费者的真实能力要求，不能仅以命令存在或基础发行版的默认版本作为验收依据。运行容器保留宿主 UID/GID；该身份不必预置在镜像账户中。需要身份解析的系统工具通过容器内、无特权、临时的用户与组映射运行，不修改或挂载宿主账户文件，不以 root、扩大挂载或放宽权限规避身份问题。相关能力应在镜像冒烟中直接验证，而不是由 CI 消费者临时安装修补。
+构建环境中的 Git 与 OpenSSH 必须满足行为对照测试和 SSH 消费者的实际要求，不能仅以命令存在或基础发行版的默认版本作为验收依据。运行容器保留宿主 UID/GID；该身份不必预置在镜像账户中。需要身份解析的系统工具通过容器内、无特权、临时的用户与组映射运行，不修改或挂载宿主账户文件，不以 root、扩大挂载或放宽权限规避身份问题。相关能力应在镜像冒烟中直接验证，而不是由 CI 消费者临时安装修补。
 
 正式原生桌面 bundle 同时包含 `bin/anywk`（Windows 为 `anywk.exe`，macOS 位于 `.app/Contents/Resources/bin/`）与 `build-info.json`；CLI 复用桌面产品版本、同次源码和现有公开发布归档。CI 中 CLI 与 Rust bridge 使用同一 Cargo 宿主目标和 release 配置，在独立的 runner 上编译；本地 `build-gui` 直接生成完整 bundle。Linux 使用 GNU/glibc。构建后及解包验证检查 CLI 架构、摘要、版本和导出格式声明。Linux Debian 包增加 `/usr/bin/anywk` 链接和系统证书依赖；macOS 压缩包不自动修改 shell 配置。Harbor 走本地手动入口，见[本地 Harbor 指南](../integrations/harbor/README.md)。
 
@@ -110,7 +110,7 @@ Debian 打包与依赖解算断言（`release::linux::tests`）由 workspace 测
 
 稳定发布不再在各目标发行版安装归档成品或执行启动冒烟。需要兼容性证据时，可在干净、隔离的目标发行版容器中使用 `.github/scripts/studio-linux-smoke.sh` 独立验证依赖安装、布局、动态加载及隔离启动；构建成功、解包成功或单平台结果不能替代其他目标的证据，也不代表完整业务或真实供应商验收。更旧发行版不在首版支持范围内；扩展时须重新评估构建基线与完整依赖链。
 
-安装后的产品沿用系统工具的既有所有权：本地 Git 项目的工作树管理与恢复诊断使用 `PATH` 中的 Git，SSH 远程能力使用系统 OpenSSH 并复用用户配置与凭据设施（见 [22](./22-ssh-remote.md)）。这些功能要求用户提供满足命令能力的工具，不把构建镜像内的 Git/OpenSSH 当作 Debian 包已交付内容，也不由安装器添加第三方软件源。当前本地恢复审计需要 `git worktree list --porcelain -z`，这是 Git 2.36 起文档化的能力；Ubuntu 22.04 默认 Git 2.34 不满足该调用，使用相关功能前须按 [Git 官方安装说明](https://git-scm.com/install/linux) 更新系统 Git。该能力要求不是对所有 Git 功能的统一最低版本审计结论。SSH 远程功能另需安装系统 OpenSSH 客户端，Debian/Ubuntu 包名为 `openssh-client`。共享库与首帧兼容通过不能替代这些外部工具和业务路径的独立验证。
+本机应用与 SSH helper 内置静态 libgit2 和 zlib。构建机需提供目标 C 工具链，发行检查须核对最终动态依赖，并用空 PATH 执行 Git 工作流。禁止使用 `LIBGIT2_NO_VENDOR` 切换到系统库。用户执行内置工具和工作树恢复无需安装 Git。额外的 Git 命令由用户在执行端自行安装。SSH 仍依赖本机系统 OpenSSH 客户端，Debian/Ubuntu 包名为 `openssh-client`。
 
 Linux 的 `.deb.sha256` 描述最终 Debian 包字节；汇合发布时使用同一 Minisign 信任根生成 `.deb.minisig` 并加入多平台更新清单。首次安装使用系统包管理器，后续可在应用内更新；不添加 APT 仓库。系统安装目录仍为 `/opt/anywork`，用户配置与凭据仍在原用户目录。标准 `.deb` 安装需要系统授权，应用不要求用户手动运行 `sudo`。
 

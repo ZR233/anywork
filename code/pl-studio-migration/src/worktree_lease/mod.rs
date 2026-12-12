@@ -14,7 +14,7 @@ pub fn normalize_historical_row<T: PersistedStudioObject>(
     }
     #[cfg(not(feature = "product-state-migration"))]
     {
-        if matches!(row.schema_version, 2..=4) {
+        if matches!(row.schema_version, 2..=5) {
             anyhow::bail!(
                 "worktree lease {} requires product state maintenance (schema {})",
                 row.owner_id,
@@ -23,4 +23,20 @@ pub fn normalize_historical_row<T: PersistedStudioObject>(
         }
         Ok(row)
     }
+}
+
+#[cfg(feature = "product-state-migration")]
+pub(crate) fn add_git_phase(value: &mut serde_json::Value) -> Result<()> {
+    let phase = match value.get("state").and_then(serde_json::Value::as_str) {
+        Some("active") => "bound",
+        Some("cleaned") => "removed",
+        Some("prepared" | "preserved" | "cleanupRequested") => "legacyUnknown",
+        _ => anyhow::bail!("unknown historical lease state"),
+    };
+    anyhow::ensure!(
+        value.get("gitPhase").is_none(),
+        "conflicting historical lease phase"
+    );
+    value["gitPhase"] = phase.into();
+    Ok(())
 }

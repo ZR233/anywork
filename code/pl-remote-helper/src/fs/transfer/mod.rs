@@ -1,6 +1,9 @@
 //! Target-owned, sequential file transactions. Callers supply already authorized
 //! absolute paths and a private staging root on the destination volume.
 mod storage;
+pub(crate) fn directory_identity(path: &std::path::Path) -> std::io::Result<String> {
+    storage::Directory::open(path)?.identity()
+}
 pub(crate) mod transport;
 #[cfg(any(windows, test))]
 mod windows_path;

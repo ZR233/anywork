@@ -93,6 +93,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-model-auth` | 模型账号认证协议、身份值对象与凭据刷新会话；存储由宿主注入，不拥有产品登录操作、配置提交或模型执行 |
 | `pl-acp` | 外部智能体的 ACP 协商、认证与业务会话协议，类型化请求、有序更新及错误定义；不持有产品业务状态或操作系统进程 |
 | `pl-provider-fixture` | 独立的本地环回（loopback）模拟模型与外部平台协议对端（peer）、严格请求校验、场景控制与环境证据采集；不实现被测产品业务逻辑 |
+| `pl-git` | 执行端同步 Git 操作，使用静态 libgit2 和 zlib。仓库句柄只存在于阻塞任务内。工具声明归 `pl-tool-git`，授权与工作区绑定归 `pl-tool`，传输与任务跟踪归 `pl-remote-helper` |
 | 独立工具家族 crate | 文件、跨端传输（`code/tools/transfer` / `pl-tool-transfer`）、命令、Git、LSP、MCP、搜索、媒体与文件展示、技能、机器人各自聚合相关工具，以模块保存各工具的声明、校验、领域编排、结果与错误；通过 `pl-agent-tool` 被独立宿主消费，跨家族只共享必要的窄领域支持 |
 | `pl-tool` | Anywork 工具宿主适配、统一执行器的工作区与工具策略、共享服务所有权、Lua 业务绑定和结果投影 |
 | `pl-protocol` | 多个同级 crate 直接同时依赖的最小跨层基础原语：统一错误与供应商失败分类（`PureError`/`Result`/`ProviderFailure*`/`RetryDisposition`/`StateError`）、稳定标签枚举契约（`LabeledEnum`）、跨层身份标识（`SessionId`/`AgentId`/`ThreadId`）、首包观测来源（`FirstOutputSource`）以及 `pl-tool` 与 Studio 同时直接依赖的协作工作区/派发路由原语；单归属 crate 或细分领域协议直接归属对应 owner crate 与领域子模块 |

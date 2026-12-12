@@ -13,6 +13,8 @@ mod native_account_enablement;
 mod runtime_composer;
 #[path = "integration/runtime_file_display.rs"]
 mod runtime_file_display;
+#[path = "integration/runtime_git.rs"]
+mod runtime_git;
 #[path = "integration/runtime_live_tool_skill.rs"]
 mod runtime_live_tool_skill;
 #[cfg(target_os = "linux")]

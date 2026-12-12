@@ -159,9 +159,8 @@ fn worktree_error(error: &crate::agent::worktree::WorktreeError) -> StudioError 
         }
         WorktreeError::Missing => (StudioErrorCode::Unavailable, true),
         WorktreeError::Target { .. } => (StudioErrorCode::Unavailable, true),
-        WorktreeError::GitExited { .. }
-        | WorktreeError::GitStatusUnknown { .. }
-        | WorktreeError::Execution { .. }
+        WorktreeError::Embedded(_)
+        | WorktreeError::OutcomeUnknown
         | WorktreeError::Download { .. }
         | WorktreeError::File { .. } => (StudioErrorCode::Unavailable, true),
     };
@@ -744,11 +743,7 @@ mod typed_mapping_tests {
             ),
             (WorktreeError::Missing, StudioErrorCode::Unavailable, true),
             (
-                WorktreeError::GitExited {
-                    args: "worktree add".into(),
-                    exit_code: 128,
-                    stderr: private.into(),
-                },
+                WorktreeError::OutcomeUnknown,
                 StudioErrorCode::Unavailable,
                 true,
             ),

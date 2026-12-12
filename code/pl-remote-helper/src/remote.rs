@@ -194,7 +194,7 @@ impl RemoteConnection {
         }
         let control = matches!(
             path,
-            "/fs/transfer/status" | "/fs/transfer/abort" | "/fs/transfer/commit"
+            "/fs/transfer/status" | "/fs/transfer/abort" | "/fs/transfer/commit" | "/git/result"
         );
         let permit = self.permit(1, control).await?;
         let (response, send) = self.open("POST", path, false).await?;

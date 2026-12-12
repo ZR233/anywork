@@ -200,6 +200,7 @@ pub(in crate::studio) async fn prepare_workspace(
             // 打开参数与 git 路径参数都从该记录派生，宿主分隔符不得进入 durable 事实。
             let repository_root_text = workspace_path_text(&repository_root, remote)?;
             let durable = WorktreeLease {
+                git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::CreateRequested,
                 revision: 1,
                 state: WorktreeLeaseState::Prepared,
                 owner_kind: WorktreeLeaseOwnerKind::Child,
@@ -490,6 +491,7 @@ where
     );
     let revision = 1;
     let durable = WorktreeLease {
+        git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::CreateRequested,
         revision,
         state: WorktreeLeaseState::Prepared,
         owner_kind: WorktreeLeaseOwnerKind::Session,
@@ -573,9 +575,29 @@ pub(in crate::studio) async fn cleanup_workspace(
         removal.complete();
         return Ok(());
     }
+    use pl_studio_storage::worktree_lease::LeaseGitPhase;
+    let (site, _) = match manager.child_cleanup_site(&handle).await {
+        Ok(site) => site,
+        Err(error) => {
+            lease.transition(WorktreeLeaseState::Preserved);
+            leases.record_durable(lease).await?;
+            return Err(error.into());
+        }
+    };
+    let site = site.map(|s| s.site_id);
+    if let LeaseGitPhase::RemovalRequested { site: previous } = &lease.git_phase {
+        anyhow::ensure!(
+            site.is_none() || previous == &site,
+            "replacement checkout preserved"
+        );
+    }
     lease.transition(WorktreeLeaseState::CleanupRequested);
+    lease.git_phase = LeaseGitPhase::RemovalRequested { site: site.clone() };
     leases.record_durable(lease.clone()).await?;
-    if let Err(error) = manager.cleanup(&handle, policy).await {
+    if let Err(error) = manager
+        .cleanup_with_authority(&handle, policy, site.as_deref())
+        .await
+    {
         lease.transition(WorktreeLeaseState::Preserved);
         leases.record_durable(lease).await?;
         return Err(error.into());
