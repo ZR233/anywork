@@ -520,7 +520,9 @@ impl WorktreeManager {
             }
         }
         if registered.as_ref().is_some_and(|entry| entry.locked) {
-            return Err(WorktreeError::InvalidResource("locked worktree".into()));
+            return Err(WorktreeError::Embedded(pl_git::Failure::Invalid(
+                "locked worktree".into(),
+            )));
         }
         if exists || registered.is_some() {
             self.backend

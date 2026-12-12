@@ -251,7 +251,7 @@ async fn cleanup_preserves_dirty_content_and_git_locks_until_explicit_discard_on
         repo.manager
             .cleanup(&handle, WorktreeCleanupPolicy::Discard)
             .await,
-        Err(WorktreeError::InvalidResource(_))
+        Err(WorktreeError::Embedded(pl_git::Failure::Invalid(reason))) if reason.contains("locked")
     ));
     assert!(
         handle.path.join("ignored.txt").exists(),

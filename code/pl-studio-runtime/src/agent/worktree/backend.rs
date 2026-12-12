@@ -333,11 +333,9 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
                 .await
             {
                 Ok(Response::Done) => Ok(()),
-                Err(
-                    e @ WorktreeError::Embedded(
-                        pl_git::Failure::Invalid(_) | pl_git::Failure::Unsupported(_),
-                    ),
-                ) => Err(WorktreeCreateFailure::no_side_effects(e)),
+                Err(e @ WorktreeError::Embedded(pl_git::Failure::Unsupported(_))) => {
+                    Err(WorktreeCreateFailure::no_side_effects(e))
+                }
                 Err(e) => Err(WorktreeCreateFailure::may_have_created(e)),
                 _ => Err(WorktreeCreateFailure::may_have_created(
                     WorktreeError::OutcomeUnknown,

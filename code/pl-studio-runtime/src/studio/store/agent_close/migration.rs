@@ -295,7 +295,13 @@ mod migration_tests {
                         lease.insert("workspaceId".into(), workspace);
                         lease.remove("branch");
                         lease.remove("restoreAuthorizedAt");
-                        invalid.schema_version = 3;
+                        lease.insert("gitPhase".into(), "legacyUnknown".into());
+                        payload["git"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("removalStarted");
+                        payload["git"]["phase"] = "complete".into();
+                        invalid.schema_version = 4;
                     }
                     invalid.payload_json = payload.to_string();
                     invalid.payload_hash = content_hash(invalid.payload_json.as_bytes());
