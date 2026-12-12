@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:anywork_client/desktop_files.dart';
+
 import 'package:flutter/widgets.dart';
 
 import '../../../../domain/timeline_file_download.dart';
@@ -19,6 +21,7 @@ class TimelineDeferredFileState {
     this.onStop,
     this.onRevealSaved,
     this.onOpenSaved,
+    this.onCopy,
   });
 
   final double? progress;
@@ -32,6 +35,7 @@ class TimelineDeferredFileState {
   final VoidCallback? onStop;
   final VoidCallback? onRevealSaved;
   final VoidCallback? onOpenSaved;
+  final VoidCallback? onCopy;
 }
 
 class TimelineDeferredFileConnector extends StatefulWidget {
@@ -269,6 +273,15 @@ class _TimelineDeferredFileConnectorState
   Widget build(BuildContext context) {
     final attempt = _attempt;
     final active = widget.isActive();
+    final links = _scope?.links;
+    VoidCallback? workspaceAction(DesktopAction action) =>
+        links == null || !active || attempt != null || _selection != null
+        ? null
+        : () => links.external(
+            context,
+            action,
+            receipt: (itemId: widget.itemId, index: widget.index),
+          );
     return widget.builder(
       TimelineDeferredFileState(
         progress: attempt == null
@@ -297,10 +310,11 @@ class _TimelineDeferredFileConnectorState
             : null,
         onRevealSaved: _completed && _savedPath != null && active
             ? () => unawaited(_revealSaved())
-            : null,
+            : workspaceAction(DesktopAction.reveal),
         onOpenSaved: _completed && _savedPath != null && active
             ? () => unawaited(_openSaved())
-            : null,
+            : workspaceAction(DesktopAction.open),
+        onCopy: workspaceAction(DesktopAction.copy),
       ),
     );
   }

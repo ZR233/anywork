@@ -13,6 +13,44 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get networkDrive => 'Network drive';
+
+  @override
+  String get mountNetworkDrive => 'Map read-only network drive';
+
+  @override
+  String get unmountNetworkDrive => 'Disconnect network drive';
+
+  @override
+  String get copyNetworkPath => 'Copy local path';
+
+  @override
+  String get networkDriveEnabled => 'Allow read-only drives for SSH workspaces';
+
+  @override
+  String get openExternalDocument => 'Open with default app';
+
+  @override
+  String get openIndependentCopy => 'Open a local copy';
+
+  @override
+  String get openedIndependentCopy =>
+      'Opened a local copy. Changes won\'t sync to the remote file.';
+
+  @override
+  String get driveUnsupported =>
+      'Mount failed. Check Rclone and WinFsp or FUSE.';
+
+  @override
+  String get openNetworkFolder => 'Open in file manager';
+
+  @override
+  String get workspaceLinkFailure => 'Could not open workspace file';
+
+  @override
+  String get workspaceUnavailableImage => 'Could not load image';
+
+  @override
   String get composerSpeed => 'Speed';
 
   @override

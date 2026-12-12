@@ -1,0 +1,285 @@
+//! Desktop-only operations. Never publish mount paths through the network API.
+use super::*;
+use pl_tool::workspace_file::WorkspaceFileBackend;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopAction {
+    Status,
+    Mount,
+    Unmount,
+    Text,
+    Image,
+    Open,
+    Copy,
+    Reveal,
+}
+
+pub struct DesktopFileRequest {
+    pub thread_id: String,
+    pub action: DesktopAction,
+    pub path: String,
+    pub document: Option<String>,
+    pub connection: Option<String>,
+    pub receipt: Option<(String, usize)>,
+}
+
+#[derive(Default)]
+pub struct DesktopFileResult {
+    pub connection: String,
+    pub source: String,
+    pub path: Option<PathBuf>,
+    pub bytes: Vec<u8>,
+    pub copy_reason: Option<String>,
+    pub remote: bool,
+    pub enabled: bool,
+}
+
+fn can_launch(filename: &str) -> bool {
+    let Some((_, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "pdf"
+            | "csv"
+            | "txt"
+            | "md"
+            | "markdown"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "tiff"
+            | "mp3"
+            | "mp4"
+            | "wav"
+            | "mov"
+            | "mkv"
+            | "psd"
+            | "blend"
+    )
+}
+
+impl StudioRuntime {
+    pub fn desktop_mount_enabled(&self) -> Result<bool> {
+        Ok(self
+            .config_runtime
+            .read()?
+            .config
+            .runtime
+            .remote_mount_enabled
+            .unwrap_or(true))
+    }
+    pub fn set_desktop_mount_enabled(&self, enabled: bool) -> Result<()> {
+        let snapshot = self.config_runtime.read()?;
+        self.config_runtime.update(snapshot.revision, |current| {
+            let mut next = current.clone();
+            next.runtime.remote_mount_enabled = (!enabled).then_some(false);
+            Ok(next)
+        })?;
+        if !enabled {
+            self.remote_mounts.stop_all()
+        }
+        Ok(())
+    }
+
+    pub async fn desktop_file(&self, request: DesktopFileRequest) -> Result<DesktopFileResult> {
+        use DesktopAction::*;
+        let id = &request.thread_id;
+        let member = self
+            .agent_facility
+            .directory_state
+            .directory_member(id)?
+            .context("Session unavailable")?;
+        self.recovery
+            .ensure_member_read_access(id, &member.session.workspace_id)?;
+        let binding = self.workspace_file_binding(id)?;
+        let files = &binding.files;
+        let executor = files.executor();
+        let connection = executor.id().to_string();
+        ensure!(
+            request
+                .connection
+                .as_ref()
+                .is_none_or(|expected| expected == &connection),
+            "Workspace changed"
+        );
+        let root = executor.path(files.canonical_path())?;
+        let remote = !executor.is_local();
+        let enabled = self.desktop_mount_enabled()?;
+        let mut result = DesktopFileResult {
+            connection,
+            remote,
+            enabled,
+            ..Default::default()
+        };
+        if matches!(request.action, Status | Unmount) {
+            if request.action == Unmount {
+                self.remote_mounts.unmount(executor, &root)
+            }
+            result.path = self.remote_mounts.mounted(executor, &root);
+            return Ok(result);
+        }
+        let canonical_root = executor.fs().canonicalize(&root).await?;
+        ensure!(canonical_root == root, "Workspace root changed");
+        let active = binding.active.clone();
+        let mount = |retry: bool| async move {
+            ensure!(
+                remote && enabled && binding.full_root,
+                "Network drive unavailable for this workspace"
+            );
+            self.remote_mounts
+                .mount(executor.clone(), canonical_root, id.clone(), active, retry)
+                .await
+        };
+        if request.action == Mount {
+            result.path = Some(mount(true).await?);
+            return Ok(result);
+        }
+
+        let receipt = request.receipt.is_some();
+        let target = if let Some((item, index)) = request.receipt {
+            let target = self.display_download_target(id, &item, index).await?;
+            files.validate_deferred_file(&target).await?;
+            target
+        } else {
+            let base = if let Some(source) = request.document {
+                let source = files.resolve_query_path(&source, true).await?;
+                executor
+                    .parent_path(&source)?
+                    .context("Missing document directory")?
+            } else {
+                root.clone()
+            };
+            let path = executor.join_path(&base, &request.path)?;
+            files.defer_file(path.as_str()).await?
+        };
+        let path = executor.path(&target.canonical_path)?;
+        let relative = executor.relative_path(&root, &path)?;
+        ensure!(relative.is_some() || receipt, "File outside workspace");
+        let filename = path
+            .as_str()
+            .rsplit(['/', '\\'])
+            .next()
+            .context("Missing file name")?;
+        result.source = target.canonical_path.clone();
+        let check = || -> Result<()> {
+            ensure!(
+                (binding.active)() && !executor.is_closed(),
+                "Workspace expired"
+            );
+            self.recovery
+                .ensure_member_read_access(id, &member.session.workspace_id)?;
+            Ok(())
+        };
+        check()?;
+        if matches!(request.action, Image | Text) {
+            ensure!(target.size <= 32 * 1024 * 1024, "File too large to preview");
+            let mut reader = files
+                .open_deferred_file(&target)
+                .await?
+                .take(target.size + 1);
+            tokio::select! {
+                _=binding.cancel.cancelled()=>anyhow::bail!("Workspace closed"),
+                read=reader.read_to_end(&mut result.bytes)=>{read?;}
+            }
+            ensure!(result.bytes.len() as u64 == target.size, "File changed");
+            if request.action == Image {
+                let (w, h) = image::ImageReader::new(std::io::Cursor::new(&result.bytes))
+                    .with_guessed_format()?
+                    .into_dimensions()?;
+                ensure!(u64::from(w) * u64::from(h) <= 40_000_000, "Image too large");
+            }
+        } else if !remote && request.action != Copy {
+            ensure!(
+                request.action == Reveal || can_launch(filename),
+                "Download this file to open it manually"
+            );
+            result.path = Some(PathBuf::from(path.as_str()));
+        } else {
+            ensure!(
+                request.action == Reveal || can_launch(filename),
+                "Download this file to open it manually"
+            );
+            let projected = relative.filter(|rel| rel.split('/').all(pl_remote_mount::component));
+            if request.action != Copy
+                && let Some(rel) = projected
+            {
+                match mount(false).await {
+                    Ok(dir) => result.path = Some(dir.join(rel)),
+                    Err(error) if request.action == Reveal => return Err(error),
+                    Err(error) => result.copy_reason = Some(error.to_string()),
+                }
+            }
+            if result.path.is_none() {
+                ensure!(request.action != Reveal, "No network directory available");
+                check()?;
+                let dir = self
+                    .store
+                    .product()
+                    .paths()
+                    .home()
+                    .join("cache/opened")
+                    .join(uuid::Uuid::new_v4().simple().to_string());
+                tokio::fs::create_dir_all(&dir).await?;
+                let filename = if pl_remote_mount::component(filename) && filename.len() < 200 {
+                    filename.to_string()
+                } else {
+                    format!(
+                        "file.{}",
+                        filename.rsplit('.').next().context("Missing extension")?
+                    )
+                };
+                let target_path = dir.join(filename);
+                let mut staged = StagedDestination::open(target_path.clone()).await?;
+                let (_sender, pause) = watch::channel(false);
+                let control = TransferControl {
+                    pause,
+                    user_cancel: &binding.cancel,
+                    binding_cancel: &binding.cancel,
+                };
+                let copied = binding
+                    .copy(&target, &mut staged.writer, control, |_, _| {})
+                    .await;
+                staged.writer.flush().await?;
+                ensure!(copied? == Some(target.size), "Copy stopped");
+                staged.writer.sync_all().await?;
+                check()?;
+                staged.commit().await?;
+                result.path = Some(target_path);
+                result.copy_reason.get_or_insert_with(String::new);
+            }
+        }
+        files.validate_deferred_file(&target).await?;
+        check()?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_documents_and_media_launch() {
+        for (name, expected) in [
+            ("中文.XLSX", true),
+            ("x.pdf.exe", false),
+            ("shortcut.lnk", false),
+            ("run.desktop", false),
+            ("x.docx", true),
+            ("x.cmd", false),
+        ] {
+            assert_eq!(super::can_launch(name), expected, "{name}");
+        }
+    }
+}

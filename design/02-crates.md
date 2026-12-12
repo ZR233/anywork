@@ -40,6 +40,7 @@ any-agent → pl-model / pl-model-types / pl-agent-tool / pl-protocol
 pl-model / pl-tool / pl-studio-runtime → pl-agent-tool
 pl-agent-tool（macros 特性）→ pl-agent-tool-macros
 pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
+pl-studio-runtime → pl-remote-mount → pl-remote-helper
 ```
 
 核心依赖约束如下：

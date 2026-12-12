@@ -38,6 +38,8 @@
 | Linux x86-64 | 下载 `anywork-<版本>-linux-x86_64.deb`，用系统包管理器安装。支持范围和系统依赖见 [Linux 安装说明](design/23-release-update.md#linux-debian-包与兼容边界)。 |
 | macOS Apple Silicon | 下载 `anywork-<版本>-macos-arm64.zip`，解压后将应用移入 Applications。当前采用 ad-hoc 签名，未做 Apple 公证，详见 [macOS 安装说明](design/23-release-update.md#macos-apple-silicon-归档与兼容边界)。 |
 
+**在电脑上打开远程文件**　进入已连接的 SSH 会话，在「打开工作区」中选择「映射只读网络盘」。Windows 需要 WinFsp，Linux 需要 FUSE，macOS 需要 macFUSE。可在 SSH 设置中关闭映射。未安装驱动时，仍可在聊天里查看项目图片、下载文件或打开本地副本。副本的修改不会同步到远端。详见[远程文件访问](design/22-ssh-remote.md#226-桌面只读网络盘)。
+
 本地 Git 项目使用系统 Git；SSH 项目还需要 OpenSSH 客户端。升级前先看[存储兼容边界](design/17-studio-storage.md#v2-布局与截断前迁移边界已退役)：只支持文档列出的增量升级，旧 `v2/` 布局不再自动导入。请保留原数据与备份。
 
 <div align="center">

@@ -424,6 +424,9 @@ impl StudioRuntime {
 
     pub async fn reload_settings(&self, expected_revision: u64) -> Result<SettingsStateResponse> {
         self.config_runtime.reload_from_disk(expected_revision)?;
+        if !self.desktop_mount_enabled()? {
+            self.remote_mounts.stop_all();
+        }
         self.skills.mark_all_stale().await;
         self.read_settings()
     }

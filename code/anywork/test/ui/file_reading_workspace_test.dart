@@ -14,6 +14,7 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/conversation.dart';
+import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -114,7 +115,87 @@ class _AttachmentTransport extends RecordingDemoTransport {
   }
 }
 
+class _DocumentFiles implements DesktopFiles {
+  final reads = <(String, DesktopAction, String, DesktopSource?)>[];
+
+  @override
+  Future<DesktopFile> access(
+    String threadId,
+    DesktopAction action, {
+    String path = '',
+    DesktopSource? base,
+    FileReceipt? receipt,
+  }) async {
+    reads.add((threadId, action, path, base));
+    return DesktopFile(
+      source: '/project/docs/guide.md',
+      connection: 'original',
+      bytes: Uint8List.fromList(utf8.encode('text')),
+      enabled: true,
+      remote: true,
+    );
+  }
+
+  @override
+  Future<bool> enabled() async => true;
+  @override
+  Future<void> setEnabled(bool enabled) => throw UnimplementedError();
+}
+
 void main() {
+  testWidgets(
+    'nested Markdown reads retain the original connection and document while active',
+    (tester) async {
+      final files = _DocumentFiles();
+      var active = true;
+      final chat = WorkspaceLinks(files, 'thread', () => active);
+      late FileReadingRequest request;
+      const key = ValueKey('link-host');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileReadingScope(
+            onOpen: (value) => request = value,
+            child: const SizedBox(key: key),
+          ),
+        ),
+      );
+      final context = tester.element(find.byKey(key));
+      await chat.open(context, 'docs/guide.md');
+      final document = request.links!;
+      await document.open(context, 'next%20part.md');
+      active = false;
+      await document.open(context, 'stale.md');
+      expect(files.reads, [
+        ('thread', DesktopAction.text, 'docs/guide.md', null),
+        (
+          'thread',
+          DesktopAction.text,
+          'next part.md',
+          (connection: 'original', document: '/project/docs/guide.md'),
+        ),
+      ]);
+    },
+  );
+
+  test('workspace links preserve target path semantics and reject foreign authorities', () {
+    expect(workspaceLinkPath('images/a%20b+c.png#preview'), 'images/a b+c.png');
+    expect(workspaceLinkPath('docs/../a%2520b.txt'), 'docs/../a%20b.txt');
+    expect(workspaceLinkPath('file:///home/a.md'), '/home/a.md');
+    for (final value in [
+      '#heading',
+      '//host/file',
+      'file://server/share',
+      'https://example.org',
+      'javascript:alert(1)',
+      'data:text/plain,abc',
+      'a%00.png',
+      'a%2fb.txt',
+      'a%5cb.txt',
+      '%ZZ',
+    ]) {
+      expect(workspaceLinkPath(value), isNull, reason: value);
+    }
+  });
   for (final revokeDuringRead in [false, true]) {
     testWidgets(
       revokeDuringRead

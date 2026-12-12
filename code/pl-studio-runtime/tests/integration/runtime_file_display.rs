@@ -429,3 +429,76 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
     .await;
     env.finish(result).await
 }
+
+#[tokio::test]
+async fn desktop_reads_relative_to_document_and_keeps_copies_independent() -> Result<()> {
+    use pl_studio_runtime::{DesktopAction, DesktopFileRequest};
+    let env = support::Environment::new(
+        vec![support::prompt_step(
+            "read document",
+            0,
+            support::text_reply("reply", "ok"),
+        )],
+        Vec::new(),
+    )
+    .await?;
+    let result = async {
+        let dir = env.repo.join("manual");
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join("index.md"), "[link](notes.txt)")?;
+        std::fs::write(dir.join("notes.txt"), "inside")?;
+        std::fs::write(env.repo.join("notes.txt"), "root")?;
+        let thread = env
+            .start(ThreadWorkspaceMode::Local, "read document")
+            .await?
+            .thread
+            .id;
+        support::completed(&env, &thread, "read document").await?;
+        let read = |action, path: &str, document, connection| {
+            env.runtime.desktop_file(DesktopFileRequest {
+                thread_id: thread.clone(),
+                action,
+                path: path.into(),
+                document,
+                connection,
+                receipt: None,
+            })
+        };
+        let doc = read(DesktopAction::Text, "manual/index.md", None, None).await?;
+        let text = read(
+            DesktopAction::Text,
+            "notes.txt",
+            Some(doc.source),
+            Some(doc.connection),
+        )
+        .await?;
+        assert_eq!(text.bytes, b"inside");
+        assert!(
+            read(
+                DesktopAction::Text,
+                "notes.txt",
+                None,
+                Some("retired".into())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            read(DesktopAction::Text, "../config.toml", None, None)
+                .await
+                .is_err()
+        );
+        let copy = read(DesktopAction::Copy, "notes.txt", None, None)
+            .await?
+            .path
+            .context("Missing copy")?;
+        std::fs::write(copy, "edited")?;
+        assert_eq!(std::fs::read(env.repo.join("notes.txt"))?, b"root");
+        assert!(env.runtime.desktop_mount_enabled()?);
+        env.runtime.set_desktop_mount_enabled(false)?;
+        assert!(!env.runtime.desktop_mount_enabled()?);
+        Ok(())
+    }
+    .await;
+    env.finish(result).await
+}

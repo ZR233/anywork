@@ -512,6 +512,9 @@ class _SessionOpenWorkspaceMenu extends ConsumerWidget {
         ref.watch(terminalAvailabilityProvider).value ?? false;
     final label = context.l10n.sessionOpenWorkspace;
     // 悬停与读屏都暴露完整打开目标；远端项目补充 Host 别名前缀。
+    final drives = ref.watch(
+      appGraphProvider.select((graph) => graph.desktopFiles),
+    );
     final alias = project.sshAlias;
     final targetDescription = alias == null
         ? thread.workspacePath
@@ -521,6 +524,12 @@ class _SessionOpenWorkspaceMenu extends ConsumerWidget {
       buttonKey: StudioDriverKeys.sessionOpenWorkspaceMenu,
       alignmentOffset: const Offset(6, 6),
       menuChildren: [
+        if (alias != null && drives != null)
+          _NetworkDriveMenu(
+            key: ValueKey(thread.threadId),
+            files: drives,
+            id: thread.threadId,
+          ),
         workspaceOpenMenuItem(
           key: StudioDriverKeys.sessionOpenWorkspaceVsCode,
           icon: const HostAppLogo(
@@ -807,4 +816,74 @@ class _Footer extends StatelessWidget {
         ? footer
         : KeyedSubtree(key: contentKey, child: footer);
   }
+}
+
+class _NetworkDriveMenu extends StatefulWidget {
+  const _NetworkDriveMenu({super.key, required this.files, required this.id});
+  final DesktopFiles files;
+  final String id;
+  @override
+  State<_NetworkDriveMenu> createState() => _NetworkDriveMenuState();
+}
+
+class _NetworkDriveMenuState extends State<_NetworkDriveMenu> {
+  late final _state = widget.files.access(widget.id, DesktopAction.status);
+  Future<void> _run(DesktopAction action, {bool copy = false}) async {
+    final files = widget.files;
+    final id = widget.id;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final error = context.l10n.driveUnsupported;
+    try {
+      final drive = await files.access(id, action);
+      if (action == DesktopAction.unmount) return;
+      final path = drive.path;
+      if (path == null) throw StateError(error);
+      if (copy) {
+        await Clipboard.setData(ClipboardData(text: path));
+      } else {
+        await openMountedDirectory(path);
+      }
+    } catch (e) {
+      if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('$error\n$e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<DesktopFile>(
+    future: _state,
+    builder: (context, snapshot) {
+      final data = snapshot.data;
+      final path = data?.path;
+      final l = context.l10n;
+      if (path == null) {
+        return MenuItemButton(
+          leadingIcon: const Icon(Icons.storage_outlined),
+          onPressed: data?.enabled == true
+              ? () => _run(DesktopAction.mount)
+              : null,
+          child: Text(l.mountNetworkDrive),
+        );
+      }
+      return SubmenuButton(
+        leadingIcon: const Icon(Icons.storage_outlined),
+        menuChildren: [
+          MenuItemButton(
+            onPressed: () => _run(DesktopAction.status),
+            child: Text(l.openNetworkFolder),
+          ),
+          MenuItemButton(
+            onPressed: () => _run(DesktopAction.status, copy: true),
+            child: Text(l.copyNetworkPath),
+          ),
+          MenuItemButton(
+            onPressed: () => _run(DesktopAction.unmount),
+            child: Text(l.unmountNetworkDrive),
+          ),
+        ],
+        child: Text('$path · ${l.networkDrive}'),
+      );
+    },
+  );
 }

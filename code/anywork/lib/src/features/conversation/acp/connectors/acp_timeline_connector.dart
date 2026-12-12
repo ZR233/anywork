@@ -85,7 +85,21 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
     final start = _startFileDownload;
     return start == null
         ? content
-        : TimelineFileDownloadScope(start: start, child: content);
+        : TimelineFileDownloadScope(
+            start: start,
+            links: switch (ref.read(appGraphProvider).desktopFiles) {
+              final files? => WorkspaceLinks(
+                files,
+                threadId,
+                () =>
+                    mounted &&
+                    widget.threadId == threadId &&
+                    _window.generation == generation,
+              ),
+              null => null,
+            },
+            child: content,
+          );
   }
 }
 
@@ -98,8 +112,17 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final fileScope = FileReadingScope.maybeOf(context);
-    bool isSafeLink(String url) => safeExternalWebUrl(url) != null;
-    void onOpenLink(String url) => _openSafeExternalLink(context, ref, url);
+    final links = TimelineFileDownloadScope.maybeOf(context)?.links;
+    bool isSafeLink(String url) =>
+        safeExternalWebUrl(url) != null || links?.accepts(url) == true;
+    void onOpenLink(String url) {
+      if (links?.accepts(url) == true) {
+        unawaited(links!.open(context, url));
+      } else {
+        _openSafeExternalLink(context, ref, url);
+      }
+    }
+
     Widget imageBuilder(String itemId, AcpImageBlockPresentation image) =>
         _AcpDecodedImageConnector(itemId: itemId, image: image);
     final void Function(String uri, String text)? onOpenMarkdownResource =

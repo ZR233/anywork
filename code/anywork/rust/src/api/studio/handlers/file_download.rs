@@ -182,3 +182,96 @@ pub async fn start_file_download(
         .map_err(open_error)?;
     Ok(BridgeFileDownload { managed })
 }
+
+/// Same-machine operations only. The HTTP adapter never receives local paths.
+#[derive(Clone, Copy)]
+pub enum BridgeDesktopAction {
+    Status,
+    Mount,
+    Unmount,
+    Text,
+    Image,
+    Open,
+    Copy,
+    Reveal,
+}
+
+pub struct BridgeDesktopRequest {
+    pub thread_id: String,
+    pub action: BridgeDesktopAction,
+    pub path: String,
+    pub document: Option<String>,
+    pub connection: Option<String>,
+    pub item_id: Option<String>,
+    pub index: Option<u32>,
+}
+
+pub struct BridgeDesktopFile {
+    pub connection: String,
+    pub source: String,
+    pub path: Option<String>,
+    pub bytes: Vec<u8>,
+    pub copy_reason: Option<String>,
+    pub remote: bool,
+    pub enabled: bool,
+}
+
+pub async fn desktop_file(request: BridgeDesktopRequest) -> Result<BridgeDesktopFile, BridgeError> {
+    use pl_studio_runtime::{DesktopAction as Action, DesktopFileRequest};
+    let bridge = active_bridge().await?;
+    let receipt = match (request.item_id, request.index) {
+        (Some(item), Some(index)) => Some((item, index as usize)),
+        (None, None) => None,
+        _ => {
+            return Err(BridgeError::invalid_argument(
+                "Incomplete file display reference",
+            ));
+        }
+    };
+    let file = bridge
+        .studio
+        .desktop_file(DesktopFileRequest {
+            thread_id: request.thread_id,
+            path: request.path,
+            document: request.document,
+            connection: request.connection,
+            receipt,
+            action: match request.action {
+                BridgeDesktopAction::Status => Action::Status,
+                BridgeDesktopAction::Mount => Action::Mount,
+                BridgeDesktopAction::Unmount => Action::Unmount,
+                BridgeDesktopAction::Text => Action::Text,
+                BridgeDesktopAction::Image => Action::Image,
+                BridgeDesktopAction::Open => Action::Open,
+                BridgeDesktopAction::Copy => Action::Copy,
+                BridgeDesktopAction::Reveal => Action::Reveal,
+            },
+        })
+        .await?;
+    Ok(BridgeDesktopFile {
+        connection: file.connection,
+        source: file.source,
+        bytes: file.bytes,
+        path: file
+            .path
+            .map(|path| {
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| BridgeError::invalid_argument("Unsupported local path"))
+            })
+            .transpose()?,
+        copy_reason: file.copy_reason,
+        remote: file.remote,
+        enabled: file.enabled,
+    })
+}
+
+pub async fn desktop_mount_enabled() -> Result<bool, BridgeError> {
+    Ok(active_bridge().await?.studio.desktop_mount_enabled()?)
+}
+pub async fn set_desktop_mount_enabled(enabled: bool) -> Result<(), BridgeError> {
+    Ok(active_bridge()
+        .await?
+        .studio
+        .set_desktop_mount_enabled(enabled)?)
+}

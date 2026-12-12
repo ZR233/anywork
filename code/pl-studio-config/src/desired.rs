@@ -235,6 +235,8 @@ impl StudioConfig {
 /// Persisted Studio execution policy.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_mount_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "PermissionMode::is_default")]
     pub permission_mode: PermissionMode,
     #[serde(default, skip_serializing_if = "ToolCapabilityConfig::is_default")]
@@ -245,7 +247,8 @@ pub struct RuntimeConfig {
 
 impl RuntimeConfig {
     pub fn is_empty(&self) -> bool {
-        self.permission_mode.is_default()
+        self.remote_mount_enabled.is_none()
+            && self.permission_mode.is_default()
             && self.tool_capabilities.is_default()
             && self.active_skills.is_empty()
     }

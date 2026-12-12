@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:anywork_client/desktop_files.dart';
+
 import '../../domain/timeline_file_download.dart';
 import '../../rust/api/studio/handlers/file_download.dart' as native;
 
@@ -82,5 +84,62 @@ class FrbTimelineFileDownload implements TimelineFileDownload {
     } finally {
       unawaited(_progress.close());
     }
+  }
+}
+
+class FrbDesktopFiles implements DesktopFiles {
+  FrbDesktopFiles(this._ready);
+  final Future<void> Function() _ready;
+
+  @override
+  Future<bool> enabled() async {
+    await _ready();
+    return native.desktopMountEnabled();
+  }
+
+  @override
+  Future<void> setEnabled(bool enabled) async {
+    await _ready();
+    await native.setDesktopMountEnabled(enabled: enabled);
+  }
+
+  @override
+  Future<DesktopFile> access(
+    String threadId,
+    DesktopAction action, {
+    String path = '',
+    DesktopSource? base,
+    FileReceipt? receipt,
+  }) async {
+    await _ready();
+    final value = await native.desktopFile(
+      request: native.BridgeDesktopRequest(
+        threadId: threadId,
+        action: switch (action) {
+          DesktopAction.status => native.BridgeDesktopAction.status,
+          DesktopAction.mount => native.BridgeDesktopAction.mount,
+          DesktopAction.unmount => native.BridgeDesktopAction.unmount,
+          DesktopAction.text => native.BridgeDesktopAction.text,
+          DesktopAction.image => native.BridgeDesktopAction.image,
+          DesktopAction.open => native.BridgeDesktopAction.open,
+          DesktopAction.copy => native.BridgeDesktopAction.copy,
+          DesktopAction.reveal => native.BridgeDesktopAction.reveal,
+        },
+        path: path,
+        connection: base?.connection,
+        document: base?.document,
+        itemId: receipt?.itemId,
+        index: receipt?.index,
+      ),
+    );
+    return DesktopFile(
+      source: value.source,
+      connection: value.connection,
+      bytes: value.bytes,
+      path: value.path,
+      copyReason: value.copyReason,
+      enabled: value.enabled,
+      remote: value.remote,
+    );
   }
 }
