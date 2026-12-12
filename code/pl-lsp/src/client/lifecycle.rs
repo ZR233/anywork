@@ -233,7 +233,11 @@ impl LspClient {
         self.process_monitor_stop.cancel();
         let was_initialized = self.initialized.swap(false, Ordering::Relaxed);
         let prior_issues = shutdown.issues.len();
-        if was_initialized && let Ok(rpc) = self.rpc() {
+        // The process monitor can observe exit before the dispatcher clears initialized.
+        if was_initialized
+            && self.connection_alive.load(Ordering::Acquire)
+            && let Ok(rpc) = self.rpc()
+        {
             if let Err(error) = rpc
                 .request("shutdown", Value::Null, Duration::from_secs(3))
                 .await
