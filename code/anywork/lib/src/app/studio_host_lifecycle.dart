@@ -305,10 +305,6 @@ class StudioExitCoordinator {
       );
     }
     StudioDriverState.publishShutdownReport(report);
-    // typed 清理只在可靠 Clean 时才投影终态；degraded 绝不伪 Stopped。
-    if (report.isClean) {
-      StudioDriverState.publishShutdownProgress(const StoppedProgress());
-    }
     return report;
   }
 
@@ -427,14 +423,6 @@ class StudioExitCoordinator {
         showFailure(StudioExitReport(shutdown: report, updateHandoff: handoff));
         await _showFailureBeforeExit();
       }
-    }
-    // 只有全部关闭报告（含 Dart 订阅 / 诊断清理）确认可靠后才发布终态 `Stopped`；
-    // 早于 Dart 侧收束发布正是「伪 Stopped」的来源。
-    if (report.isClean) {
-      if (handoff is! FailedStudioUpdateHandoff) {
-        _onProgress(const StoppedProgress());
-      }
-      StudioDriverState.publishShutdownProgress(const StoppedProgress());
     }
     await StudioHostLifecycle.finishExit(
       exitCode: report.allowsCleanExit && handoff is! FailedStudioUpdateHandoff

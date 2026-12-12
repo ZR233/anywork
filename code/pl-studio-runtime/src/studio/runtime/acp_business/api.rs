@@ -648,25 +648,20 @@ impl StudioRuntime {
         let is_root = identity.parent_agent_id.is_none();
         let _seal = owner.seal_agent_operation(&target.thread_id);
         drop(operation);
-        let report = if is_root {
-            tokio::time::timeout(AcpResources::CLOSE_OBSERVATION, owner.close_session())
-                .await
-                .map_err(|_| {
-                    crate::StudioError::new(
-                        crate::StudioErrorCode::Busy,
-                        "ACP Session is still closing",
-                        true,
-                    )
-                })?
-        } else {
-            Arc::new(
-                owner
-                    .close(&target.thread_id)
+        let (session_report, member_error) = if is_root {
+            let report =
+                tokio::time::timeout(AcpResources::CLOSE_OBSERVATION, owner.close_session())
                     .await
-                    .err()
-                    .map(|error| vec![(target.thread_id.clone(), Arc::new(error))])
-                    .unwrap_or_default(),
-            )
+                    .map_err(|_| {
+                        crate::StudioError::new(
+                            crate::StudioErrorCode::Busy,
+                            "ACP Session is still closing",
+                            true,
+                        )
+                    })?;
+            (Some(report), None)
+        } else {
+            (None, owner.close(&target.thread_id).await.err())
         };
         if let Some(lease) = self.agent_facility.worktrees.get(&target.thread_id)
             && lease.state == crate::studio::worktree::worktree_lease::WorktreeLeaseState::Preserved
@@ -675,24 +670,39 @@ impl StudioRuntime {
                 .await;
         }
         let outcome = resources.outcome().await;
-        for (_, failure) in report.iter() {
+        let errors = session_report
+            .iter()
+            .flat_map(|report| report.members.iter())
+            .flat_map(|member| member.errors.iter().map(|error| (&member.thread_id, error)))
+            .chain(
+                session_report
+                    .iter()
+                    .flat_map(|report| report.errors.iter())
+                    .chain(member_error.iter())
+                    .map(|error| (&target.thread_id, error)),
+            );
+        let mut owner_failures = Vec::new();
+        for (thread_id, failure) in errors {
             if let Some(error) = failure.acp_close_error() {
                 return Err(error.clone().into());
             }
+            owner_failures.push(AcpMemberCloseFailure {
+                thread_id: thread_id.clone(),
+                message: failure.to_string(),
+            });
         }
         // If a dependency prevented close admission, keep that original report.
         // A member already admitted to close returns its typed local outcome.
-        if resources.cancellation.is_cancelled() && report.is_empty() {
+        if resources.cancellation.is_cancelled()
+            && owner_failures.is_empty()
+            && session_report
+                .as_ref()
+                .is_none_or(|report| report.succeeded())
+        {
             outcome.require_complete()?;
         }
         let mut result = projection::close(outcome);
-        result.owner_failures = report
-            .iter()
-            .map(|(thread_id, error)| AcpMemberCloseFailure {
-                thread_id: thread_id.clone(),
-                message: error.to_string(),
-            })
-            .collect();
+        result.owner_failures = owner_failures;
         Ok(result)
     }
 }
@@ -1488,9 +1498,6 @@ pub(super) async fn submit_acp_prompt(
         &prompt,
         AcpPrompt::User(_) | AcpPrompt::Replace { .. } | AcpPrompt::PreparedUser { .. }
     );
-    let direct_admission = matches!(&prompt, AcpPrompt::User(_) | AcpPrompt::Replace { .. })
-        .then(super::AcpUnsentPrompt::new);
-    let direct_token = || direct_admission.as_ref().map(super::AcpUnsentPrompt::token);
     let session = resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
@@ -1500,14 +1507,14 @@ pub(super) async fn submit_acp_prompt(
                 content,
                 workflow_host_context(resources).await?,
                 None,
-                direct_token(),
+                None,
                 None,
             ),
             AcpPrompt::Replace { content, run } => (
                 content,
                 workflow_host_context(resources).await?,
                 None,
-                direct_token(),
+                None,
                 Some(run),
             ),
             AcpPrompt::PreparedUser {
@@ -1528,12 +1535,25 @@ pub(super) async fn submit_acp_prompt(
                 let _publication = resources
                     .try_hold_prompt_publication()
                     .map_err(projection::failure)?;
-                let _admission = resources.prompt_admission.lock().await;
+                let _admission = resources
+                    .hold_business_prompt_admission()
+                    .await
+                    .map_err(projection::failure)?;
                 resources
                     .ensure_input_ready()
                     .map_err(projection::failure)?;
+                resources
+                    .ensure_report_slot(session)
+                    .map_err(projection::failure)?;
+                let request = resources
+                    .has_parent_report_delivery()
+                    .then(|| resources.cancellation.child_token());
+                let _cancel_unsent = request.clone().map(|token| token.drop_guard());
                 return session
-                    .submit_host_prompt(vec![*content], &resources.cancellation)
+                    .submit_host_prompt(
+                        vec![*content],
+                        request.as_ref().unwrap_or(&resources.cancellation),
+                    )
                     .await
                     .map_err(projection::failure);
             }
@@ -1544,31 +1564,62 @@ pub(super) async fn submit_acp_prompt(
                 let _publication = resources
                     .try_hold_prompt_publication()
                     .map_err(projection::failure)?;
-                let _admission = resources.prompt_admission.lock().await;
+                let _admission = resources
+                    .hold_business_prompt_admission()
+                    .await
+                    .map_err(projection::failure)?;
                 resources
                     .ensure_input_ready()
                     .map_err(projection::failure)?;
                 if !resources.continuation.is_claimed(&registration) {
                     return Err(projection::failure(sdk::Error::Stale));
                 }
+                resources
+                    .ensure_report_slot(session)
+                    .map_err(projection::failure)?;
+                let request = resources
+                    .has_parent_report_delivery()
+                    .then(|| resources.cancellation.child_token());
+                let _cancel_unsent = request.clone().map(|token| token.drop_guard());
                 return session
-                    .submit_host_prompt(vec![*content], &resources.cancellation)
+                    .submit_host_prompt(
+                        vec![*content],
+                        request.as_ref().unwrap_or(&resources.cancellation),
+                    )
                     .await
                     .map_err(projection::failure);
             }
         };
-    let _admission = resources.prompt_admission.lock().await;
+    let _admission = resources
+        .hold_business_prompt_admission()
+        .await
+        .map_err(projection::failure)?;
+    resources
+        .ensure_report_slot(session)
+        .map_err(projection::failure)?;
+    let bound = resources.has_parent_report_delivery();
+    // This guard must drop before the gate on cancellation: a still-queued SDK
+    // command is cancelled, or its admitted run is recorded by SDK snapshots.
+    let unsent = (admission.is_none() || bound).then(|| {
+        admission
+            .clone()
+            .map_or_else(super::AcpUnsentPrompt::new, super::AcpUnsentPrompt::retain)
+    });
+    let admission = unsent
+        .as_ref()
+        .map(super::AcpUnsentPrompt::token)
+        .or(admission);
     if supersedes_park {
         resources.revoke_park(
             crate::studio::runtime::acp_business::resources::ParkRevokeReason::UserInput,
         );
     }
     let admitted = resources.retain_host_state_on_admission(host_state);
-    if let Some(run) = expected_run {
-        let run = sdk::RunId {
-            instance: run.instance,
-            sequence: run.sequence,
-        };
+    let expected_run = expected_run.map(|run| sdk::RunId {
+        instance: run.instance,
+        sequence: run.sequence,
+    });
+    if let Some(run) = expected_run.filter(|_| !bound) {
         session
             .replace_with_admission(
                 run,
@@ -1579,6 +1630,20 @@ pub(super) async fn submit_acp_prompt(
             )
             .await
     } else {
+        // A parent-bound Replace cannot be queued behind an active run. At an
+        // acknowledged idle cut it is an ordinary submit, qualified by the
+        // same latest-run identity. Submit still rejects SDK cleanup in flight.
+        if let Some(run) = expected_run
+            && session
+                .snapshot_with(|_| ())
+                .0
+                .last_completed
+                .as_ref()
+                .map(|done| done.run)
+                != Some(run)
+        {
+            return Err(projection::failure(sdk::Error::Stale));
+        }
         session
             .submit_with_admission(content, host_context, client_input_id, admission, admitted)
             .await

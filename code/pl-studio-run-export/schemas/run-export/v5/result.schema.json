@@ -1,0 +1,703 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anywork.dev/schemas/run-export/v5/result.schema.json",
+  "title": "ResultV5",
+  "description": "Terminal report with independent execution, settlement, artifact, and shutdown facts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "rootThreadId",
+    "executionOutcome",
+    "exitCode",
+    "startedAt",
+    "finishedAt",
+    "build",
+    "timing",
+    "finalText",
+    "traceComplete",
+    "usageComplete",
+    "costComplete",
+    "trace",
+    "usage",
+    "settlement",
+    "artifacts",
+    "shutdown",
+    "executionError"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 5
+    },
+    "runId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "rootThreadId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "executionOutcome": {
+      "enum": [
+        "completed",
+        "blockedOnInput",
+        "budgetExceeded",
+        "failed",
+        "cancelled",
+        null
+      ]
+    },
+    "exitCode": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "startedAt": {
+      "$ref": "../v4/result.schema.json#/$defs/utcTimestamp"
+    },
+    "finishedAt": {
+      "$ref": "../v4/result.schema.json#/$defs/utcTimestamp"
+    },
+    "build": {
+      "$ref": "../v4/result.schema.json#/$defs/BuildInfoV4"
+    },
+    "timing": {
+      "$ref": "../v4/result.schema.json#/$defs/TimingReportV4"
+    },
+    "finalText": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "traceComplete": {
+      "type": "boolean"
+    },
+    "usageComplete": {
+      "type": "boolean"
+    },
+    "costComplete": {
+      "type": "boolean"
+    },
+    "trace": {
+      "$ref": "../v4/result.schema.json#/$defs/TraceSummaryV4"
+    },
+    "usage": {
+      "oneOf": [
+        {
+          "$ref": "../v4/result.schema.json#/$defs/UsageExportV4"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "settlement": {
+      "$ref": "#/$defs/SettlementReport"
+    },
+    "artifacts": {
+      "$ref": "#/$defs/ArtifactReport"
+    },
+    "shutdown": {
+      "$ref": "#/$defs/StudioShutdownReport"
+    },
+    "executionError": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ExecutionErrorV5"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "ExecutionErrorV5": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "code",
+        "message",
+        "turnFailure"
+      ],
+      "properties": {
+        "stage": {
+          "enum": [
+            "preflight",
+            "startup",
+            "turn"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "turnFailure": {
+          "oneOf": [
+            {
+              "$ref": "../v4/result.schema.json#/$defs/TurnFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stage": {
+                "enum": [
+                  "preflight",
+                  "startup"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "turnFailure": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoverageStatus": {
+      "enum": [
+        "notApplicable",
+        "complete",
+        "partial"
+      ]
+    },
+    "MissingObligation": {
+      "enum": [
+        "finalCut",
+        "reliableDelivery",
+        "directory",
+        "current",
+        "history",
+        "calls"
+      ]
+    },
+    "MemberSettlement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "threadId",
+        "status",
+        "missingObligations"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "settled",
+            "spawnAborted",
+            "missing"
+          ]
+        },
+        "missingObligations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MissingObligation"
+          },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "missing"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missingObligations": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "settled"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missingObligations": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "spawnAborted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missingObligations": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SettlementReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "members"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/CoverageStatus"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemberSettlement"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "notApplicable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "members": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "members": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "settled",
+                        "spawnAborted"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CaptureError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "RequiredPersistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "status"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ShutdownResourceId"
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "unconfirmed",
+            "failed"
+          ]
+        }
+      }
+    },
+    "CoverageReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "threadId"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "memberRegistration",
+            "memberSettlement",
+            "requiredPersistence",
+            "history",
+            "inferenceReceipts",
+            "acceptedEvents",
+            "traceSeal"
+          ]
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ArtifactReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "requiredPersistence",
+        "captureError",
+        "coverageReasons"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/CoverageStatus"
+        },
+        "requiredPersistence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RequiredPersistence"
+          }
+        },
+        "captureError": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CaptureError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coverageReasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CoverageReason"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "notApplicable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requiredPersistence": {
+                "maxItems": 0
+              },
+              "captureError": {
+                "type": "null"
+              },
+              "coverageReasons": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requiredPersistence": {
+                "items": {
+                  "properties": {
+                    "status": {
+                      "const": "committed"
+                    }
+                  }
+                }
+              },
+              "captureError": {
+                "type": "null"
+              },
+              "coverageReasons": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "StudioShutdownReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "issues",
+        "persistence",
+        "resources"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "notStarted",
+            "clean",
+            "degraded"
+          ]
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "../v4/result.schema.json#/$defs/StudioShutdownIssue"
+          }
+        },
+        "persistence": {
+          "$ref": "../v4/result.schema.json#/$defs/StudioPendingPersistence"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceCloseReport"
+          }
+        }
+      }
+    },
+    "ShutdownResourceId": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "ownerId",
+        "agentId",
+        "epoch",
+        "resourceId"
+      ],
+      "properties": {
+        "domain": {
+          "enum": [
+            "runtime",
+            "lifecycle",
+            "session",
+            "thread",
+            "program",
+            "acp",
+            "reliableDelivery",
+            "observation",
+            "directory",
+            "current",
+            "history",
+            "calls",
+            "productDatabase",
+            "callsDatabase",
+            "runExport",
+            "localExecutor",
+            "remoteExecutor",
+            "mcp",
+            "lsp",
+            "ssh",
+            "authentication",
+            "catalog",
+            "titles",
+            "recovery",
+            "bot",
+            "bridge",
+            "update",
+            "instanceLock"
+          ]
+        },
+        "ownerId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "epoch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "resourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ResourceCloseReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "operation",
+        "status",
+        "release",
+        "blockedBy",
+        "issues",
+        "elapsedMs",
+        "remainingMs"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ShutdownResourceId"
+        },
+        "operation": {
+          "enum": [
+            "sealAdmission",
+            "requestStop",
+            "settle",
+            "flushThrough",
+            "finalize",
+            "close"
+          ]
+        },
+        "status": {
+          "enum": [
+            "closed",
+            "failed",
+            "blocked",
+            "timedOut",
+            "notStarted"
+          ]
+        },
+        "release": {
+          "enum": [
+            "released",
+            "retained",
+            "unknown"
+          ]
+        },
+        "blockedBy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShutdownResourceId"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShutdownIssue"
+          }
+        },
+        "elapsedMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remainingMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "ShutdownIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "sourceCode",
+        "correlationId",
+        "retryable",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "thread",
+            "threadAssembly",
+            "program",
+            "taskPanicked",
+            "taskCancelled",
+            "observation",
+            "storage",
+            "database",
+            "io",
+            "persistenceGap",
+            "deadlineExceeded",
+            "unclassified"
+          ]
+        },
+        "sourceCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "correlationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -165,31 +165,42 @@ pub(crate) fn discover(
         } => {
             let limit = super::page_limit(limit, 20, 50)?;
             let query = query.as_deref().unwrap_or_default().trim().to_lowercase();
-            let encoded = serde_json::to_vec(&(
-                &query,
-                catalog
-                    .iter()
-                    .map(|entry| {
-                        (
-                            entry.instance_id.as_bytes(),
-                            &entry.declaration,
-                            matches!(entry.exposure, ToolExposure::Program { parallel: true }),
-                            entry.execution,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            ))
-            .map_err(ToolError::new)?;
-            let generation = hex::encode(Sha256::digest(&encoded));
-            catalog.retain(|entry| {
-                entry.declaration.tool_id.to_lowercase().contains(&query)
-                    || entry
-                        .declaration
-                        .definition
-                        .name()
-                        .to_lowercase()
-                        .contains(&query)
-            });
+            let matches = catalog
+                .iter()
+                .copied()
+                .filter(|entry| {
+                    entry.declaration.tool_id.to_lowercase().contains(&query)
+                        || entry
+                            .declaration
+                            .definition
+                            .name()
+                            .to_lowercase()
+                            .contains(&query)
+                })
+                .collect::<Vec<_>>();
+            // A terminal first page neither validates nor produces a cursor. Avoid encoding
+            // every tool schema on this path. Other pages still bind the full catalog.
+            let generation = if cursor.is_some() || matches.len() > limit {
+                let encoded = serde_json::to_vec(&(
+                    &query,
+                    catalog
+                        .iter()
+                        .map(|entry| {
+                            (
+                                entry.instance_id.as_bytes(),
+                                &entry.declaration,
+                                matches!(entry.exposure, ToolExposure::Program { parallel: true }),
+                                entry.execution,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ))
+                .map_err(ToolError::new)?;
+                hex::encode(Sha256::digest(&encoded))
+            } else {
+                String::new()
+            };
+            let catalog = matches;
             let start = super::page_start(cursor.as_deref(), &generation, catalog.len())?;
             let end = (start + limit).min(catalog.len());
             let tools = catalog[start..end]

@@ -317,6 +317,7 @@ async fn main() -> Result<()> {
         ),
     };
     let options = FixtureOptions {
+        omit_accepted_bodies: false,
         request_body_limit: (scenario == "timeline-history-20k")
             .then_some(GUI_TIMELINE_HISTORY_20K_REQUEST_BODY_BYTES),
         web_search: (scenario == "web-search").then_some(WebSearchOptions { fault }),

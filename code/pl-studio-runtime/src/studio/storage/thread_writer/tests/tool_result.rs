@@ -551,7 +551,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         .tasks
         .insert(program.id.clone(), program.clone());
     export.state.context.revision = 1;
-    export.state.context.records = Arc::from([ack]);
+    export.state.context.records = [ack].into();
     let effect = Arc::make_mut(&mut export.effect);
     effect.tasks = Arc::from([program.clone()]);
     effect.context = Some(ContextChange::Append {

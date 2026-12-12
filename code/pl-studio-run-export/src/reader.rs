@@ -18,7 +18,7 @@ use super::types::{
 pub struct ExportedCompletionRecord {
     pub source: EventSourceV4,
     pub header: ChatItemHeaderExportV4,
-    pub header_payload_fingerprint: String,
+    pub header_payload_fingerprint: [u8; 32],
     pub atom: HistoryEventMeta,
     pub payload: ExportedBlobV4,
     pub contents_manifest: ExportedBlobV4,
@@ -154,12 +154,12 @@ fn original_fingerprint(
     header: &ExportedHistoryEventHeaderV4,
     payload: &ExportedBlobV4,
     contents_manifest: &ExportedBlobV4,
-) -> Result<String> {
+) -> Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(serde_json::to_vec(header)?);
     hasher.update(payload.sha256.as_bytes());
     hasher.update(contents_manifest.sha256.as_bytes());
-    Ok(hex::encode(hasher.finalize()))
+    Ok(hasher.finalize().into())
 }
 
 /// Verifies the file by reference before streaming the opened handle to the export sink.

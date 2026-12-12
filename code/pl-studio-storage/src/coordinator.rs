@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use tokio::sync::{Notify, watch};
 
 use crate::current_file::{CurrentFile, LegacyCurrentCodec};
-use crate::current_writer::CurrentHealth;
+use crate::current_writer::{CurrentHealth, CurrentSaveReceipt};
 use crate::history::{HistoryLimits, HistoryReader, HistoryStore, HistoryStoreShare};
 use crate::thread_writer::{HistoryChannel, TerminalMaterialRetention};
 
@@ -1337,6 +1337,84 @@ impl ThreadPersistenceCoordinator {
 
     pub async fn retry_notified(&self) {
         self.0.retry.notified().await;
+    }
+
+    /// Flush each registered History channel's currently admitted effect prefix.
+    /// The successful value is an effect sequence, not a History event position
+    /// or an export cut. A failed owner does not cancel the others.
+    pub async fn flush_admitted_history(&self) -> BTreeMap<String, Result<u64>> {
+        let owners: Vec<_> = {
+            let registry = self
+                .0
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry
+                .entries
+                .iter()
+                .filter(|(_, entry)| !entry.incarnations.is_empty())
+                .map(|(thread_id, entry)| (thread_id.clone(), entry.channel.clone()))
+                .collect()
+        };
+        // History acknowledgment reports acquire progress -> registry; never
+        // freeze a channel while holding the registry lock.
+        let targets: Vec<_> = owners
+            .into_iter()
+            .map(|(id, channel)| {
+                let target = channel.freeze_admitted_prefix();
+                (id, channel, target)
+            })
+            .collect();
+        futures::future::join_all(targets.into_iter().map(|(id, channel, target)| async move {
+            let result = channel.flush_admitted_prefix(&id, &target).await;
+            (id, result)
+        }))
+        .await
+        .into_iter()
+        .collect()
+    }
+
+    /// Flush each Current writer's latest admitted epoch/revision independently.
+    /// Unbound registrations have no admitted source; successful receipts are
+    /// atomic saves, not a final handoff or a claim that the writer has stopped.
+    pub async fn flush_admitted_current(&self) -> BTreeMap<String, Result<CurrentSaveReceipt>> {
+        let owners: Vec<_> = {
+            let registry = self
+                .0
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry
+                .entries
+                .iter()
+                .filter_map(|(thread_id, entry)| {
+                    entry
+                        .current
+                        .as_ref()
+                        .map(|owner| (thread_id.clone(), owner.writer.clone()))
+                })
+                .collect()
+        };
+        let targets: Vec<_> = owners
+            .into_iter()
+            .filter_map(|(id, writer)| {
+                let target = writer.freeze_admitted_prefix()?;
+                Some((id, writer, target))
+            })
+            .collect();
+        futures::future::join_all(targets.into_iter().map(|(id, writer, target)| async move {
+            let result = writer.flush_write_target(&target).await.with_context(|| {
+                format!(
+                    "Thread {id} Current did not confirm epoch {} revision {}",
+                    target.runtime_epoch(),
+                    target.revision()
+                )
+            });
+            (id, result)
+        }))
+        .await
+        .into_iter()
+        .collect()
     }
 
     pub async fn wait_for_drain(&self) -> Result<()> {

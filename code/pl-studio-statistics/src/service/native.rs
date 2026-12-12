@@ -79,9 +79,11 @@ pub struct NativeStatisticsSink {
 impl ApiCallEventSink for NativeStatisticsSink {
     fn publish(&self, receipt: ApiCallEvent) {
         let Some(lease) = self.lease.upgrade() else {
+            self.storage.record_rejected_receipt();
             return;
         };
         let Some(service) = lease.service.upgrade() else {
+            self.storage.record_rejected_receipt();
             return;
         };
         let lifecycle = service
@@ -91,6 +93,8 @@ impl ApiCallEventSink for NativeStatisticsSink {
         let state = lease.state();
         if !lifecycle.closed && !state.ended && state.rejection.is_none() {
             self.storage.publish(receipt);
+        } else {
+            self.storage.record_rejected_receipt();
         }
     }
 }

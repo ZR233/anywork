@@ -14,7 +14,7 @@ pub use tokio_util::sync::CancellationToken;
 use self::presentation::PresentationPart;
 pub mod presentation;
 use crate::context::{
-    ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
+    ContextContent, ContextRecords, ContextSnapshot, ContextSource, OpaquePayload,
 };
 
 mod call_port;
@@ -2516,26 +2516,25 @@ impl PreviousContextUsage {
         let Some(expected) = &self.origin.input_hash else {
             return false;
         };
-        let Some(prefix) = request
-            .context
-            .records
-            .get(..self.origin.input_record_count)
-        else {
-            return false;
-        };
-        if request.context.records[self.origin.input_record_count..]
-            .iter()
-            .any(|record| {
-                matches!(
-                    record.source,
-                    ContextSource::Instruction | ContextSource::InstructionSnapshot { .. }
-                )
-            })
+        let records = &request.context.records;
+        let count = self.origin.input_record_count;
+        if count > records.len()
+            || records
+                .iter()
+                .rev()
+                .take(records.len() - count)
+                .any(|record| {
+                    matches!(
+                        record.source,
+                        ContextSource::Instruction | ContextSource::InstructionSnapshot { .. }
+                    )
+                })
         {
             return false;
         }
-        model_input_hash(
-            prefix,
+        input_prefix_hash(
+            records,
+            count,
             &request.tools,
             request.tool_call_mode,
             &request.solo_tool_ids,
@@ -2546,15 +2545,117 @@ impl PreviousContextUsage {
 
 /// Immutable input prefix and tool plan identity; no producer contents enter diagnostics.
 pub fn model_input_hash(
-    records: &[ContextRecord],
+    records: &ContextRecords,
     tools: &[ModelToolDeclaration],
     mode: crate::model::ToolCallMode,
     solo: &[String],
 ) -> Result<String, serde_json::Error> {
+    input_prefix_hash(records, records.len(), tools, mode, solo)
+}
+
+fn input_prefix_hash(
+    records: &ContextRecords,
+    count: usize,
+    tools: &[ModelToolDeclaration],
+    mode: crate::model::ToolCallMode,
+    solo: &[String],
+) -> Result<String, serde_json::Error> {
+    use sha2::Digest;
+    use std::io::{self, Write};
+
+    #[derive(Default)]
+    struct HashWriter(sha2::Sha256);
+    impl Write for HashWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     let mode = match mode {
         crate::model::ToolCallMode::Sequential => "sequential",
         crate::model::ToolCallMode::Parallel => "parallel",
     };
-    let bytes = serde_json::to_vec(&(records, tools, mode, solo))?;
-    Ok(crate::context::content_hash(&bytes))
+    // Resume the original JSON tuple [[record,...],tools,mode,solo] at an immutable
+    // record boundary. Tool selection and visibility are always checked afresh.
+    let (start, prefix) = records.input_checkpoint(count).unwrap_or_else(|| {
+        let mut prefix = sha2::Sha256::new();
+        prefix.update(b"[[");
+        (0, prefix)
+    });
+    let mut sink = io::BufWriter::new(HashWriter(prefix));
+    for index in start..count {
+        if index != 0 {
+            sink.write_all(b",").map_err(serde_json::Error::io)?;
+        }
+        serde_json::to_writer(&mut sink, &records[index])?;
+    }
+    if count == records.len() {
+        sink.flush().map_err(serde_json::Error::io)?;
+        records.remember_input(&sink.get_ref().0);
+    }
+    sink.write_all(b"],").map_err(serde_json::Error::io)?;
+    serde_json::to_writer(&mut sink, tools)?;
+    sink.write_all(b",").map_err(serde_json::Error::io)?;
+    serde_json::to_writer(&mut sink, mode)?;
+    sink.write_all(b",").map_err(serde_json::Error::io)?;
+    serde_json::to_writer(&mut sink, solo)?;
+    sink.write_all(b"]").map_err(serde_json::Error::io)?;
+    let hash = sink
+        .into_inner()
+        .map_err(|error| serde_json::Error::io(error.into_error()))?;
+    Ok(crate::context::finish_content_hash(hash.0))
+}
+
+#[cfg(test)]
+mod input_hash_tests {
+    use super::*;
+    use crate::context::ContextRecord;
+    use crate::model::ToolCallMode;
+
+    #[test]
+    fn streamed_hash_matches_persisted_json_for_empty_partial_and_full_prefixes() {
+        let make_record = |id: &str| ContextRecord {
+            id: id.into(),
+            turn_id: None,
+            source: ContextSource::User,
+            content: vec![ContextContent::Text {
+                text: "中文\n".repeat(2048).into(),
+            }],
+            tool_data: Default::default(),
+            tool_calls: Vec::new(),
+        };
+        let input = vec![make_record("first"), make_record("second")];
+        let records: ContextRecords = input.clone().into();
+        let solo = vec![String::from("solo")];
+        let tools: &[ModelToolDeclaration] = &[];
+        let mut fork = records.clone();
+        model_input_hash(&fork, tools, ToolCallMode::Parallel, &solo).unwrap();
+        fork.push(make_record("third"));
+        for count in [2, 3] {
+            let expected =
+                serde_json::to_vec(&(&fork.to_vec()[..count], tools, "parallel", &solo)).unwrap();
+            assert_eq!(
+                input_prefix_hash(&fork, count, tools, ToolCallMode::Parallel, &solo).unwrap(),
+                crate::context::content_hash(&expected)
+            );
+        }
+        fork.insert(1, make_record("inserted"));
+        let expected = serde_json::to_vec(&(fork.to_vec(), tools, "parallel", &solo)).unwrap();
+        assert_eq!(
+            model_input_hash(&fork, tools, ToolCallMode::Parallel, &solo).unwrap(),
+            crate::context::content_hash(&expected)
+        );
+        for count in 0..=input.len() {
+            let bytes = serde_json::to_vec(&(&input[..count], tools, "parallel", &solo)).unwrap();
+            assert_eq!(
+                input_prefix_hash(&records, count, tools, ToolCallMode::Parallel, &solo).unwrap(),
+                crate::context::content_hash(&bytes)
+            );
+        }
+    }
 }

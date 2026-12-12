@@ -553,3 +553,203 @@ async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_sessi
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn admission_races_shutdown_without_reopening_an_old_generation() {
+    use crate::session::SessionTable;
+    use any_agent::thread::input::{InputPurpose, ThreadInput};
+    use pl_studio_session::session_state::PreparedResources;
+    use pl_tool::collaboration::control::AgentCallContext;
+    use std::sync::Barrier;
+
+    let table = SessionTable::new();
+    table
+        .push_assignment(SessionAssignment::child_factory(children::TestChildFactory))
+        .unwrap();
+    let session = crate::SessionId::new("shutdown-race").unwrap();
+    let owner = table.materialize(&session).unwrap();
+    let thread = AgentHost::start_current("resident".into(), None).unwrap();
+    register_member(&owner, "resident", None, thread.clone());
+    let caller = AgentCallContext {
+        caller: crate::AgentId::new("agent-resident").unwrap(),
+        call_id: "racing-spawn".into(),
+        cancellation: CancellationToken::new(),
+    };
+
+    // A reservation established before the cut is still owned afterwards. A
+    // concurrent reservation either reaches the same owned state or is rejected.
+    let cancellation = CancellationToken::new();
+    let reserve = |owner: &SessionRuntime, id: &str, cancellation: CancellationToken| {
+        owner.0.reserve_member(id, None, |_| {
+            (
+                PreparedResources::Native(Arc::new(NativeResources::default())),
+                cancellation,
+            )
+        })
+    };
+    let prior = reserve(&owner, "before", cancellation.clone()).unwrap();
+    let barrier = Barrier::new(3);
+    let ((raced, admitted), child) = std::thread::scope(|scope| {
+        let prepare = scope.spawn(|| {
+            barrier.wait();
+            let attempt = reserve(&owner, "raced", CancellationToken::new());
+            let registered = owner.0.state().session.activation.is_creating("raced");
+            (attempt, registered)
+        });
+        let spawn = scope.spawn(|| {
+            barrier.wait();
+            owner.reserve_child(&caller)
+        });
+        barrier.wait();
+        table.seal_admission();
+        (prepare.join().unwrap(), spawn.join().unwrap())
+    });
+    assert_eq!(raced.is_ok(), admitted);
+    if let Err(error) = &raced {
+        assert!(matches!(error, ThreadAssemblyError::Closed), "{error:?}");
+    }
+    if let Ok((_, reservation)) = &child {
+        let state = owner.0.state();
+        assert!(state.session.activation.is_preparing_child(&reservation.id));
+        assert!(state.session.is_unpublished_child(&reservation.id));
+        assert!(
+            state
+                .session
+                .require_workspace_binding(&reservation.id, &reservation.cancellation)
+                .is_ok(),
+            "already admitted preparation still owns its workspace handoff"
+        );
+    } else {
+        assert!(matches!(child, Err(ThreadAssemblyError::Closed)));
+        assert!(
+            owner
+                .0
+                .state()
+                .session
+                .unpublished_children()
+                .next()
+                .is_none()
+        );
+    }
+    assert!(matches!(
+        owner.reserve_child(&caller),
+        Err(ThreadAssemblyError::Closed)
+    ));
+    assert!(owner.0.state().session.activation.is_creating("before"));
+    assert!(
+        !cancellation.is_cancelled(),
+        "seal does not cancel existing preparation"
+    );
+    assert!(matches!(
+        table.materialize(&session),
+        Err(ThreadAssemblyError::Closed)
+    ));
+    assert!(matches!(
+        reserve(&owner, "after", CancellationToken::new()),
+        Err(ThreadAssemblyError::Closed)
+    ));
+    let late = thread
+        .submit_input(
+            ThreadInput {
+                purpose: InputPurpose::Message,
+                id: "post-seal".into(),
+                payload: any_agent::context::OpaquePayload::text("post-seal"),
+                context: vec![ContextContent::Text {
+                    text: "must not be accepted".into(),
+                }],
+            },
+            None,
+        )
+        .await;
+    assert!(matches!(late, Err(ThreadError::Closed)), "{late:?}");
+    assert!(
+        thread
+            .snapshot()
+            .inputs
+            .iter()
+            .all(|input| input.input.id != "post-seal")
+    );
+    drop((prior, raced, child));
+
+    let report = owner.close_session().await;
+    assert!(report.succeeded(), "{report:?}");
+    assert!(
+        report
+            .members
+            .iter()
+            .any(|member| member.thread_id == "resident"
+                && member.close.resource.epoch == Some(thread.runtime_epoch())
+                && member.execution_stopped)
+    );
+    assert!(matches!(
+        table.materialize(&session),
+        Err(ThreadAssemblyError::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn failed_member_blocks_its_parent_but_not_its_sibling() {
+    use pl_studio_protocol::prelude::CloseStatus;
+
+    let owner = SessionRuntime::default();
+    let control = CloseControl::install(&owner, "failed-child", true);
+    let root = AgentHost::start_current("root".into(), None).unwrap();
+    let failed = AgentHost::start_current("failed-child".into(), None).unwrap();
+    let healthy = AgentHost::start_current("healthy-child".into(), None).unwrap();
+    register_member(&owner, "root", None, root.clone());
+    register_member(&owner, "failed-child", Some("root"), failed.clone());
+    register_member(&owner, "healthy-child", Some("root"), healthy.clone());
+
+    let report = owner.close_session().await;
+    let member = |id: &str| {
+        report
+            .members
+            .iter()
+            .find(|member| member.thread_id == id)
+            .unwrap()
+    };
+    let blocked = member("root");
+    let failure = member("failed-child");
+    let closed = member("healthy-child");
+    assert_eq!(blocked.close.status, CloseStatus::Blocked);
+    assert_eq!(
+        blocked.close.blocked_by.as_slice(),
+        std::slice::from_ref(&failure.close.resource)
+    );
+    assert!(
+        blocked.errors.is_empty(),
+        "dependency blockage is not another cause"
+    );
+    assert_eq!(failure.close.status, CloseStatus::Failed);
+    assert_eq!(failure.close.resource.epoch, Some(failed.runtime_epoch()));
+    assert!(failure.errors.iter().any(|error| matches!(
+        error,
+        ThreadAssemblyError::Resource {
+            operation: "close member observation",
+            ..
+        }
+    )));
+    assert!(closed.close.is_released());
+    assert_eq!(healthy.snapshot().lifecycle, ThreadLifecycle::Closed);
+    assert!(owner.observed_thread("healthy-child").is_none());
+    assert!(
+        owner
+            .observed_thread("failed-child")
+            .unwrap()
+            .same_instance(&failed)
+    );
+    assert!(owner.observed_thread("root").unwrap().same_instance(&root));
+
+    control.fail.store(false, Ordering::SeqCst);
+    let retried = owner.close_session().await;
+    assert!(retried.succeeded(), "{retried:?}");
+    let still_closed = retried
+        .members
+        .iter()
+        .find(|member| member.thread_id == "healthy-child")
+        .unwrap();
+    assert!(
+        Arc::ptr_eq(still_closed, closed),
+        "retry must reuse the original retired receipt"
+    );
+}

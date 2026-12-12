@@ -28,13 +28,13 @@ def dimension(estimated=(), confirmed=(), *, zeros=0, unknown=0, incomplete=Fals
     }
 
 
-def test_formal_v4_golden_validates_with_packaged_canonical_schemas():
+def test_current_archive_and_unchanged_v4_events_validate_with_packaged_schemas(archive):
     golden = (
         Path(__file__).resolve().parents[3] / "code/pl-studio-run-export/tests/fixtures/run-export/v4"
     )
     validators = _validators()
     for kind, filename in (("run", "run.json"), ("result", "result.json")):
-        validators[kind].validate(json.loads((golden / filename).read_text()))
+        validators[kind].validate(json.loads((archive / filename).read_text()))
     for line in (golden / "events.jsonl").read_text().splitlines():
         validators["events"].validate(json.loads(line))
 
@@ -103,9 +103,11 @@ def test_report_has_no_known_zero_without_any_known_records():
     assert result["knownActualCostUsd"] is None
 
 
-@pytest.mark.parametrize("version", [3, 5])
-@pytest.mark.parametrize("target", ["run", "events", "result"])
-def test_reject_non_v4_at_each_version_boundary(archive, version, target):
+@pytest.mark.parametrize(
+    ("target", "version"),
+    [("run", 3), ("run", 5), ("events", 3), ("events", 5), ("result", 4), ("result", 6)],
+)
+def test_reject_old_and_future_versions_at_each_boundary(archive, target, version):
     if target == "events":
         events = [json.loads(line) for line in (archive / "events.jsonl").read_text().splitlines()]
         events[0]["schemaVersion"] = version

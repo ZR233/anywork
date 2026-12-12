@@ -18,23 +18,32 @@ class AnywkSetupError(RuntimeError):
 
 
 class AnywkArtifactError(RuntimeError):
-    """导出、关闭或产物验证失败。"""
+    """导出或产物验证失败。"""
+
+
+class AnywkShutdownError(RuntimeError):
+    """产物完整，但原生关闭失败。"""
 
 
 ERROR_POLICY = {
     "AnywkSetupError": {"should_retry": False, "should_grade": False, "has_valid_reward": False},
     "AnywkArtifactError": {"should_retry": False, "should_grade": True, "has_valid_reward": False},
+    "AnywkShutdownError": {"should_retry": False, "should_grade": True, "has_valid_reward": False},
 }
 
 
-def classify_failure(exit_code: int, result: dict | None) -> type[RuntimeError]:
+def classify_failure(
+    exit_code: int, result: dict | None, *, artifacts_validated: bool = False
+) -> type[RuntimeError]:
     if exit_code in (2, 11):
         return AnywkSetupError
-    if exit_code in (12, 13):
+    if exit_code == 12:
         return AnywkArtifactError
+    if exit_code == 13:
+        return AnywkShutdownError if artifacts_validated else AnywkArtifactError
     if exit_code != 10 or result is None:
         return NonZeroAgentExitCodeError
-    failure = (result.get("error") or {}).get("turnFailure") or {}
+    failure = (result.get("executionError") or {}).get("turnFailure") or {}
     if failure.get("category") not in ("provider", "providerCapacity"):
         return NonZeroAgentExitCodeError
     kind, code, status = (failure.get(k) for k in ("providerKind", "code", "httpStatus"))

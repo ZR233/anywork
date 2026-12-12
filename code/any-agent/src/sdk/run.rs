@@ -458,12 +458,7 @@ impl TurnObserver {
             else {
                 continue;
             };
-            if batch
-                .view
-                .attempts
-                .iter()
-                .any(|attempt| attempt.attempt_id == *attempt_id && attempt.turn_id == *turn_id)
-            {
+            if batch.turn_for_attempt(attempt_id) == Some(turn_id.as_str()) {
                 self.items.push_back(if *replace {
                     TurnStreamItem::TextReplaced {
                         item_id: item_id.clone(),

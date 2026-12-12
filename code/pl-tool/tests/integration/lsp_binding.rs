@@ -1005,6 +1005,8 @@ async fn file_diagnostics_sync_disk_saves_using_negotiated_options() -> anyhow::
 #[tokio::test]
 async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition()
 -> anyhow::Result<()> {
+    use pl_lsp::runtime::LspRuntimeError;
+
     let directory = tempfile::tempdir()?;
     tokio::fs::write(directory.path().join("source.fixture"), "fixture").await?;
     let owner = LspRuntimeRegistry::new();
@@ -1026,7 +1028,7 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
     let a_path = write_config(a_defaults.path(), "fixture", a_config).await?;
     let b_path = write_config(b_defaults.path(), "fixture", b_config).await?;
     let mut global_updates = owner.subscribe();
-    let _a_lease = a
+    let a_lease = a
         .acquire_workspace(
             directory.path(),
             Some(Arc::new(ExecutorLspHost::new(executor_a.clone(), root)?)),
@@ -1034,7 +1036,7 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
         )
         .await?;
     tokio::time::timeout(std::time::Duration::from_secs(5), global_updates.recv()).await??;
-    let _b_lease = b
+    let b_lease = b
         .acquire_workspace(
             directory.path(),
             Some(Arc::new(ExecutorLspHost::new(executor_b.clone(), root)?)),
@@ -1102,7 +1104,38 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
     .await;
     let shutdown = owner.shutdown().await;
     observed?;
-    shutdown?;
+    // Closing A's executor first can reap its server before the registry
+    // completes the LSP handshake. That diagnostic must not imply retention,
+    // nor excuse a failed handshake on the still-live B partition.
+    match shutdown {
+        Ok(()) => {}
+        Err(LspRuntimeError::ReleasedWithIssues { issues })
+            if !issues.is_empty() && issues.iter().all(|issue| {
+                matches!(
+                    issue.as_ref(),
+                    LspRuntimeError::ShutdownStep {
+                        step: "LSP 'shutdown' request failed" | "LSP 'exit' notification failed",
+                        source,
+                    } if matches!(
+                        source.downcast_ref::<LspRuntimeError>(),
+                        Some(LspRuntimeError::Unavailable(_))
+                    )
+                )
+            }) => {}
+        Err(error) => return Err(error.into()),
+    }
+    anyhow::ensure!(a_lease.is_closed() && b_lease.is_closed());
+    let b_messages = log_messages(&directory.path().join("b.jsonl")).await?;
+    let b_restart = b_messages
+        .iter()
+        .rposition(|message| message["method"] == "fixture/start")
+        .expect("B restarted before global shutdown");
+    let b_close: Vec<_> = b_messages[b_restart + 1..]
+        .iter()
+        .filter_map(|message| message["method"].as_str())
+        .filter(|method| matches!(*method, "shutdown" | "exit"))
+        .collect();
+    anyhow::ensure!(b_close == ["shutdown", "exit"], "{b_close:?}");
     anyhow::ensure!(!b.has_ready_servers(directory.path()).await);
     anyhow::ensure!(
         owner.execution_scope_for(&Executor::local()?).is_err(),

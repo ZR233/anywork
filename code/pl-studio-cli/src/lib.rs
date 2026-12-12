@@ -15,9 +15,9 @@ pub use signals::SignalListener;
 
 use anyhow::{Result, ensure};
 use pl_studio_run_export::{
-    BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, ManifestConfiguration,
-    RESULT_SCHEMA_VERSION, ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunExporter,
-    TimingReportV4, format_utc_rfc3339,
+    BuildInfoV4, CaptureError, CoverageStatus, ExecutionErrorStage, ExecutionErrorV5,
+    ExecutionOutcome, ManifestConfiguration, PersistenceReceiptStatus, RESULT_SCHEMA_VERSION,
+    ResultV5, RunExportOptions, RunExportReport, RunExporter, TimingReportV4, format_utc_rfc3339,
 };
 use pl_studio_runtime::history::{
     HISTORY_PROTOCOL_VERSION, HistoryBusinessRowHead, HistoryCut, HistoryDemand, HistoryReader,
@@ -79,7 +79,7 @@ pub struct ExecutionReport {
     pub error: Option<ExecutionError>,
     pub shutdown: StudioShutdownReport,
     pub export: Option<RunExportReport>,
-    pub export_error: Option<ExecutionErrorV4>,
+    pub export_error: Option<CaptureError>,
 }
 
 impl ExecutionReport {
@@ -98,11 +98,18 @@ impl ExecutionReport {
     }
 
     fn shutdown_failed(&self) -> bool {
-        let not_started_before_runtime = self.submission.is_none()
+        let not_started = self.submission.is_none()
+            && self
+                .export
+                .as_ref()
+                .is_none_or(|export| export.root_thread_id.is_none())
+            && self.observation.is_none()
             && self.shutdown.outcome == StudioShutdownOutcome::NotStarted
-            && (matches!(self.error, Some(ExecutionError::Startup(_)))
-                || self.export_error.is_some());
-        (self.shutdown.outcome != StudioShutdownOutcome::Clean && !not_started_before_runtime)
+            && !matches!(
+                self.error,
+                Some(ExecutionError::Input(_) | ExecutionError::Runtime(_))
+            );
+        (self.shutdown.outcome != StudioShutdownOutcome::Clean && !not_started)
             || self.shutdown.persistence != StudioPendingPersistence::Drained
     }
 
@@ -110,93 +117,65 @@ impl ExecutionReport {
         if self.export_error.is_some() {
             return true;
         }
-        let Some(exp) = &self.export else {
+        let Some(export) = &self.export else {
             return false;
         };
-        if exp.failure.is_some() {
+        if export.artifacts.capture_error.is_some() || !export.artifacts.coverage_reasons.is_empty()
+        {
             return true;
         }
-        // Keep pre-member StartupFailed / Cancelled / InvalidInput exit codes when no run root was created.
-        let stopped_before_root =
-            self.submission.is_none() && (self.signal.is_some() || self.error.is_some());
-        !stopped_before_root && (!exp.trace_complete || !exp.trace.sealed)
+        let has_root = self.submission.is_some() || export.root_thread_id.is_some();
+        if !has_root && export.artifacts.status == CoverageStatus::NotApplicable {
+            return false;
+        }
+        export.artifacts.status != CoverageStatus::Complete
+            || export
+                .artifacts
+                .required_persistence
+                .iter()
+                .any(|receipt| receipt.status != PersistenceReceiptStatus::Committed)
+            || export.settlement.status != CoverageStatus::Complete
+            || !export.trace_complete
+            || !export.trace.sealed
+            || export.trace.events_sha256.is_none()
     }
 
     pub fn exit_code(&self) -> u8 {
+        if self.export_failed() {
+            return 12;
+        }
         if self.shutdown_failed() {
             return 13;
         }
-        if self.export_failed() {
-            return 12;
+        match self.observed_outcome() {
+            Some(ExecutionOutcome::Completed) => {
+                // A final text read error can fail the CLI without changing the Turn terminal.
+                return if self.error.is_some() { 11 } else { 0 };
+            }
+            Some(ExecutionOutcome::BlockedOnInput) => return 3,
+            Some(ExecutionOutcome::BudgetExceeded) => return 4,
+            Some(ExecutionOutcome::Failed) => return 10,
+            Some(ExecutionOutcome::Cancelled) => return 14,
+            None => {}
         }
         if let Some(signal) = self.signal {
             return signal.exit_code();
         }
-        if let Some(error) = &self.error {
-            return match error {
-                ExecutionError::Input(_) => 2,
-                ExecutionError::Startup(error) => match error.kind {
-                    StudioStartupErrorKind::Configuration
-                    | StudioStartupErrorKind::RecoveryRequired
-                    | StudioStartupErrorKind::PersistentData
-                    | StudioStartupErrorKind::Migration => 2,
-                    StudioStartupErrorKind::Cancelled => 14,
-                    StudioStartupErrorKind::Environment | StudioStartupErrorKind::Internal => 11,
-                },
-                ExecutionError::Runtime(_) => 11,
-            };
-        }
-        if self.waiting_for_interaction() {
-            return 3;
-        }
-        match self.turn().map(|turn| &turn.state) {
-            Some(TurnState::Completed(state)) => match state.completion() {
-                TurnCompletion::Normal => 0,
-                TurnCompletion::InteractionRequested => 3,
+        match &self.error {
+            Some(ExecutionError::Input(_)) => 2,
+            Some(ExecutionError::Startup(error)) => match error.kind {
+                StudioStartupErrorKind::Configuration
+                | StudioStartupErrorKind::RecoveryRequired
+                | StudioStartupErrorKind::PersistentData
+                | StudioStartupErrorKind::Migration => 2,
+                StudioStartupErrorKind::Cancelled => 14,
+                StudioStartupErrorKind::Environment | StudioStartupErrorKind::Internal => 11,
             },
-            Some(TurnState::BudgetLimited(_)) => 4,
-            Some(TurnState::Failed(_)) => 10,
-            Some(TurnState::Cancelled(_)) => 14,
-            _ => 11,
+            Some(ExecutionError::Runtime(_)) | None => 11,
         }
     }
 
-    fn result_outcome(&self) -> ResultOutcome {
-        if self.shutdown_failed() {
-            return ResultOutcome::ShutdownFailed;
-        }
-        if self.export_failed() {
-            return ResultOutcome::ExportFailed;
-        }
-        if self.signal.is_some() {
-            return ResultOutcome::Cancelled;
-        }
-        if let Some(error) = &self.error {
-            return match error {
-                ExecutionError::Input(_) => ResultOutcome::InvalidInput,
-                ExecutionError::Startup(err) => match err.kind {
-                    StudioStartupErrorKind::Cancelled => ResultOutcome::Cancelled,
-                    _ => ResultOutcome::StartupFailed,
-                },
-                ExecutionError::Runtime(_) => ResultOutcome::Failed,
-            };
-        }
-        if self.waiting_for_interaction() {
-            return ResultOutcome::BlockedOnInput;
-        }
-        match self.turn().map(|turn| &turn.state) {
-            Some(TurnState::Completed(state)) => match state.completion() {
-                TurnCompletion::Normal => ResultOutcome::Completed,
-                TurnCompletion::InteractionRequested => ResultOutcome::BlockedOnInput,
-            },
-            Some(TurnState::BudgetLimited(_)) => ResultOutcome::BudgetExceeded,
-            Some(TurnState::Failed(_)) => ResultOutcome::Failed,
-            Some(TurnState::Cancelled(_)) => ResultOutcome::Cancelled,
-            _ => ResultOutcome::Failed,
-        }
-    }
-
-    fn execution_outcome(&self) -> Option<ExecutionOutcome> {
+    fn observed_outcome(&self) -> Option<ExecutionOutcome> {
         if self.waiting_for_interaction() {
             return Some(ExecutionOutcome::BlockedOnInput);
         }
@@ -212,7 +191,16 @@ impl ExecutionReport {
                 TurnState::Queued(_) | TurnState::Running(_) => None,
             };
         }
-        if self.submission.is_some() && self.signal.is_some() {
+        None
+    }
+
+    fn execution_outcome(&self) -> Option<ExecutionOutcome> {
+        if let Some(outcome) = self.observed_outcome() {
+            return Some(outcome);
+        }
+        if self.signal.is_some()
+            || matches!(&self.error, Some(ExecutionError::Startup(error)) if error.kind == StudioStartupErrorKind::Cancelled)
+        {
             return Some(ExecutionOutcome::Cancelled);
         }
         if self.submission.is_some() && matches!(self.error, Some(ExecutionError::Runtime(_))) {
@@ -221,23 +209,27 @@ impl ExecutionReport {
         None
     }
 
-    fn native_execution_error(&self) -> Option<ExecutionErrorV4> {
+    fn native_execution_error(&self) -> Option<ExecutionErrorV5> {
         if let Some(error) = &self.error {
             return Some(match error {
-                ExecutionError::Input(err) => ExecutionErrorV4 {
+                ExecutionError::Input(err) => ExecutionErrorV5 {
                     stage: ExecutionErrorStage::Startup,
                     code: "invalidInput".to_string(),
                     message: format!("{err:#}"),
                     turn_failure: None,
                 },
-                ExecutionError::Startup(err) => ExecutionErrorV4 {
+                ExecutionError::Startup(err) => ExecutionErrorV5 {
                     stage: ExecutionErrorStage::Startup,
                     code: format!("{:?}", err.kind),
                     message: err.to_string(),
                     turn_failure: None,
                 },
-                ExecutionError::Runtime(err) => ExecutionErrorV4 {
-                    stage: ExecutionErrorStage::Turn,
+                ExecutionError::Runtime(err) => ExecutionErrorV5 {
+                    stage: if self.submission.is_some() {
+                        ExecutionErrorStage::Turn
+                    } else {
+                        ExecutionErrorStage::Startup
+                    },
                     code: "runtimeError".to_string(),
                     message: format!("{err:#}"),
                     turn_failure: None,
@@ -248,7 +240,7 @@ impl ExecutionReport {
             && let TurnState::Failed(failed) = &turn.state
         {
             let failure = failed.failure();
-            return Some(ExecutionErrorV4 {
+            return Some(ExecutionErrorV5 {
                 stage: ExecutionErrorStage::Turn,
                 code: failure
                     .code
@@ -344,12 +336,8 @@ async fn execute_observed(
                     Some(exp)
                 }
                 Err(error) => {
-                    report.export_error = Some(ExecutionErrorV4 {
-                        stage: ExecutionErrorStage::Export,
-                        code: "exportStartFailed".to_string(),
-                        message: format!("{error:#}"),
-                        turn_failure: None,
-                    });
+                    report.export_error =
+                        Some(CaptureError::new("exportStartFailed", format!("{error:#}")));
                     return report;
                 }
             }
@@ -462,28 +450,22 @@ async fn execute_observed(
             }
         };
         tokio::select! { biased;
-            caught = signal.as_mut() => report.signal = Some(caught),
-            _ = export_cancelled => {}
             result = task => match result {
                 Ok(observation) => report.observation = Some(observation),
                 Err(error) => report.error = Some(ExecutionError::Runtime(error)),
-            }
+            },
+            caught = signal.as_mut() => report.signal = Some(caught),
+            _ = export_cancelled => {}
         }
     }
     let agent_wall_ms = agent_start.map(|start| start.elapsed().as_millis() as u64);
-    if report.signal.is_none()
-        && !exporter
-            .as_ref()
-            .is_some_and(|exp| exp.cancellation().is_cancelled())
-        && let Some(turn) = report.turn()
+    if let Some(InputObservation::Terminal(turn)) = &report.observation
         && matches!(&turn.state, TurnState::Completed(state) if state.completion() == TurnCompletion::Normal)
     {
-        tokio::select! { biased;
-            caught = signal.as_mut() => report.signal = Some(caught),
-            result = text::final_text(&runtime, turn) => match result {
-                Ok(text) => report.final_text = text,
-                Err(error) => report.error = Some(ExecutionError::Runtime(error)),
-            }
+        let text = Box::pin(text::final_text(&runtime, turn));
+        match latch_during(text, signal.as_mut(), &mut report.signal).await {
+            Ok(text) => report.final_text = text,
+            Err(error) => report.error = Some(ExecutionError::Runtime(error)),
         }
     }
 
@@ -528,74 +510,24 @@ async fn finalize_and_write_export_result(
     };
     let finished_at = format_utc_rfc3339(SystemTime::now());
     report.export = Some(export_report);
-    let result_v1 = build_result_v1(
+    let result = build_result(
         report,
         report.export.as_ref().expect("just assigned"),
         timing,
         finished_at,
     );
-    if let Err(err) = exporter.write_result(&result_v1) {
-        report.export_error = Some(ExecutionErrorV4 {
-            stage: ExecutionErrorStage::Export,
-            code: "resultWriteFailed".to_string(),
-            message: format!("{err:#}"),
-            turn_failure: None,
-        });
+    if let Err(err) = exporter.write_result(&result) {
+        report.export_error = Some(CaptureError::new("resultWriteFailed", format!("{err:#}")));
     }
 }
 
-fn shutdown_error_v4(shutdown: &StudioShutdownReport) -> ExecutionErrorV4 {
-    if let Some(issue) = shutdown.issues.first() {
-        ExecutionErrorV4 {
-            stage: ExecutionErrorStage::Shutdown,
-            code: issue.code.clone(),
-            message: format!(
-                "shutdown failed at stage {} ({}): {:?}",
-                issue.stage, issue.code, shutdown.outcome
-            ),
-            turn_failure: None,
-        }
-    } else {
-        ExecutionErrorV4 {
-            stage: ExecutionErrorStage::Shutdown,
-            code: "pendingPersistenceNotDrained".to_string(),
-            message: format!(
-                "shutdown did not drain persistence: {:?}",
-                shutdown.persistence
-            ),
-            turn_failure: None,
-        }
-    }
-}
-
-fn build_result_v1(
+fn build_result(
     report: &ExecutionReport,
     export_report: &RunExportReport,
     timing: TimingReportV4,
     finished_at: String,
-) -> ResultV4 {
-    let outcome = report.result_outcome();
-    let execution_outcome = report.execution_outcome();
-    let exit_code = i32::from(report.exit_code());
-    let execution_error = report.native_execution_error();
-    let error = match outcome {
-        ResultOutcome::ShutdownFailed => Some(shutdown_error_v4(&report.shutdown)),
-        ResultOutcome::ExportFailed => export_report.failure.clone().or_else(|| {
-            Some(ExecutionErrorV4 {
-                stage: ExecutionErrorStage::Export,
-                code: "exportFailed".to_string(),
-                message: export_report
-                    .trace
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| "run export did not seal completely".to_string()),
-                turn_failure: None,
-            })
-        }),
-        _ => execution_error.clone(),
-    };
+) -> ResultV5 {
     let final_text = if report.error.is_none()
-        && report.signal.is_none()
         && matches!(
             report.turn().map(|t| &t.state),
             Some(TurnState::Completed(state)) if state.completion() == TurnCompletion::Normal
@@ -604,7 +536,7 @@ fn build_result_v1(
     } else {
         None
     };
-    ResultV4 {
+    ResultV5 {
         schema_version: RESULT_SCHEMA_VERSION,
         run_id: export_report.run_id.clone(),
         root_thread_id: report
@@ -612,9 +544,8 @@ fn build_result_v1(
             .as_ref()
             .map(|s| s.thread_id.clone())
             .or_else(|| export_report.root_thread_id.clone()),
-        outcome,
-        execution_outcome,
-        exit_code,
+        execution_outcome: report.execution_outcome(),
+        exit_code: i32::from(report.exit_code()),
         started_at: export_report.started_at.clone(),
         finished_at,
         build: BuildInfoV4::current(),
@@ -625,9 +556,10 @@ fn build_result_v1(
         cost_complete: export_report.cost_complete,
         trace: export_report.trace.clone(),
         usage: export_report.usage.clone(),
+        settlement: export_report.settlement.clone(),
+        artifacts: export_report.artifacts.clone(),
         shutdown: report.shutdown.clone(),
-        error,
-        execution_error,
+        execution_error: report.native_execution_error(),
     }
 }
 
@@ -887,8 +819,7 @@ mod tests {
             error: None,
             shutdown: StudioShutdownReport {
                 outcome: StudioShutdownOutcome::Clean,
-                issues: Vec::new(),
-                persistence: StudioPendingPersistence::Drained,
+                ..StudioShutdownReport::not_started()
             },
             export: None,
             export_error: None,
@@ -909,7 +840,11 @@ mod tests {
     }
 
     #[test]
-    fn exit_code_and_outcome_respect_shutdown_gt_export_gt_execution_precedence() {
+    fn exit_policy_prefers_failed_artifacts_over_shutdown_without_rewriting_execution() {
+        use pl_studio_run_export::{
+            ArtifactReport, CoverageReason, CoverageReasonCode, MemberSettlement,
+            MemberSettlementStatus, SettlementReport, TraceSummaryV4,
+        };
         let completed_turn = Turn {
             input_id: Some("accepted".into()),
             id: "turn".into(),
@@ -924,113 +859,132 @@ mod tests {
         };
         let clean_shutdown = StudioShutdownReport {
             outcome: StudioShutdownOutcome::Clean,
-            issues: Vec::new(),
-            persistence: StudioPendingPersistence::Drained,
+            ..StudioShutdownReport::not_started()
         };
-        let sample_export =
-            |sealed: bool, failure: Option<ExecutionErrorV4>, usage_complete: bool| {
-                RunExportReport {
-                    run_id: "run-1".into(),
-                    started_at: "2026-11-13T15:00:00.000Z".into(),
-                    manifest_sha256: "a".repeat(64),
-                    root_thread_id: Some("thread".into()),
-                    trace_complete: sealed && failure.is_none(),
-                    usage_complete,
-                    cost_complete: usage_complete,
-                    trace: pl_studio_run_export::TraceSummaryV4 {
-                        events_path: "events.jsonl".into(),
-                        events_sha256: Some("b".repeat(64)),
-                        event_count: 5,
-                        last_event_seq: Some(5),
-                        sealed,
-                        reason: (!sealed).then(|| "not sealed".into()),
-                    },
-                    usage: None,
-                    export_finalize_ms: Some(1),
-                    failure,
-                }
-            };
-
-        // 1. Sealed trace with incomplete usage/cost keeps exit 0 + Completed.
         let mut report = ExecutionReport {
             submission: None,
             observation: Some(InputObservation::Terminal(Box::new(completed_turn))),
             final_text: "ok".into(),
-            signal: None,
-            error: None,
-            shutdown: clean_shutdown.clone(),
-            export: Some(sample_export(true, None, false)),
-            export_error: None,
-        };
-        assert_eq!(report.exit_code(), 0);
-        assert_eq!(report.result_outcome(), ResultOutcome::Completed);
-
-        // 2. Unsealed trace or export failure overrides Completed(0) -> ExportFailed(12).
-        report.export = Some(sample_export(false, None, true));
-        assert_eq!(report.exit_code(), 12);
-        assert_eq!(report.result_outcome(), ResultOutcome::ExportFailed);
-        assert_eq!(
-            report.execution_outcome(),
-            Some(ExecutionOutcome::Completed)
-        );
-
-        // 3. Export failure overrides Signal(143) -> 12.
-        report.signal = Some(CancellationSignal::Terminate);
-        report.export = Some(sample_export(
-            false,
-            Some(ExecutionErrorV4 {
-                stage: ExecutionErrorStage::Export,
-                code: "writeFailed".into(),
-                message: "disk full".into(),
-                turn_failure: None,
-            }),
-            false,
-        ));
-        assert_eq!(report.exit_code(), 12);
-        assert_eq!(report.result_outcome(), ResultOutcome::ExportFailed);
-
-        // 4. Shutdown failure overrides ExportFailed(12) -> ShutdownFailed(13).
-        report.shutdown.outcome = StudioShutdownOutcome::Degraded;
-        assert_eq!(report.exit_code(), 13);
-        assert_eq!(report.result_outcome(), ResultOutcome::ShutdownFailed);
-
-        // 5. Export start failure before runtime start exits 12 without tripping shutdownFailed(13).
-        let start_fail_report = ExecutionReport {
-            submission: None,
-            observation: None,
-            final_text: String::new(),
-            signal: None,
-            error: None,
-            shutdown: StudioShutdownReport::not_started(),
-            export: None,
-            export_error: Some(ExecutionErrorV4 {
-                stage: ExecutionErrorStage::Export,
-                code: "exportStartFailed".into(),
-                message: "cannot write run.json".into(),
-                turn_failure: None,
-            }),
-        };
-        assert_eq!(start_fail_report.exit_code(), 12);
-        assert_eq!(
-            start_fail_report.result_outcome(),
-            ResultOutcome::ExportFailed
-        );
-
-        // 6. Cancellation before root creation with unsealed export (no failure) keeps 143 instead of 12.
-        let pre_root_cancel_report = ExecutionReport {
-            submission: None,
-            observation: None,
-            final_text: String::new(),
             signal: Some(CancellationSignal::Terminate),
             error: None,
-            shutdown: clean_shutdown,
-            export: Some(sample_export(false, None, false)),
+            shutdown: clean_shutdown.clone(),
+            export: Some(RunExportReport {
+                run_id: "run-1".into(),
+                started_at: "2026-11-13T15:00:00.000Z".into(),
+                manifest_sha256: "a".repeat(64),
+                root_thread_id: Some("thread".into()),
+                trace_complete: true,
+                usage_complete: false,
+                cost_complete: false,
+                trace: TraceSummaryV4 {
+                    events_path: "events.jsonl".into(),
+                    events_sha256: Some("b".repeat(64)),
+                    event_count: 5,
+                    last_event_seq: Some(5),
+                    sealed: true,
+                    reason: None,
+                },
+                usage: None,
+                export_finalize_ms: Some(1),
+                settlement: SettlementReport {
+                    status: CoverageStatus::Complete,
+                    members: vec![MemberSettlement {
+                        thread_id: "thread".into(),
+                        status: MemberSettlementStatus::Settled,
+                        missing_obligations: Vec::new(),
+                    }],
+                },
+                artifacts: ArtifactReport {
+                    status: CoverageStatus::Complete,
+                    required_persistence: Vec::new(),
+                    capture_error: None,
+                    coverage_reasons: Vec::new(),
+                },
+            }),
             export_error: None,
         };
-        assert_eq!(pre_root_cancel_report.exit_code(), 143);
+
+        // Unknown cost and a late signal must not invalidate a completed Turn.
+        assert_eq!(report.exit_code(), 0);
+        report.shutdown.outcome = StudioShutdownOutcome::Degraded;
+        assert_eq!(report.exit_code(), 13);
+
+        let make_result = |value: &ExecutionReport| {
+            build_result(
+                value,
+                value.export.as_ref().unwrap(),
+                TimingReportV4 {
+                    total_wall_ms: 3,
+                    initialize_wall_ms: Some(1),
+                    agent_wall_ms: Some(1),
+                    shutdown_wall_ms: Some(1),
+                    export_finalize_ms: Some(1),
+                },
+                "2026-11-13T15:00:00.003Z".into(),
+            )
+        };
+        let cleanup_only = make_result(&report);
+        assert_eq!(cleanup_only.schema_version, 5);
+        assert_eq!(cleanup_only.artifacts.status, CoverageStatus::Complete);
+        assert_eq!(cleanup_only.final_text.as_deref(), Some("ok"));
         assert_eq!(
-            pre_root_cancel_report.result_outcome(),
-            ResultOutcome::Cancelled
+            cleanup_only.execution_outcome,
+            Some(ExecutionOutcome::Completed)
         );
+        assert!(cleanup_only.execution_error.is_none());
+
+        let export = report.export.as_mut().unwrap();
+        export.artifacts.status = CoverageStatus::Partial;
+        export.artifacts.coverage_reasons.push(CoverageReason {
+            code: CoverageReasonCode::RequiredPersistence,
+            thread_id: Some("thread".into()),
+        });
+        let both_failed = make_result(&report);
+        assert_eq!(both_failed.exit_code, 12);
+        assert_eq!(
+            both_failed.shutdown.outcome,
+            StudioShutdownOutcome::Degraded
+        );
+        assert_eq!(both_failed.artifacts.status, CoverageStatus::Partial);
+        assert_eq!(
+            both_failed.execution_outcome,
+            Some(ExecutionOutcome::Completed)
+        );
+        assert!(both_failed.execution_error.is_none());
+        report.shutdown = clean_shutdown.clone();
+        assert_eq!(report.exit_code(), 12);
+        let export = report.export.as_mut().unwrap();
+        export.artifacts.status = CoverageStatus::Complete;
+        export.artifacts.coverage_reasons.clear();
+        assert_eq!(report.exit_code(), 0);
+        report.export_error = Some(CaptureError::new("resultWriteFailed", "disk full"));
+        assert_eq!(report.exit_code(), 12);
+
+        let mut pre_root = report.export.take().unwrap();
+        pre_root.root_thread_id = None;
+        pre_root.settlement = SettlementReport::not_applicable();
+        pre_root.artifacts = ArtifactReport::not_applicable();
+        pre_root.trace_complete = false;
+        pre_root.trace.sealed = false;
+        report.export = Some(pre_root);
+        report.observation = None;
+        report.export_error = None;
+        assert_eq!(report.exit_code(), 143);
+        assert_eq!(
+            report.execution_outcome(),
+            Some(ExecutionOutcome::Cancelled)
+        );
+        report.signal = None;
+        report.error = Some(ExecutionError::Input(anyhow::anyhow!("invalid route")));
+        assert_eq!(report.exit_code(), 2);
+
+        report.error = None;
+        report.export = None;
+        report.shutdown = StudioShutdownReport::not_started();
+        report.export_error = Some(CaptureError::new(
+            "exportStartFailed",
+            "cannot write run.json",
+        ));
+        assert_eq!(report.exit_code(), 12);
     }
 }

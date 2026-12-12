@@ -1,11 +1,11 @@
 //! A coalescing view and a replayable stream from the original commit window.
 
-use super::loop_events::LoopEventBus;
-use super::{EffectWindow, LoopEventSubscription, ThreadEffectBatch, ThreadSnapshot, WindowPage};
+use super::subscription::OwnerPublication;
+use super::{EffectWindow, ThreadEffectBatch, ThreadSnapshot, WindowPage};
 use crate::model::ModelError;
 use pl_model::{completion::InferenceBillingRecord, runtime::model_sub_attempt_receipt};
 use std::{num::NonZeroUsize, sync::Arc};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 
 /// A view and its starting cursor acquired at the same publication boundary.
 #[derive(Debug, Clone)]
@@ -74,21 +74,18 @@ pub enum EventReadError {
 /// Reads commits in ascending order. The coalescing wakeup is never the source of commit bodies.
 #[derive(Debug)]
 pub struct CommittedEvents {
-    bus: Arc<LoopEventBus>,
     window: Arc<EffectWindow>,
-    wakeups: LoopEventSubscription,
+    wakeups: watch::Receiver<OwnerPublication>,
     after: u64,
 }
 
 impl CommittedEvents {
     pub(super) fn new(
-        bus: Arc<LoopEventBus>,
         window: Arc<EffectWindow>,
-        wakeups: LoopEventSubscription,
+        wakeups: watch::Receiver<OwnerPublication>,
         after: u64,
     ) -> Self {
         Self {
-            bus,
             window,
             wakeups,
             after,
@@ -107,24 +104,14 @@ impl CommittedEvents {
     pub async fn next(&mut self) -> Result<Option<AgentCommittedEvent>, EventReadError> {
         let one = NonZeroUsize::MIN;
         loop {
-            let published = self.wakeups.view.commit_sequence;
-            if self.after > published {
-                self.wakeups = self.bus.subscribe();
-            }
-            let mut page = page(
-                &self.window,
-                self.after,
-                self.wakeups.view.commit_sequence,
-                one,
-            )?;
+            let published = self.wakeups.borrow_and_update().snapshot.commit_sequence;
+            let mut page = page(&self.window, self.after, published, one)?;
             if let Some(event) = page.pop() {
                 self.after = event.sequence();
                 return Ok(Some(event));
             }
-            match self.wakeups.receiver.recv().await {
-                Ok(batch) => self.wakeups.view = Arc::clone(&batch.view),
-                Err(RecvError::Lagged(_)) => self.wakeups = self.bus.subscribe(),
-                Err(RecvError::Closed) => return Ok(None),
+            if self.wakeups.changed().await.is_err() {
+                return Ok(None);
             }
         }
     }

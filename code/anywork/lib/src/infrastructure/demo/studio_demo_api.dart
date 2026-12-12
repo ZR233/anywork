@@ -1476,6 +1476,7 @@ class DemoStudioTransport extends StudioTransport
       StudioShutdownPhase.stoppingAgents => const StoppingAgentsProgress(),
       StudioShutdownPhase.stoppingMcp => const StoppingMcpProgress(),
       StudioShutdownPhase.stoppingLsp => const StoppingLspProgress(),
+      StudioShutdownPhase.closingStores => const ClosingStoresProgress(),
       StudioShutdownPhase.stopped => const StoppedProgress(),
     };
   }

@@ -89,12 +89,7 @@ impl Owner {
             // resident set.
             if !ids.insert(&call.call_id)
                 || self.state.live_calls.contains_key(&call.call_id)
-                || self.state.context.records.iter().any(|record| {
-                    record
-                        .tool_calls
-                        .iter()
-                        .any(|old| old.call_id == call.call_id)
-                })
+                || self.state.context.records.call(&call.call_id).is_some()
             {
                 return Some(ModelOutputViolation::DuplicateCallIdentity {
                     call_id: call.call_id.clone(),
@@ -110,11 +105,17 @@ impl Owner {
         }
         if input.turn_id.is_empty()
             || input.attempt_id.is_empty()
-            || self.state.context.records.iter().any(|record| {
-                record.id == format!("{}:input", input.attempt_id)
-                    || record.id == format!("{}:output", input.attempt_id)
-            })
             || self.state.attempt_ids.contains_key(&input.attempt_id)
+            || self
+                .state
+                .context
+                .records
+                .contains_id(&format!("{}:input", input.attempt_id))
+            || self
+                .state
+                .context
+                .records
+                .contains_id(&format!("{}:output", input.attempt_id))
             || self
                 .state
                 .attempts
@@ -452,6 +453,9 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
             return Err(ThreadError::Closed);
         }
+        if self.interrupt.execution_is_sealed() {
+            return Err(ThreadError::Cancelled);
+        }
         if !self
             .model
             .as_ref()
@@ -580,22 +584,17 @@ impl Owner {
                 .revision
                 .checked_add(1)
                 .ok_or(ThreadError::RevisionExhausted)?;
-            let mut records = context.records.to_vec();
-            records.extend_from_slice(input);
-            context.records = records.into();
-            context.validate_complete()?;
-            return Ok(context);
+            context.records.extend(input.iter().cloned());
         }
 
-        let records = Arc::downgrade(&context.records);
         // Restores and replacements can reuse a revision. Validate the immutable allocation.
         if !self
             .validated_context
             .as_ref()
-            .is_some_and(|validated| validated.ptr_eq(&records))
+            .is_some_and(|validated| validated.ptr_eq(&context.records))
         {
             context.validate_complete()?;
-            self.validated_context = Some(records);
+            self.validated_context = Some(context.records.clone());
         }
         Ok(context)
     }
@@ -656,7 +655,7 @@ impl Owner {
             turn_id: input.turn_id.clone(),
             attempt_id: input.attempt_id.clone(),
             context: context.clone(),
-            tools: tools.clone(),
+            tools,
             committed_private_context: self.state.private_context.clone(),
             resources: self.resources.clone(),
             cancellation: member_call.cancellation.clone(),
@@ -712,9 +711,6 @@ impl Owner {
         let usage_binding = prepared.usage_binding().cloned();
         let tool_projection = prepared.tool_projection().cloned();
         if let Some(call) = &mut self.current_call {
-            call.tools = plan.declarations();
-            call.tool_call_mode = plan.call_mode();
-            call.solo_tool_ids = plan.solo_tool_ids();
             call.prepared_parameters = request_metadata.clone();
         }
         self.current_capture = prepared.current_capture().cloned();
@@ -748,7 +744,7 @@ impl Owner {
                 request_metadata,
                 usage_binding,
                 tool_projection: tool_projection.clone(),
-                tools: plan.declarations(),
+                tools,
                 outcome: AttemptOutcome::Running,
                 input_estimate,
             }),
@@ -790,7 +786,7 @@ impl Owner {
                 self.state.continuation = None;
             }
             self.mark_resume_effective();
-            self.state.attempts = attempts.clone().into();
+            self.state.attempts = attempts.into();
             self.state
                 .attempt_ids
                 .insert(input.attempt_id.clone(), input.turn_id.clone());
@@ -935,8 +931,7 @@ impl Owner {
                             );
                         }
                     }
-                    let mut records = self.state.context.records.to_vec();
-                    records.push(ContextRecord {
+                    self.state.context.records.push(ContextRecord {
                         tool_data: Default::default(),
                         tool_calls: output.tool_calls.clone(),
                         id: format!("{}:output", input.attempt_id),
@@ -946,10 +941,7 @@ impl Owner {
                         source: ContextSource::Assistant,
                         content: output.content.clone(),
                     });
-                    self.state.context = ContextSnapshot {
-                        revision: output_revision,
-                        records: records.into(),
-                    };
+                    self.state.context.revision = output_revision;
                     self.state.private_context = output.private_context.clone();
                     // No await or observer cut separates the complete output, context, private
                     // context and usage terminal reducer below. The pending outcome is discarded.

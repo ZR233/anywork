@@ -189,7 +189,8 @@
   "shutdownPhaseStoppingAgents": "正在停止协作智能体",
   "shutdownPhaseStoppingMcp": "正在关闭 MCP",
   "shutdownPhaseStoppingLsp": "正在关闭语言服务",
-  "shutdownPhaseStopped": "退出流程已完成",
+  "shutdownPhaseClosingStores": "正在关闭数据库",
+  "shutdownPhaseStopped": "运行时已停止",
   "shutdownPendingCommits": "仍有 {count} 项更改未保存",
   "@shutdownPendingCommits": {
     "placeholders": {

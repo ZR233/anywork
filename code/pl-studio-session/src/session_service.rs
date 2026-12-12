@@ -517,16 +517,18 @@ impl<G: SessionGeneration> SessionService<G> {
         })
     }
 
+    /// Seal Session creation and all current generation execution gates before awaiting
+    /// Runtime lifecycle work. Does not cancel preparations or close reliable writers.
+    pub fn seal_admission(&self) {
+        self.table.seal_admission();
+    }
+
     /// Close actual retained generations and concurrently drain owned draft/input publications.
     /// The application holds its lifecycle permit before invoking this operation.
-    pub async fn shutdown(&self) -> Result<()> {
-        let (failures, ()) =
-            tokio::join!(self.table.join_closes(), self.drafts.close_publications(),);
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(ThreadCloseFailures(failures).into())
-        }
+    pub async fn shutdown(&self) -> crate::shutdown::SessionShutdownReport {
+        let (generations, ()) =
+            tokio::join!(self.table.join_closes(), self.drafts.close_publications());
+        crate::shutdown::SessionShutdownReport::from_generations(generations)
     }
 
     #[doc(hidden)]
@@ -712,23 +714,4 @@ fn stale_identity(
     anyhow::Error::new(
         StudioError::new(StudioErrorCode::Conflict, message, false).with_reason(reason, extra),
     )
-}
-
-#[derive(Debug)]
-struct ThreadCloseFailures(Vec<(String, std::sync::Arc<ThreadAssemblyError>)>);
-impl std::fmt::Display for ThreadCloseFailures {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Thread shutdown failures")?;
-        for (id, error) in &self.0 {
-            write!(formatter, "; {id}: {error}")?;
-        }
-        Ok(())
-    }
-}
-impl std::error::Error for ThreadCloseFailures {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0
-            .first()
-            .map(|(_, error)| error as &(dyn std::error::Error + 'static))
-    }
 }

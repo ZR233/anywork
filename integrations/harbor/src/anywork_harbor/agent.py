@@ -22,7 +22,7 @@ from harbor.agents.options import InstalledAgentOptions
 from pydantic import Field, model_validator
 
 from .artifacts import read_and_validate_run_artifacts
-from .errors import AnywkArtifactError, AnywkSetupError, classify_failure
+from .errors import ERROR_POLICY, AnywkArtifactError, AnywkSetupError, classify_failure
 from .trajectory import convert_run_to_atif, populate_context
 
 
@@ -106,7 +106,12 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
         self.cli_exit_code = None
         self._run_error = None
         self._validated_identity = None
-        self._metadata = {"artifactValidation": "notStarted"}
+        self._metadata = {
+            "artifactValidation": "notStarted",
+            "executionOutcome": None,
+            "shutdownHealth": None,
+            "rewardValid": None,
+        }
         self._cleanup = {
             "attempted": False,
             "clean": True,
@@ -312,6 +317,7 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
         ]
         started = time.monotonic()
         try:
+            original = None
             try:
                 await self.exec_as_agent(
                     environment,
@@ -320,36 +326,50 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
                     cwd=self.task_cwd,
                 )
                 self.cli_exit_code = 0
-            except NonZeroAgentExitCodeError as original:
-                code = self.cli_exit_code
-                native_result = None
-                try:
-                    with tempfile.TemporaryDirectory() as temporary:
-                        directory = await self._download(environment, temporary)
-                        artifacts = read_and_validate_run_artifacts(
-                            directory, require_success=False, expected_exit=code
-                        )
-                        native_result = artifacts.result
-                        self._metadata["artifactValidation"] = "partial"
-                except (OSError, ValueError, TypeError, RuntimeError):
-                    self._metadata["artifactValidation"] = "failed"
-                mapped = classify_failure(code, native_result)
-                if mapped is NonZeroAgentExitCodeError:
-                    raise
-                raise mapped(f"anywk 运行失败，退出码 {code}") from original
+            except NonZeroAgentExitCodeError as error:
+                original = error
             validation_started = time.monotonic()
-            with tempfile.TemporaryDirectory() as temporary:
-                directory = await self._download(environment, temporary)
-                artifacts = read_and_validate_run_artifacts(directory, expected_exit=0)
-                convert_run_to_atif(artifacts)
-                self._validated_identity = (
-                    artifacts.manifest["runId"],
-                    hashlib.sha256((directory / "result.json").read_bytes()).hexdigest(),
+            native_result = None
+            try:
+                with tempfile.TemporaryDirectory() as temporary:
+                    directory = await self._download(environment, temporary)
+                    artifacts = read_and_validate_run_artifacts(
+                        directory,
+                        require_success=original is None,
+                        expected_exit=self.cli_exit_code,
+                    )
+                    native_result = artifacts.result
+                    if native_result is not None:
+                        self._metadata.update(
+                            executionOutcome=native_result["executionOutcome"],
+                            shutdownHealth=native_result["shutdown"]["outcome"],
+                        )
+                    if artifacts.complete:
+                        convert_run_to_atif(artifacts)
+                        self._validated_identity = (
+                            artifacts.manifest["runId"],
+                            hashlib.sha256((directory / "result.json").read_bytes()).hexdigest(),
+                        )
+                self._metadata["artifactValidation"] = "passed" if artifacts.complete else "partial"
+            except (OSError, ValueError, TypeError, RuntimeError):
+                self._metadata.update(artifactValidation="failed", rewardValid=False)
+                if original is None:
+                    raise
+            finally:
+                self._metadata["validationWallMs"] = int(
+                    (time.monotonic() - validation_started) * 1000
                 )
-            self._metadata.update(
-                artifactValidation="passed",
-                validationWallMs=int((time.monotonic() - validation_started) * 1000),
-            )
+            if original is not None:
+                code = self.cli_exit_code
+                mapped = classify_failure(
+                    code, native_result, artifacts_validated=self._validated_identity is not None
+                )
+                policy = ERROR_POLICY.get(mapped.__name__)
+                if policy:
+                    self._metadata["rewardValid"] = policy["has_valid_reward"]
+                if mapped is NonZeroAgentExitCodeError:
+                    raise original
+                raise mapped(f"anywk 运行失败，退出码 {code}") from original
         except asyncio.CancelledError:
             self._run_error = "cancelled"
             await self._cancel(environment)
@@ -369,7 +389,7 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
         try:
             artifacts = read_and_validate_run_artifacts(
                 self.logs_dir / "native",
-                require_success=self._validated_identity is not None,
+                require_success=self.cli_exit_code == 0,
                 expected_exit=self.cli_exit_code,
             )
             if self._validated_identity is not None:
@@ -379,15 +399,18 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
                 )
                 if identity != self._validated_identity:
                     raise AnywkArtifactError("最终同步产物与 run 内验证的产物不同")
-            trajectory = convert_run_to_atif(artifacts)
-            (self.logs_dir / "trajectory.json").write_text(
-                trajectory.model_dump_json(exclude_none=True, indent=2)
-            )
-            populate_context(
-                context, artifacts, trajectory, {**self._metadata, "cleanup": self._cleanup}
-            )
+            metadata = {**self._metadata, "cleanup": self._cleanup}
+            if any(event["type"] == "agentRegistered" for event in artifacts.events):
+                trajectory = convert_run_to_atif(artifacts)
+                (self.logs_dir / "trajectory.json").write_text(
+                    trajectory.model_dump_json(exclude_none=True, indent=2)
+                )
+                populate_context(context, artifacts, trajectory, metadata)
+            else:
+                context.model_usage = {}
+                context.metadata = metadata
         except Exception as error:
-            self._metadata["artifactValidation"] = "failed"
+            self._metadata.update(artifactValidation="failed", rewardValid=False)
             context.model_usage = {}
             context.metadata = {
                 **self._metadata,

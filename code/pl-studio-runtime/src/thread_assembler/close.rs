@@ -1,6 +1,7 @@
 //! Close admission and operation serialization; guarded by the session transaction lock.
 
 use super::*;
+use pl_studio_session::shutdown::MemberCloseReport;
 
 impl SessionRuntime {
     pub async fn evict_idle(&self, id: &str) -> Result<bool, ThreadAssemblyError> {
@@ -102,7 +103,14 @@ impl SessionRuntime {
             AcpCloseWait::Bounded,
         )
         .await
-        .into_iter();
+        .into_iter()
+        .flat_map(|report| {
+            let id = report.thread_id;
+            report
+                .errors
+                .into_iter()
+                .map(move |error| (id.clone(), error))
+        });
         match failures.next() {
             None => {
                 if purpose == ClosePurpose::Delete {
@@ -176,6 +184,20 @@ impl SessionRuntime {
         purpose: ClosePurpose,
         wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
+        let mut report = self.close_facts(id, false);
+        let outcome = self
+            .close_for_purpose_report(id, purpose, wait, &mut report)
+            .await;
+        scoped_close_result(id, outcome, report.errors)
+    }
+
+    async fn close_for_purpose_report(
+        &self,
+        id: &str,
+        purpose: ClosePurpose,
+        wait: AcpCloseWait,
+        report: &mut MemberCloseReport,
+    ) -> Result<(), ThreadAssemblyError> {
         let purpose = self.operation_close_purpose(id, purpose);
         let _seal = self.seal_agent_operation(id);
         self.begin_operation_close(id, purpose);
@@ -183,7 +205,7 @@ impl SessionRuntime {
             drop(self.prepare_close_for_purpose(id, &thread, purpose));
         }
         let operation = self.agent_operation(id).await;
-        self.close_with_permit_for_purpose(id, operation, purpose, wait)
+        self.close_with_permit_report(id, operation, purpose, wait, report)
             .await
     }
 
@@ -208,6 +230,21 @@ impl SessionRuntime {
         operation: tokio::sync::OwnedMutexGuard<()>,
         purpose: ClosePurpose,
         wait: AcpCloseWait,
+    ) -> Result<(), ThreadAssemblyError> {
+        let mut report = self.close_facts(id, false);
+        let outcome = self
+            .close_with_permit_report(id, operation, purpose, wait, &mut report)
+            .await;
+        scoped_close_result(id, outcome, report.errors)
+    }
+
+    async fn close_with_permit_report(
+        &self,
+        id: &str,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+        purpose: ClosePurpose,
+        wait: AcpCloseWait,
+        report: &mut MemberCloseReport,
     ) -> Result<(), ThreadAssemblyError> {
         let purpose = self.operation_close_purpose(id, purpose);
         let _seal = self.seal_agent_operation(id);
@@ -240,7 +277,7 @@ impl SessionRuntime {
                 source: source.into(),
             })?;
         let operation = self.agent_operation(id).await;
-        self.close_thread_for_purpose(id, operation, purpose, wait)
+        self.close_thread_report(id, operation, purpose, wait, report)
             .await?;
         self.release_all_child_wake_leases(id);
         self.discard_unpublished_child(id).await
@@ -430,6 +467,21 @@ impl SessionRuntime {
         purpose: ClosePurpose,
         wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
+        let mut report = self.close_facts(id, false);
+        let outcome = self
+            .close_thread_report(id, operation, purpose, wait, &mut report)
+            .await;
+        scoped_close_result(id, outcome, report.errors)
+    }
+
+    async fn close_thread_report(
+        &self,
+        id: &str,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+        purpose: ClosePurpose,
+        wait: AcpCloseWait,
+        report: &mut MemberCloseReport,
+    ) -> Result<(), ThreadAssemblyError> {
         let _seal = self.seal_agent_operation(id);
         let acp_member = self
             .0
@@ -464,7 +516,28 @@ impl SessionRuntime {
         };
         if let Some(acp) = acp {
             drop(operation);
-            acp.clone().close_member(purpose, wait).await?;
+            let outcome = acp.clone().close_member(purpose, wait).await;
+            use crate::session::AcpHostExt;
+            use pl_studio_protocol::prelude::ReleaseState;
+            let release = acp.host().close_release();
+            report.consumers.lsp = release.lsp;
+            report.consumers.ssh = [
+                release.host_ipc,
+                release.program,
+                release.upstream_mcp,
+                release.workspace,
+            ]
+            .into_iter()
+            .fold(ReleaseState::Released, |left, right| match (left, right) {
+                (ReleaseState::Retained, _) | (_, ReleaseState::Retained) => ReleaseState::Retained,
+                (ReleaseState::Unknown, _) | (_, ReleaseState::Unknown) => ReleaseState::Unknown,
+                _ => ReleaseState::Released,
+            });
+            report.delivery_stopped = release.write_permissions == ReleaseState::Released;
+            report.execution_stopped = report.delivery_stopped
+                && release.host_ipc == ReleaseState::Released
+                && release.program == ReleaseState::Released;
+            outcome?;
             let _operation = self.agent_operation(id).await;
             let mut state = self.0.state();
             state
@@ -476,6 +549,9 @@ impl SessionRuntime {
         let Some((incarnation, thread)) = thread else {
             return Ok(());
         };
+        if report.close.resource.epoch != Some(thread.runtime_epoch()) {
+            *report = self.close_facts(id, false);
+        }
         self.attach_close_storage_for_purpose(id, purpose).await?;
         self.prepare_close_for_purpose(id, &thread, purpose).await?;
         // Pause queued execution and let the admitted execution settle while application CAS is
@@ -507,27 +583,64 @@ impl SessionRuntime {
             )
             .await?;
         if replaced {
-            return Box::pin(self.close_thread_for_purpose(id, operation, purpose, wait)).await;
+            *report = self.close_facts(id, false);
+            return Box::pin(self.close_thread_report(id, operation, purpose, wait, report)).await;
         }
         self.close_native_core(id, &thread, purpose).await?;
-        if purpose == ClosePurpose::Preserve && self.0.has_observation() {
-            self.synchronize_observation(id).await?;
+        report.execution_stopped = true;
+        report.obligations.through_effect_seq = Some(thread.snapshot().commit_sequence);
+        let resources = self.native_resources(&thread)?;
+        if purpose == ClosePurpose::Preserve
+            && self.0.has_observation()
+            && let Err(error) = self.synchronize_observation(id).await
+        {
+            // No Core can use the tools again. The original observer and any terminal
+            // review obligations stay owned for retry, independent of tool release.
+            self.0.finish_execution_statistics(id).await;
+            if let Err(tool_error) = self
+                .close_retired_native_tools(id, &resources, report)
+                .await
+            {
+                report.errors.push(tool_error);
+            }
+            self.copy_native_write_acknowledgements(&thread, &resources, report);
+            return Err(error);
         }
         // Core shutdown can itself publish a terminal. Its producer is registered before the
         // projection ACK. Join outside this gate: storage-only repair may need that same gate.
-        let (operation, replaced) = self
+        let (operation, replaced) = match self
             .rejoin_native_close_operation(
                 id,
                 operation,
                 &incarnation,
                 "join terminal review delivery",
             )
-            .await?;
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let _operation = self.agent_operation(id).await;
+                if self
+                    .observed_thread(id)
+                    .is_some_and(|current| current.same_instance(&thread))
+                {
+                    self.0.finish_execution_statistics(id).await;
+                    if let Err(tool_error) = self
+                        .close_retired_native_tools(id, &resources, report)
+                        .await
+                    {
+                        report.errors.push(tool_error);
+                    }
+                    self.copy_native_write_acknowledgements(&thread, &resources, report);
+                }
+                return Err(error);
+            }
+        };
         if replaced {
-            return Box::pin(self.close_thread_for_purpose(id, operation, purpose, wait)).await;
+            *report = self.close_facts(id, false);
+            return Box::pin(self.close_thread_report(id, operation, purpose, wait, report)).await;
         }
-        let resources = self.native_resources(&thread)?;
-        self.finish_native_retirement(id, &thread, &resources, &incarnation, purpose)
+        self.finish_native_retirement(id, &thread, &resources, &incarnation, purpose, report)
             .await?;
         let removed = self
             .0
@@ -537,6 +650,62 @@ impl SessionRuntime {
             .finish_native_retirement(id, &incarnation);
         drop(removed);
         Ok(())
+    }
+
+    fn close_facts(&self, id: &str, preparation: bool) -> MemberCloseReport {
+        use crate::session::{AgentRuntime, PreparedResources};
+        use pl_studio_protocol::prelude::{ShutdownResourceDomain as Domain, ShutdownResourceId};
+
+        let state = self.0.state();
+        let entry = state.session.members.entries.get(id);
+        let epoch = entry
+            .and_then(|entry| entry.native().ok())
+            .map(|native| native.thread.runtime_epoch());
+        let acp_instance = entry
+            .and_then(|entry| match &entry.runtime {
+                AgentRuntime::Acp(acp) => Some(acp.instance()),
+                AgentRuntime::Native(_) => None,
+            })
+            .or_else(|| {
+                let failed = state.session.activation.failed(id)?;
+                match &failed.resources {
+                    PreparedResources::Acp(acp) => Some(acp.instance()),
+                    PreparedResources::Native(_) => None,
+                }
+            });
+        let resource = ShutdownResourceId {
+            domain: if acp_instance.is_some() {
+                Domain::Acp
+            } else {
+                Domain::Thread
+            },
+            owner_id: self.id().to_string(),
+            agent_id: entry
+                .map(|entry| entry.identity.agent_id.clone())
+                .or_else(|| {
+                    state
+                        .session
+                        .activation
+                        .failed(id)
+                        .and_then(|failed| failed.identity.as_ref())
+                        .or_else(|| {
+                            state
+                                .session
+                                .activation
+                                .preparation(id)
+                                .and_then(|preparation| preparation.identity.as_ref())
+                        })
+                        .map(|identity| identity.agent_id.clone())
+                }),
+            epoch,
+            resource_id: Some(match (preparation, acp_instance) {
+                (true, Some(instance)) => format!("{id}:preparation:{instance}"),
+                (true, None) => format!("{id}:preparation"),
+                (false, Some(instance)) => format!("{id}:{instance}"),
+                (false, None) => id.to_owned(),
+            }),
+        };
+        MemberCloseReport::new(id.to_owned(), resource, acp_instance)
     }
 
     /// Seals shared admission, broadcasts cancellation, then closes every independent
@@ -559,7 +728,9 @@ impl SessionRuntime {
 }
 
 impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
-    type Error = ThreadAssemblyError;
+    fn member_report(&self, id: &str, preparation: bool) -> MemberCloseReport {
+        self.close_facts(id, preparation)
+    }
 
     fn cancel_admitted(&self) {
         self.0.broadcast_close_cancellation();
@@ -575,15 +746,6 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
                 .map(|(id, child)| (id, child.parent.as_str())),
             covered,
         )
-    }
-
-    fn cover(
-        &self,
-        covered: &mut BTreeSet<String>,
-        batch: &pl_studio_session::shutdown::CloseBatch,
-    ) {
-        let state = self.0.state();
-        batch.mark_covered(&state.session.members, covered);
     }
 
     fn child_dependencies(
@@ -618,7 +780,7 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         self.0.await_own_preparations_drained(id).await;
     }
 
-    async fn discard_unpublished(&self, id: &str) -> Result<(), Self::Error> {
+    async fn discard_unpublished(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         self.discard_unpublished_child(id).await
     }
 
@@ -627,8 +789,10 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         id: &str,
         purpose: ClosePurpose,
         wait: AcpCloseWait,
-    ) -> Result<(), Self::Error> {
-        self.close_for_purpose(id, purpose, wait).await
+        report: &mut MemberCloseReport,
+    ) -> Result<(), ThreadAssemblyError> {
+        self.close_for_purpose_report(id, purpose, wait, report)
+            .await
     }
 
     async fn drain_preparations(&self) {
@@ -649,16 +813,35 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
         &self,
         id: &str,
         wait: AcpCloseWait,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), ThreadAssemblyError> {
         self.close_failed_preparation(id, wait).await
     }
 
-    async fn drain_collaboration(&self) -> Result<(), Self::Error> {
+    async fn drain_collaboration(&self) -> Result<(), ThreadAssemblyError> {
         self.close_agent_operations()
             .await
             .map_err(|source| ThreadAssemblyError::Resource {
                 operation: "join collaboration operations",
                 source: source.into(),
             })
+    }
+}
+
+fn scoped_close_result(
+    id: &str,
+    result: Result<(), ThreadAssemblyError>,
+    additional: Vec<ThreadAssemblyError>,
+) -> Result<(), ThreadAssemblyError> {
+    match (result, additional.is_empty()) {
+        (result, true) => result,
+        (Err(first), false) => Err(ThreadAssemblyError::SubtreeClose {
+            id: id.into(),
+            first: Box::new(first),
+            others: additional
+                .into_iter()
+                .map(|error| (id.into(), error))
+                .collect(),
+        }),
+        (Ok(()), false) => unreachable!("additional close failures require a primary failure"),
     }
 }

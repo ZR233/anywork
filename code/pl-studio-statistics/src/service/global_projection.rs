@@ -256,7 +256,6 @@ impl GlobalStatisticsProjection {
         // while its database is still open, then adopt the committed summaries and flags.
         let calls = self.calls.clone();
         if let Err(error) = calls.join_stopped_writer().await {
-            calls.mark_statistics_gap();
             tracing::warn!(%error, "failed to finish call statistics before final publication");
         }
         self.publish_projection().await;

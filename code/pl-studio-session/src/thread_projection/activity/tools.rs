@@ -61,7 +61,10 @@ pub(super) fn project_tools(
 /// 破平，最后才由调用身份稳定排序。因此 `latest_started` 指向的始终是真正最后开始的那次调用，
 /// 既不是 GUI 猜的、不是同秒时间戳或 `call_id` 排序，也不用最新输出冒充启动。
 fn start_order(state: &ThreadSnapshot, task: &TaskRecord) -> (u8, u64, u64, u64) {
-    let (attempt, call) = call_rank(state, &task.call_id)
+    let (attempt, call) = state
+        .context
+        .records
+        .call_rank(&task.call_id)
         .map_or((u64::MAX, u64::MAX), |(attempt, call)| {
             (attempt as u64, call as u64)
         });
@@ -177,25 +180,8 @@ pub(in crate::thread_projection) fn call_arguments<'a>(
     state
         .context
         .records
-        .iter()
-        .flat_map(|record| &record.tool_calls)
-        .find(|call| call.call_id == call_id)
+        .call(call_id)
         .map(|call| call.arguments.content())
-}
-
-pub(super) fn call_rank(state: &ThreadSnapshot, call_id: &str) -> Option<(usize, usize)> {
-    state
-        .context
-        .records
-        .iter()
-        .enumerate()
-        .find_map(|(index, record)| {
-            record
-                .tool_calls
-                .iter()
-                .position(|call| call.call_id == call_id)
-                .map(|rank| (index, rank))
-        })
 }
 
 /// 工具约定的命令行字段：参数是 JSON 对象且含非空字符串 `command`。

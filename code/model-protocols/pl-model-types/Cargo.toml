@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+imbl.workspace = true
 # Keep the system database preferred while bundling an IANA fallback for minimal Linux images.
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 pl-agent-tool = { workspace = true }

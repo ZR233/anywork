@@ -1,12 +1,8 @@
-use std::time::Duration;
-
-use anyhow::Result;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::super::queue::{BoundedExportQueue, ExportCommand};
+use super::super::queue::{BoundedExportQueue, ExportCommand, LiveHandoff};
 use super::super::types::MAX_QUEUED_BATCHES;
-use super::super::worker::await_finalize_with_budget;
+use pl_studio_protocol::run_capture::{RunMembership, RunSettlement};
 
 fn command() -> ExportCommand {
     ExportCommand::SkillsDiscovered {
@@ -40,31 +36,82 @@ async fn freeing_a_queue_slot_unblocks_a_waiting_producer() {
     ));
     assert!(matches!(
         futures::poll!(&mut waiting),
-        std::task::Poll::Ready(Ok(()))
+        std::task::Poll::Ready(Ok(true))
     ));
     assert!(!cancellation.is_cancelled());
 }
 
-#[tokio::test(start_paused = true)]
-async fn finalize_deadline_rejects_a_waiting_producer_and_cancels_the_run() -> Result<()> {
+#[tokio::test]
+async fn only_accepted_effects_suppress_replay_and_conflicting_revisions_cancel_capture() {
+    let cancellation = CancellationToken::new();
+    let queue = BoundedExportQueue::new(cancellation.clone());
+    let source = super::FixtureHistory::new("t-root");
+    let live = |revision| {
+        let (_, fingerprint) =
+            super::super::types::measure_handoff(&[], "owner", revision).unwrap();
+        ExportCommand::LiveHandoff(Box::new(LiveHandoff {
+            thread_id: "t-root".into(),
+            effect_seq: 1,
+            lifecycle: Vec::new(),
+            fingerprint,
+            history: source.issue_window(),
+            current_owner_id: "owner".into(),
+            current_revision: revision,
+        }))
+    };
+    fill(&queue).await;
+    let mut cancelled = Box::pin(queue.admit(live(1), 64));
+    assert!(futures::poll!(&mut cancelled).is_pending());
+    drop(cancelled);
+    let mut retry = Box::pin(queue.admit(live(2), 64));
+    assert!(futures::poll!(&mut retry).is_pending());
+    assert!(matches!(
+        queue.pop().await,
+        Some(ExportCommand::SkillsDiscovered { .. })
+    ));
+    assert!(queue.admit(live(2), 64).await.unwrap());
+    // The other producer secured the last slot. This replay must finish even at capacity.
+    assert!(matches!(
+        futures::poll!(&mut retry),
+        std::task::Poll::Ready(Ok(false))
+    ));
+    assert!(!cancellation.is_cancelled());
+    let error = queue.admit(live(3), 64).await.unwrap_err();
+    assert_eq!(error.code, "effectRedeliveryConflict");
+    assert!(cancellation.is_cancelled());
+}
+
+#[tokio::test]
+async fn finalize_seals_admission_without_cancelling_run_or_reordering_accepted_batches() {
     let cancellation = CancellationToken::new();
     let queue = BoundedExportQueue::new(cancellation.clone());
     fill(&queue).await;
     let mut waiting = Box::pin(queue.admit(command(), 64));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let result = queue
-        .enqueue_finalize(None, false, false, Some(1))
-        .await
+    let reply = queue
+        .enqueue_finalize(
+            RunSettlement {
+                run_id: "run-1".into(),
+                membership: RunMembership::Frozen,
+                unsettled_members: Vec::new(),
+            },
+            std::sync::Arc::new(super::FixtureLedger::default()),
+        )
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let outcome = await_finalize_with_budget(&queue, result, Some(deadline)).await;
-    assert!(!outcome.trace_complete);
-    assert!(!outcome.trace.sealed);
-    assert_eq!(outcome.failure.unwrap().code, "exportDeadlineExceeded");
+    drop(reply);
     let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut waiting) else {
-        panic!("closing admission must wake blocked producers");
+        panic!("sealing admission must wake and reject blocked producers");
     };
-    assert_eq!(error.code, "exportDeadlineExceeded");
-    assert!(cancellation.is_cancelled());
-    Ok(())
+    assert_eq!(error.code, "exportAdmissionClosed");
+    for _ in 0..MAX_QUEUED_BATCHES {
+        assert!(matches!(
+            queue.pop().await,
+            Some(ExportCommand::SkillsDiscovered { .. })
+        ));
+    }
+    assert!(matches!(
+        queue.pop().await,
+        Some(ExportCommand::Finalize { .. })
+    ));
+    assert!(!cancellation.is_cancelled());
 }

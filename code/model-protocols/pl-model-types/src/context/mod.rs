@@ -2,6 +2,8 @@
 
 mod content;
 mod payload;
+mod records;
+pub use records::ContextRecords;
 
 pub use content::{
     AgentMessageKind, ContextContent, ContextError, ContextRecord, ContextSnapshot, ContextSource,
@@ -17,7 +19,12 @@ pub use resource::{
 /// Stable identity of actual UTF-8 or binary content, without interpreting its format.
 pub fn content_hash(content: &[u8]) -> String {
     use sha2::Digest;
-    format!("sha256:{}", hex::encode(sha2::Sha256::digest(content)))
+    finish_content_hash(sha2::Sha256::new_with_prefix(content))
+}
+
+pub(crate) fn finish_content_hash(state: sha2::Sha256) -> String {
+    use sha2::Digest;
+    format!("sha256:{}", hex::encode(state.finalize()))
 }
 
 /// Explicit host-selected context transformation, independent of summarizer implementation.

@@ -14,6 +14,35 @@ def write_archive(root: Path, destination: Path):
     manifest = json.loads((golden / "run.json").read_text())
     result = json.loads((golden / "result.json").read_text())
     template = json.loads((golden / "events.jsonl").read_text().splitlines()[1])
+    manifest["exportSchema"]["result"] = 5
+    del result["outcome"], result["error"]
+    result["schemaVersion"] = 5
+    result["shutdown"]["resources"] = []
+    result["settlement"] = {
+        "status": "complete",
+        "members": [
+            {"threadId": thread, "status": "settled", "missingObligations": []}
+            for thread in ("thread-root", "thread-child-1")
+        ],
+    }
+    result["artifacts"] = {
+        "status": "complete",
+        "requiredPersistence": [
+            {
+                "resource": {
+                    "domain": domain,
+                    "ownerId": f"fixture-{domain}",
+                    "agentId": None,
+                    "epoch": None,
+                    "resourceId": None,
+                },
+                "status": "committed",
+            }
+            for domain in ("history", "calls")
+        ],
+        "captureError": None,
+        "coverageReasons": [],
+    }
     (destination / "run.json").write_text(json.dumps(manifest))
     empty_source = {key: None for key in template["source"]}
     events = []

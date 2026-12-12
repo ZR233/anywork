@@ -1578,6 +1578,8 @@ class FrbStudioTransport
                   const StoppingMcpProgress(),
                 frb.BridgeShutdownProgress_StoppingLsp() =>
                   const StoppingLspProgress(),
+                frb.BridgeShutdownProgress_ClosingStores() =>
+                  const ClosingStoresProgress(),
                 frb.BridgeShutdownProgress_Stopped() => const StoppedProgress(),
               },
             );
@@ -2540,6 +2542,7 @@ StudioShutdownReport _shutdownReportFromFrb(
           correlationId: issue.correlationId,
         ),
     ],
+    resources: List.unmodifiable(report.resources.map(_resourceCloseFromFrb)),
     persistence: switch (report.persistence) {
       frb_shutdown.BridgePendingPersistence_Unknown() =>
         const UnknownStudioPendingPersistence(),
@@ -2550,6 +2553,41 @@ StudioShutdownReport _shutdownReportFromFrb(
     },
   );
 }
+
+StudioResourceCloseReport _resourceCloseFromFrb(
+  frb_shutdown.BridgeResourceCloseReport report,
+) => StudioResourceCloseReport(
+  resource: _shutdownResourceIdFromFrb(report.resource),
+  operation: StudioShutdownOperation.values.byName(report.operation.name),
+  status: StudioCloseStatus.values.byName(report.status.name),
+  release: StudioReleaseState.values.byName(report.release.name),
+  blockedBy: List.unmodifiable(
+    report.blockedBy.map(_shutdownResourceIdFromFrb),
+  ),
+  issues: List.unmodifiable(
+    report.issues.map(
+      (issue) => StudioResourceShutdownIssue(
+        code: StudioShutdownIssueCode.values.byName(issue.code.name),
+        sourceCode: issue.sourceCode,
+        correlationId: issue.correlationId,
+        retryable: issue.retryable,
+        message: issue.message,
+      ),
+    ),
+  ),
+  elapsedMs: report.elapsedMs.toInt(),
+  remainingMs: report.remainingMs?.toInt(),
+);
+
+StudioShutdownResourceId _shutdownResourceIdFromFrb(
+  frb_shutdown.BridgeShutdownResourceId id,
+) => StudioShutdownResourceId(
+  domain: StudioShutdownResourceDomain.values.byName(id.domain.name),
+  ownerId: id.ownerId,
+  agentId: id.agentId,
+  epoch: id.epoch,
+  resourceId: id.resourceId,
+);
 
 SshConnectionView _sshConnectionFromFrb(
   frb_ssh_types.SshConnectionSnapshotDto snapshot,

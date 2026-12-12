@@ -78,6 +78,27 @@ void main() {
   });
 
   test(
+    'shutdown stream forwards database close and runtime stop as progress',
+    () async {
+      final progress = api.progress = progressHandle = _NativeProgress();
+      final phases = transport
+          .subscribeShutdownProgress()
+          .take(2)
+          .map((progress) => progress.phase)
+          .toList();
+      await progress.subscribed.future;
+      progress.events
+        ..add(const shutdown.BridgeShutdownProgress.closingStores())
+        ..add(const shutdown.BridgeShutdownProgress.stopped());
+      expect(await phases, [
+        StudioShutdownPhase.closingStores,
+        StudioShutdownPhase.stopped,
+      ]);
+      await progress.events.close();
+    },
+  );
+
+  test(
     'content closure and listener cancellation leave progress to its scope',
     () async {
       final progress = api.progress = progressHandle = _NativeProgress();

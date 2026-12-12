@@ -71,14 +71,16 @@ async fn reconcile_plan_tail(
     };
     let resources = storage.session_resources(thread_id)?;
     let result = async {
+        let mut originals = Vec::new();
         for id in ids {
             if let Some(original) =
                 pl_studio_storage::thread_writer::tool_task::read_by_call(&reader, &resources, &id)
                     .await?
             {
-                current.add_plan_tail_result(original)?;
+                originals.push(original);
             }
         }
+        current.add_plan_tail_results(originals)?;
         Ok(())
     }
     .await;

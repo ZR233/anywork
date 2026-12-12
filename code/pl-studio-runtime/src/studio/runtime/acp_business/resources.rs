@@ -4,6 +4,7 @@ pub(in crate::studio::runtime) mod continuation;
 mod host_context_tests;
 mod interaction_projection;
 mod permission_decisions;
+mod report_delivery;
 mod statistics;
 mod throughput;
 mod wakeup;
@@ -38,6 +39,7 @@ pub(crate) use continuation::{
 };
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
+use report_delivery::ReportSlot;
 use statistics::AcpStatistics;
 
 /// A thin delivery into the original parent's inbox, bound by the Session owner.
@@ -195,12 +197,16 @@ impl TurnHostStates {
 pub(crate) struct AcpUnsentPrompt(pl_acp::session::UserPromptAdmission);
 
 impl AcpUnsentPrompt {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(pl_acp::session::UserPromptAdmission::new(Default::default()))
     }
 
-    pub(crate) fn token(&self) -> pl_acp::session::UserPromptAdmission {
+    pub(super) fn token(&self) -> pl_acp::session::UserPromptAdmission {
         self.0.clone()
+    }
+
+    pub(super) fn retain(token: pl_acp::session::UserPromptAdmission) -> Self {
+        Self(token)
     }
 }
 
@@ -256,8 +262,8 @@ pub(crate) struct AcpResources {
     mcp_frontend: std::sync::Mutex<Option<crate::host_mcp_assets::HostMcpAsset>>,
     mounted_mcp: OnceLock<MountedHostMcp>,
     report_delivery: OnceLock<AcpReportDelivery>,
-    delivered_sequence: Arc<AtomicU64>,
-    delivery_error: Arc<std::sync::Mutex<Option<String>>>,
+    report_slot: std::sync::Mutex<ReportSlot>,
+    report_retry: Arc<tokio::sync::Notify>,
     /// Publication may outlive the member operation permit (e.g. a queued replacement).
     prompt_publication: Arc<Mutex<()>>,
     pub(super) composer_receipts:
@@ -344,8 +350,8 @@ impl AcpResources {
             mcp_frontend: std::sync::Mutex::new(None),
             mounted_mcp: OnceLock::new(),
             report_delivery: OnceLock::new(),
-            delivered_sequence: Arc::new(AtomicU64::new(0)),
-            delivery_error: Arc::new(std::sync::Mutex::new(None)),
+            report_slot: std::sync::Mutex::default(),
+            report_retry: Arc::default(),
             prompt_publication: Arc::default(),
             composer_receipts: Default::default(),
             continuation: Default::default(),
@@ -482,12 +488,62 @@ impl AcpResources {
             .register(registration, &self.generation, active.instance)
     }
 
-    /// Collaboration input participates in the same prompt-admission gate as user
-    /// input and host continuations. The caller already qualified the direct child.
-    pub(crate) async fn begin_collaboration_prompt(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        let guard = self.prompt_admission.lock().await;
-        self.continuation.revoke(ParkRevokeReason::UserInput);
-        guard
+    /// Submit collaboration input under the same gate as Composer and host wakeups.
+    /// The spawn owner may send its first message while it still owns configuration admission.
+    pub(crate) async fn submit_collaboration_prompt(
+        &self,
+        content: Vec<sdk::ContentBlock>,
+        initial: bool,
+    ) -> Result<RunId, pl_acp::session::Error> {
+        use pl_acp::session::Error;
+        let _gate = self.hold_business_prompt_admission().await?;
+        if initial {
+            if self.cancellation.is_cancelled() {
+                return Err(Error::Closed);
+            }
+        } else {
+            self.ensure_input_ready()?;
+        }
+        let session = self.session().map_err(|_| Error::NotReady)?;
+        self.ensure_report_slot(session)?;
+        if !initial {
+            self.continuation.revoke(ParkRevokeReason::UserInput);
+        }
+        // Drop the SDK token before releasing the gate if the operation is cancelled.
+        let admission = AcpUnsentPrompt::new();
+        if !initial
+            && !self.has_parent_report_delivery()
+            && let Some(run) = session.snapshot().await?.active_run
+        {
+            session
+                .replace_with_admission(
+                    run,
+                    content,
+                    Vec::new(),
+                    pl_acp::session::ReplaceOptions {
+                        admission: Some(admission.token()),
+                        ..Default::default()
+                    },
+                    |_| {},
+                )
+                .await
+        } else {
+            session
+                .submit_with_admission(content, Vec::new(), None, Some(admission.token()), |_| {})
+                .await
+        }
+    }
+
+    pub(super) async fn hold_business_prompt_admission(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, pl_acp::session::Error> {
+        if self.has_parent_report_delivery() {
+            self.prompt_admission
+                .try_lock()
+                .map_err(|_| pl_acp::session::Error::Busy)
+        } else {
+            Ok(self.prompt_admission.lock().await)
+        }
     }
 
     pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {
@@ -698,13 +754,6 @@ impl AcpResources {
         account.frontend().await
     }
 
-    pub(crate) fn delivery_error(&self) -> Option<String> {
-        self.delivery_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
     pub(crate) async fn host_mcp_status(&self) -> serde_json::Value {
         let summary = self.host_mcp_summary();
         serde_json::json!({
@@ -779,38 +828,6 @@ impl AcpResources {
             .cloned()
     }
 
-    async fn deliver(&self, completed: pl_acp::session::Completed) {
-        let Some(delivery) = self.report_delivery.get() else {
-            return;
-        };
-        Self::deliver_report(
-            delivery.clone(),
-            self.delivered_sequence.clone(),
-            self.delivery_error.clone(),
-            completed,
-        )
-        .await;
-    }
-
-    async fn deliver_report(
-        delivery: AcpReportDelivery,
-        delivered_sequence: Arc<AtomicU64>,
-        delivery_error: Arc<std::sync::Mutex<Option<String>>>,
-        completed: pl_acp::session::Completed,
-    ) {
-        let sequence = completed.completion_sequence;
-        if delivered_sequence.fetch_max(sequence, Ordering::AcqRel) >= sequence {
-            return;
-        }
-        let error = delivery(completed)
-            .await
-            .err()
-            .map(|error| error.to_string());
-        *delivery_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
-    }
-
     /// Observes original completion positions, never the UI's content stream.
     pub(crate) async fn start_result_delivery(
         self: &Arc<Self>,
@@ -827,18 +844,30 @@ impl AcpResources {
             .map_err(|_| anyhow::anyhow!("ACP report delivery already bound"))?;
         let session = self.session()?.clone();
         let mut changes = session.completion_changes();
+        let retry = self.report_retry.clone();
         let resources = Arc::downgrade(self);
         owned.report_join = Some(tokio::spawn(async move {
+            let mut observed = 0;
+            let mut retry_requested = false;
             loop {
                 if let Ok(snapshot) = session.snapshot().await
                     && let Some(completed) = snapshot.last_completed
+                    && (completed.completion_sequence > observed || retry_requested)
                     && let Some(resources) = resources.upgrade()
                 {
-                    resources.deliver(completed).await;
+                    observed = completed.completion_sequence;
+                    let _ = resources.deliver_report(completed).await;
                 }
-                if changes.changed().await.is_err() {
-                    break;
-                }
+                retry_requested = tokio::select! {
+                    biased;
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        false
+                    }
+                    () = retry.notified() => true,
+                };
             }
         }));
         Ok(())

@@ -2848,6 +2848,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeCloseFailedAgent dco_decode_bridge_close_failed_agent(dynamic raw);
 
   @protected
+  BridgeCloseStatus dco_decode_bridge_close_status(dynamic raw);
+
+  @protected
   BridgeClosedAgent dco_decode_bridge_closed_agent(dynamic raw);
 
   @protected
@@ -3531,6 +3534,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeRefreshingResource dco_decode_bridge_refreshing_resource(dynamic raw);
 
   @protected
+  BridgeReleaseState dco_decode_bridge_release_state(dynamic raw);
+
+  @protected
   BridgeRemoteCompactionPolicy dco_decode_bridge_remote_compaction_policy(
     dynamic raw,
   );
@@ -3544,7 +3550,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeReportedCostKind dco_decode_bridge_reported_cost_kind(dynamic raw);
 
   @protected
+  BridgeResourceCloseReport dco_decode_bridge_resource_close_report(
+    dynamic raw,
+  );
+
+  @protected
   BridgeResourceContentRef dco_decode_bridge_resource_content_ref(dynamic raw);
+
+  @protected
+  BridgeResourceShutdownIssue dco_decode_bridge_resource_shutdown_issue(
+    dynamic raw,
+  );
 
   @protected
   BridgeResourceStamp dco_decode_bridge_resource_stamp(dynamic raw);
@@ -3668,6 +3684,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeShutdownIssue dco_decode_bridge_shutdown_issue(dynamic raw);
 
   @protected
+  BridgeShutdownIssueCode dco_decode_bridge_shutdown_issue_code(dynamic raw);
+
+  @protected
+  BridgeShutdownOperation dco_decode_bridge_shutdown_operation(dynamic raw);
+
+  @protected
   BridgeShutdownOutcome dco_decode_bridge_shutdown_outcome(dynamic raw);
 
   @protected
@@ -3675,6 +3697,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeShutdownReport dco_decode_bridge_shutdown_report(dynamic raw);
+
+  @protected
+  BridgeShutdownResourceDomain dco_decode_bridge_shutdown_resource_domain(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeShutdownResourceId dco_decode_bridge_shutdown_resource_id(dynamic raw);
 
   @protected
   BridgeSkillSearchResult dco_decode_bridge_skill_search_result(dynamic raw);
@@ -4777,6 +4807,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeResourceCloseReport> dco_decode_list_bridge_resource_close_report(
+    dynamic raw,
+  );
+
+  @protected
+  List<BridgeResourceShutdownIssue>
+  dco_decode_list_bridge_resource_shutdown_issue(dynamic raw);
+
+  @protected
   List<BridgeResourceStamp> dco_decode_list_bridge_resource_stamp(dynamic raw);
 
   @protected
@@ -4791,6 +4830,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeShutdownIssue> dco_decode_list_bridge_shutdown_issue(dynamic raw);
+
+  @protected
+  List<BridgeShutdownResourceId> dco_decode_list_bridge_shutdown_resource_id(
+    dynamic raw,
+  );
 
   @protected
   List<BridgeStatisticsEffortSummary>
@@ -9170,6 +9214,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeCloseStatus sse_decode_bridge_close_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeClosedAgent sse_decode_bridge_closed_agent(
     SseDeserializer deserializer,
   );
@@ -10071,6 +10120,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeReleaseState sse_decode_bridge_release_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeRemoteCompactionPolicy sse_decode_bridge_remote_compaction_policy(
     SseDeserializer deserializer,
   );
@@ -10086,7 +10140,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeResourceCloseReport sse_decode_bridge_resource_close_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeResourceContentRef sse_decode_bridge_resource_content_ref(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeResourceShutdownIssue sse_decode_bridge_resource_shutdown_issue(
     SseDeserializer deserializer,
   );
 
@@ -10242,6 +10306,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeShutdownIssueCode sse_decode_bridge_shutdown_issue_code(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeShutdownOperation sse_decode_bridge_shutdown_operation(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeShutdownOutcome sse_decode_bridge_shutdown_outcome(
     SseDeserializer deserializer,
   );
@@ -10253,6 +10327,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeShutdownReport sse_decode_bridge_shutdown_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeShutdownResourceDomain sse_decode_bridge_shutdown_resource_domain(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeShutdownResourceId sse_decode_bridge_shutdown_resource_id(
     SseDeserializer deserializer,
   );
 
@@ -11599,6 +11683,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeResourceCloseReport> sse_decode_list_bridge_resource_close_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeResourceShutdownIssue>
+  sse_decode_list_bridge_resource_shutdown_issue(SseDeserializer deserializer);
+
+  @protected
   List<BridgeResourceStamp> sse_decode_list_bridge_resource_stamp(
     SseDeserializer deserializer,
   );
@@ -11615,6 +11708,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeShutdownIssue> sse_decode_list_bridge_shutdown_issue(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeShutdownResourceId> sse_decode_list_bridge_shutdown_resource_id(
     SseDeserializer deserializer,
   );
 
@@ -16809,6 +16907,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_close_status(
+    BridgeCloseStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_closed_agent(
     BridgeClosedAgent self,
     SseSerializer serializer,
@@ -17919,6 +18023,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_release_state(
+    BridgeReleaseState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_remote_compaction_policy(
     BridgeRemoteCompactionPolicy self,
     SseSerializer serializer,
@@ -17937,8 +18047,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_resource_close_report(
+    BridgeResourceCloseReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_resource_content_ref(
     BridgeResourceContentRef self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_resource_shutdown_issue(
+    BridgeResourceShutdownIssue self,
     SseSerializer serializer,
   );
 
@@ -18123,6 +18245,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_shutdown_issue_code(
+    BridgeShutdownIssueCode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_shutdown_operation(
+    BridgeShutdownOperation self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_shutdown_outcome(
     BridgeShutdownOutcome self,
     SseSerializer serializer,
@@ -18137,6 +18271,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_shutdown_report(
     BridgeShutdownReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_shutdown_resource_domain(
+    BridgeShutdownResourceDomain self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_shutdown_resource_id(
+    BridgeShutdownResourceId self,
     SseSerializer serializer,
   );
 
@@ -19767,6 +19913,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_resource_close_report(
+    List<BridgeResourceCloseReport> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_resource_shutdown_issue(
+    List<BridgeResourceShutdownIssue> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_resource_stamp(
     List<BridgeResourceStamp> self,
     SseSerializer serializer,
@@ -19787,6 +19945,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_shutdown_issue(
     List<BridgeShutdownIssue> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_shutdown_resource_id(
+    List<BridgeShutdownResourceId> self,
     SseSerializer serializer,
   );
 

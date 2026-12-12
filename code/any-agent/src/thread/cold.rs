@@ -3,8 +3,33 @@ use super::*;
 use futures::future::BoxFuture;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
+/// Hard resident limits shared by Core and the persistence writer.
+pub const MAX_HISTORY_THREAD_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_HISTORY_PROCESS_BYTES: u64 = 256 * 1024 * 1024;
+
 mod process_capture;
 pub use process_capture::{ProcessCaptureHandoff, ProcessCaptureRepair, ProcessCaptureStream};
+
+// Charging a response is synchronous. Stop starting work before the writer ceiling,
+// leaving the last quarter for in-flight responses, projection and terminal handoff.
+// This is headroom, not a second charge or a guarantee for unbounded output.
+fn pause_admission(thread: u64, process: u64, paused: bool) -> bool {
+    thread >= MAX_HISTORY_THREAD_BYTES * 3 / 4
+        || process >= MAX_HISTORY_PROCESS_BYTES * 3 / 4
+        || (paused
+            && (thread > MAX_HISTORY_THREAD_BYTES / 2 || process > MAX_HISTORY_PROCESS_BYTES / 2))
+}
+
+#[test]
+fn history_pauses_before_output_refusal_and_waits_for_both_low_watermarks() {
+    const MIB: u64 = 1024 * 1024;
+    assert!(!pause_admission(47 * MIB, 191 * MIB, false));
+    assert!(pause_admission(48 * MIB, 0, false));
+    assert!(pause_admission(0, 192 * MIB, false));
+    assert!(pause_admission(33 * MIB, 128 * MIB, true));
+    assert!(pause_admission(32 * MIB, 129 * MIB, true));
+    assert!(!pause_admission(32 * MIB, 128 * MIB, true));
+}
 
 /// Deletion changes the owner disposition; it is not a storage or driver failure.
 pub(super) enum FlushHealth {
@@ -382,6 +407,7 @@ pub(crate) trait ErasedStorage: Send + Sync + fmt::Debug {
     fn pressure(&self, thread_id: &str) -> StoragePressure;
     fn idle_status(&self, thread_id: &str) -> StorageIdleStatus;
     fn subscribe_pressure(&self, thread_id: &str) -> Option<tokio::sync::watch::Receiver<()>>;
+    fn subscribe_capacity(&self) -> Option<tokio::sync::watch::Receiver<u64>>;
     fn admit_history(
         &self,
         thread_id: &str,
@@ -530,6 +556,12 @@ pub enum StorageExecutionPhase {
 }
 
 impl Owner {
+    fn all_history_admitted(&self) -> bool {
+        self.pending_effects.front().is_none_or(|pending| {
+            pending.effect.sequence <= self.state.persistence.admitted_sequence
+        })
+    }
+
     /// Wait at an execution safety point without failing the active Turn or starving control.
     pub(super) fn pause_for_output_capacity(&mut self) {
         self.output_backpressure = true;
@@ -610,13 +642,10 @@ impl Owner {
         if let Some(error) = &self.cold_error {
             return Err(ThreadError::Storage(error.clone()));
         }
-        let handed_over = self.pending_effects.front().is_none_or(|pending| {
-            pending.write.effect().sequence <= self.state.persistence.admitted_sequence
-        });
         // The byte threshold is what makes a release premature; an in-flight operation that could
         // not reserve its output is transient backpressure the next reservation clears, so it does
         // not by itself block an explicit continue.
-        if self.threshold_paused || !handed_over {
+        if self.threshold_paused || !self.all_history_admitted() {
             return Err(ThreadError::StoragePressure);
         }
         // Durability is the whole point of the explicit resume: a batch the backend only accepted,
@@ -1154,12 +1183,7 @@ impl Owner {
         // handed over — and a rejected attempt could be silently corrected instead of failing closed.
         // Only when every published effect really was handed over does a healthy report release a
         // latch that only reflected a transient background conflict.
-        let handed_over = match self.pending_effects.front() {
-            Some(pending) => {
-                pending.write.effect().sequence <= self.state.persistence.admitted_sequence
-            }
-            None => true,
-        };
+        let handed_over = self.all_history_admitted();
         match &pressure.error {
             Some(error) => {
                 self.state.persistence.error = Some(error.to_string());
@@ -1208,47 +1232,19 @@ impl Owner {
         // matters happens in the one readiness predicate below, never in a subscriber.
         self.verified_recovery_generation = pressure.recovered_generation;
         self.latch_recovery_fence();
-        // A queue drained by an attached store costs nothing here; only a queue that really holds
-        // undurable batches is measured, and each of those batches is serialized at most once.
-        let unadmitted = if self.pending_effects.is_empty() {
-            0
-        } else {
-            self.pending_effects
-                .iter_mut()
-                .fold(0_u64, |total, pending| {
-                    let bytes = match pending.encoded_bytes {
-                        Some(bytes) => bytes,
-                        None => {
-                            // An unencodable batch keeps the pessimistic `u64::MAX` weight, exactly
-                            // like the previous fold-based accounting did.
-                            let bytes = pending
-                                .write
-                                .effect()
-                                .encode()
-                                .map_or(u64::MAX, |payload| payload.content().len() as u64);
-                            pending.encoded_bytes = Some(bytes);
-                            bytes
-                        }
-                    };
-                    total.saturating_add(bytes)
-                })
-        };
+        let unadmitted = self.pending_effects.iter().fold(0_u64, |total, pending| {
+            total.saturating_add(pending.retained_bytes().unwrap_or(u64::MAX))
+        });
         let thread = pressure.thread_bytes.saturating_add(unadmitted);
         let total = pressure.store_bytes.saturating_add(unadmitted);
         let state = &mut self.state.persistence;
         state.pending_thread_bytes = thread;
         state.pending_store_bytes = total;
-        let threshold = if thread >= 64 * 1024 * 1024 || total >= 256 * 1024 * 1024 {
-            true
-        } else if thread <= 32 * 1024 * 1024 && total <= 128 * 1024 * 1024 {
-            false
-        } else {
-            self.threshold_paused
-        };
-        self.threshold_paused = threshold;
+        self.threshold_paused = pause_admission(thread, total, self.threshold_paused);
         // Backpressure over an operation the reliable budget cannot fund yet pauses new admission
         // without pretending the Thread's resident bytes crossed a threshold of their own.
-        state.pressure_warning = thread >= 32 * 1024 * 1024 || total >= 128 * 1024 * 1024;
+        state.pressure_warning =
+            thread >= MAX_HISTORY_THREAD_BYTES / 2 || total >= MAX_HISTORY_PROCESS_BYTES / 2;
         self.state.persistence.pressure_paused = self.storage_pressure_paused();
         self.refresh_resume_ready(handed_over);
     }
@@ -1376,7 +1372,7 @@ impl Owner {
         let pending = self
             .pending_effects
             .front()
-            .map(|pending| pending.write.effect().sequence)
+            .map(|pending| pending.effect.sequence)
             .unwrap_or(0);
         self.state.persistence.admitted_sequence.max(pending)
     }
@@ -1389,15 +1385,14 @@ impl Owner {
             return;
         };
         self.state.persistence.attached = true;
-        while let Some(pending) = self.pending_effects.front_mut() {
+        while let Some(pending) = self.pending_effects.front() {
             // Pressure notifications and mailbox paths share this admission boundary. A
             // deletion seal may arrive between batches; never re-offer the remaining content.
             if self.interrupt.is_deleting() {
                 return;
             }
-            let sequence = pending.write.effect().sequence;
-            let super::owner::PendingWrite::History(export) = &pending.write;
-            let accepted = store.0.admit_history(&self.id, export.clone());
+            let sequence = pending.effect.sequence;
+            let accepted = store.0.admit_history(&self.id, pending.clone());
             match accepted {
                 Ok(()) => {
                     self.state.persistence.admitted_sequence = sequence;

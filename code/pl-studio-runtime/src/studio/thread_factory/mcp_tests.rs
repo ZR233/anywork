@@ -199,9 +199,19 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
         // The real JoinError is retained by the original owner; an early broadcast is
         // not allowed to fabricate a successful close or silently remove the binding.
         let report = final_close.await;
-        assert_eq!(report.len(), 1, "{report:?}");
-        assert_eq!(report[0].0, owner.thread_id);
-        assert!(format!("{:?}", report[0].1).contains("member MCP watcher regression failure"));
+        let failed = report
+            .members
+            .iter()
+            .find(|member| member.thread_id == owner.thread_id)
+            .expect("original member close report");
+        assert_ne!(
+            failed.close.release,
+            crate::ReleaseState::Released,
+            "{report:?}"
+        );
+        assert!(failed.errors.iter().any(|error| {
+            format!("{error:?}").contains("member MCP watcher regression failure")
+        }));
         let retained = first.peek().expect("final join records the real result");
         assert!(
             retained
@@ -222,7 +232,7 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
         assert_eq!(session.phase(), crate::session::SessionPhase::Closing);
         // Explicit retry after the error has been observed uses the retained owner.
         let report = session.close_session().await;
-        assert!(report.is_empty(), "{report:?}");
+        assert!(report.succeeded(), "{report:?}");
         assert!(!first.ptr_eq(owner.shutdown.lock().unwrap().as_ref().unwrap()));
     } else {
         // No completion future is polled here. Only the dropped early request can
@@ -242,7 +252,7 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
         assert!(runtime.fence_exit_admission().await.is_empty());
         assert!(first.ptr_eq(owner.shutdown.lock().unwrap().as_ref().unwrap()));
         let report = final_close.await;
-        assert!(report.is_empty(), "{report:?}");
+        assert!(report.succeeded(), "{report:?}");
         assert!(session.close_session().await.is_empty());
         assert_eq!(owner.read_snapshot().generation, closed_generation);
         assert!(matches!(first.peek(), Some(Ok(()))));

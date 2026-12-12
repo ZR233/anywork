@@ -73,11 +73,20 @@ pub(super) struct PlacementWindow {
     facts_bytes: u64,
     revisions_bytes: u64,
     order_index: Option<Arc<ExecutionOrderIndex>>,
+    // The Core keeps a running Turn's admitted calls and attempts until that Turn
+    // leaves Current. Recheck only changed facts and identities without that guarantee.
+    running: BTreeSet<String>,
+    recheck: BTreeSet<String>,
 }
 
 impl RetainedBytes for PlacementWindow {
     fn retained_bytes(&self) -> u64 {
-        self.items_bytes
+        self.recheck
+            .iter()
+            .chain(&self.running)
+            .fold(self.items_bytes, |bytes, id| {
+                bytes.saturating_add(revision_bytes(id))
+            })
             .saturating_add(self.facts_bytes)
             .saturating_add(self.revisions_bytes)
     }
@@ -167,6 +176,7 @@ impl PlacementWindow {
                 }
             }
             None => {
+                self.recheck.insert(id.to_owned());
                 self.revisions.insert(id.to_owned(), version);
                 self.revisions_bytes = self.revisions_bytes.saturating_add(revision_bytes(id));
             }
@@ -256,6 +266,7 @@ impl PlacementWindow {
     /// Replacing a body charges the difference instead of double counting it, so the running total
     /// stays the exact value [`LiveProjection::retained_bytes`] would compute from the table.
     pub(super) fn store_item(&mut self, item: ExecutionItem) {
+        self.recheck.insert(item.id.clone());
         let next = item.retained_bytes();
         match self.items.insert(item.id.clone(), item) {
             Some(previous) => {
@@ -271,12 +282,14 @@ impl PlacementWindow {
     /// Releases one canonical body, keeping the retained-byte estimate in step.
     pub(super) fn release_item(&mut self, id: &str) {
         if let Some(previous) = self.items.remove(id) {
+            self.recheck.insert(id.to_owned());
             self.items_bytes = self.items_bytes.saturating_sub(previous.retained_bytes());
         }
     }
 
     /// Stores one placement fact, keeping the retained-byte estimate in step.
     pub(super) fn store_fact(&mut self, id: String, fact: Fact) {
+        self.recheck.insert(id.clone());
         if !self.facts.contains_key(&id)
             && let Some(index) = &self.order_index
         {
@@ -302,176 +315,223 @@ impl PlacementWindow {
         self.facts.get(id).map_or(fallback, |fact| fact.created_at)
     }
 
-    pub(super) fn retain(
-        &mut self,
-        live: &BTreeSet<String>,
-        referenced: &BTreeSet<String>,
-        previews: &mut PreviewCache,
-    ) {
-        let before = (self.items.len(), self.facts.len(), self.revisions.len());
-        let keep = |id: &str, turn_id: &str| live.contains(turn_id) || referenced.contains(id);
+    pub(super) fn retain(&mut self, refs: &References<'_>, previews: &mut PreviewCache) {
+        if self.running != refs.running {
+            // Turn retirement is the only operation that can invalidate a pinned
+            // call or attempt. An epoch change creates a new PlacementWindow.
+            self.recheck.extend(self.facts.keys().cloned());
+            self.running.clone_from(&refs.running);
+        }
         let mut removed = Vec::new();
-        self.facts.retain(|id, fact| {
-            let retained = keep(id, &fact.turn_id);
-            if !retained {
-                removed.push(id.clone());
-            }
-            retained
-        });
-        self.items.retain(|id, item| {
-            let retained = match self.facts.get(id) {
-                Some(fact) => keep(id, &fact.turn_id),
-                None => false,
+        let mut optional = Vec::new();
+        for id in std::mem::take(&mut self.recheck) {
+            let Some(fact) = self.facts.get(&id) else {
+                self.forget_fact(&id);
+                continue;
             };
-            // A body is only worth its bytes while it can still change: a non-terminal item is
-            // updated by a later effect, the newest Turn's tool items are re-projected by a late
-            // delivery, and everything else keeps placement metadata only.
-            retained
-                && (!item.state().is_terminal()
-                    || matches!(item.state(), ExecutionShape::Tool(_))
-                    || referenced.contains(id))
-        });
-        // A Turn that opened more identities than the window is still bounded here: the oldest
-        // non-terminal bodies and tool facts are dropped by canonical placement, and the identity
-        // itself stays as placement metadata so a later effect still resolves it.
-        if self.facts.len() > LIVE_ITEM_WINDOW {
+            let owner = refs.owner(&id);
+            // A preview alone may disappear before its attempt ends. Keep it
+            // in the work set so its revision is retired with the preview.
+            if owner.is_some_and(|turn| refs.running.contains(turn)) && self.items.contains_key(&id)
+            {
+                continue;
+            }
+            if owner.is_none() && !refs.transient.contains(&id) {
+                if !refs.live.contains(&fact.turn_id) {
+                    self.forget_fact(&id);
+                    removed.push(id);
+                    continue;
+                }
+                optional.push((fact.ordinal, id.clone()));
+                if self.items.get(&id).is_some_and(|item| {
+                    item.state().is_terminal() && !matches!(item.state(), ExecutionShape::Tool(_))
+                }) {
+                    self.release_item(&id);
+                }
+            }
+            if !self.items.contains_key(&id) && !previews.contains_key(&id) {
+                self.forget_revision(&id);
+            }
+            self.recheck.insert(id);
+        }
+        // Required identities survive even outside the newest window. Compute
+        // its exact boundary only when there is an optional identity to evict.
+        if self.facts.len() > LIVE_ITEM_WINDOW && !optional.is_empty() {
             let mut placed = self
                 .facts
                 .iter()
-                .map(|(id, fact)| (fact.ordinal, id.clone()))
+                .map(|(id, fact)| (fact.ordinal, id.as_str()))
                 .collect::<Vec<_>>();
-            placed.sort_unstable();
-            let mut newest = placed
-                .into_iter()
-                .rev()
-                .take(LIVE_ITEM_WINDOW)
-                .map(|(_, id)| id)
-                .collect::<BTreeSet<_>>();
-            // The window bounds *optional* retained history; the identities the live snapshot still
-            // requires (a live Turn's input, the inference/channel and tool identities of its
-            // resident attempts, running tasks and undelivered results) are not optional. Numbering
-            // by ordinal would evict them exactly when a Turn produced more parts than the window, so
-            // they are always kept on top of the newest `LIVE_ITEM_WINDOW` others.
-            newest.extend(
-                referenced
-                    .iter()
-                    .filter(|id| self.facts.contains_key(*id))
-                    .cloned(),
-            );
-            self.facts.retain(|id, _| {
-                let retained = newest.contains(id);
-                if !retained {
-                    removed.push(id.clone());
+            let cutoff = placed.len() - LIVE_ITEM_WINDOW;
+            let (_, (ordinal, id), _) = placed.select_nth_unstable(cutoff);
+            let oldest = (*ordinal, (*id).to_owned());
+            for entry in optional {
+                if entry < oldest {
+                    self.forget_fact(&entry.1);
+                    removed.push(entry.1);
                 }
-                retained
-            });
-            self.items.retain(|id, _| newest.contains(id));
+            }
         }
-        // An in-flight preview belongs to an identity still inside the retained window; once its
-        // placement fact is gone it can no longer be resolved or committed, so its body is released
-        // with it. The content versions follow the same bounded window and are not a second history:
-        // an identity evicted here recovers its baseline from the canonical fact
-        // ([`LiveProjection::adopt_revisions`]) instead of restarting at 1.
         previews.retain(|id| self.has_fact(id));
-        self.revisions
-            .retain(|id, _| self.items.contains_key(id) || previews.contains_key(id));
         if let Some(index) = &self.order_index {
             index.retain(&self.facts, removed);
         }
-        if before != (self.items.len(), self.facts.len(), self.revisions.len()) {
-            self.rederive_totals();
+    }
+
+    fn forget_revision(&mut self, id: &str) {
+        if self.revisions.remove(id).is_some() {
+            self.revisions_bytes = self.revisions_bytes.saturating_sub(revision_bytes(id));
         }
     }
 
-    fn rederive_totals(&mut self) {
-        self.items_bytes = self.items.values().fold(0_u64, |total, item| {
-            total.saturating_add(item.retained_bytes())
-        });
-        self.facts_bytes = self.facts.iter().fold(0_u64, |total, (id, fact)| {
-            total.saturating_add(fact_bytes(id, fact))
-        });
-        self.revisions_bytes = self
-            .revisions
-            .keys()
-            .fold(0_u64, |total, id| total.saturating_add(revision_bytes(id)));
+    fn forget_fact(&mut self, id: &str) {
+        if let Some(fact) = self.facts.remove(id) {
+            self.facts_bytes = self.facts_bytes.saturating_sub(fact_bytes(id, &fact));
+        }
+        self.release_item(id);
+        self.forget_revision(id);
+        self.recheck.remove(id);
     }
 }
 
-pub(super) fn retained_identities(state: &ThreadSnapshot) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut live = state
+/// References independent of a row's placement Turn (e.g. nested tools and
+/// deliveries owed to another Turn). Query the immutable call ledger directly
+/// instead of formatting every previous call ID after each result.
+pub(super) struct References<'a> {
+    state: &'a ThreadSnapshot,
+    pub(super) live: BTreeSet<String>,
+    running: BTreeSet<String>,
+    transient: BTreeSet<String>,
+}
+
+impl References<'_> {
+    fn owner(&self, id: &str) -> Option<&str> {
+        if let Some(call) = super::super::order::business_id("tool", id) {
+            let turn = self.state.live_calls.get(call)?;
+            return self
+                .state
+                .turns
+                .iter()
+                .any(|t| t.turn_id == *turn)
+                .then_some(turn);
+        }
+        let (prefix, channel) = id.rsplit_once(':')?;
+        if !matches!(channel, "inference" | "reasoning" | "text") {
+            return None;
+        }
+        let attempt = super::super::order::business_id("model", prefix)?;
+        self.state
+            .attempts
+            .iter()
+            .rev()
+            .find(|a| a.attempt_id == attempt)
+            .map(|a| a.turn_id.as_str())
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.transient.contains(id) || self.owner(id).is_some()
+    }
+}
+
+pub(super) fn retained_identities(state: &ThreadSnapshot) -> References<'_> {
+    let running = state
         .turns
         .iter()
         .filter(|turn| turn.state == TurnState::Running)
         .map(|turn| turn.turn_id.clone())
         .collect::<BTreeSet<_>>();
+    let mut live = running.clone();
     if let Some(newest) = state.turns.last() {
         live.insert(newest.turn_id.clone());
     }
-    let mut referenced = state
+    let mut transient = state
         .tasks
         .values()
         .filter(|task| !task.status.is_terminal())
         .map(|task| super::super::order::tool_id(&task.call_id))
         .collect::<BTreeSet<_>>();
-    referenced.extend(state.inputs.iter().map(|record| record.input.id.clone()));
-    // A complete parent message is still mutable placement: its first model consumption
-    // binds it to a Turn. Keep its canonical payload and version until the inbox releases it.
-    let inbox_items = state
-        .inbox
-        .iter()
-        .map(|record| super::super::order::message_id(&record.message.id))
-        .collect::<BTreeSet<_>>();
-    referenced.extend(inbox_items.iter().cloned());
-    referenced.extend(state.interactions.values().filter_map(|record| {
+    transient.extend(state.inputs.iter().map(|record| record.input.id.clone()));
+    transient.extend(
+        state
+            .inbox
+            .iter()
+            .map(|record| super::super::order::message_id(&record.message.id)),
+    );
+    transient.extend(state.interactions.values().filter_map(|record| {
         any_agent::tool::opaque::interaction_tool_call_id(&record.request.id)
             .map(super::super::order::tool_id)
     }));
-    for attempt in state.attempts.iter() {
-        referenced.insert(super::super::order::response_id(
-            &attempt.attempt_id,
-            "inference",
-        ));
-        for channel in ["reasoning", "text"] {
-            referenced.insert(super::super::attempt_channel_id(
-                &attempt.attempt_id,
-                channel,
-            ));
-        }
-        // A tool result whose call belongs to a still-resident attempt is part of the same
-        // unfinished Turn: a later effect of that Turn re-references the tool identity, so it is
-        // as required as the attempt's own channels.
-    }
-    referenced.extend(
-        state
-            .live_calls
-            .iter()
-            .filter(|(_, turn)| state.turns.iter().any(|record| &record.turn_id == *turn))
-            .map(|(id, _)| super::super::order::tool_id(id)),
-    );
-    // A result still owed to model context is delivered by a later effect of a live Turn, so its
-    // tool identity is required until that delivery commits.
-    referenced.extend(
+    transient.extend(
         state
             .deliveries
             .iter()
             .map(|delivery| super::super::order::tool_id(&delivery.call_id)),
     );
-    // A live Turn's own facts stay required for every later effect of that Turn: the input that
-    // opened it (named by `turns[].input_id` after the consuming commit pruned the resident
-    // record), and the Turn item itself, which each later task / phase / terminal commit
-    // re-projects. Both must keep their placement fact, because an identity released here is
-    // resolved again with a fresh content version: the input would surface as a hole, and the
-    // re-projected Turn item would restart at revision 1 and the durable row would reject the
-    // new payload as a revision conflict. The window therefore only ever releases *optional*
-    // history, never an identity a live Turn still references.
-    for turn in state.turns.iter() {
-        if !live.contains(&turn.turn_id) {
-            continue;
-        }
-        referenced.insert(super::super::order::turn_id(&turn.turn_id));
+    for turn in state
+        .turns
+        .iter()
+        .filter(|turn| live.contains(&turn.turn_id))
+    {
+        transient.insert(super::super::order::turn_id(&turn.turn_id));
         if let Some(input_id) = &turn.input_id {
-            referenced.insert(input_id.clone());
+            transient.insert(input_id.clone());
         }
     }
-    (live, referenced)
+    References {
+        state,
+        live,
+        running,
+        transient,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use any_agent::thread::TurnRecord;
+
+    #[test]
+    fn running_turn_keeps_old_calls_outside_the_optional_window_until_retirement() {
+        let mut window = PlacementWindow::default();
+        let mut previews = PreviewCache::default();
+        let mut state = ThreadSnapshot {
+            turns: [TurnRecord {
+                elapsed_ms: None,
+                input_id: None,
+                turn_id: "turn".into(),
+                state: TurnState::Running,
+                model_steps: 1,
+            }]
+            .into(),
+            ..Default::default()
+        };
+        let call = crate::thread_projection::order::tool_id("a:b");
+        state.live_calls.insert("a:b".into(), "turn".into());
+        let add = |window: &mut PlacementWindow, id: String, ordinal| {
+            let fact = Fact {
+                ordinal,
+                revision: 1,
+                created_at: 0,
+                turn_id: "turn".into(),
+            };
+            window.store_item(fact.placeholder(&id, "thread"));
+            window.raise_revision(&id, 1);
+            window.store_fact(id, fact);
+        };
+        add(&mut window, call.clone(), 1);
+        window.retain(&retained_identities(&state), &mut previews);
+        add(&mut window, "old".into(), 2);
+        for i in 0..LIVE_ITEM_WINDOW {
+            add(&mut window, format!("item-{i}"), i as u64 + 3);
+        }
+        window.retain(&retained_identities(&state), &mut previews);
+        assert!(!window.has_fact("old"));
+        assert!(window.has_fact("item-0"));
+        assert!(window.items().contains_key(&call));
+        assert_eq!(window.revision(&call), 1);
+        state.turns = Default::default();
+        window.retain(&retained_identities(&state), &mut previews);
+        assert!(!window.has_fact(&call));
+        assert_eq!(window.retained_bytes(), 0);
+    }
 }

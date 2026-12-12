@@ -35,6 +35,11 @@ pub trait HistorySink: Send + Sync + fmt::Debug + 'static {
     fn pressure(&self, thread_id: &str) -> StoragePressure;
     fn idle_status(&self, thread_id: &str) -> StorageIdleStatus;
     fn subscribe_pressure(&self, thread_id: &str) -> Option<tokio::sync::watch::Receiver<()>>;
+    /// Shared budgets can recover while the local writer is completely idle.
+    /// Sinks with only a local budget need no second subscription.
+    fn subscribe_capacity(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     fn admit(&self, thread_id: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError>;
     /// Reads a committed terminal tool original belonging to this Thread.
     /// `id` is either the task identity or the original call identity.
@@ -126,6 +131,9 @@ impl<T: HistorySink> super::cold::ErasedStorage for ErasedHistorySink<T> {
     }
     fn subscribe_pressure(&self, thread: &str) -> Option<tokio::sync::watch::Receiver<()>> {
         self.0.subscribe_pressure(thread)
+    }
+    fn subscribe_capacity(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.0.subscribe_capacity()
     }
     fn admit_history(
         &self,

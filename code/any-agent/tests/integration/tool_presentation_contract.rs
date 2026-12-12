@@ -237,9 +237,10 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        &observed.lock().unwrap()[0].records[..before.records.len()],
-        before.records.as_ref()
+    assert!(
+        observed.lock().unwrap()[0]
+            .records
+            .starts_with(&before.records)
     );
     assert_eq!(*events.lock().unwrap(), events_before_restore);
     restored.close().await.unwrap();

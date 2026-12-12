@@ -384,7 +384,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
             "original-turn",
             ContextSnapshot {
                 revision: 1,
-                records: Arc::from([user("original-input", "original-turn", "First request")]),
+                records: [user("original-input", "original-turn", "First request")].into(),
             },
         ))
         .await?
@@ -420,7 +420,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         let mut saved = ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new());
         saved.state.context = ContextSnapshot {
             revision: 3,
-            records: Arc::from([
+            records: [
                 user("original-input", "original-turn", "First request"),
                 ContextRecord {
                     id: "source:output".into(),
@@ -443,7 +443,8 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
                     tool_calls: Vec::new(),
                     tool_data: Default::default(),
                 },
-            ]),
+            ]
+            .into(),
         };
         saved.state.usage_summary.totals.inference_count = 4;
         saved
@@ -492,7 +493,9 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         session.close().await?;
 
         let before = provider.recorded().len();
-        Arc::make_mut(&mut saved.state.context.records)[1].id = "missing-provenance".into();
+        let mut records = saved.state.context.records.to_vec();
+        records[1].id = "missing-provenance".into();
+        saved.state.context.records = records.into();
         let unknown = serde_json::to_vec(&saved)?;
         tokio::fs::write(paths.current_file(), &unknown).await?;
         assert!(
@@ -501,10 +504,11 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
                 .is_err()
         );
         assert_eq!(tokio::fs::read(paths.current_file()).await?, unknown);
-        let records = Arc::make_mut(&mut saved.state.context.records);
+        let mut records = saved.state.context.records.to_vec();
         records[1].id = "source:output".into();
         records[1].tool_calls[0].arguments =
             OpaquePayload::new("application/json", 1, r#"{"q":2}"#)?;
+        saved.state.context.records = records.into();
         let conflict = serde_json::to_vec(&saved)?;
         tokio::fs::write(paths.current_file(), &conflict).await?;
         assert!(

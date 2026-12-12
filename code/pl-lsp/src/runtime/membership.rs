@@ -1,7 +1,7 @@
 //! Bounded configuration discovery and per-server managed initialization.
 use super::registry::join_task;
 use super::{
-    LspActivityKind, LspAvailabilityKind, LspLifecyclePhase, LspRuntimeRegistry,
+    LspActivityKind, LspAvailabilityKind, LspLifecyclePhase, LspRuntimeError, LspRuntimeRegistry,
     LspRuntimeServerState, LspServerSnapshot, ResolvedLspServer,
 };
 use crate::{
@@ -130,6 +130,12 @@ impl LspRuntimeRegistry {
                 }
                 Some(Err(error)) => {
                     tracing::warn!(%error, "LSP background task failed");
+                    workspace
+                        .worker_issues
+                        .push(Arc::new(LspRuntimeError::shutdown_step(
+                            "LSP worker failed",
+                            error,
+                        )));
                     task.take();
                     false
                 }
@@ -363,8 +369,19 @@ impl LspRuntimeRegistry {
                     let root = root.clone();
                     let task = Arc::new(Mutex::new(Some(tokio::spawn(async move {
                         if let Some((task, previous)) = previous {
-                            let joined = join_task(&task).await;
-                            if joined.is_err() || !previous.reclaimed() {
+                            let failed = if let Err(error) = join_task(&task).await {
+                                if let Some(workspace) =
+                                    owner.state.lock().await.workspaces.get_mut(&root)
+                                {
+                                    workspace.worker_issues.push(Arc::new(
+                                        LspRuntimeError::shutdown_step("LSP worker failed", error),
+                                    ));
+                                }
+                                true
+                            } else {
+                                false
+                            };
+                            if failed || !previous.reclaimed() {
                                 owner
                                     .publish_phase(
                                         &root,

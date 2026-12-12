@@ -12,7 +12,9 @@ import 'runtime.dart';
 part 'shutdown.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `is_clean`, `not_started`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+enum BridgeCloseStatus { closed, failed, blocked, timedOut, notStarted }
 
 @freezed
 sealed class BridgeExitIntent with _$BridgeExitIntent {
@@ -53,6 +55,91 @@ sealed class BridgePendingPersistence with _$BridgePendingPersistence {
       BridgePendingPersistence_Drained;
 }
 
+enum BridgeReleaseState { released, retained, unknown }
+
+class BridgeResourceCloseReport {
+  final BridgeShutdownResourceId resource;
+  final BridgeShutdownOperation operation;
+  final BridgeCloseStatus status;
+  final BridgeReleaseState release;
+  final List<BridgeShutdownResourceId> blockedBy;
+  final List<BridgeResourceShutdownIssue> issues;
+  final BigInt elapsedMs;
+  final BigInt? remainingMs;
+
+  const BridgeResourceCloseReport({
+    required this.resource,
+    required this.operation,
+    required this.status,
+    required this.release,
+    required this.blockedBy,
+    required this.issues,
+    required this.elapsedMs,
+    this.remainingMs,
+  });
+
+  @override
+  int get hashCode =>
+      resource.hashCode ^
+      operation.hashCode ^
+      status.hashCode ^
+      release.hashCode ^
+      blockedBy.hashCode ^
+      issues.hashCode ^
+      elapsedMs.hashCode ^
+      remainingMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeResourceCloseReport &&
+          runtimeType == other.runtimeType &&
+          resource == other.resource &&
+          operation == other.operation &&
+          status == other.status &&
+          release == other.release &&
+          blockedBy == other.blockedBy &&
+          issues == other.issues &&
+          elapsedMs == other.elapsedMs &&
+          remainingMs == other.remainingMs;
+}
+
+/// The owning domain's issue, distinct from the aggregate stage diagnostic.
+class BridgeResourceShutdownIssue {
+  final BridgeShutdownIssueCode code;
+  final String? sourceCode;
+  final String? correlationId;
+  final bool retryable;
+  final String message;
+
+  const BridgeResourceShutdownIssue({
+    required this.code,
+    this.sourceCode,
+    this.correlationId,
+    required this.retryable,
+    required this.message,
+  });
+
+  @override
+  int get hashCode =>
+      code.hashCode ^
+      sourceCode.hashCode ^
+      correlationId.hashCode ^
+      retryable.hashCode ^
+      message.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeResourceShutdownIssue &&
+          runtimeType == other.runtimeType &&
+          code == other.code &&
+          sourceCode == other.sourceCode &&
+          correlationId == other.correlationId &&
+          retryable == other.retryable &&
+          message == other.message;
+}
+
 /// One aggregated shutdown-stage diagnostic.
 class BridgeShutdownIssue {
   final String stage;
@@ -89,6 +176,30 @@ class BridgeShutdownIssue {
           correlationId == other.correlationId;
 }
 
+enum BridgeShutdownIssueCode {
+  thread,
+  threadAssembly,
+  program,
+  taskPanicked,
+  taskCancelled,
+  observation,
+  storage,
+  database,
+  io,
+  persistenceGap,
+  deadlineExceeded,
+  unclassified,
+}
+
+enum BridgeShutdownOperation {
+  sealAdmission,
+  requestStop,
+  settle,
+  flushThrough,
+  finalize,
+  close,
+}
+
 /// Shutdown result classification.
 enum BridgeShutdownOutcome { notStarted, clean, degraded }
 
@@ -109,6 +220,8 @@ sealed class BridgeShutdownProgress with _$BridgeShutdownProgress {
       BridgeShutdownProgress_StoppingMcp;
   const factory BridgeShutdownProgress.stoppingLsp() =
       BridgeShutdownProgress_StoppingLsp;
+  const factory BridgeShutdownProgress.closingStores() =
+      BridgeShutdownProgress_ClosingStores;
   const factory BridgeShutdownProgress.stopped() =
       BridgeShutdownProgress_Stopped;
 }
@@ -117,16 +230,22 @@ sealed class BridgeShutdownProgress with _$BridgeShutdownProgress {
 class BridgeShutdownReport {
   final BridgeShutdownOutcome outcome;
   final List<BridgeShutdownIssue> issues;
+  final List<BridgeResourceCloseReport> resources;
   final BridgePendingPersistence persistence;
 
   const BridgeShutdownReport({
     required this.outcome,
     required this.issues,
+    required this.resources,
     required this.persistence,
   });
 
   @override
-  int get hashCode => outcome.hashCode ^ issues.hashCode ^ persistence.hashCode;
+  int get hashCode =>
+      outcome.hashCode ^
+      issues.hashCode ^
+      resources.hashCode ^
+      persistence.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -135,7 +254,75 @@ class BridgeShutdownReport {
           runtimeType == other.runtimeType &&
           outcome == other.outcome &&
           issues == other.issues &&
+          resources == other.resources &&
           persistence == other.persistence;
+}
+
+enum BridgeShutdownResourceDomain {
+  runtime,
+  lifecycle,
+  session,
+  thread,
+  program,
+  acp,
+  reliableDelivery,
+  observation,
+  directory,
+  current,
+  history,
+  calls,
+  productDatabase,
+  callsDatabase,
+  runExport,
+  localExecutor,
+  remoteExecutor,
+  mcp,
+  lsp,
+  ssh,
+  authentication,
+  catalog,
+  titles,
+  recovery,
+  bot,
+  bridge,
+  update,
+  instanceLock,
+}
+
+/// Stable identity of the original resource owner, optionally scoped to an incarnation.
+class BridgeShutdownResourceId {
+  final BridgeShutdownResourceDomain domain;
+  final String ownerId;
+  final String? agentId;
+  final String? epoch;
+  final String? resourceId;
+
+  const BridgeShutdownResourceId({
+    required this.domain,
+    required this.ownerId,
+    this.agentId,
+    this.epoch,
+    this.resourceId,
+  });
+
+  @override
+  int get hashCode =>
+      domain.hashCode ^
+      ownerId.hashCode ^
+      agentId.hashCode ^
+      epoch.hashCode ^
+      resourceId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeShutdownResourceId &&
+          runtimeType == other.runtimeType &&
+          domain == other.domain &&
+          ownerId == other.ownerId &&
+          agentId == other.agentId &&
+          epoch == other.epoch &&
+          resourceId == other.resourceId;
 }
 
 @freezed

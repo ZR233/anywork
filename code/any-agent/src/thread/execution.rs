@@ -585,7 +585,7 @@ impl Owner {
             {
                 return None;
             }
-            let watch = AdmissionWatch::before_attempt(io.pressure_updates.as_ref());
+            let watch = AdmissionWatch::before_attempt(io);
             match reserve_exact(owner.cold.clone(), &owner.id, &operation, bytes) {
                 Ok(reservation) => {
                     owner
@@ -907,7 +907,7 @@ impl Owner {
         reply: RunReply,
         primary_input_id: Option<String>,
     ) -> Result<(), (ThreadError, RunReply)> {
-        self.start_run_with_execution(input, reply, primary_input_id, None)
+        self.start_run_with_execution(input, reply, primary_input_id, None, None)
     }
 
     pub(super) fn start_run_with_execution(
@@ -916,6 +916,7 @@ impl Owner {
         reply: RunReply,
         primary_input_id: Option<String>,
         reserved_execution_id: Option<String>,
+        admission: Option<super::cancellation::ActiveExecution>,
     ) -> Result<(), (ThreadError, RunReply)> {
         if self.active.is_some() || self.primary.is_some() {
             return Err((ThreadError::InputRequiresIdle, reply));
@@ -923,7 +924,9 @@ impl Owner {
         if self.current_saved_lifecycle.is_some() {
             return Err((ThreadError::CurrentPaused, reply));
         }
-        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
+        if self.state.lifecycle != ThreadLifecycle::Open
+            || (admission.is_none() && self.interrupt.is_closing())
+        {
             return Err((ThreadError::Closed, reply));
         }
         if self.turn_admission_held() && !matches!(reply, RunReply::Step(_) | RunReply::Compact(_))
@@ -937,7 +940,13 @@ impl Owner {
         {
             return Err((ThreadError::InvalidIdentity, reply));
         }
-        let cancellation = self.interrupt.activate(&input.cancellation);
+        let cancellation = match admission {
+            Some(admitted) => admitted,
+            None => match self.interrupt.activate(&input.cancellation) {
+                Ok(cancellation) => cancellation,
+                Err(error) => return Err((error, reply)),
+            },
+        };
         let turn_cancel = cancellation.token.clone();
         input.cancellation = turn_cancel.clone();
         if let Err(error) = self.begin_execution(reserved_execution_id) {

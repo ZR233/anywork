@@ -3,12 +3,18 @@ from pathlib import PurePosixPath
 from types import SimpleNamespace
 
 import pytest
+from conftest import rewrite_events
 from harbor.agents.installed.base import NonZeroAgentExitCodeError
 from harbor.models.agent.context import AgentContext
 from pydantic import ValidationError
 
 from anywork_harbor.agent import AnyworkInstalledAgent, AnyworkOptions, check_upload_tree
-from anywork_harbor.errors import AnywkArtifactError, AnywkSetupError
+from anywork_harbor.errors import (
+    ERROR_POLICY,
+    AnywkArtifactError,
+    AnywkSetupError,
+    AnywkShutdownError,
+)
 
 
 def agent(tmp_path, **kwargs):
@@ -89,6 +95,99 @@ def test_post_run_fills_context_once_and_detects_late_corruption(archive, tmp_pa
     context = AgentContext()
     instance.populate_context_post_run(context)
     assert context.metadata["artifactValidation"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("code", "defect", "expected_error", "validation"),
+    [
+        (13, None, AnywkShutdownError, "passed"),
+        (13, "hash", AnywkArtifactError, "failed"),
+        (13, "memberCut", AnywkArtifactError, "failed"),
+        (13, "ledgerReceipt", AnywkArtifactError, "failed"),
+        (13, "persistence", AnywkArtifactError, "partial"),
+        (12, "persistence", AnywkArtifactError, "partial"),
+    ],
+)
+async def test_nonzero_exit_validates_native_artifacts_before_classifying(
+    archive, tmp_path, monkeypatch, code, defect, expected_error, validation
+):
+    result_path = archive / "result.json"
+    result = json.loads(result_path.read_text())
+    result["exitCode"] = code
+    result["shutdown"]["outcome"] = "degraded"
+    result["shutdown"]["resources"] = [
+        {
+            "resource": {
+                "domain": "authentication", "ownerId": "fixture-auth",
+                "agentId": None, "epoch": None, "resourceId": None,
+            },
+            "operation": "close",
+            "status": "failed",
+            "release": "released",
+            "blockedBy": [],
+            "issues": [{
+                "code": "unclassified", "sourceCode": "fixtureFailure",
+                "correlationId": None, "retryable": False, "message": "fixture shutdown failure",
+            }],
+            "elapsedMs": 1,
+            "remainingMs": 50,
+        }
+    ]
+    if defect == "persistence":
+        result["artifacts"].update(
+            status="partial", coverageReasons=[{"code": "requiredPersistence", "threadId": None}]
+        )
+        result["artifacts"]["requiredPersistence"][0]["status"] = "unconfirmed"
+    if defect == "hash":
+        result["trace"]["eventsSha256"] = "0" * 64
+    if defect in ("memberCut", "ledgerReceipt"):
+        events = [json.loads(line) for line in (archive / "events.jsonl").read_text().splitlines()]
+        if defect == "memberCut":
+            events[-1]["data"]["members"][0]["throughEffectSeq"] += 1
+        else:
+            events.remove(next(event for event in events if event["type"] == "inferenceFinished"))
+        rewrite_events(archive, events, result)
+    else:
+        result_path.write_text(json.dumps(result))
+
+    instance = agent(tmp_path)
+    instance.logs_dir = archive.parent
+    instance.private = PurePosixPath("/private")
+    instance.launcher_id = "fixture-launch"
+    instance.native = PurePosixPath("/private/native")
+    instance.task_cwd = "/task"
+    instance.skill_dirs = []
+
+    async def upload(*args, **kwargs):
+        pass
+
+    async def run_cli(*args, **kwargs):
+        raise instance._classify_exec_error("", SimpleNamespace(return_code=code))
+
+    async def download(*args):
+        return archive
+
+    monkeypatch.setattr(instance, "_upload_config_text", upload)
+    monkeypatch.setattr(instance, "exec_as_agent", run_cli)
+    monkeypatch.setattr(instance, "_download", download)
+    context = AgentContext()
+    with pytest.raises(expected_error):
+        await instance.run("fixture task", object(), context)
+    diagnostics = json.loads((instance.logs_dir / "adapter.json").read_text())
+    assert diagnostics["artifactValidation"] == validation
+    assert diagnostics["rewardValid"] is False
+    assert ERROR_POLICY[expected_error.__name__] == {
+        "should_retry": False,
+        "should_grade": True,
+        "has_valid_reward": False,
+    }
+    if validation != "failed":
+        assert diagnostics["executionOutcome"] == "completed"
+        assert diagnostics["shutdownHealth"] == "degraded"
+        instance.populate_context_post_run(context)
+        assert context.metadata["artifactValidation"] == validation
+        assert context.n_input_tokens == 140
+        assert (instance.logs_dir / "trajectory.json").is_file()
 
 
 async def test_skip_install_still_checks_actual_version_and_loader(tmp_path):

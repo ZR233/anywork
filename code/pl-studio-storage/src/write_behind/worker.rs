@@ -93,7 +93,8 @@ async fn run_writer(
             &shared
                 .queue
                 .lock()
-                .expect("write-behind queue lock poisoned"),
+                .expect("write-behind queue lock poisoned")
+                .entries,
         );
         if pressure.entries == 0 {
             if stopping {
@@ -212,18 +213,23 @@ fn drain_batch(shared: &WriterShared) -> PendingBatch {
         .queue
         .lock()
         .expect("write-behind queue lock poisoned");
-    let mut entries = Vec::with_capacity(MAX_BATCH_COMMITS.min(queue.len().max(1)));
+    let durable = *shared.durable_ticket.borrow();
+    queue.cuts.retain(|cut| *cut > durable);
+    let cut = queue.cuts.first().copied();
+    let mut entries = Vec::with_capacity(MAX_BATCH_COMMITS.min(queue.entries.len().max(1)));
     let mut bytes = 0usize;
     while entries.len() < MAX_BATCH_COMMITS {
-        let Some(front) = queue.front() else {
+        let Some(front) = queue.entries.front() else {
             break;
         };
         let next_bytes = bytes.saturating_add(front.bytes());
-        if !entries.is_empty() && next_bytes > MAX_BATCH_BYTES {
+        if !entries.is_empty()
+            && (next_bytes > MAX_BATCH_BYTES || cut.is_some_and(|cut| front.ticket() > cut))
+        {
             break;
         }
         bytes = next_bytes;
-        let entry = queue.pop_front().expect("front entry checked");
+        let entry = queue.entries.pop_front().expect("front entry checked");
         inflight.push_back(entry.clone());
         entries.push(entry);
     }
@@ -238,7 +244,7 @@ fn requeue_batch(shared: &WriterShared, batch: PendingBatch) {
         .lock()
         .expect("write-behind queue lock poisoned");
     for entry in batch.entries.into_iter().rev() {
-        queue.push_front(entry);
+        queue.entries.push_front(entry);
     }
 }
 
@@ -278,6 +284,6 @@ fn recover_inflight(shared: &WriterShared) {
         .lock()
         .expect("write-behind queue lock poisoned");
     while let Some(entry) = inflight.pop_back() {
-        queue.push_front(entry);
+        queue.entries.push_front(entry);
     }
 }

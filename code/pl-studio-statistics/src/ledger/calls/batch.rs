@@ -72,6 +72,10 @@ pub(super) async fn apply_material_batch(
         if thread_id.is_some_and(|id| deleted(shared, id))
             || agent.is_some_and(|agent| deleted_agent(shared, agent))
         {
+            batch.failures.push((
+                batch.completed,
+                "call statistics were deleted before commit".into(),
+            ));
             batch.completed += 1;
             continue;
         }

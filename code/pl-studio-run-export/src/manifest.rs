@@ -212,7 +212,7 @@ pub fn write_run_manifest(options: &RunExportOptions) -> Result<(RunManifestV4, 
 }
 
 /// Atomically writes `result.json` via temporary file, sync, and rename.
-pub fn write_result_atomic(output_dir: &Path, result: &super::types::ResultV4) -> Result<()> {
+pub fn write_result_atomic(output_dir: &Path, result: &super::types::ResultV5) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(result).context("serialize result.json")?;
     let mut with_newline = Vec::with_capacity(bytes.len() + 1);
     with_newline.extend_from_slice(&bytes);

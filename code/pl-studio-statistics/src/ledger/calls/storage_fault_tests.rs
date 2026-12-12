@@ -1353,3 +1353,111 @@ async fn attempt_and_delivery_revisions_are_idempotent_without_effect_fences() -
     store.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn calls_write_target_preserves_a_committed_prefix_and_scopes_rejected_facts() -> Result<()> {
+    use any_agent::thread::ApiCallEventSink as _;
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    // Queue all mutations before starting the real writer, so the later rejection
+    // cannot race the capture of the first target.
+    let store = CallsStore::prepare(&path).await?;
+    let healthy = store.native_call_sink("root", "healthy", Some(Arc::from("run-healthy")));
+    let failing = store.native_call_sink("root", "failing", Some(Arc::from("run-failing")));
+    let unknown = store.native_call_sink("root", "unknown", None);
+    let mut invalid = super::native_call_fixture("bad", 11, 1.0)?;
+    invalid.payload = any_agent::context::OpaquePayload::new("not-a-receipt", 1, "{}")?;
+    healthy.publish(super::native_call_fixture("committed", 23, 1.0)?);
+    let committed = store.freeze_write_target();
+    failing.publish(invalid.clone());
+    let isolated_run = store.freeze_run_write_target("run-healthy");
+    let failed_run = store.freeze_run_write_target("run-failing");
+    unknown.publish(invalid);
+    let unknown_scope = store.freeze_run_write_target("run-healthy");
+    let other = CallsStore::prepare(&temp.path().join("other/calls.sqlite")).await?;
+    assert!(matches!(
+        other.flush_write_target(&committed).await,
+        Err(CallsWriteError::WrongOwner)
+    ));
+    other.close().await?;
+
+    store.start().await;
+    let check = async {
+        assert_eq!(
+            store.flush_write_target(&committed).await?.through_ticket,
+            1
+        );
+        assert_eq!(
+            store
+                .flush_write_target(&isolated_run)
+                .await?
+                .through_ticket,
+            2
+        );
+        assert!(matches!(
+            store.flush_write_target(&failed_run).await,
+            Err(CallsWriteError::Gap {
+                first_rejected: Some(2),
+                unattributed: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            store.flush_write_target(&unknown_scope).await,
+            Err(CallsWriteError::Gap {
+                first_rejected: Some(3),
+                unattributed: true,
+                ..
+            })
+        ));
+        let final_target = store.seal_writer();
+        store.join_writer().await?;
+        assert!(matches!(
+            store.flush_write_target(&final_target).await,
+            Err(CallsWriteError::Gap {
+                first_rejected: Some(2),
+                unattributed: true,
+                ..
+            })
+        ));
+
+        let mut summary = any_agent::thread::UsageSummary::default();
+        let rows = store
+            .read_capture_page("healthy", "run-healthy", None, &mut summary)
+            .await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].inference_id,
+            pl_model::runtime::model_sub_attempt_id("committed", 0)
+        );
+        assert_eq!(rows[0].status, "committed");
+        assert!(
+            store
+                .read_capture_page("failing", "run-failing", None, &mut Default::default())
+                .await?
+                .is_empty()
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), check).await??;
+    store.close_databases().await?;
+    assert!(
+        store
+            .read_capture_page("healthy", "run-healthy", None, &mut Default::default())
+            .await
+            .is_err()
+    );
+
+    let reopened = CallsStore::prepare(&path).await?;
+    let rows = reopened
+        .read_capture_page("healthy", "run-healthy", None, &mut Default::default())
+        .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].inference_id,
+        pl_model::runtime::model_sub_attempt_id("committed", 0)
+    );
+    reopened.close().await?;
+    Ok(())
+}

@@ -298,6 +298,9 @@ def _write_discover_archive(tmp_path: Path) -> Path:
         for entry in result["usage"]["byThread"]
         if entry["threadId"] == "thread-root"
     ]
+    result["settlement"]["members"] = [
+        member for member in result["settlement"]["members"] if member["threadId"] == "thread-root"
+    ]
     rewrite_events(dest, [*head, *mid, *tail], result)
     return dest
 

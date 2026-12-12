@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use any_agent::context::ResourceReference;
-use any_agent::thread::UsageSummary;
+use any_agent::thread::{UsageSummary, current::RuntimeEpoch};
 use anyhow::{Context, Result, ensure};
 use pl_model::completion::InferenceBillingRecord;
 use pl_model::model::{
@@ -22,8 +22,9 @@ use pl_studio_protocol::prelude::{
 };
 use pl_studio_protocol::run_capture::{
     CanonicalOriginal, CanonicalResource, CaptureFuture, CapturedHistory, LedgerFact,
-    LedgerPosition, OriginalBytes, OriginalResource, OriginalsPage, RunDrain, RunHistoryWindow,
-    RunLedgerSource,
+    LedgerPosition, LiveEffect, MissingObligation, OriginalBytes, OriginalResource, OriginalsPage,
+    RunCapture, RunHistoryWindow, RunLedgerSource, RunMembership, RunSettlement,
+    UnsettledRunMember,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -40,6 +41,25 @@ use super::usage::UsageAccumulator;
 use super::{NewMemberRegistration, RetiredThreadCut, RunExporter};
 
 const EVENT_SCHEMA: &str = "anywork.event/3";
+
+fn frozen_settlement(run_id: &str) -> RunSettlement {
+    RunSettlement {
+        run_id: run_id.to_owned(),
+        membership: RunMembership::Frozen,
+        unsettled_members: Vec::new(),
+    }
+}
+
+fn unconfirmed_settlement(run_id: &str, thread_id: &str) -> RunSettlement {
+    RunSettlement {
+        run_id: run_id.to_owned(),
+        membership: RunMembership::Unconfirmed,
+        unsettled_members: vec![UnsettledRunMember {
+            thread_id: thread_id.to_owned(),
+            obligations: vec![MissingObligation::FinalCut],
+        }],
+    }
+}
 
 /// Canonical input at the port boundary. Storage behavior is covered separately
 /// by the real History owner and the CLI against SQLite.
@@ -116,6 +136,39 @@ impl FixtureHistory {
     }
 }
 
+async fn admit_live_effect(
+    capture: &dyn RunCapture,
+    thread_id: &str,
+    reader: Arc<dyn RunHistoryWindow>,
+) -> Result<UsageSummary> {
+    let usage = UsageSummary {
+        applied_sequence: 1,
+        ..Default::default()
+    };
+    let issued_receipt = reader.position().clone();
+    ensure!(
+        issued_receipt.sequence > 0,
+        "live effect needs a History receipt"
+    );
+    capture
+        .admit_live_handoff(LiveEffect {
+            thread_id,
+            sequence: 1,
+            lifecycle: Ok(Vec::new()),
+            usage: &usage,
+            current_owner_id: "fixture-current-owner",
+            current_revision: 1,
+            history: Ok(reader.clone()),
+        })
+        .await;
+    ensure!(
+        reader.position().sequence == issued_receipt.sequence
+            && reader.position().cut.token == issued_receipt.cut.token,
+        "final cut must retain the exact History receipt admitted with the live effect"
+    );
+    Ok(usage)
+}
+
 struct FixtureWindow {
     source: Arc<FixtureHistory>,
     position: CapturedHistory,
@@ -180,6 +233,10 @@ struct FixtureLedger(Vec<pl_model::runtime::ModelSubAttemptReceipt>);
 impl RunLedgerSource for FixtureLedger {
     fn has_statistics_gap(&self) -> bool {
         false
+    }
+    fn committed_ticket(&self) -> Option<u64> {
+        // Synthetic positive Calls persistence target for complete exporter fixtures.
+        Some(1)
     }
     fn read_page<'a>(
         &'a self,
@@ -551,7 +608,6 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
 
     let dir = tempfile::tempdir()?;
     let history = FixtureHistory::new("t-idem");
-    let final_window = history.issue_window();
     let exporter = RunExporter::start(export_options(
         dir.path(),
         dir.path().join("home"),
@@ -574,11 +630,37 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
             history: Ok(history.issue_window()),
         })
         .await;
+    history.append(vec![text_original(
+        1,
+        ThreadTextChannel::ParentAgent,
+        "live effect history receipt",
+    )?]);
+    let final_window = history.issue_window();
+    let summary = admit_live_effect(coordinator.as_ref(), "t-idem", final_window.clone()).await?;
+    // Replaying the accepted effect cannot require a replacement for its original lease.
+    coordinator
+        .admit_live_handoff(LiveEffect {
+            thread_id: "t-idem",
+            sequence: 1,
+            lifecycle: Ok(Vec::new()),
+            usage: &summary,
+            current_owner_id: "fixture-current-owner",
+            current_revision: 1,
+            history: Err(anyhow::anyhow!("History lease already retired")),
+        })
+        .await;
+    // Synthetic positive owner receipts: this fixture has no real Current/Directory writers.
+    let runtime_epoch = RuntimeEpoch::new();
+    coordinator.bind_member_epoch("t-idem", runtime_epoch);
     coordinator.record_thread_final_cut(RetiredThreadCut {
+        run_id: coordinator.run_id().to_owned(),
         thread_id: "t-idem".into(),
-        through_effect_seq: 0,
+        runtime_epoch,
+        current_revision: Some(1),
+        directory_ticket: 1,
+        through_effect_seq: 1,
         history: final_window,
-        summary: UsageSummary::default(),
+        summary,
         status: Some("closed".into()),
         aborted: false,
         error: None,
@@ -606,19 +688,16 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
         receipt("failed", 2, InferenceAttemptOutcome::Failed)?,
         receipt("success", 3, InferenceAttemptOutcome::Succeeded)?,
     ]));
-    coordinator
-        .finalize_during_shutdown(
-            calls,
-            RunDrain {
-                producers_stopped: true,
-                persistence_flushed: true,
-                pending_after: Some(0),
-                deadline: None,
-            },
-        )
+    let finalized = coordinator
+        .finalize_run(frozen_settlement(coordinator.run_id()), calls, None)
         .await;
+    assert!(finalized.is_released(), "{finalized:?}");
     let report = exporter.finish_report().await;
-    assert!(report.trace_complete, "{:?}", report.failure);
+    assert!(report.trace_complete, "{:?}", report.artifacts);
+    assert_eq!(
+        report.settlement.status,
+        super::types::CoverageStatus::Complete
+    );
     let usage = report.usage.context("run did not export usage")?;
     assert_eq!(usage.totals.inference_count, Some(2));
     assert_eq!(usage.totals.output_tokens, Some(5));
@@ -857,7 +936,117 @@ async fn conflicting_blobs_cannot_be_sealed() -> Result<()> {
 }
 
 #[tokio::test]
-async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
+async fn frozen_membership_and_ledger_receipt_seal_complete_run_capture() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let history = FixtureHistory::new("t-independent-drain");
+    let exporter = RunExporter::start(export_options(
+        dir.path(),
+        dir.path().join("home"),
+        dir.path().join("export"),
+    ))
+    .await?;
+    let capture = exporter.capture_port();
+    capture.enroll_root("t-independent-drain");
+    capture
+        .register_member(NewMemberRegistration {
+            root_thread_id: "t-independent-drain".into(),
+            thread_id: "t-independent-drain".into(),
+            agent_id: "agent-independent-drain".into(),
+            parent_agent_id: None,
+            parent_thread_id: None,
+            role: Some("root".into()),
+            workspace_id: "workspace".into(),
+            spawn_tool_call_id: None,
+            initial_effect_seq: 0,
+            history: Ok(history.issue_window()),
+        })
+        .await;
+    history.append(vec![text_original(
+        1,
+        ThreadTextChannel::ParentAgent,
+        "live effect history receipt",
+    )?]);
+    let final_window = history.issue_window();
+    let summary = admit_live_effect(
+        capture.as_ref(),
+        "t-independent-drain",
+        final_window.clone(),
+    )
+    .await?;
+    // Synthetic positive owner receipts: this fixture has no real Current/Directory writers.
+    let runtime_epoch = RuntimeEpoch::new();
+    capture.bind_member_epoch("t-independent-drain", runtime_epoch);
+    capture.record_thread_final_cut(RetiredThreadCut {
+        run_id: capture.run_id().to_owned(),
+        thread_id: "t-independent-drain".into(),
+        runtime_epoch,
+        current_revision: Some(1),
+        directory_ticket: 1,
+        through_effect_seq: 1,
+        history: final_window,
+        summary,
+        status: Some("closed".into()),
+        aborted: false,
+        error: None,
+    });
+
+    let receipt = aux_accounting_effect(
+        1,
+        "independent-run-receipt",
+        "account",
+        Some("model"),
+        InferenceAccounting {
+            usage: UsageReport {
+                input_tokens: Some(1),
+                output_tokens: Some(2),
+                ..Default::default()
+            },
+            costs: no_charge(),
+            ..Default::default()
+        },
+        pl_model::completion::InferenceAttemptOutcome::Succeeded,
+    )?;
+    let finalized = capture
+        .finalize_run(
+            frozen_settlement(capture.run_id()),
+            Arc::new(FixtureLedger(vec![receipt])),
+            None,
+        )
+        .await;
+    assert!(finalized.is_released(), "{finalized:?}");
+    let report = exporter.finish_report().await;
+    assert!(
+        report.trace_complete,
+        "frozen membership, the final cut and the committed ledger receipt must seal the run: {:?}",
+        report.artifacts
+    );
+    assert_eq!(
+        report.settlement.status,
+        super::types::CoverageStatus::Complete
+    );
+    assert_eq!(
+        report
+            .usage
+            .as_ref()
+            .context("run has no usage")?
+            .totals
+            .inference_count,
+        Some(1)
+    );
+    assert!(report.trace.sealed);
+    let events = std::fs::read_to_string(exporter.output_dir().join("events.jsonl"))?;
+    let last: EventV4 = serde_json::from_str(
+        events
+            .lines()
+            .last()
+            .context("export has no terminal event")?,
+    )?;
+    assert!(matches!(last.body, EventBodyV4::RunSealed { .. }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unconfirmed_membership_reclaims_writer_and_retained_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let history = FixtureHistory::new("t-idem");
     let retained = Arc::downgrade(&history);
@@ -885,23 +1074,29 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
         .await;
     drop(history);
     assert!(retained.upgrade().is_some());
-    coordinator.close_admission_on_producer_timeout();
-    coordinator
-        .finalize_during_shutdown(
+    let finalized = coordinator
+        .finalize_run(
+            unconfirmed_settlement(coordinator.run_id(), "t-idem"),
             Arc::new(FixtureLedger::default()),
-            RunDrain {
-                producers_stopped: false,
-                persistence_flushed: false,
-                pending_after: Some(1),
-                deadline: Some(std::time::Instant::now() + Duration::from_secs(5)),
-            },
+            Some(std::time::Instant::now() + Duration::from_secs(5)),
         )
         .await;
+    assert!(finalized.is_released(), "{finalized:?}");
     let report = exporter.finish_report().await;
-    assert!(exporter.cancellation().is_cancelled());
     assert!(!report.trace_complete);
     assert!(!report.trace.sealed);
-    assert_eq!(report.failure.unwrap().code, "producerDrainIncomplete");
+    assert_eq!(
+        report.settlement.status,
+        super::types::CoverageStatus::Partial
+    );
+    assert!(report.artifacts.coverage_reasons.iter().any(|reason| {
+        reason.code == super::types::CoverageReasonCode::MemberSettlement
+            && reason.thread_id.as_deref() == Some("t-idem")
+    }));
+    assert!(
+        !exporter.cancellation().is_cancelled(),
+        "missing member settlement is a partial coverage fact, not an exporter I/O failure"
+    );
     assert!(
         retained.upgrade().is_none(),
         "writer stopped and dropped the session lease"
@@ -1000,7 +1195,9 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
     let workspace = dir.path().join("task");
     std::fs::create_dir_all(&workspace)?;
 
+    let root_thread_id = "parent-thread";
     let child_thread_id = "closed-child-thread";
+    let root_history = FixtureHistory::new(root_thread_id);
     let history_reader = FixtureHistory::new(child_thread_id);
     let exporter = RunExporter::start(export_options(
         &workspace,
@@ -1009,10 +1206,42 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
     ))
     .await?;
     let coord = exporter.capture_port();
-    coord.enroll_root(child_thread_id);
+    coord.enroll_root(root_thread_id);
     coord
         .register_member(NewMemberRegistration {
-            root_thread_id: child_thread_id.into(),
+            root_thread_id: root_thread_id.into(),
+            thread_id: root_thread_id.into(),
+            agent_id: "parent".into(),
+            parent_agent_id: None,
+            parent_thread_id: None,
+            role: Some("root".into()),
+            workspace_id: "ws-root".into(),
+            spawn_tool_call_id: None,
+            initial_effect_seq: 0,
+            history: Ok(root_history.issue_window()),
+        })
+        .await;
+    let root_epoch = RuntimeEpoch::new();
+    coord.bind_member_epoch(root_thread_id, root_epoch);
+    assert_eq!(
+        coord.record_thread_final_cut(RetiredThreadCut {
+            run_id: coord.run_id().to_owned(),
+            thread_id: root_thread_id.into(),
+            runtime_epoch: root_epoch,
+            current_revision: Some(0),
+            directory_ticket: 0,
+            through_effect_seq: 0,
+            history: root_history.issue_window(),
+            summary: UsageSummary::default(),
+            status: Some("closed".into()),
+            aborted: false,
+            error: None,
+        }),
+        super::CutAdmission::Accepted
+    );
+    coord
+        .register_member(NewMemberRegistration {
+            root_thread_id: root_thread_id.into(),
             thread_id: child_thread_id.into(),
             agent_id: "child-agent".into(),
             parent_agent_id: Some("parent".into()),
@@ -1086,29 +1315,41 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
     )?]);
     assert_eq!(final_window.head().await?, 259);
     let final_token = final_window.position().cut.clone();
-    coord.record_thread_final_cut(RetiredThreadCut {
-        thread_id: child_thread_id.into(),
-        through_effect_seq: 0,
-        history: final_window,
-        summary: UsageSummary::default(),
-        status: Some("closed".into()),
-        aborted: false,
-        error: None,
-    });
+    let summary = admit_live_effect(coord.as_ref(), child_thread_id, final_window.clone()).await?;
+    // Synthetic positive owner receipts: this fixture has no real Current/Directory writers.
+    let runtime_epoch = RuntimeEpoch::new();
+    coord.bind_member_epoch(child_thread_id, runtime_epoch);
+    assert_eq!(
+        coord.record_thread_final_cut(RetiredThreadCut {
+            run_id: coord.run_id().to_owned(),
+            thread_id: child_thread_id.into(),
+            runtime_epoch,
+            current_revision: Some(1),
+            directory_ticket: 1,
+            through_effect_seq: 1,
+            history: final_window,
+            summary,
+            status: Some("closed".into()),
+            aborted: false,
+            error: None,
+        }),
+        super::CutAdmission::Accepted
+    );
     let expected_hash = hex::encode(Sha256::digest(huge_text.as_bytes()));
-    coord
-        .finalize_during_shutdown(
+    let finalized = coord
+        .finalize_run(
+            frozen_settlement(coord.run_id()),
             Arc::new(FixtureLedger::default()),
-            RunDrain {
-                producers_stopped: true,
-                persistence_flushed: true,
-                pending_after: Some(0),
-                deadline: None,
-            },
+            None,
         )
         .await;
+    assert!(finalized.is_released(), "{finalized:?}");
     let report = exporter.finish_report().await;
-    assert!(report.trace_complete, "{:?}", report.failure);
+    assert!(report.trace_complete, "{:?}", report.artifacts);
+    assert_eq!(
+        report.settlement.status,
+        super::types::CoverageStatus::Complete
+    );
     let out_dir = exporter.output_dir().to_path_buf();
     let exported: Vec<EventV4> = std::fs::read_to_string(out_dir.join("events.jsonl"))?
         .lines()
@@ -1118,9 +1359,13 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
     else {
         anyhow::bail!("archive did not end with RunSealed");
     };
-    assert_eq!(members.len(), 1);
-    assert_eq!(members[0].history_cut.cut, final_token);
-    assert_eq!(members[0].history_cut.history_seq, 258);
+    assert_eq!(members.len(), 2);
+    let child_cut = members
+        .iter()
+        .find(|member| member.thread_id == child_thread_id)
+        .context("sealed child is missing")?;
+    assert_eq!(child_cut.history_cut.cut, final_token);
+    assert_eq!(child_cut.history_cut.history_seq, 258);
     assert!(
         exported
             .iter()
@@ -1258,15 +1503,15 @@ fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
         }
     }
 
-    let result: super::types::ResultV4 =
+    // This checked-in result is a historical v4 fixture. Keep its v4 wire shape
+    // instead of deserializing it into the current v5 result type.
+    let result: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture_root.join("result.json"))?)?;
-    assert!(result.trace_complete);
-    assert!(result.usage_complete);
-    assert!(result.cost_complete);
-    assert_eq!(
-        result.trace.events_sha256.as_deref(),
-        Some(expected_events_sha.as_str())
-    );
-    assert_eq!(result.trace.event_count, events.len() as u64);
+    assert_eq!(result["schemaVersion"], 4);
+    assert_eq!(result["traceComplete"], true);
+    assert_eq!(result["usageComplete"], true);
+    assert_eq!(result["costComplete"], true);
+    assert_eq!(result["trace"]["eventsSha256"], expected_events_sha);
+    assert_eq!(result["trace"]["eventCount"], events.len() as u64);
     Ok(())
 }

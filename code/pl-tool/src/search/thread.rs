@@ -303,8 +303,10 @@ fn recent_context(context: &ContextSnapshot) -> Option<Vec<Value>> {
         .last()?
         .0;
     let mut remaining = ASSISTANT_CONTEXT_CHAR_LIMIT;
-    let messages = context.records[start..]
+    let messages = context
+        .records
         .iter()
+        .skip(start)
         .filter_map(|record| {
             let role = match record.source {
                 ContextSource::User => "user",

@@ -93,3 +93,27 @@ def test_unclassified_baseline_cost_is_diagnostic_not_standard_or_actual(tmp_pat
     assert record["baselineReportedCostUsd"] == "999.0"
     assert record["pricingComparability"] == "baselineUnclassified"
     json.dumps(record, allow_nan=False)
+
+
+def test_complete_archive_does_not_validate_reward_after_shutdown_failure(tmp_path, archive):
+    path = trial_document(tmp_path, archive)
+    result_path = path.parent / "agent/native/result.json"
+    result = json.loads(result_path.read_text())
+    result["exitCode"] = 13
+    result["shutdown"]["outcome"] = "degraded"
+    result_path.write_text(json.dumps(result))
+    (path.parent / "agent/adapter.json").write_text(
+        json.dumps({"artifactValidation": "passed", "cliExitCode": 13})
+    )
+
+    record = read_trial(
+        path,
+        {"rewardKey": "reward", "accountId": "fixture", "nativeModel": "vendor/golden-model"},
+        {"variant": "B"},
+    )
+    assert record["executionOutcome"] == "completed"
+    assert record["artifactValidation"] == "passed"
+    assert record["shutdownHealth"] == "degraded"
+    assert record["reward"] == 1
+    assert not record["rewardValid"]
+    assert "anywkInfrastructureError" in record["invalidReason"]

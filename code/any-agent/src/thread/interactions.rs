@@ -469,7 +469,7 @@ fn stage_terminal_context(
         .revision
         .checked_add(1)
         .ok_or(ThreadError::RevisionExhausted)?;
-    let mut records = state.context.records.to_vec();
+    let mut records = state.context.records.clone();
     records.push(ContextRecord {
         id: format!("interaction:{id}:{revision}"),
         turn_id: Some(record.request.turn_id.clone()),
@@ -482,7 +482,7 @@ fn stage_terminal_context(
     });
     let context = ContextSnapshot {
         revision: context_revision,
-        records: records.into(),
+        records,
     };
     context.validate_complete()?;
     state.context = context;

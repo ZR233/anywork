@@ -78,9 +78,13 @@ impl ThreadModel {
         self
     }
     /// One encoding path for execution, previews and reduction, including every tool and media.
-    fn encode_request(&self, request: &ModelRequest) -> Result<EncodedRequest, ModelError> {
+    fn encode_request(
+        &self,
+        request: &ModelRequest,
+        frames: Option<&mut codec::FrameCache>,
+    ) -> Result<EncodedRequest, ModelError> {
         self.validate_context_origin(&request.context)?;
-        let mut encoded = codec::request(request, &self.runtime)?;
+        let mut encoded = codec::request(request, &self.runtime, frames)?;
         encoded.reasoning = self.reasoning.clone();
         encoded.service_tier = self.runtime.service_tier.clone();
         if self.runtime.endpoint().authorization.is_none() {
@@ -159,6 +163,7 @@ impl Model for ThreadModel {
             observed: Arc::new(Mutex::new(None)),
             prompt: super::ThreadPromptMetadata::default(),
             last_compaction_id: None,
+            frames: Default::default(),
         };
         async move { Ok(DynModelSession::new(session)) }
     }
@@ -173,6 +178,7 @@ struct ThreadModelSession {
     observed: Arc<Mutex<Option<OpaquePayload>>>,
     prompt: super::ThreadPromptMetadata,
     last_compaction_id: Option<String>,
+    frames: codec::FrameCache,
 }
 
 impl CoreModelSession for ThreadModelSession {
@@ -183,10 +189,18 @@ impl CoreModelSession for ThreadModelSession {
             purpose: self.purpose.clone(),
             hosted_tools: self.hosted_tools.clone(),
         };
+        let compaction_id = request.context.records.iter().rev().find_map(|record| {
+            matches!(&record.source, pl_model_types::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
+                .then(|| record.id.clone())
+        });
+        let mut frames = std::mem::take(&mut self.frames);
+        if compaction_id != self.last_compaction_id {
+            frames = Default::default();
+        }
         let EncodedRequest {
             completion: encoded,
             tool_bindings: names,
-        } = configuration.encode_request(&request)?;
+        } = configuration.encode_request(&request, Some(&mut frames))?;
         let observed = self
             .observed
             .lock()
@@ -216,10 +230,6 @@ impl CoreModelSession for ThreadModelSession {
         let tool_projection = media::tool_projection(self.runtime.model())?;
         let runtime = self.runtime.clone();
         let binding = receipt::ModelCallBinding::capture(&runtime, &self.purpose);
-        let compaction_id = request.context.records.iter().rev().find_map(|record| {
-            matches!(&record.source, pl_model_types::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
-                .then(|| record.id.clone())
-        });
         let replay_material = encoded
             .replay_spans
             .iter()
@@ -350,6 +360,7 @@ impl CoreModelSession for ThreadModelSession {
             .with_tool_projection(tool_projection)
             .with_request_metadata(request_metadata)
             .with_usage_binding(usage_binding);
+        self.frames = frames;
         Ok(match estimate {
             Some(tokens) => call.with_input_estimate(pl_model_types::model::TokenEstimate {
                 tokens,
@@ -360,6 +371,7 @@ impl CoreModelSession for ThreadModelSession {
     }
 
     async fn close(&mut self) -> Result<(), ModelError> {
+        self.frames = Default::default();
         self.physical
             .close()
             .await
@@ -464,7 +476,7 @@ mod contract_tests {
             attempt_id: "tier-attempt".into(),
             context: pl_model_types::context::ContextSnapshot {
                 revision: 0,
-                records: Arc::from([]),
+                records: Default::default(),
             },
             tools: Arc::from([]),
             tool_call_mode: pl_model_types::model::ToolCallMode::Parallel,
@@ -509,7 +521,7 @@ mod contract_tests {
             (&standard, None, "standard"),
             (&unsupported, None, "notApplicable"),
         ] {
-            let encoded = model.encode_request(&request()).unwrap();
+            let encoded = model.encode_request(&request(), None).unwrap();
             assert_eq!(encoded.completion.service_tier.as_deref(), sent);
             let call = model
                 .open_session()

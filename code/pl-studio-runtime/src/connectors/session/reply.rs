@@ -7,7 +7,9 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use any_agent::thread::{LoopEventBatch, ThreadSnapshot, current::RuntimeEpoch};
+    use any_agent::thread::{
+        LoopEventBatch, LoopEventSubscription, ThreadSnapshot, current::RuntimeEpoch,
+    };
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -50,19 +52,19 @@ mod tests {
             view: view.clone(),
             receiver,
         };
-        sender.send(Arc::new(LoopEventBatch {
-            thread_id: "connector".into(),
+        sender.send(Arc::new(LoopEventBatch::new(
+            "connector".into(),
             runtime_epoch,
-            event_seq: 1,
-            view,
-            events: vec![CoreEvent::Live(CoreLiveEvent::TextStreamDelta {
+            1,
+            &view,
+            vec![CoreEvent::Live(CoreLiveEvent::TextStreamDelta {
                 attempt_id: "attempt".into(),
                 item_id: "message".into(),
                 generation: 0,
                 text: "preview".into(),
                 replace: false,
             })],
-        }))?;
+        )))?;
         let mut stream = BlockedPreview::default();
         let (started, release) = (stream.started.clone(), stream.release.clone());
         let finished = CancellationToken::new();

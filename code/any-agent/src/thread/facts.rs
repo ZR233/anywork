@@ -3,6 +3,7 @@
 //! Current facts retain one value per source. Model-visible snapshots append on change so an
 //! already observed prefix stays immutable until explicit context replacement.
 use super::*;
+use crate::context::ContextRecords;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -90,22 +91,16 @@ pub(super) fn stage_facts(
         return Err(ThreadError::Closed);
     }
     let next = complete_facts(&state.runtime_facts, facts)?;
-    let mut records = Cow::Borrowed(state.context.records.as_ref());
     let revision = state
         .context
         .revision
         .checked_add(1)
         .ok_or(ThreadError::RevisionExhausted)?;
-    for fact in &next {
-        if let Some(record) = changed_fact(&records, fact, revision) {
-            records.to_mut().push(record);
-        }
-    }
-    if let Cow::Owned(records) = records {
-        state.context = ContextSnapshot {
-            revision,
-            records: records.into(),
-        };
+    let records = &mut state.context.records;
+    let previous_len = records.len();
+    restore_facts(records, &next, revision, previous_len);
+    if records.len() != previous_len {
+        state.context.revision = revision;
     }
     state.runtime_facts = next.into();
     Ok(state.context.clone())
@@ -132,52 +127,67 @@ pub(super) fn complete_facts(
     Ok(next.into_values().collect())
 }
 
+/// Restore before the frozen input, which is not part of the confirmed fact history.
+/// Each source is unique. One reverse pass finds all prior values in the shared prefix.
 pub(super) fn restore_facts(
-    records: &mut Vec<ContextRecord>,
+    records: &mut ContextRecords,
     facts: &[RuntimeFact],
     revision: u64,
+    before: usize,
 ) {
-    for fact in facts {
-        if let Some(record) = changed_fact(records, fact, revision) {
-            records.push(record);
+    if facts.is_empty() {
+        return;
+    }
+    let mut missing = facts
+        .iter()
+        .enumerate()
+        .map(|(index, fact)| (fact.source_id.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    let mut previous = vec![None; facts.len()];
+    for (index, record) in records.iter().take(before).enumerate().rev() {
+        if let ContextSource::RuntimeFact { source_id } = &record.source
+            && let Some(slot) = missing.remove(source_id.as_str())
+        {
+            previous[slot] = Some(index);
+            if missing.is_empty() {
+                break;
+            }
+        }
+    }
+    let mut pos = before;
+    for (fact, prior) in facts.iter().zip(previous) {
+        if let Some(record) = changed_fact(records, prior, fact, revision) {
+            records.insert(pos, record);
+            pos += 1;
         }
     }
 }
 
-/// Writes one source's current facts at most once.
-///
-/// A changed value appends a full snapshot; unchanged values do not change the prefix.
-/// An absent source appends an explicit invalidation.
 fn changed_fact(
-    records: &[ContextRecord],
+    records: &ContextRecords,
+    previous: Option<usize>,
     fact: &RuntimeFact,
     revision: u64,
 ) -> Option<ContextRecord> {
     let content = if fact.content.is_empty() {
-        vec![ContextContent::Text {
+        Cow::Owned(vec![ContextContent::Text {
             text: Arc::from(
                 "This source has no active facts. Previously supplied facts from this source are no longer current.",
             ),
-        }]
+        }])
     } else {
-        fact.content.clone()
+        Cow::Borrowed(fact.content.as_slice())
     };
+    if previous.is_some_and(|index| records[index].content.as_slice() == content.as_ref()) {
+        return None;
+    }
     let source = ContextSource::RuntimeFact {
         source_id: fact.source_id.clone(),
     };
-    if let Some(previous) = records.iter().rfind(|record| record.source == source)
-        && previous.content == content
-    {
-        return None;
-    }
-    let mut identities = records
-        .iter()
-        .map(|record| record.id.clone())
-        .collect::<BTreeSet<_>>();
     let mut suffix = 0_u64;
     let id = loop {
         let id = format!("runtime:{revision}:{}:{suffix}", fact.source_id);
-        if identities.insert(id.clone()) {
+        if !records.contains_id(&id) {
             break id;
         }
         suffix += 1;
@@ -188,6 +198,6 @@ fn changed_fact(
         id,
         turn_id: None,
         source,
-        content,
+        content: content.into_owned(),
     })
 }

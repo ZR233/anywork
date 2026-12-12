@@ -84,6 +84,29 @@ impl Drop for Inner {
     }
 }
 
+/// A committed effect prefix with its exact History event boundary. Convert it to a
+/// reader-bound HistoryCut through RunHistoryLease::issue_receipt_window.
+#[derive(Debug, Clone)]
+pub struct HistoryWriteReceipt {
+    pub(super) database_id: String,
+    pub(super) effect_sequence: u64,
+    pub(super) event_sequence: u64,
+}
+
+impl HistoryWriteReceipt {
+    pub fn effect_sequence(&self) -> u64 {
+        self.effect_sequence
+    }
+
+    pub fn event_sequence(&self) -> u64 {
+        self.event_sequence
+    }
+
+    pub(crate) fn database_id(&self) -> &str {
+        &self.database_id
+    }
+}
+
 /// Cloneable sink attached to one core owner incarnation.
 #[derive(Clone)]
 pub struct ThreadStorageSink(Arc<Inner>, Option<Arc<str>>);
@@ -103,13 +126,6 @@ pub(super) fn lock_progress(inner: &Inner) -> std::sync::MutexGuard<'_, Progress
         .progress
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Encoded size of one effect, or `u64::MAX` when it cannot be encoded.
-fn encoded_bytes(effect: &any_agent::thread::ThreadEffectBatch) -> u64 {
-    effect
-        .encode()
-        .map_or(u64::MAX, |payload| payload.content().len() as u64)
 }
 
 /// Accepted output bytes that can transfer to the operation's durable fact.
@@ -456,6 +472,33 @@ impl ThreadStorageSink {
         self.1.clone()
     }
 
+    /// Freeze the actual queue tail under the original admission lock. The writer ends
+    /// a transaction at this boundary even if producers continue admitting a new suffix.
+    pub fn freeze_write_target(&self) -> HistoryWriteTarget {
+        self.0
+            .channel
+            .freeze_write_target(|| Some(self.0.history.durable_head()))
+    }
+
+    pub async fn flush_write_target(
+        &self,
+        target: &HistoryWriteTarget,
+    ) -> Result<HistoryWriteReceipt> {
+        let effect_sequence = self
+            .0
+            .channel
+            .flush_admitted_prefix(self.thread_id(), target)
+            .await?;
+        let event_sequence = target
+            .event_position()
+            .context("committed History target has no event boundary")?;
+        Ok(HistoryWriteReceipt {
+            database_id: self.0.history.database_id().to_owned(),
+            effect_sequence,
+            event_sequence,
+        })
+    }
+
     pub fn channel(&self) -> &Arc<HistoryChannel> {
         &self.0.channel
     }
@@ -507,8 +550,8 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
     };
     batch::persist(inner, &selected).await?;
     for candidate in &selected {
-        candidate.write.effect.acknowledge_durable_process_outputs();
-        for repair in candidate.write.effect.process_capture_repairs.iter() {
+        candidate.effect.acknowledge_durable_process_outputs();
+        for repair in candidate.effect.process_capture_repairs.iter() {
             repair.acknowledge_verified();
         }
     }
@@ -516,7 +559,7 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
     Ok(Step::Progressed)
 }
 
-fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
+fn acknowledge_batch(inner: &Inner, selected: &[Arc<batch::Effect>]) -> Result<()> {
     let mut progress = lock_progress(inner);
     ensure!(
         progress.effects.len() >= selected.len()
@@ -525,23 +568,35 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
                 .iter()
                 .zip(selected)
                 .all(|(head, written)| {
-                    head.sequence == written.sequence && Arc::ptr_eq(&head.write, &written.write)
+                    head.sequence == written.sequence
+                        && head
+                            .prepared()
+                            .is_some_and(|prepared| Arc::ptr_eq(prepared, written))
                 }),
         "history queue prefix changed before acknowledgement"
     );
     let mut index = inner.channel.order_index.lock_state();
+    let event_sequence = inner.history.durable_head();
     let mut released_bytes = 0_u64;
-    for _ in selected {
+    for written in selected {
         let committed = progress.effects.pop_front().expect("checked queue prefix");
         let bytes = committed.bytes;
         let prepared_bytes = committed.prepared_bytes;
-        progress.release_saved_at(committed.write.effect.committed_at);
+        progress.release_saved_at(written.effect.committed_at);
         progress.prepared_bytes = progress.prepared_bytes.saturating_sub(prepared_bytes);
         progress.effect_bytes -= bytes;
         released_bytes = released_bytes
             .saturating_add(bytes)
             .saturating_add(PENDING_AGE_METADATA_BYTES);
         progress.durable = committed.sequence;
+        if let Some(position) = progress.write_cuts.remove(&committed.sequence) {
+            // A freeze either sees this already-selected batch tail or bounds a later batch.
+            debug_assert_eq!(
+                selected.last().map(|effect| effect.sequence),
+                Some(committed.sequence)
+            );
+            let _ = position.set(event_sequence);
+        }
     }
     inner
         .channel
@@ -858,7 +913,7 @@ impl ThreadStorageSink {
             });
         }
         let sequence = write.effect.sequence;
-        let bytes = encoded_bytes(&write.effect);
+        let bytes = write.retained_bytes().unwrap_or(u64::MAX);
         let mut progress = lock_progress(&self.0);
         if progress.stopped {
             return Err(cold_error("history writer is stopped"));
@@ -998,10 +1053,8 @@ impl ThreadStorageSink {
                 _projection: self.0.retained_projection.clone(),
                 sequence,
                 admitted_at,
-                write: write.clone(),
+                write: QueuedWrite::Admitted(Arc::clone(&write)),
                 bytes,
-                // The projection owner takes this entry over from the same queue, in this order.
-                prepared: None,
                 prepared_bytes: 0,
             });
             progress.refresh_head_stage(admitted_at);
@@ -1116,6 +1169,13 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
     fn subscribe_pressure(&self, thread: &str) -> Option<tokio::sync::watch::Receiver<()>> {
         ThreadStorageSink::subscribe_pressure(self, thread)
     }
+    fn subscribe_capacity(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.0
+            .channel
+            .capacity_changed
+            .as_ref()
+            .map(tokio::sync::watch::Sender::subscribe)
+    }
     fn admit(&self, thread: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
         self.admit_export(thread, export)
     }
@@ -1130,7 +1190,7 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
                 "Inbox original belongs to another Thread or history owner",
             ));
         }
-        let cut = self.0.channel.subscribe().borrow().admitted_sequence;
+        let cut = self.0.channel.admitted_sequence();
         self.0
             .channel
             .await_admitted_durable(thread, cut)
@@ -1239,4 +1299,174 @@ pub(super) fn boundary_ids(effect: &any_agent::thread::ThreadEffectBatch) -> Vec
     };
     ids.extend(fresh_background);
     ids
+}
+
+#[cfg(test)]
+mod write_target_tests {
+    use super::*;
+    use crate::{
+        coordinator::ThreadPersistenceCoordinator,
+        current_file::LegacyCurrentCodec,
+        history::{HistoryLimits, RunHistoryLease},
+    };
+    use any_agent::thread::{AgentHost, ThreadEffectBatch, current::RuntimeEpoch};
+
+    fn prepared_facts(export: &HistoryExport) -> PreparedHistoryFacts {
+        PreparedHistoryFacts {
+            sequence: export.effect.sequence,
+            committed_at: export.effect.committed_at,
+            run_id: RuntimeEpoch::new(), // distinct persisted run event in each effect
+            history_events: Arc::default(),
+            history_turns: Arc::default(),
+            history_turn_details: BTreeMap::new().into(),
+            history_sources: Arc::default(),
+            retained_resources: Vec::new().into(),
+            terminal_turn_id: None,
+            parent_report: None,
+            parent_finish: None,
+            terminal_retention: None,
+            review_delivery: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn only_the_native_terminal_obligation_holds_the_original_cut() -> Result<()> {
+        for version in [1, 3] {
+            let export = Arc::new(HistoryExport::new(Arc::default(), Default::default(), None));
+            let mut facts = prepared_facts(&export);
+            facts.parent_report = Some(Arc::new(any_agent::thread::inbox::ThreadMessage {
+                id: "report".into(),
+                source_id: "child".into(),
+                kind: any_agent::context::AgentMessageKind::Report,
+                payload: any_agent::context::OpaquePayload::new(
+                    "pl.studio.turn-report",
+                    version,
+                    "{}",
+                )?,
+                context: vec![],
+            }));
+            let original = Arc::downgrade(&export);
+            let handoff = batch::Effect::new(&export, Arc::new(facts), 0);
+            drop(export);
+            assert_eq!(original.upgrade().is_some(), version == 3);
+            drop(handoff);
+            assert!(original.upgrade().is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_write_target_keeps_its_committed_event_cut_after_tail_commits() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let thread = "history-target";
+        let history = HistoryStore::open(
+            directory.path().join("history.sqlite"),
+            thread,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let resources = FileResourceStore::new(directory.path().join("resources"));
+        let lease = RunHistoryLease::new(&history, resources.clone());
+        let coordinator = ThreadPersistenceCoordinator::new(
+            |path| Ok(path.to_string_lossy().into_owned()),
+            LegacyCurrentCodec {
+                schema_version: |_| anyhow::bail!("unexpected legacy Current"),
+                recognizes: |_| false,
+                decode: |_, _, _| anyhow::bail!("unexpected legacy Current"),
+            },
+        );
+        let registration = coordinator.register_history_writer(thread)?;
+        let channel = registration.channel.clone();
+        let sink = ThreadStorageSink::start(
+            history.clone(),
+            channel.clone(),
+            resources,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await?;
+        let core = AgentHost::start_current(thread.into(), None)?;
+
+        let enqueue = |sequence| -> Result<_> {
+            let effect = Arc::new(ThreadEffectBatch {
+                thread_id: thread.into(),
+                sequence,
+                committed_at: 1_700_000_000,
+                ..Default::default()
+            });
+            let export = Arc::new(HistoryExport::new(effect, core.snapshot(), None));
+            sink.admit_export(thread, export.clone())?;
+            let prepared = Arc::new(prepared_facts(&export));
+            Ok((export, prepared))
+        };
+
+        // Freeze before either effect is prepared so the writer cannot race past the cut.
+        let (first, first_facts) = enqueue(1)?;
+        let prefix = sink.freeze_write_target();
+        let (second, second_facts) = enqueue(2)?;
+        let tail = sink.freeze_write_target();
+        // Hold the writer, so successful projection must release the cut before any SQL ACK.
+        let writer = channel.step_lock.lock().await;
+        let detached = Arc::new((*first).clone());
+        assert!(
+            channel
+                .accept_prepared(&detached, first_facts.clone())
+                .is_err()
+        );
+        channel.accept_prepared(&first, first_facts.clone())?;
+        channel.accept_prepared(&first, first_facts.clone())?;
+        assert!(
+            channel
+                .accept_prepared(&detached, first_facts.clone())
+                .is_err()
+        );
+        assert!(
+            channel
+                .accept_prepared(&first, Arc::new((*first_facts).clone()))
+                .is_err()
+        );
+        let cut = Arc::downgrade(&first);
+        drop(first);
+        assert!(
+            cut.upgrade().is_none(),
+            "prepared queue retained an ordinary snapshot"
+        );
+        assert!(Arc::ptr_eq(&channel.next_unprojected().unwrap(), &second));
+        channel.accept_prepared(&second, second_facts)?;
+        assert!(channel.next_unprojected().is_none());
+        drop(writer);
+
+        let reported =
+            tokio::time::timeout(Duration::from_secs(5), coordinator.flush_admitted_history())
+                .await?;
+        assert_eq!(
+            *reported[thread]
+                .as_ref()
+                .expect("registered History prefix committed"),
+            2
+        );
+        let final_saved =
+            tokio::time::timeout(Duration::from_secs(5), sink.flush_write_target(&tail)).await??;
+        assert_eq!(final_saved.effect_sequence(), 2);
+        assert_eq!(final_saved.event_sequence(), 2);
+        let saved = sink.flush_write_target(&prefix).await?;
+        assert_eq!(saved.effect_sequence(), 1);
+        let window = lease.issue_receipt_window(&saved)?;
+        assert_eq!(
+            window.position().sequence,
+            1,
+            "a late receipt cannot expand to the later commit"
+        );
+        assert_eq!(window.head().await?, 2, "the tail really committed");
+        assert_eq!(sink.flush_write_target(&prefix).await?.event_sequence(), 1);
+        drop(window);
+        drop(lease);
+
+        channel.stop_and_join().await?;
+        core.close().await?;
+        history.close().await?;
+        Ok(())
+    }
 }

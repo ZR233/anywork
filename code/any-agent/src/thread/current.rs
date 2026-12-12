@@ -341,52 +341,37 @@ pub(in crate::thread) fn pair_known_call_result(
     let ContextSource::ToolResult { call_id, tool_id } = &record.source else {
         return Err(CurrentError::InvalidIdentity);
     };
-    if let Some(existing) = context.records.iter().find(|existing| matches!(&existing.source, ContextSource::ToolResult { call_id: known, .. } if known == call_id)) {
-        if existing.source != record.source || existing.content != record.content || existing.tool_data != record.tool_data {
+    if let Some(existing) = context.records.result(call_id) {
+        if existing.source != record.source
+            || existing.content != record.content
+            || existing.tool_data != record.tool_data
+        {
             return Err(CurrentError::RecordConflict(existing.id.clone()));
         }
         return Ok(false);
     }
-    if context
-        .records
-        .iter()
-        .any(|existing| existing.id == record.id)
-    {
+    if context.records.contains_id(&record.id) {
         return Err(CurrentError::RecordConflict(record.id));
     }
-    let batch = context
+    let (step, ordinal) = context
         .records
-        .iter()
-        .find_map(|source| {
-            source
-                .tool_calls
-                .iter()
-                .position(|call| &call.call_id == call_id && &call.tool_id == tool_id)
-                .map(|ordinal| (&source.tool_calls, ordinal))
-        })
+        .call_rank(call_id)
         .ok_or(CurrentError::InvalidIdentity)?;
-    let insertion = context
-        .records
+    let calls = &context.records[step].tool_calls;
+    if &calls[ordinal].tool_id != tool_id {
+        return Err(CurrentError::InvalidIdentity);
+    }
+    // Results arrive independently. Only later slots in this response can precede insertion.
+    let insertion = calls[ordinal + 1..]
         .iter()
-        .position(|existing| match &existing.source {
-            ContextSource::ToolResult { call_id: known, .. } => batch
-                .0
-                .iter()
-                .position(|call| &call.call_id == known)
-                .is_some_and(|ordinal| ordinal > batch.1),
-            _ => false,
-        })
+        .find_map(|later| context.records.result_position(&later.call_id))
         .unwrap_or(context.records.len());
     let revision = context
         .revision
         .checked_add(1)
         .ok_or(CurrentError::RevisionExhausted)?;
-    let mut records = context.records.to_vec();
-    records.insert(insertion, record);
-    *context = ContextSnapshot {
-        revision,
-        records: records.into(),
-    };
+    context.records.insert(insertion, record);
+    context.revision = revision;
     Ok(true)
 }
 
@@ -777,57 +762,66 @@ impl ThreadCurrent {
         let Some(tail) = &self.state.plan_tail else {
             return Ok(Vec::new());
         };
-        let pending = self.state.context.pending_calls()?;
+        let mut pending: BTreeSet<_> = self
+            .state
+            .context
+            .pending_calls()?
+            .into_iter()
+            .map(|call| call.call_id)
+            .collect();
+        for delivery in self.state.deliveries.iter() {
+            pending.remove(&delivery.call_id);
+        }
         Ok(tail
             .call_ids
             .iter()
-            .filter(|id| {
-                pending.iter().any(|call| &call.call_id == *id)
-                    && !self
-                        .state
-                        .deliveries
-                        .iter()
-                        .any(|delivery| &delivery.call_id == *id)
-            })
-            .cloned()
+            .filter_map(|id| pending.take(id))
             .collect())
     }
 
-    /// Transfers the committed original and never schedules an invocation. Inbox deliveries
-    /// missing their saved scheduling receipt require separate reconciliation.
-    pub fn add_plan_tail_result(
+    /// Validate all originals against the same Current before adding any deliveries.
+    /// Missing results remain pending. Inbox deliveries require their saved scheduling receipt.
+    pub fn add_plan_tail_results(
         &mut self,
-        original: super::cold::DurableToolTask,
+        originals: Vec<super::cold::DurableToolTask>,
     ) -> Result<(), CurrentError> {
-        let Some(delivery) = original.delivery else {
-            return Ok(());
-        };
-        let task = original.task;
-        if !self.pending_plan_tail_results()?.contains(&task.call_id)
-            || !matches!(delivery.target, ToolDeliveryTarget::CallResult)
-        {
+        if originals.is_empty() {
             return Ok(());
         }
-        let invocation = self.state.context.records.iter().find_map(|record| {
-            record
-                .tool_calls
-                .iter()
-                .find(|call| call.call_id == task.call_id)
-                .map(|call| (call, record.turn_id.as_deref()))
-        });
-        if task.call_id != delivery.call_id
-            || task.tool_id != delivery.tool_id
-            || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
-            || task.parent_call_id.is_some()
-            || !invocation.is_some_and(|(call, turn_id)| {
-                turn_id == Some(task.turn_id.as_str()) && task.invocation.as_ref() == Some(call)
-            })
-        {
-            return Err(CurrentError::InvalidIdentity);
+        let mut pending: BTreeSet<_> = self.pending_plan_tail_results()?.into_iter().collect();
+        let mut recovered = Vec::new();
+        for original in originals {
+            let Some(delivery) = original.delivery else {
+                continue;
+            };
+            let task = original.task;
+            if !matches!(delivery.target, ToolDeliveryTarget::CallResult)
+                || !pending.remove(&task.call_id)
+            {
+                continue;
+            }
+            let records = &self.state.context.records;
+            if task.call_id != delivery.call_id
+                || task.tool_id != delivery.tool_id
+                || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
+                || task.parent_call_id.is_some()
+                || records
+                    .call_record(&task.call_id)
+                    .and_then(|r| r.turn_id.as_ref())
+                    != Some(&task.turn_id)
+                || !records
+                    .call(&task.call_id)
+                    .is_some_and(|call| task.invocation.as_ref() == Some(call))
+            {
+                return Err(CurrentError::InvalidIdentity);
+            }
+            recovered.push(delivery);
         }
-        let mut deliveries = self.state.deliveries.to_vec();
-        deliveries.push(delivery);
-        self.state.deliveries = deliveries.into();
+        if !recovered.is_empty() {
+            let mut deliveries = self.state.deliveries.to_vec();
+            deliveries.extend(recovered);
+            self.state.deliveries = deliveries.into();
+        }
         Ok(())
     }
 
@@ -842,13 +836,7 @@ impl ThreadCurrent {
                     let turn_id = next
                         .context
                         .records
-                        .iter()
-                        .find(|record| {
-                            record
-                                .tool_calls
-                                .iter()
-                                .any(|call| call.call_id == delivery.call_id)
-                        })
+                        .call_record(&delivery.call_id)
                         .and_then(|record| record.turn_id.clone());
                     pair_known_call_result(
                         &mut next.context,
@@ -911,13 +899,7 @@ impl ThreadCurrent {
             let turn_id = next
                 .context
                 .records
-                .iter()
-                .find(|record| {
-                    record
-                        .tool_calls
-                        .iter()
-                        .any(|old| old.call_id == call.call_id)
-                })
+                .call_record(&call.call_id)
                 .and_then(|record| record.turn_id.clone());
             pair_known_call_result(
                 &mut next.context,
@@ -946,7 +928,7 @@ impl ThreadCurrent {
             .collect::<Vec<_>>();
         let inferred_interrupted_ids: BTreeSet<String> =
             unsettled.iter().map(|task| task.id.clone()).collect();
-        let pre_recovery_deliveries = next.deliveries.to_vec();
+        let pre_recovery_deliveries = next.deliveries.clone();
         let mut deliveries = next.deliveries.to_vec();
         let mut settled = Vec::with_capacity(unsettled.len());
         for mut task in unsettled {

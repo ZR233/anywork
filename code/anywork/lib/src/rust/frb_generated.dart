@@ -17712,6 +17712,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeCloseStatus dco_decode_bridge_close_status(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeCloseStatus.values[raw as int];
+  }
+
+  @protected
   BridgeClosedAgent dco_decode_bridge_closed_agent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -20728,6 +20734,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeReleaseState dco_decode_bridge_release_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeReleaseState.values[raw as int];
+  }
+
+  @protected
   BridgeRemoteCompactionPolicy dco_decode_bridge_remote_compaction_policy(
     dynamic raw,
   ) {
@@ -20756,6 +20768,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeResourceCloseReport dco_decode_bridge_resource_close_report(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return BridgeResourceCloseReport(
+      resource: dco_decode_bridge_shutdown_resource_id(arr[0]),
+      operation: dco_decode_bridge_shutdown_operation(arr[1]),
+      status: dco_decode_bridge_close_status(arr[2]),
+      release: dco_decode_bridge_release_state(arr[3]),
+      blockedBy: dco_decode_list_bridge_shutdown_resource_id(arr[4]),
+      issues: dco_decode_list_bridge_resource_shutdown_issue(arr[5]),
+      elapsedMs: dco_decode_u_64(arr[6]),
+      remainingMs: dco_decode_opt_box_autoadd_u_64(arr[7]),
+    );
+  }
+
+  @protected
   BridgeResourceContentRef dco_decode_bridge_resource_content_ref(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -20765,6 +20797,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       resourceId: dco_decode_String(arr[0]),
       bytes: dco_decode_u_64(arr[1]),
       mediaType: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  BridgeResourceShutdownIssue dco_decode_bridge_resource_shutdown_issue(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return BridgeResourceShutdownIssue(
+      code: dco_decode_bridge_shutdown_issue_code(arr[0]),
+      sourceCode: dco_decode_opt_String(arr[1]),
+      correlationId: dco_decode_opt_String(arr[2]),
+      retryable: dco_decode_bool(arr[3]),
+      message: dco_decode_String(arr[4]),
     );
   }
 
@@ -21311,6 +21360,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeShutdownIssueCode dco_decode_bridge_shutdown_issue_code(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeShutdownIssueCode.values[raw as int];
+  }
+
+  @protected
+  BridgeShutdownOperation dco_decode_bridge_shutdown_operation(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeShutdownOperation.values[raw as int];
+  }
+
+  @protected
   BridgeShutdownOutcome dco_decode_bridge_shutdown_outcome(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return BridgeShutdownOutcome.values[raw as int];
@@ -21335,6 +21396,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 5:
         return BridgeShutdownProgress_StoppingLsp();
       case 6:
+        return BridgeShutdownProgress_ClosingStores();
+      case 7:
         return BridgeShutdownProgress_Stopped();
       default:
         throw Exception("unreachable");
@@ -21345,12 +21408,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeShutdownReport dco_decode_bridge_shutdown_report(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BridgeShutdownReport(
       outcome: dco_decode_bridge_shutdown_outcome(arr[0]),
       issues: dco_decode_list_bridge_shutdown_issue(arr[1]),
-      persistence: dco_decode_bridge_pending_persistence(arr[2]),
+      resources: dco_decode_list_bridge_resource_close_report(arr[2]),
+      persistence: dco_decode_bridge_pending_persistence(arr[3]),
+    );
+  }
+
+  @protected
+  BridgeShutdownResourceDomain dco_decode_bridge_shutdown_resource_domain(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeShutdownResourceDomain.values[raw as int];
+  }
+
+  @protected
+  BridgeShutdownResourceId dco_decode_bridge_shutdown_resource_id(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return BridgeShutdownResourceId(
+      domain: dco_decode_bridge_shutdown_resource_domain(arr[0]),
+      ownerId: dco_decode_String(arr[1]),
+      agentId: dco_decode_opt_String(arr[2]),
+      epoch: dco_decode_opt_String(arr[3]),
+      resourceId: dco_decode_opt_String(arr[4]),
     );
   }
 
@@ -25265,6 +25352,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeResourceCloseReport> dco_decode_list_bridge_resource_close_report(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_resource_close_report)
+        .toList();
+  }
+
+  @protected
+  List<BridgeResourceShutdownIssue>
+  dco_decode_list_bridge_resource_shutdown_issue(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_resource_shutdown_issue)
+        .toList();
+  }
+
+  @protected
   List<BridgeResourceStamp> dco_decode_list_bridge_resource_stamp(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
@@ -25297,6 +25403,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_shutdown_issue)
+        .toList();
+  }
+
+  @protected
+  List<BridgeShutdownResourceId> dco_decode_list_bridge_shutdown_resource_id(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_shutdown_resource_id)
         .toList();
   }
 
@@ -37023,6 +37139,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeCloseStatus sse_decode_bridge_close_status(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeCloseStatus.values[inner];
+  }
+
+  @protected
   BridgeClosedAgent sse_decode_bridge_closed_agent(
     SseDeserializer deserializer,
   ) {
@@ -40840,6 +40965,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeReleaseState sse_decode_bridge_release_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeReleaseState.values[inner];
+  }
+
+  @protected
   BridgeRemoteCompactionPolicy sse_decode_bridge_remote_compaction_policy(
     SseDeserializer deserializer,
   ) {
@@ -40871,6 +41005,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeResourceCloseReport sse_decode_bridge_resource_close_report(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_resource = sse_decode_bridge_shutdown_resource_id(deserializer);
+    var var_operation = sse_decode_bridge_shutdown_operation(deserializer);
+    var var_status = sse_decode_bridge_close_status(deserializer);
+    var var_release = sse_decode_bridge_release_state(deserializer);
+    var var_blockedBy = sse_decode_list_bridge_shutdown_resource_id(
+      deserializer,
+    );
+    var var_issues = sse_decode_list_bridge_resource_shutdown_issue(
+      deserializer,
+    );
+    var var_elapsedMs = sse_decode_u_64(deserializer);
+    var var_remainingMs = sse_decode_opt_box_autoadd_u_64(deserializer);
+    return BridgeResourceCloseReport(
+      resource: var_resource,
+      operation: var_operation,
+      status: var_status,
+      release: var_release,
+      blockedBy: var_blockedBy,
+      issues: var_issues,
+      elapsedMs: var_elapsedMs,
+      remainingMs: var_remainingMs,
+    );
+  }
+
+  @protected
   BridgeResourceContentRef sse_decode_bridge_resource_content_ref(
     SseDeserializer deserializer,
   ) {
@@ -40882,6 +41045,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       resourceId: var_resourceId,
       bytes: var_bytes,
       mediaType: var_mediaType,
+    );
+  }
+
+  @protected
+  BridgeResourceShutdownIssue sse_decode_bridge_resource_shutdown_issue(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_code = sse_decode_bridge_shutdown_issue_code(deserializer);
+    var var_sourceCode = sse_decode_opt_String(deserializer);
+    var var_correlationId = sse_decode_opt_String(deserializer);
+    var var_retryable = sse_decode_bool(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    return BridgeResourceShutdownIssue(
+      code: var_code,
+      sourceCode: var_sourceCode,
+      correlationId: var_correlationId,
+      retryable: var_retryable,
+      message: var_message,
     );
   }
 
@@ -41564,6 +41746,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeShutdownIssueCode sse_decode_bridge_shutdown_issue_code(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeShutdownIssueCode.values[inner];
+  }
+
+  @protected
+  BridgeShutdownOperation sse_decode_bridge_shutdown_operation(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeShutdownOperation.values[inner];
+  }
+
+  @protected
   BridgeShutdownOutcome sse_decode_bridge_shutdown_outcome(
     SseDeserializer deserializer,
   ) {
@@ -41596,6 +41796,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 5:
         return BridgeShutdownProgress_StoppingLsp();
       case 6:
+        return BridgeShutdownProgress_ClosingStores();
+      case 7:
         return BridgeShutdownProgress_Stopped();
       default:
         throw UnimplementedError('');
@@ -41609,11 +41811,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_outcome = sse_decode_bridge_shutdown_outcome(deserializer);
     var var_issues = sse_decode_list_bridge_shutdown_issue(deserializer);
+    var var_resources = sse_decode_list_bridge_resource_close_report(
+      deserializer,
+    );
     var var_persistence = sse_decode_bridge_pending_persistence(deserializer);
     return BridgeShutdownReport(
       outcome: var_outcome,
       issues: var_issues,
+      resources: var_resources,
       persistence: var_persistence,
+    );
+  }
+
+  @protected
+  BridgeShutdownResourceDomain sse_decode_bridge_shutdown_resource_domain(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeShutdownResourceDomain.values[inner];
+  }
+
+  @protected
+  BridgeShutdownResourceId sse_decode_bridge_shutdown_resource_id(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_domain = sse_decode_bridge_shutdown_resource_domain(deserializer);
+    var var_ownerId = sse_decode_String(deserializer);
+    var var_agentId = sse_decode_opt_String(deserializer);
+    var var_epoch = sse_decode_opt_String(deserializer);
+    var var_resourceId = sse_decode_opt_String(deserializer);
+    return BridgeShutdownResourceId(
+      domain: var_domain,
+      ownerId: var_ownerId,
+      agentId: var_agentId,
+      epoch: var_epoch,
+      resourceId: var_resourceId,
     );
   }
 
@@ -47004,6 +47238,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeResourceCloseReport> sse_decode_list_bridge_resource_close_report(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeResourceCloseReport>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_resource_close_report(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<BridgeResourceShutdownIssue>
+  sse_decode_list_bridge_resource_shutdown_issue(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeResourceShutdownIssue>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_resource_shutdown_issue(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<BridgeResourceStamp> sse_decode_list_bridge_resource_stamp(
     SseDeserializer deserializer,
   ) {
@@ -47055,6 +47316,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BridgeShutdownIssue>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bridge_shutdown_issue(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<BridgeShutdownResourceId> sse_decode_list_bridge_shutdown_resource_id(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeShutdownResourceId>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_shutdown_resource_id(deserializer));
     }
     return ans_;
   }
@@ -58948,6 +59223,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_close_status(
+    BridgeCloseStatus self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_closed_agent(
     BridgeClosedAgent self,
     SseSerializer serializer,
@@ -61969,6 +62253,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_release_state(
+    BridgeReleaseState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_remote_compaction_policy(
     BridgeRemoteCompactionPolicy self,
     SseSerializer serializer,
@@ -61997,6 +62290,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_resource_close_report(
+    BridgeResourceCloseReport self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_shutdown_resource_id(self.resource, serializer);
+    sse_encode_bridge_shutdown_operation(self.operation, serializer);
+    sse_encode_bridge_close_status(self.status, serializer);
+    sse_encode_bridge_release_state(self.release, serializer);
+    sse_encode_list_bridge_shutdown_resource_id(self.blockedBy, serializer);
+    sse_encode_list_bridge_resource_shutdown_issue(self.issues, serializer);
+    sse_encode_u_64(self.elapsedMs, serializer);
+    sse_encode_opt_box_autoadd_u_64(self.remainingMs, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_resource_content_ref(
     BridgeResourceContentRef self,
     SseSerializer serializer,
@@ -62005,6 +62314,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.resourceId, serializer);
     sse_encode_u_64(self.bytes, serializer);
     sse_encode_String(self.mediaType, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_resource_shutdown_issue(
+    BridgeResourceShutdownIssue self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_shutdown_issue_code(self.code, serializer);
+    sse_encode_opt_String(self.sourceCode, serializer);
+    sse_encode_opt_String(self.correlationId, serializer);
+    sse_encode_bool(self.retryable, serializer);
+    sse_encode_String(self.message, serializer);
   }
 
   @protected
@@ -62508,6 +62830,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_shutdown_issue_code(
+    BridgeShutdownIssueCode self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_shutdown_operation(
+    BridgeShutdownOperation self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_shutdown_outcome(
     BridgeShutdownOutcome self,
     SseSerializer serializer,
@@ -62538,8 +62878,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(4, serializer);
       case BridgeShutdownProgress_StoppingLsp():
         sse_encode_i_32(5, serializer);
-      case BridgeShutdownProgress_Stopped():
+      case BridgeShutdownProgress_ClosingStores():
         sse_encode_i_32(6, serializer);
+      case BridgeShutdownProgress_Stopped():
+        sse_encode_i_32(7, serializer);
     }
   }
 
@@ -62551,7 +62893,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_shutdown_outcome(self.outcome, serializer);
     sse_encode_list_bridge_shutdown_issue(self.issues, serializer);
+    sse_encode_list_bridge_resource_close_report(self.resources, serializer);
     sse_encode_bridge_pending_persistence(self.persistence, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_shutdown_resource_domain(
+    BridgeShutdownResourceDomain self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_shutdown_resource_id(
+    BridgeShutdownResourceId self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_shutdown_resource_domain(self.domain, serializer);
+    sse_encode_String(self.ownerId, serializer);
+    sse_encode_opt_String(self.agentId, serializer);
+    sse_encode_opt_String(self.epoch, serializer);
+    sse_encode_opt_String(self.resourceId, serializer);
   }
 
   @protected
@@ -66786,6 +67151,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_bridge_resource_close_report(
+    List<BridgeResourceCloseReport> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_resource_close_report(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_bridge_resource_shutdown_issue(
+    List<BridgeResourceShutdownIssue> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_resource_shutdown_issue(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_bridge_resource_stamp(
     List<BridgeResourceStamp> self,
     SseSerializer serializer,
@@ -66830,6 +67219,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_shutdown_issue(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_bridge_shutdown_resource_id(
+    List<BridgeShutdownResourceId> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_shutdown_resource_id(item, serializer);
     }
   }
 

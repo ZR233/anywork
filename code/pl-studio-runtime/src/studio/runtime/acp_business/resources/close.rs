@@ -6,12 +6,13 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
+use pl_studio_protocol::prelude::ReleaseState;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Duration, Instant};
 
 use super::{AcpCloseOutcome, AcpResources};
-use crate::studio::runtime::acp_host_mcp::{HostProgram, HostTransport};
+use crate::studio::runtime::acp_host_mcp::{HostProgram, HostTransport, HostTransportCloseError};
 use crate::thread_assembler::{ClosePurpose, ThreadAssemblyError};
 use crate::{StudioError, StudioErrorCode as Kind};
 
@@ -24,19 +25,20 @@ pub(super) enum CloseStatus {
 
 #[derive(Debug, Clone)]
 pub(super) struct Failure {
-    stage: &'static str,
-    kind: Kind,
-    recoverable: bool,
-    detail: &'static str,
+    error: StudioError,
+    release: ReleaseState,
 }
 
 impl Failure {
     fn new(stage: &'static str, kind: Kind, recoverable: bool, detail: &'static str) -> Self {
         Self {
-            stage,
-            kind,
-            recoverable,
-            detail,
+            error: StudioError::new(
+                kind,
+                format!("ACP member close failed at {stage}: {detail}"),
+                recoverable,
+            )
+            .with_details(serde_json::json!({ "stage": stage })),
+            release: ReleaseState::Unknown,
         }
     }
 
@@ -55,18 +57,49 @@ impl Failure {
             if let Some(join) = cause.downcast_ref::<std::sync::Arc<JoinError>>() {
                 return Self::join(stage, join);
             }
+            let original = cause.downcast_ref::<StudioError>().or_else(|| {
+                cause
+                    .downcast_ref::<ThreadAssemblyError>()
+                    .and_then(ThreadAssemblyError::acp_close_error)
+            });
+            if let Some(original) = original {
+                let mut failure = Self::new(
+                    stage,
+                    original.code,
+                    recoverable && original.retryable,
+                    detail,
+                );
+                failure
+                    .error
+                    .correlation_id
+                    .clone_from(&original.correlation_id);
+                return failure;
+            }
         }
         use any_agent::thread::ThreadError;
-        let kind = match error.downcast_ref::<ThreadError>() {
-            Some(ThreadError::Storage(_) | ThreadError::StoragePressure) => Kind::Storage,
-            _ => kind,
-        };
+        let thread_error = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<ThreadError>());
+        let storage = matches!(
+            thread_error,
+            Some(ThreadError::Storage(_) | ThreadError::StoragePressure)
+        ) || error.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<ThreadAssemblyError>(),
+                Some(ThreadAssemblyError::Current(_))
+            )
+        });
         let recoverable = recoverable
             && !matches!(
-                error.downcast_ref::<ThreadError>(),
+                thread_error,
                 Some(ThreadError::Closed | ThreadError::InvalidDriver)
             );
-        Self::new(stage, kind, recoverable, detail)
+        Self::new(
+            stage,
+            if storage { Kind::Storage } else { kind },
+            recoverable,
+            detail,
+        )
     }
 
     fn join(stage: &'static str, error: &JoinError) -> Self {
@@ -82,13 +115,28 @@ impl Failure {
         }
     }
 
-    fn studio_error(&self) -> StudioError {
-        StudioError::new(
-            self.kind,
-            format!("ACP member close failed at {}: {}", self.stage, self.detail),
-            self.recoverable,
-        )
-        .with_details(serde_json::json!({ "stage": self.stage }))
+    fn host_transport(error: HostTransportCloseError) -> Self {
+        let (detail, release) = if error.endpoint_pending {
+            (
+                "Host IPC endpoint could not be removed",
+                ReleaseState::Retained,
+            )
+        } else {
+            (
+                "Host MCP transport did not close cleanly",
+                ReleaseState::Released,
+            )
+        };
+        Self::new("hostTransport", error.kind, error.endpoint_pending, detail).with_release(release)
+    }
+
+    fn recoverable(&self) -> bool {
+        self.error.retryable
+    }
+
+    fn with_release(mut self, release: ReleaseState) -> Self {
+        self.release = release;
+        self
     }
 }
 
@@ -106,7 +154,7 @@ impl AcpCloseOutcome {
                 true,
             ))),
             CloseStatus::Failed(failure) => {
-                Err(ThreadAssemblyError::AcpClose(failure.studio_error()))
+                Err(ThreadAssemblyError::AcpClose(failure.error.clone()))
             }
         }
     }
@@ -121,6 +169,17 @@ enum Stage {
     Failed(Failure),
 }
 
+/// Release evidence from the physical member owner, independent of close success.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AcpCloseRelease {
+    pub(crate) host_ipc: ReleaseState,
+    pub(crate) program: ReleaseState,
+    pub(crate) upstream_mcp: ReleaseState,
+    pub(crate) workspace: ReleaseState,
+    pub(crate) lsp: ReleaseState,
+    pub(crate) write_permissions: ReleaseState,
+}
+
 enum Run {
     Idle,
     Running(watch::Receiver<Option<AcpCloseOutcome>>),
@@ -133,6 +192,28 @@ pub(super) struct CloseMachine {
     run: Run,
     stages: BTreeMap<&'static str, Stage>,
     started: Option<Instant>,
+    workspace_usage: ReleaseState,
+}
+
+impl CloseMachine {
+    fn release(&self, stage: &str) -> ReleaseState {
+        match self.stages.get(stage) {
+            Some(Stage::Complete | Stage::NotApplicable) => ReleaseState::Released,
+            Some(Stage::Failed(failure)) => failure.release,
+            Some(Stage::Pending | Stage::Running) | None => ReleaseState::Unknown,
+        }
+    }
+
+    fn releases(&self, stages: &[&str]) -> ReleaseState {
+        stages
+            .iter()
+            .map(|stage| self.release(stage))
+            .fold(ReleaseState::Released, |all, next| match (all, next) {
+                (ReleaseState::Retained, _) | (_, ReleaseState::Retained) => ReleaseState::Retained,
+                (ReleaseState::Unknown, _) | (_, ReleaseState::Unknown) => ReleaseState::Unknown,
+                _ => ReleaseState::Released,
+            })
+    }
 }
 
 impl Default for CloseMachine {
@@ -163,6 +244,7 @@ impl Default for CloseMachine {
             .map(|name| (name, Stage::Pending))
             .collect(),
             started: None,
+            workspace_usage: ReleaseState::Unknown,
         }
     }
 }
@@ -174,6 +256,29 @@ impl AcpResources {
         self.close_machine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn close_release(&self) -> AcpCloseRelease {
+        let machine = self.lock_close();
+        AcpCloseRelease {
+            host_ipc: machine.release("hostTransport"),
+            program: machine.release("programResources"),
+            upstream_mcp: machine.release("upstreamMcp"),
+            workspace: machine.workspace_usage,
+            lsp: machine.release("workspace"),
+            write_permissions: machine.releases(&[
+                "association",
+                "driver",
+                "title",
+                "resultDelivery",
+                "finalResultDelivery",
+                "statistics",
+                "interactionWakeup",
+                "workflow",
+                "programResources",
+                "hostTools",
+            ]),
+        }
     }
 
     pub(crate) async fn close(self: &std::sync::Arc<Self>) -> AcpCloseOutcome {
@@ -349,15 +454,33 @@ impl AcpResources {
                 })
                 // Report a recoverable obligation first so an unrelated terminal
                 // failure cannot strand a still-owned endpoint lease.
-                .max_by_key(|failure| failure.recoverable)
+                .max_by_key(|failure| failure.recoverable())
                 .cloned();
             let status = failure.map_or(CloseStatus::Complete, CloseStatus::Failed);
+            // A delivery/persistence failure does not keep an unrelated Workspace
+            // usage lease. Keep it only while an actual Workspace user might remain.
+            if matches!(status, CloseStatus::Complete)
+                || machine.releases(&[
+                    "driver",
+                    "hostTransport",
+                    "programResources",
+                    "workspace",
+                    "hostTools",
+                    "upstreamMcp",
+                ]) == ReleaseState::Released
+            {
+                owned.usage = None;
+            }
+            machine.workspace_usage = if owned.usage.is_none() {
+                ReleaseState::Released
+            } else {
+                ReleaseState::Retained
+            };
             let account = if matches!(status, CloseStatus::Complete) {
                 self.mcp_frontend
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take();
-                owned.usage = None;
                 self.obligations.store(false, Ordering::Release);
                 owned.account.take()
             } else {
@@ -370,7 +493,7 @@ impl AcpResources {
             };
             machine.run = match &outcome.status {
                 CloseStatus::Complete => Run::Complete(outcome.clone()),
-                CloseStatus::Failed(failure) if failure.recoverable => {
+                CloseStatus::Failed(failure) if failure.recoverable() => {
                     Run::PausedFailed(outcome.clone())
                 }
                 CloseStatus::Failed(_) => Run::Failed(outcome.clone()),
@@ -420,7 +543,7 @@ impl AcpResources {
             let mut machine = self.lock_close();
             match machine.stages.get(name) {
                 Some(Stage::Complete | Stage::NotApplicable) => return true,
-                Some(Stage::Failed(failure)) if !failure.recoverable => return false,
+                Some(Stage::Failed(failure)) if !failure.recoverable() => return false,
                 Some(Stage::Running) => unreachable!("a member has one running close attempt"),
                 Some(Stage::Failed(_)) => {}
                 Some(Stage::Pending) | None if !applicable => {
@@ -453,7 +576,9 @@ impl AcpResources {
     async fn join_worker(&self, stage: &'static str, join: Option<JoinHandle<()>>) -> bool {
         self.stage(stage, join.is_some(), async move {
             if let Some(join) = join {
-                join.await.map_err(|error| Failure::join(stage, &error))?;
+                join.await.map_err(|error| {
+                    Failure::join(stage, &error).with_release(ReleaseState::Released)
+                })?;
             }
             Ok(())
         })
@@ -493,9 +618,9 @@ impl AcpResources {
                         .await
                 },
                 async {
-                    let (transport_complete, workspace_complete) =
+                    let (transport_released, workspace_complete) =
                         tokio::join!(transport.clone(), self.close_program_and_workspace(program),);
-                    transport_complete
+                    transport_released
                         && workspace_complete
                         && self
                             .stage("hostTools", tools.is_some(), async {
@@ -576,8 +701,8 @@ impl AcpResources {
     }
 
     async fn close_result_delivery(&self, driver_complete: bool, report: Option<JoinHandle<()>>) {
-        let report_complete = self.join_worker("resultDelivery", report).await;
-        if driver_complete && report_complete {
+        self.join_worker("resultDelivery", report).await;
+        if driver_complete {
             let completed = self
                 .owned
                 .lock()
@@ -587,12 +712,18 @@ impl AcpResources {
                 .and_then(|exit| exit.last_completed.clone());
             self.stage(
                 "finalResultDelivery",
-                completed.is_some() && self.report_delivery.get().is_some(),
+                self.report_delivery.get().is_some(),
                 async {
-                    if let Some(completed) = completed {
-                        self.deliver(completed).await;
-                    }
-                    Ok(())
+                    self.settle_reports(completed).await.map_err(|error| {
+                        Failure::operation(
+                            "finalResultDelivery",
+                            Kind::Unavailable,
+                            true,
+                            "the parent did not acknowledge the terminal report",
+                            error.as_ref(),
+                        )
+                        .with_release(ReleaseState::Retained)
+                    })
                 },
             )
             .await;
@@ -649,28 +780,18 @@ impl AcpResources {
                     if let Some(mcp) = self.mounted_mcp.get() {
                         mcp.injected.store(false, Ordering::Release);
                     }
-                    result.map_err(|error| {
-                        Failure::new(
-                            "hostTransport",
-                            error.kind,
-                            error.endpoint_pending,
-                            if error.endpoint_pending {
-                                "Host IPC endpoint could not be removed"
-                            } else {
-                                "Host MCP transport did not close cleanly"
-                            },
-                        )
-                    })?;
+                    result.map_err(Failure::host_transport)?;
                 }
                 Ok(())
             },
         )
-        .await
+        .await;
+        self.lock_close().release("hostTransport") == ReleaseState::Released
     }
 
-    async fn close_interaction_workflow(&self, transport_complete: bool) {
+    async fn close_interaction_workflow(&self, transport_released: bool) {
         // The wakeup is already cancelled. Join it even when the transport join
-        // failed, but don't fence persistence while a transport failure is unresolved.
+        // failed, but don't fence persistence before the transport is released.
         let wakeup = self.owned.lock().await.interaction_wakeup_join.take();
         let wakeup_complete = self
             .stage("interactionWakeup", wakeup.is_some(), async {
@@ -690,7 +811,7 @@ impl AcpResources {
                 Ok(())
             })
             .await;
-        if transport_complete && wakeup_complete {
+        if transport_released && wakeup_complete {
             self.stage("workflow", self.workflow_plan.get().is_some(), async {
                 if let Some(owner) = self.workflow_plan.get() {
                     owner.close_persistence().await.map_err(|error| {
@@ -820,5 +941,43 @@ impl AcpResources {
             Ok(())
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::runtime::acp_business::resources::tests::test_resources;
+
+    #[tokio::test]
+    async fn failed_host_transport_preserves_error_and_releases_proven_dependencies() {
+        let member = test_resources();
+        // The transport owner has joined its handler/driver tasks. Its failure
+        // is diagnostic, not an endpoint removal obligation.
+        let transport_error = HostTransportCloseError {
+            kind: Kind::Unavailable,
+            endpoint_pending: false,
+        };
+        member
+            .stage("hostTransport", true, async {
+                Err(Failure::host_transport(transport_error))
+            })
+            .await;
+        let outcome = member.join_close(ClosePurpose::Preserve).await;
+        let failure = outcome.require_complete().expect_err("failed transport");
+        let error = failure.acp_close_error().unwrap();
+        assert_eq!(error.code, Kind::Unavailable);
+        assert!(!error.retryable);
+        let release = member.close_release();
+        for dependency in [
+            release.host_ipc,
+            release.program,
+            release.workspace,
+            release.lsp,
+            release.upstream_mcp,
+            release.write_permissions,
+        ] {
+            assert_eq!(dependency, ReleaseState::Released);
+        }
     }
 }

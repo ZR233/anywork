@@ -36,7 +36,8 @@ pub fn prepare(
     // Build one staged Current; none of the caller's source can change on a failed conversion.
     let mut next = current.clone();
     let mut moves = BTreeMap::new();
-    for record in Arc::make_mut(&mut next.state.context.records) {
+    let mut records = next.state.context.records.to_vec();
+    for record in &mut records {
         // The model's contextual upgrader owns binding validation and call IDs.
         // Its v5 bridge reads current accounting, so first normalize only the
         // historical money at the Studio checkpoint boundary.
@@ -94,8 +95,22 @@ pub fn prepare(
         }
     }
     if !moves.is_empty() {
+        for record in &mut records {
+            if let ContextSource::ToolResult { call_id, tool_id } = &mut record.source
+                && let Some(binding) = moves.get(call_id)
+            {
+                ensure!(
+                    binding.old.tool_id == *tool_id
+                        && compatible_turn(binding, record.turn_id.as_deref()),
+                    "saved tool result conflicts with its assistant call"
+                );
+                call_id.clone_from(&binding.current);
+            }
+        }
+
         relocate_calls(&mut next, &moves, plan)?;
     }
+    next.state.context.records = records.into();
     next.validate(&current.thread_id)?;
     *current = next;
     Ok(())
@@ -107,18 +122,6 @@ fn relocate_calls(
     plan: &PlanMigration,
 ) -> Result<()> {
     let state = &mut current.state;
-    for record in Arc::make_mut(&mut state.context.records) {
-        if let ContextSource::ToolResult { call_id, tool_id } = &mut record.source
-            && let Some(binding) = moves.get(call_id)
-        {
-            ensure!(
-                binding.old.tool_id == *tool_id
-                    && compatible_turn(binding, record.turn_id.as_deref()),
-                "saved tool result conflicts with its assistant call"
-            );
-            call_id.clone_from(&binding.current);
-        }
-    }
     for task in state.tasks.values_mut() {
         if let Some(binding) = moves.get(&task.call_id) {
             ensure!(

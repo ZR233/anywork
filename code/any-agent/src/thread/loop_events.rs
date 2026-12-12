@@ -1,6 +1,6 @@
 //! Atomic snapshot and bounded domain-event subscription for one owner incarnation.
 
-use super::{CoreEvent, ThreadSnapshot, current::RuntimeEpoch};
+use super::{CoreEvent, CoreLiveEvent, ThreadSnapshot, current::RuntimeEpoch};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -11,8 +11,87 @@ pub struct LoopEventBatch {
     pub thread_id: Arc<str>,
     pub runtime_epoch: RuntimeEpoch,
     pub event_seq: u64,
-    pub view: Arc<ThreadSnapshot>,
+    pub commit_sequence: u64,
     pub events: Vec<CoreEvent>,
+    sources: Vec<AttemptSource>,
+}
+
+#[derive(Debug)]
+struct AttemptSource {
+    attempt_id: String,
+    turn_id: String,
+    foreground: bool,
+}
+
+impl CoreLiveEvent {
+    fn model_attempt(&self) -> Option<&str> {
+        match self {
+            Self::TextStreamStarted { attempt_id, .. }
+            | Self::TextStreamDelta { attempt_id, .. }
+            | Self::TextStreamEnded { attempt_id, .. }
+            | Self::ReasoningDelta { attempt_id, .. }
+            | Self::ModelRecovery { attempt_id, .. }
+            | Self::ModelRecoveryCleared { attempt_id } => Some(attempt_id),
+            _ => None,
+        }
+    }
+}
+
+impl LoopEventBatch {
+    /// Keep only the identities needed to attribute this batch's streaming callbacks.
+    /// A slow receiver must never keep a chain of historical snapshots alive.
+    pub fn new(
+        thread_id: Arc<str>,
+        runtime_epoch: RuntimeEpoch,
+        event_seq: u64,
+        view: &ThreadSnapshot,
+        events: Vec<CoreEvent>,
+    ) -> Self {
+        let active = view.execution.as_ref().and_then(|run| run.turn_id.as_ref());
+        let mut sources: Vec<AttemptSource> = Vec::new();
+        for event in &events {
+            if let CoreEvent::Live(event) = event
+                && let Some(id) = event.model_attempt()
+                && !sources.iter().any(|source| source.attempt_id == id)
+                && let Some(attempt) = view
+                    .attempts
+                    .iter()
+                    .rev()
+                    .find(|attempt| attempt.attempt_id == id)
+            {
+                sources.push(AttemptSource {
+                    attempt_id: attempt.attempt_id.clone(),
+                    turn_id: attempt.turn_id.clone(),
+                    foreground: active == Some(&attempt.turn_id),
+                });
+            }
+        }
+        Self {
+            thread_id,
+            runtime_epoch,
+            event_seq,
+            commit_sequence: view.commit_sequence,
+            events,
+            sources,
+        }
+    }
+
+    pub fn turn_for_attempt(&self, id: &str) -> Option<&str> {
+        self.sources
+            .iter()
+            .find(|source| source.attempt_id == id)
+            .map(|source| source.turn_id.as_str())
+    }
+
+    /// Queued model deltas belong to the foreground Turn at publication time.
+    /// Other live events (including tool progress) are independently scoped.
+    pub fn is_current_live_source(&self, event: &CoreLiveEvent) -> bool {
+        event.model_attempt().is_none_or(|id| {
+            self.sources
+                .iter()
+                .any(|source| source.attempt_id == id && source.foreground)
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -26,7 +105,6 @@ pub struct LoopEventSubscription {
 impl LoopEventSubscription {
     /// Reconstructs the currently visible live activity after an observation gap.
     pub fn live_baseline(&self) -> Vec<super::CoreLiveEvent> {
-        use super::CoreLiveEvent;
         let mut baseline = vec![CoreLiveEvent::RunActivity {
             execution: self.view.execution.clone(),
         }];
@@ -115,17 +193,17 @@ impl LoopEventBus {
             .sequence
             .checked_add(1)
             .expect("loop sequence exhausted");
-        current.view = Arc::clone(&view);
+        current.view = view;
         if let Some(sender) = &current.sender
             && sender.receiver_count() > 0
         {
-            let _ = sender.send(Arc::new(LoopEventBatch {
-                thread_id: Arc::clone(&self.thread_id),
-                runtime_epoch: self.epoch,
-                event_seq: current.sequence,
-                view,
+            let _ = sender.send(Arc::new(LoopEventBatch::new(
+                Arc::clone(&self.thread_id),
+                self.epoch,
+                current.sequence,
+                &current.view,
                 events,
-            }));
+            )));
         }
     }
 
@@ -163,7 +241,14 @@ mod tests {
         let next = subscription.receiver.try_recv().unwrap();
         assert_eq!(next.event_seq, subscription.last_event_seq + 1);
         assert_eq!(next.runtime_epoch, subscription.runtime_epoch);
-        assert!(Arc::ptr_eq(&next.view, &updated));
+        assert_eq!(next.commit_sequence, updated.commit_sequence);
+        let released = Arc::downgrade(&updated);
+        drop(updated);
+        domain.publish(Arc::default(), vec![]);
+        assert!(
+            released.upgrade().is_none(),
+            "a retained frame pinned the old view"
+        );
     }
 
     #[test]

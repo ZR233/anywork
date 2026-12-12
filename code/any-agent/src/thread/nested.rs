@@ -12,6 +12,9 @@ impl Owner {
         cancellation: CancellationToken,
         spawned: bool,
     ) -> Result<task::TaskReceipt, ThreadError> {
+        if self.interrupt.execution_is_sealed() {
+            return Err(ThreadError::Closed);
+        }
         self.ensure_program_caller(&caller, &authority)?;
         let parent = self
             .state

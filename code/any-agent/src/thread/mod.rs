@@ -57,7 +57,7 @@ pub use task_access::{NestedToolDeclaration, ProcessObservation, ProcessWait, Ta
 mod nested;
 mod turn;
 pub(crate) mod usage;
-pub use events::{CoreCommitEvent, CoreEvent, CoreLiveEvent};
+pub use events::{CoreEvent, CoreLiveEvent};
 pub use journal::{ContextCompactionEvent, ContextCompactionOutcome, ThreadEffectBatch};
 use owner::{Owner, PendingCall};
 pub use subscription::ThreadSubscription;

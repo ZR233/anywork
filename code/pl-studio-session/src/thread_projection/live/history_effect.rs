@@ -51,11 +51,11 @@ impl LiveProjection {
         // state. All three are resolved from the projection's own facts.
         let mut ids = provisional
             .items
-            .iter()
-            .map(|item| item.id.clone())
+            .into_iter()
+            .map(|item| item.id)
             .collect::<Vec<_>>();
-        ids.extend(provisional.unresolved_inputs.iter().cloned());
-        ids.extend(provisional.unresolved_calls.iter().cloned());
+        ids.extend(provisional.unresolved_inputs);
+        ids.extend(provisional.unresolved_calls);
         ids.extend(
             effect
                 .delivery_repairs
@@ -199,40 +199,22 @@ impl LiveProjection {
         for item in items.iter_mut() {
             // The payload this revision was last delivered with, when this projection still knows
             // it: the deterministic comparison partner for a repeat projection.
-            let previous = self
-                .placement
-                .items()
-                .get(item.id.as_str())
-                .or_else(|| existing.get(item.id.as_str()))
-                .map(|previous| {
-                    (
-                        previous.ordinal,
-                        previous.turn_id.clone(),
-                        previous.created_at,
-                        previous.updated_at,
-                    )
-                });
-            let changed = self.content_changed(item.id.as_str(), item, &existing)?;
-            let stable_terminal = self
-                .placement
-                .items()
-                .get(&item.id)
-                .or_else(|| existing.get(&item.id))
-                .filter(|previous| {
-                    !changed
-                        && previous.is_terminal()
-                        && matches!(previous.state(), ExecutionShape::Turn(_))
-                });
+            let resident = self.placement.items().get(&item.id);
+            let previous = resident.or_else(|| existing.get(&item.id));
+            let changed = self.content_changed(item, previous)?;
+            let stable_terminal = previous.filter(|previous| {
+                !changed
+                    && previous.is_terminal()
+                    && matches!(previous.state(), ExecutionShape::Turn(_))
+            });
             let mut current = stable_terminal.map_or_else(
-                || self.placement.revision(item.id.as_str()),
+                || self.placement.revision(&item.id),
                 |previous| previous.revision,
             );
-            if !self.placement.items().contains_key(&item.id) {
-                current = current.max(
-                    existing
-                        .get(&item.id)
-                        .map_or(0, |previous| previous.revision),
-                );
+            if resident.is_none()
+                && let Some(previous) = previous
+            {
+                current = current.max(previous.revision);
             }
             item.revision = match (current, changed) {
                 (current, false) if current > 0 => current,
@@ -244,14 +226,13 @@ impl LiveProjection {
             // projection clock: otherwise the same revision would be written twice with two
             // different payloads, and the durable row's own revision fence rejects that as a real
             // conflict. A body that did change takes the fresh stamp together with its new version.
-            if !changed && let Some((ordinal, turn_id, created_at, updated_at)) = previous {
-                item.ordinal = ordinal;
-                item.turn_id = turn_id;
-                item.created_at = created_at;
-                item.updated_at = updated_at;
+            if !changed && let Some(previous) = previous {
+                item.ordinal = previous.ordinal;
+                item.turn_id.clone_from(&previous.turn_id);
+                item.created_at = previous.created_at;
+                item.updated_at = previous.updated_at;
             }
         }
-        let index = self.placement.order_index_of()?;
         let mut backgrounds = Vec::with_capacity(background_ids.len());
         for (call_id, id) in &background_ids {
             let item = items
@@ -483,34 +464,31 @@ impl LiveProjection {
     /// change.
     fn content_changed(
         &self,
-        id: &str,
         item: &ExecutionItem,
-        existing: &BTreeMap<String, ExecutionItem>,
+        previous: Option<&ExecutionItem>,
     ) -> Result<bool, ProjectionError> {
         let candidate_fields = crate::chat_item::content_fields(item.state())
             .map_err(|error| ProjectionError::History(error.to_string()))?;
         let candidate_shape = static_state(item.state());
-        if let Some(preview) = self.previews.get(id) {
+        if let Some(preview) = self.previews.get(&item.id) {
             return Ok(preview.shape != candidate_shape
                 || !fields_equal(&candidate_fields, &preview.fields));
         }
         // A committed fact resident in memory wins; on cold recovery the canonical fact resolved by
         // this pass is compared the same way, so a payload identical to the stored one is not treated
         // as a first delivery and does not raise the version for nothing.
-        Ok(
-            match self.placement.items().get(id).or_else(|| existing.get(id)) {
-                Some(previous) => {
-                    previous.turn_id != item.turn_id
-                        || static_state(previous.state()) != candidate_shape
-                        || !fields_equal(
-                            &candidate_fields,
-                            &crate::chat_item::content_fields(previous.state())
-                                .map_err(|error| ProjectionError::History(error.to_string()))?,
-                        )
-                }
-                None => true,
-            },
-        )
+        Ok(match previous {
+            Some(previous) => {
+                previous.turn_id != item.turn_id
+                    || static_state(previous.state()) != candidate_shape
+                    || !fields_equal(
+                        &candidate_fields,
+                        &crate::chat_item::content_fields(previous.state())
+                            .map_err(|error| ProjectionError::History(error.to_string()))?,
+                    )
+            }
+            None => true,
+        })
     }
 
     /// Whether one identity is a row this projection or the Runtime's order index already holds.

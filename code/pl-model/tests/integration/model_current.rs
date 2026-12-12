@@ -8,7 +8,7 @@ use pl_model::{
     runtime::{CancellationToken, HostedTool, ThreadModel},
 };
 use pl_model_types::{
-    context::{ContextContent, ContextRecord, ContextSnapshot},
+    context::{ContextContent, ContextRecord, ContextRecords, ContextSnapshot},
     model::{ModelFactory, ModelRequest, ToolCallMode},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
@@ -148,13 +148,6 @@ fn recovery_factory_with_endpoint(
     )
 }
 
-fn confirmed_request(attempt: &str, text: &str) -> ModelRequest {
-    let mut request = request(attempt, CancellationToken::new());
-    Arc::make_mut(&mut request.context.records)[0].content =
-        vec![ContextContent::Text { text: text.into() }];
-    request
-}
-
 #[tokio::test]
 async fn restart_on_new_websocket_session_starts_without_continuation() {
     let fixture = FixtureServer::start(vec![
@@ -195,10 +188,10 @@ async fn restart_on_new_websocket_session_starts_without_continuation() {
     let factory = recovery_factory(&fixture, info, None, Vec::new());
     let mut session = factory.open_session().await.unwrap();
     let initial = request("ws-first", CancellationToken::new());
-    let history = initial.context.records.to_vec();
+    let history = initial.context.records.clone();
     let prepared = session.prepare(initial).await.unwrap();
     let first = prepared.execute().await.unwrap();
-    let next = |mut history: Vec<ContextRecord>,
+    let next = |mut history: ContextRecords,
                 output: pl_model_types::model::ModelStepOutput,
                 attempt: &str,
                 text: &str| {
@@ -210,16 +203,18 @@ async fn restart_on_new_websocket_session_starts_without_continuation() {
             content: output.content,
             tool_calls: output.tool_calls,
         });
-        let mut request = confirmed_request(attempt, text);
-        let mut input = request.context.records[0].clone();
-        input.id = format!("{attempt}:input");
-        history.push(input);
-        request.context.records = history.into();
+        let mut request = request(attempt, CancellationToken::new());
+        history.push(ContextRecord {
+            id: format!("{attempt}:input"),
+            content: vec![ContextContent::Text { text: text.into() }],
+            ..request.context.records[0].clone()
+        });
+        request.context.records = history;
         request.committed_private_context = output.private_context;
         request
     };
     let second = next(history, first, "ws-second", "next confirmed");
-    let history = second.context.records.to_vec();
+    let history = second.context.records.clone();
     let second = session
         .prepare(second)
         .await

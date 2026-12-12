@@ -614,7 +614,7 @@ extension BridgeShutdownProgressPatterns on BridgeShutdownProgress {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeShutdownProgress_StoppingSubscriptions value)?  stoppingSubscriptions,TResult Function( BridgeShutdownProgress_CancellingTurns value)?  cancellingTurns,TResult Function( BridgeShutdownProgress_FlushingPersistence value)?  flushingPersistence,TResult Function( BridgeShutdownProgress_StoppingAgents value)?  stoppingAgents,TResult Function( BridgeShutdownProgress_StoppingMcp value)?  stoppingMcp,TResult Function( BridgeShutdownProgress_StoppingLsp value)?  stoppingLsp,TResult Function( BridgeShutdownProgress_Stopped value)?  stopped,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeShutdownProgress_StoppingSubscriptions value)?  stoppingSubscriptions,TResult Function( BridgeShutdownProgress_CancellingTurns value)?  cancellingTurns,TResult Function( BridgeShutdownProgress_FlushingPersistence value)?  flushingPersistence,TResult Function( BridgeShutdownProgress_StoppingAgents value)?  stoppingAgents,TResult Function( BridgeShutdownProgress_StoppingMcp value)?  stoppingMcp,TResult Function( BridgeShutdownProgress_StoppingLsp value)?  stoppingLsp,TResult Function( BridgeShutdownProgress_ClosingStores value)?  closingStores,TResult Function( BridgeShutdownProgress_Stopped value)?  stopped,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeShutdownProgress_StoppingSubscriptions() when stoppingSubscriptions != null:
@@ -623,7 +623,8 @@ return cancellingTurns(_that);case BridgeShutdownProgress_FlushingPersistence() 
 return flushingPersistence(_that);case BridgeShutdownProgress_StoppingAgents() when stoppingAgents != null:
 return stoppingAgents(_that);case BridgeShutdownProgress_StoppingMcp() when stoppingMcp != null:
 return stoppingMcp(_that);case BridgeShutdownProgress_StoppingLsp() when stoppingLsp != null:
-return stoppingLsp(_that);case BridgeShutdownProgress_Stopped() when stopped != null:
+return stoppingLsp(_that);case BridgeShutdownProgress_ClosingStores() when closingStores != null:
+return closingStores(_that);case BridgeShutdownProgress_Stopped() when stopped != null:
 return stopped(_that);case _:
   return orElse();
 
@@ -642,7 +643,7 @@ return stopped(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeShutdownProgress_StoppingSubscriptions value)  stoppingSubscriptions,required TResult Function( BridgeShutdownProgress_CancellingTurns value)  cancellingTurns,required TResult Function( BridgeShutdownProgress_FlushingPersistence value)  flushingPersistence,required TResult Function( BridgeShutdownProgress_StoppingAgents value)  stoppingAgents,required TResult Function( BridgeShutdownProgress_StoppingMcp value)  stoppingMcp,required TResult Function( BridgeShutdownProgress_StoppingLsp value)  stoppingLsp,required TResult Function( BridgeShutdownProgress_Stopped value)  stopped,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeShutdownProgress_StoppingSubscriptions value)  stoppingSubscriptions,required TResult Function( BridgeShutdownProgress_CancellingTurns value)  cancellingTurns,required TResult Function( BridgeShutdownProgress_FlushingPersistence value)  flushingPersistence,required TResult Function( BridgeShutdownProgress_StoppingAgents value)  stoppingAgents,required TResult Function( BridgeShutdownProgress_StoppingMcp value)  stoppingMcp,required TResult Function( BridgeShutdownProgress_StoppingLsp value)  stoppingLsp,required TResult Function( BridgeShutdownProgress_ClosingStores value)  closingStores,required TResult Function( BridgeShutdownProgress_Stopped value)  stopped,}){
 final _that = this;
 switch (_that) {
 case BridgeShutdownProgress_StoppingSubscriptions():
@@ -651,7 +652,8 @@ return cancellingTurns(_that);case BridgeShutdownProgress_FlushingPersistence():
 return flushingPersistence(_that);case BridgeShutdownProgress_StoppingAgents():
 return stoppingAgents(_that);case BridgeShutdownProgress_StoppingMcp():
 return stoppingMcp(_that);case BridgeShutdownProgress_StoppingLsp():
-return stoppingLsp(_that);case BridgeShutdownProgress_Stopped():
+return stoppingLsp(_that);case BridgeShutdownProgress_ClosingStores():
+return closingStores(_that);case BridgeShutdownProgress_Stopped():
 return stopped(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -666,7 +668,7 @@ return stopped(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeShutdownProgress_StoppingSubscriptions value)?  stoppingSubscriptions,TResult? Function( BridgeShutdownProgress_CancellingTurns value)?  cancellingTurns,TResult? Function( BridgeShutdownProgress_FlushingPersistence value)?  flushingPersistence,TResult? Function( BridgeShutdownProgress_StoppingAgents value)?  stoppingAgents,TResult? Function( BridgeShutdownProgress_StoppingMcp value)?  stoppingMcp,TResult? Function( BridgeShutdownProgress_StoppingLsp value)?  stoppingLsp,TResult? Function( BridgeShutdownProgress_Stopped value)?  stopped,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeShutdownProgress_StoppingSubscriptions value)?  stoppingSubscriptions,TResult? Function( BridgeShutdownProgress_CancellingTurns value)?  cancellingTurns,TResult? Function( BridgeShutdownProgress_FlushingPersistence value)?  flushingPersistence,TResult? Function( BridgeShutdownProgress_StoppingAgents value)?  stoppingAgents,TResult? Function( BridgeShutdownProgress_StoppingMcp value)?  stoppingMcp,TResult? Function( BridgeShutdownProgress_StoppingLsp value)?  stoppingLsp,TResult? Function( BridgeShutdownProgress_ClosingStores value)?  closingStores,TResult? Function( BridgeShutdownProgress_Stopped value)?  stopped,}){
 final _that = this;
 switch (_that) {
 case BridgeShutdownProgress_StoppingSubscriptions() when stoppingSubscriptions != null:
@@ -675,7 +677,8 @@ return cancellingTurns(_that);case BridgeShutdownProgress_FlushingPersistence() 
 return flushingPersistence(_that);case BridgeShutdownProgress_StoppingAgents() when stoppingAgents != null:
 return stoppingAgents(_that);case BridgeShutdownProgress_StoppingMcp() when stoppingMcp != null:
 return stoppingMcp(_that);case BridgeShutdownProgress_StoppingLsp() when stoppingLsp != null:
-return stoppingLsp(_that);case BridgeShutdownProgress_Stopped() when stopped != null:
+return stoppingLsp(_that);case BridgeShutdownProgress_ClosingStores() when closingStores != null:
+return closingStores(_that);case BridgeShutdownProgress_Stopped() when stopped != null:
 return stopped(_that);case _:
   return null;
 
@@ -693,7 +696,7 @@ return stopped(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  stoppingSubscriptions,TResult Function()?  cancellingTurns,TResult Function( BigInt pendingCommits)?  flushingPersistence,TResult Function()?  stoppingAgents,TResult Function()?  stoppingMcp,TResult Function()?  stoppingLsp,TResult Function()?  stopped,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  stoppingSubscriptions,TResult Function()?  cancellingTurns,TResult Function( BigInt pendingCommits)?  flushingPersistence,TResult Function()?  stoppingAgents,TResult Function()?  stoppingMcp,TResult Function()?  stoppingLsp,TResult Function()?  closingStores,TResult Function()?  stopped,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeShutdownProgress_StoppingSubscriptions() when stoppingSubscriptions != null:
 return stoppingSubscriptions();case BridgeShutdownProgress_CancellingTurns() when cancellingTurns != null:
@@ -701,7 +704,8 @@ return cancellingTurns();case BridgeShutdownProgress_FlushingPersistence() when 
 return flushingPersistence(_that.pendingCommits);case BridgeShutdownProgress_StoppingAgents() when stoppingAgents != null:
 return stoppingAgents();case BridgeShutdownProgress_StoppingMcp() when stoppingMcp != null:
 return stoppingMcp();case BridgeShutdownProgress_StoppingLsp() when stoppingLsp != null:
-return stoppingLsp();case BridgeShutdownProgress_Stopped() when stopped != null:
+return stoppingLsp();case BridgeShutdownProgress_ClosingStores() when closingStores != null:
+return closingStores();case BridgeShutdownProgress_Stopped() when stopped != null:
 return stopped();case _:
   return orElse();
 
@@ -720,7 +724,7 @@ return stopped();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  stoppingSubscriptions,required TResult Function()  cancellingTurns,required TResult Function( BigInt pendingCommits)  flushingPersistence,required TResult Function()  stoppingAgents,required TResult Function()  stoppingMcp,required TResult Function()  stoppingLsp,required TResult Function()  stopped,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  stoppingSubscriptions,required TResult Function()  cancellingTurns,required TResult Function( BigInt pendingCommits)  flushingPersistence,required TResult Function()  stoppingAgents,required TResult Function()  stoppingMcp,required TResult Function()  stoppingLsp,required TResult Function()  closingStores,required TResult Function()  stopped,}) {final _that = this;
 switch (_that) {
 case BridgeShutdownProgress_StoppingSubscriptions():
 return stoppingSubscriptions();case BridgeShutdownProgress_CancellingTurns():
@@ -728,7 +732,8 @@ return cancellingTurns();case BridgeShutdownProgress_FlushingPersistence():
 return flushingPersistence(_that.pendingCommits);case BridgeShutdownProgress_StoppingAgents():
 return stoppingAgents();case BridgeShutdownProgress_StoppingMcp():
 return stoppingMcp();case BridgeShutdownProgress_StoppingLsp():
-return stoppingLsp();case BridgeShutdownProgress_Stopped():
+return stoppingLsp();case BridgeShutdownProgress_ClosingStores():
+return closingStores();case BridgeShutdownProgress_Stopped():
 return stopped();}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -743,7 +748,7 @@ return stopped();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  stoppingSubscriptions,TResult? Function()?  cancellingTurns,TResult? Function( BigInt pendingCommits)?  flushingPersistence,TResult? Function()?  stoppingAgents,TResult? Function()?  stoppingMcp,TResult? Function()?  stoppingLsp,TResult? Function()?  stopped,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  stoppingSubscriptions,TResult? Function()?  cancellingTurns,TResult? Function( BigInt pendingCommits)?  flushingPersistence,TResult? Function()?  stoppingAgents,TResult? Function()?  stoppingMcp,TResult? Function()?  stoppingLsp,TResult? Function()?  closingStores,TResult? Function()?  stopped,}) {final _that = this;
 switch (_that) {
 case BridgeShutdownProgress_StoppingSubscriptions() when stoppingSubscriptions != null:
 return stoppingSubscriptions();case BridgeShutdownProgress_CancellingTurns() when cancellingTurns != null:
@@ -751,7 +756,8 @@ return cancellingTurns();case BridgeShutdownProgress_FlushingPersistence() when 
 return flushingPersistence(_that.pendingCommits);case BridgeShutdownProgress_StoppingAgents() when stoppingAgents != null:
 return stoppingAgents();case BridgeShutdownProgress_StoppingMcp() when stoppingMcp != null:
 return stoppingMcp();case BridgeShutdownProgress_StoppingLsp() when stoppingLsp != null:
-return stoppingLsp();case BridgeShutdownProgress_Stopped() when stopped != null:
+return stoppingLsp();case BridgeShutdownProgress_ClosingStores() when closingStores != null:
+return closingStores();case BridgeShutdownProgress_Stopped() when stopped != null:
 return stopped();case _:
   return null;
 
@@ -980,6 +986,38 @@ int get hashCode => runtimeType.hashCode;
 @override
 String toString() {
     return 'BridgeShutdownProgress.stoppingLsp()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeShutdownProgress_ClosingStores extends BridgeShutdownProgress {
+  const BridgeShutdownProgress_ClosingStores(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeShutdownProgress_ClosingStores);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeShutdownProgress.closingStores()';
 }
 
 

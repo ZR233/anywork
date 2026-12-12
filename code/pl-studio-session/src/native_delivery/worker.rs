@@ -57,6 +57,23 @@ pub struct Progress {
     pub handoff: u64,
     pub error: Option<Arc<anyhow::Error>>,
     pub finished: bool,
+    pub obligations: crate::shutdown::MemberObligations,
+}
+
+/// Retain the original diagnostics if independent final writers fail together.
+#[derive(Debug)]
+struct FinalWriteFailures(Vec<anyhow::Error>);
+
+impl std::fmt::Display for FinalWriteFailures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} final Thread writes failed", self.0.len())
+    }
+}
+
+impl std::error::Error for FinalWriteFailures {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.first().map(|error| error.as_ref())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -173,6 +190,7 @@ pub(super) async fn run(
     let mut cleanup_sources = CleanupSources::default();
     let cleanup_id = format!("tool-cleanup:{}", worker.id);
     let mut cleanup_initialized = false;
+    let mut obligations = crate::shutdown::MemberObligations::default();
     loop {
         #[cfg(any(test, feature = "test-support"))]
         worker
@@ -192,6 +210,7 @@ pub(super) async fn run(
         // A closed physical owner hands its final Current to the independent JSON writer before
         // archive reconciliation. A failed History write cannot postpone that final save/join.
         let mut current_close = if current.lifecycle == ThreadLifecycle::Closed {
+            obligations.through_effect_seq = Some(current.commit_sequence);
             if let Some(live) = worker.live.as_ref() {
                 Some(
                     live.retained
@@ -232,11 +251,12 @@ pub(super) async fn run(
             }),
             live_usage: rate.as_ref(),
         };
-        let mut result = std::panic::AssertUnwindSafe(worker.project(&current, products, &display))
+        let projection = std::panic::AssertUnwindSafe(worker.project(&current, products, &display))
             .catch_unwind()
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread product projection panicked")));
-        if current.lifecycle == ThreadLifecycle::Closed
+        let finished = current.lifecycle == ThreadLifecycle::Closed;
+        if finished
             && current_close.is_none()
             && let Some(live) = worker.live.as_ref()
         {
@@ -247,128 +267,137 @@ pub(super) async fn run(
                     .await,
             );
         }
-        if let Some(Err(close)) = current_close {
-            result = Err(match result {
-                Ok(()) => close,
-                Err(archive) => {
-                    archive.context(format!("independent Current close also failed: {close:#}"))
-                }
-            });
+        let mut current_receipt = None;
+        if finished
+            && let Some(live) = worker.live.as_ref()
+            && let Some(writer) = live
+                .retained
+                .store
+                .registered_current_writer_for(worker.thread.runtime_epoch())
+                .await
+            && let Some(receipt) = writer.closed_receipt(worker.thread.runtime_epoch())
+            && receipt.snapshot_revision >= current.commit_sequence
+        {
+            obligations.current = crate::shutdown::WriteConfirmation::Confirmed;
+            current_receipt = Some(receipt.snapshot_revision);
         }
-        match result {
-            Ok(()) => {
-                worker.continuous = true;
-                if products {
-                    projected = Some(revision);
+
+        let mut failures = Vec::new();
+        match projection {
+            Ok(()) if finished => {
+                // Both are fixed accepted targets. A failure in one writer does
+                // not prevent another's independent acknowledgement.
+                let through = worker.state.channel.handoff_ticket();
+                let (directory, history) = tokio::join!(
+                    worker.services.products.flush_admitted_directory(),
+                    await_history_durable(&worker.state.channel, &worker.id, through),
+                );
+                let directory_ticket = match directory {
+                    Ok(ticket) => {
+                        obligations.directory = crate::shutdown::WriteConfirmation::Confirmed;
+                        Some(ticket)
+                    }
+                    Err(error) => {
+                        failures.push(error.context("flush final directory ticket"));
+                        None
+                    }
+                };
+                match history {
+                    Ok(()) => obligations.history = crate::shutdown::WriteConfirmation::Confirmed,
+                    Err(error) => failures.push(error.context("flush final History ticket")),
                 }
-                let finished = current.lifecycle == ThreadLifecycle::Closed;
-                worker.state.progress.send_replace(Progress {
-                    initialized: true,
-                    applied: current.commit_sequence,
-                    handoff: worker.state.channel.handoff_ticket(),
-                    error: None,
-                    finished: false,
-                });
-                if finished {
-                    // 固定目标 ticket：只等待本次观察已受理的产品写入，不等待整个系统空闲。
-                    match worker.services.products.flush_admitted_directory().await {
-                        Ok(()) => {
-                            if let (Some(exporter), Some(live)) =
-                                (&worker.services.run_export, &worker.live)
-                                && let Some(history) = &live.export_history
-                            {
-                                let status_value = status(&current);
-                                let status = serde_json::to_value(status_value)
-                                    .ok()
-                                    .and_then(|value| value.as_str().map(str::to_owned));
-                                let (aborted, error) = match &current.input_execution {
-                                    any_agent::thread::input::InputExecution::Failed { error } => {
-                                        (false, Some(error.to_string()))
-                                    }
-                                    any_agent::thread::input::InputExecution::Interrupting {
-                                        ..
-                                    } => (true, None),
-                                    _ => (false, None),
-                                };
-                                let window = match history.issue_window().await {
-                                    Ok(position) => position,
-                                    Err(error) => {
-                                        worker.state.progress.send_modify(|progress| {
-                                            progress.error = Some(Arc::new(error));
-                                            progress.finished = true;
-                                        });
-                                        return;
-                                    }
-                                };
-                                exporter.record_thread_final_cut(
-                                    pl_studio_protocol::run_capture::RetiredThreadCut {
-                                        thread_id: worker.id.clone(),
-                                        through_effect_seq: current.commit_sequence,
-                                        history: window,
-                                        summary: current.usage_summary.clone(),
-                                        status,
-                                        aborted,
-                                        error,
-                                    },
-                                );
-                            }
-                            if let Some(live) = &worker.live
-                                && let Err(error) = live
-                                    .retained
-                                    .store
-                                    .close_current(
-                                        &worker.thread,
-                                        pl_studio_storage::ClosePurpose::Preserve,
-                                    )
-                                    .await
-                            {
-                                worker.state.progress.send_modify(|progress| {
-                                    progress.error = Some(Arc::new(error));
-                                    progress.finished = true;
-                                });
-                                return;
-                            }
-                            worker
-                                .state
-                                .progress
-                                .send_modify(|progress| progress.finished = true);
-                            return;
+                if failures.is_empty()
+                    && !obligations.final_cut
+                    && let Some(directory_ticket) = directory_ticket
+                    && let (Some(exporter), Some(live)) =
+                        (&worker.services.run_export, &worker.live)
+                    && let Some(history) = &live.export_history
+                {
+                    match history.issue_window().await {
+                        Ok(window) => {
+                            let status = serde_json::to_value(status(&current))
+                                .ok()
+                                .and_then(|value| value.as_str().map(str::to_owned));
+                            let (aborted, error) = match &current.input_execution {
+                                any_agent::thread::input::InputExecution::Failed { error } => {
+                                    (false, Some(error.to_string()))
+                                }
+                                any_agent::thread::input::InputExecution::Interrupting {
+                                    ..
+                                } => (true, None),
+                                _ => (false, None),
+                            };
+                            let admission = exporter.record_thread_final_cut(
+                                pl_studio_protocol::run_capture::RetiredThreadCut {
+                                    run_id: exporter.run_id().to_owned(),
+                                    runtime_epoch: worker.thread.runtime_epoch(),
+                                    current_revision: current_receipt,
+                                    directory_ticket,
+                                    thread_id: worker.id.clone(),
+                                    through_effect_seq: current.commit_sequence,
+                                    history: window,
+                                    summary: current.usage_summary.clone(),
+                                    status,
+                                    aborted,
+                                    error,
+                                },
+                            );
+                            obligations.final_cut = admission
+                                == pl_studio_protocol::run_capture::CutAdmission::Accepted;
                         }
                         Err(error) => {
-                            worker.continuous = false;
-                            worker.live_floor = worker.live_floor.max(current.commit_sequence);
-                            worker
-                                .state
-                                .reconciliation_through
-                                .fetch_max(worker.live_floor, std::sync::atomic::Ordering::AcqRel);
-                            worker.state.progress.send_modify(|progress| {
-                                progress.error = Some(Arc::new(error));
-                                progress.finished = false;
-                            });
+                            failures.push(error.context("issue final History read window"))
                         }
                     }
                 }
             }
-            Err(error) => {
-                // Archive faults do not revoke the original Current publisher. Its latest RAM
-                // preview and State keep following this physical owner without a history read.
-                if let Some(live) = worker.live.as_mut() {
-                    live.publish_display(&current, &display);
-                    live.retained
-                        .projection
-                        .confirm_sources(history.committed_sequence);
-                }
-                worker.continuous = false;
-                worker.live_floor = worker.live_floor.max(current.commit_sequence);
-                worker
-                    .state
-                    .reconciliation_through
-                    .fetch_max(current.commit_sequence, std::sync::atomic::Ordering::AcqRel);
-                worker
-                    .state
-                    .progress
-                    .send_modify(|progress| progress.error = Some(Arc::new(error)));
+            Ok(()) => {}
+            Err(error) => failures.push(error),
+        }
+        if let Some(Err(error)) = current_close {
+            failures.push(error.context("save final Current"));
+        }
+
+        if failures.is_empty() {
+            worker.continuous = true;
+            if products {
+                projected = Some(revision);
             }
+            worker.state.progress.send_replace(Progress {
+                initialized: true,
+                applied: current.commit_sequence,
+                handoff: worker.state.channel.handoff_ticket(),
+                error: None,
+                finished,
+                obligations,
+            });
+            if finished {
+                return;
+            }
+        } else {
+            // Archive faults do not revoke the original Current publisher. Its latest
+            // RAM preview and State keep following this owner without a history read.
+            if let Some(live) = worker.live.as_mut() {
+                live.publish_display(&current, &display);
+                live.retained
+                    .projection
+                    .confirm_sources(history.committed_sequence);
+            }
+            worker.continuous = false;
+            worker.live_floor = worker.live_floor.max(current.commit_sequence);
+            worker
+                .state
+                .reconciliation_through
+                .fetch_max(worker.live_floor, std::sync::atomic::Ordering::AcqRel);
+            let error = if failures.len() == 1 {
+                failures.pop().expect("one final write failure")
+            } else {
+                FinalWriteFailures(failures).into()
+            };
+            worker.state.progress.send_modify(|progress| {
+                progress.error = Some(Arc::new(error));
+                progress.obligations = obligations;
+            });
         }
         if current.lifecycle == ThreadLifecycle::Closed {
             tokio::select! {
@@ -628,7 +657,7 @@ impl ProjectionWorker {
             let retained_mode = live.retained.pending.as_ref().map(|pending| pending.mode);
             let mut next = next_projection_write(&live.retained.pending, &live.channel);
             if next.is_none() {
-                let after = live.channel.subscribe().borrow().admitted_sequence;
+                let after = live.channel.admitted_sequence();
                 if let Some(export) = thread
                     .history_export_page(after, std::num::NonZeroUsize::new(1).unwrap())?
                     .into_iter()

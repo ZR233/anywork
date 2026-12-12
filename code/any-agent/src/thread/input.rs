@@ -294,7 +294,7 @@ impl ExecutionDriver {
 
 impl Owner {
     pub(super) fn drive_pending(&mut self, options: InputDriverOptions) -> Result<(), ThreadError> {
-        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
+        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.execution_is_sealed() {
             return Err(ThreadError::Closed);
         }
         // An explicit enable is a fresh user authorization after an earlier stop or failure.
@@ -335,7 +335,7 @@ impl Owner {
 
     pub(super) fn start_immediate_work(&mut self) -> Result<bool, ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open
-            || self.interrupt.is_closing()
+            || self.interrupt.execution_is_sealed()
             || self.has_pending_nested_interaction()
             || self.turn_admission_held()
         {
@@ -394,13 +394,23 @@ impl Owner {
             cancellation: CancellationToken::new(),
         };
         let restored = self.current_saved_lifecycle.is_some();
-        if restored {
-            input = self
+        let admission = if restored {
+            let (restored_input, admission) = self
                 .prepare_current_resume(self.runtime_epoch, self.interrupt.stops(), input)
                 .map_err(|e| ThreadError::CurrentResume(Arc::new(e)))?;
-        }
-        self.start_run(input, super::execution::RunReply::Driver, primary_input_id)
-            .map_err(|(error, _)| error)?;
+            input = restored_input;
+            Some(admission)
+        } else {
+            None
+        };
+        self.start_run_with_execution(
+            input,
+            super::execution::RunReply::Driver,
+            primary_input_id,
+            None,
+            admission,
+        )
+        .map_err(|(error, _)| error)?;
         self.active.as_mut().unwrap().restored = restored;
         Ok(true)
     }
@@ -417,7 +427,7 @@ impl Owner {
         if let Some(receipt) = self.duplicate_input_receipt(&input)? {
             return Ok(receipt);
         }
-        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
+        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.execution_is_sealed() {
             return Err(ThreadError::Closed);
         }
         self.refresh_storage_pressure();

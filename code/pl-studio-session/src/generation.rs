@@ -18,11 +18,11 @@ use crate::{
         NativeActivationAdmission, NativePreparationHost, PreparationSettlement, PreparedResources,
         Reservation, SessionState, await_activation,
     },
-    shutdown::{ShutdownResources, close_generation},
+    shutdown::{GenerationCloseReport, ShutdownResources, close_generation},
     unpublished_child::UnpublishedChild,
 };
 
-pub type SessionCloseReport = Arc<Vec<(String, Arc<ThreadAssemblyError>)>>;
+pub type SessionCloseReport = Arc<GenerationCloseReport>;
 
 /// The registry owns the actual generation data and retains only the host's prepared
 /// installation slots alongside it. Installing them never calls an I/O or lifecycle hook.
@@ -99,6 +99,10 @@ impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
             self.0.child_factory = Some(factory.clone());
         }
     }
+
+    fn seal_admission(&mut self) {
+        self.0.session.seal_execution();
+    }
 }
 
 /// Owns one session identity, its single member/activation transaction lock, and its single
@@ -173,7 +177,7 @@ impl<H> GenerationRegistry<H> {
     /// original report with this registry; a completed failure permits another attempt.
     pub async fn close_session(
         self: &Arc<Self>,
-        resources: impl ShutdownResources<Error = ThreadAssemblyError> + Send + 'static,
+        resources: impl ShutdownResources + Send + 'static,
     ) -> SessionCloseReport
     where
         H: Send + 'static,
@@ -186,33 +190,32 @@ impl<H> GenerationRegistry<H> {
                 CloseAdmission::Start => {
                     self.state().session.seal_execution();
                     let owner = Arc::clone(self);
+                    let prior = life.last.clone();
                     let task = tokio::spawn(async move {
-                        let report: SessionCloseReport = Arc::new(
-                            close_generation(&resources)
-                                .await
-                                .into_iter()
-                                .map(|(id, error)| (id, Arc::new(error)))
-                                .collect(),
-                        );
-                        // Publish normal terminal state even if every waiter left.
-                        owner.life().publish(report.clone(), report.is_empty());
+                        let mut current = close_generation(owner.id(), &resources).await;
+                        if let Some(prior) = prior {
+                            current.include_retired(&prior);
+                        }
+                        let report = Arc::new(current);
+                        // Publish even if every waiter left. Retired owners are
+                        // never restarted merely because a durable error survives.
+                        owner.life().publish(report.clone(), report.all_released());
                         report
                     });
                     let registry = Arc::downgrade(self);
-                    let id = self.id.as_str().to_owned();
+                    let id = self.id.clone();
                     let completion = async move {
                         let report = match task.await {
                             Ok(report) => report,
-                            Err(source) => Arc::new(vec![(
-                                id,
-                                Arc::new(ThreadAssemblyError::Resource {
-                                    operation: "join session close task",
-                                    source: Box::new(source),
-                                }),
-                            )]),
+                            Err(source) => Arc::new(GenerationCloseReport::task_failed(
+                                &id,
+                                ThreadAssemblyError::PreparationWorker(source),
+                            )),
                         };
                         if let Some(registry) = registry.upgrade() {
-                            registry.life().publish(report.clone(), report.is_empty());
+                            registry
+                                .life()
+                                .publish(report.clone(), report.all_released());
                         }
                         report
                     }
@@ -261,6 +264,9 @@ impl<H: Send + 'static> GenerationRegistry<H> {
                 state.product.is_some(),
             )
         });
+        if state.session.close.execution_is_sealed() {
+            thread.seal_execution_admission();
+        }
         state.session.members.register_paused_native(
             spec.id.clone(),
             activation,

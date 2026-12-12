@@ -297,6 +297,15 @@ fn completed_interaction_output(
 ) -> Option<ThreadToolOutput> {
     // Core admits a tool-produced interaction with its successful result. Consuming its answer
     // prunes the interaction but retains Core's terminal context alongside the paired result.
+    // Newly queued calls have no result. Avoid searching all prior interaction
+    // messages on each invocation of a large parallel batch.
+    let result = snapshot.context.records.result(call_id)?;
+    if !matches!(&result.source, any_agent::context::ContextSource::ToolResult {
+        tool_id: known_tool, ..
+    } if known_tool == tool_id)
+    {
+        return None;
+    }
     let interaction_id = any_agent::tool::opaque::tool_interaction_id(call_id);
     let admitted = snapshot.interactions.contains_key(&interaction_id)
         || snapshot.context.records.iter().any(|record| {
@@ -306,11 +315,6 @@ fn completed_interaction_output(
     if !admitted {
         return None;
     }
-    let result = snapshot.context.records.iter().find(|record| {
-        matches!(&record.source, any_agent::context::ContextSource::ToolResult {
-            call_id: known_call, tool_id: known_tool,
-        } if known_call == call_id && known_tool == tool_id)
-    })?;
     Some(ThreadToolOutput::new(
         text_content(&result.content),
         Vec::new(),
@@ -431,7 +435,7 @@ mod interaction_current_tests {
             ("interaction:tool-interaction:other", None),
         ] {
             let mut snapshot = ThreadSnapshot::default();
-            snapshot.context.records = [
+            snapshot.context.records = vec![
                 ContextRecord {
                     tool_data: Default::default(),
                     id: "call".into(),

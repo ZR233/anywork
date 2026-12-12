@@ -362,6 +362,7 @@ final class FrbRuntimeOwner {
       report = StudioShutdownReport(
         outcome: StudioShutdownOutcome.degraded,
         issues: [...report.issues, ..._unresolvedInitReport().issues],
+        resources: report.resources,
         persistence: const UnknownStudioPendingPersistence(),
       );
     }
@@ -500,6 +501,7 @@ final class FrbRuntimeOwner {
     return StudioShutdownReport(
       outcome: StudioShutdownOutcome.degraded,
       issues: [...report.issues, ...externalIssues],
+      resources: report.resources,
       persistence: report.persistence,
     );
   }

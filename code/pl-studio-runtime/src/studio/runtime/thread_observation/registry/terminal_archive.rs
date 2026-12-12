@@ -2,8 +2,8 @@
 use any_agent::thread::current::RuntimeEpoch;
 use anyhow::{Context, Result};
 use pl_studio_protocol::run_capture::{
-    CaptureFuture, LiveEffect, NewMemberRegistration, RetiredThreadCut, RunCapture, RunDrain,
-    RunLedgerSource,
+    CaptureFuture, LiveEffect, NewMemberRegistration, RetiredThreadCut, RunCapture,
+    RunLedgerSource, RunSettlement,
 };
 use pl_studio_storage::{
     history::{HistoryDemand, HistoryError, HistoryEventKind, HistoryStore, HistoryStoreShare},
@@ -127,6 +127,7 @@ impl RunCapture for ArchiveGate {
     fn register_member(&self, _: NewMemberRegistration) -> CaptureFuture<'_, ()> {
         Box::pin(async {})
     }
+    fn bind_member_epoch(&self, _: &str, _: any_agent::thread::current::RuntimeEpoch) {}
     fn record_skills_discovered<'a>(
         &'a self,
         _: &'a str,
@@ -156,18 +157,37 @@ impl RunCapture for ArchiveGate {
             }
         })
     }
-    fn record_thread_final_cut(&self, _: RetiredThreadCut) {}
-    fn arm_shutdown_deadline(&self, _: Option<Instant>) {}
-    fn close_admission_on_producer_timeout(&self) {
-        self.release();
-    }
-    fn finalize_during_shutdown(
+    fn record_thread_final_cut(
         &self,
+        _: RetiredThreadCut,
+    ) -> pl_studio_protocol::run_capture::CutAdmission {
+        pl_studio_protocol::run_capture::CutAdmission::Accepted
+    }
+    fn arm_shutdown_deadline(&self, _: Option<Instant>) {}
+    fn finalize_run(
+        &self,
+        _: RunSettlement,
         _: Arc<dyn RunLedgerSource>,
-        _: RunDrain,
-    ) -> CaptureFuture<'_, ()> {
+        _: Option<Instant>,
+    ) -> CaptureFuture<'_, crate::ResourceCloseReport> {
         Box::pin(async {
             self.release();
+            crate::ResourceCloseReport {
+                resource: crate::ShutdownResourceId {
+                    domain: crate::ShutdownResourceDomain::RunExport,
+                    owner_id: self.run_id().to_owned(),
+                    agent_id: None,
+                    epoch: None,
+                    resource_id: None,
+                },
+                operation: crate::ShutdownOperation::Finalize,
+                status: crate::CloseStatus::Closed,
+                release: crate::ReleaseState::Released,
+                blocked_by: Vec::new(),
+                issues: Vec::new(),
+                elapsed_ms: 0,
+                remaining_ms: None,
+            }
         })
     }
 }

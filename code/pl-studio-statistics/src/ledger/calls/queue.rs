@@ -28,6 +28,16 @@ impl CallMutation {
         }
     }
 
+    /// Native run export IDs are explicit on the producer; ACP prompt correlation
+    /// IDs are not export run IDs and must not rule out an unattributed loss.
+    pub(super) fn export_run_id(&self) -> Option<&str> {
+        match self {
+            Self::Native(event) => event.run_id.as_deref(),
+            Self::Billing(record) => record.run_id.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn cost_session(&self) -> Option<&str> {
         self.agent()
             .map(|agent| agent.session_id.as_str())
@@ -172,6 +182,7 @@ impl PreparedRecord {
 pub(super) struct MutationQueue {
     pub(super) entries: VecDeque<QueuedCallMutation>,
     pub(super) bytes: usize,
+    pub(super) cuts: BTreeSet<u64>,
 }
 impl std::ops::Deref for MutationQueue {
     type Target = VecDeque<QueuedCallMutation>;
@@ -221,6 +232,9 @@ pub(super) fn take_batch(shared: &CallsWriter, reserve: bool) -> Vec<QueuedCallM
         .queue
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    let processed = *shared.processed_ticket.borrow();
+    queue.cuts.retain(|cut| *cut > processed);
+    let cut = queue.cuts.first().copied();
     let mut entries = Vec::with_capacity(MAX_BATCH_MUTATIONS.min(queue.len().max(1)));
     let mut bytes = 0usize;
     while entries.len() < MAX_BATCH_MUTATIONS {
@@ -228,7 +242,9 @@ pub(super) fn take_batch(shared: &CallsWriter, reserve: bool) -> Vec<QueuedCallM
             break;
         };
         let next_bytes = bytes.saturating_add(front.bytes);
-        if !entries.is_empty() && next_bytes > MAX_BATCH_BYTES {
+        if !entries.is_empty()
+            && (next_bytes > MAX_BATCH_BYTES || cut.is_some_and(|cut| front.ticket > cut))
+        {
             break;
         }
         bytes = next_bytes;

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anywork.dev/schemas/run-export/v5/run.schema.json",
+  "title": "RunManifestV4",
+  "description": "V4 startup manifest declaring a V5 terminal result.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "startedAt",
+    "build",
+    "invocation",
+    "skillSearch",
+    "configInputs",
+    "exportSchema"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 4
+    },
+    "runId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "startedAt": {
+      "$ref": "../v4/run.schema.json#/$defs/utcTimestamp"
+    },
+    "build": {
+      "$ref": "../v4/run.schema.json#/$defs/BuildInfoV4"
+    },
+    "invocation": {
+      "$ref": "../v4/run.schema.json#/$defs/RunInvocationV4"
+    },
+    "skillSearch": {
+      "$ref": "../v4/run.schema.json#/$defs/SkillSearchManifestV4"
+    },
+    "configInputs": {
+      "type": "array",
+      "items": {
+        "$ref": "../v4/run.schema.json#/$defs/ConfigInputEntryV4"
+      }
+    },
+    "exportSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest",
+        "events",
+        "result",
+        "contentAddressing"
+      ],
+      "properties": {
+        "manifest": {
+          "const": 4
+        },
+        "events": {
+          "const": 4
+        },
+        "result": {
+          "const": 5
+        },
+        "contentAddressing": {
+          "const": "sha256"
+        }
+      }
+    }
+  }
+}

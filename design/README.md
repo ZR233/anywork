@@ -40,7 +40,7 @@
 | 26 | [时间线内容源与原生列表](./26-timeline-content.md) | `MetaEventBus`、`timeline_role` 天然封组、双状态机与 Flyer Chat 增量接入（唯一权威源） |
 | 27 | [外部机器人与飞书接入](./27-bots.md) | 原生飞书协议、扫码首配、可信联系人与群组、会话工具、统一发送与连接生命周期（唯一权威源） |
 | 28 | [ACP 接入、服务器准备与认证](./28-acp.md) | 受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）自动安装、接入、认证检查、统计观测 hook、费用归属、AGY 测量与资源生命周期（独立于原生模型协议） |
-| 29 | [命令行宿主与 Harbor 接入](./29-cli-harbor.md) | anywk 单任务执行、Run Export v4 归档、Harbor 本地评测、桌面分发与 PATH |
+| 29 | [命令行宿主与 Harbor 接入](./29-cli-harbor.md) | anywk 单任务执行、Run Export 归档与结果协议、Harbor 本地评测、桌面分发与 PATH |
 
 [Studio Runtime 重构台账](./audits/studio-runtime-baseline.md) 记录 #727 的计量、调用链与已验证清理，供后续阶段复用，不另行定义契约。
 [Studio Runtime 旧格式迁移台账](./audits/studio-runtime-migrations.md) 记录 #728 的维护入口、原件保留和正常读写仍依赖的兼容边界。

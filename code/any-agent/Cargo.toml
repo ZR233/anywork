@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+imbl.workspace = true
 pl-agent-tool = { workspace = true, features = ["typed", "macros"] }
 pl-model = { workspace = true }
 pl-model-types = { workspace = true }

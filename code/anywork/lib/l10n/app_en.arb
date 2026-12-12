@@ -189,7 +189,8 @@
   "shutdownPhaseStoppingAgents": "Stopping collaborative agents",
   "shutdownPhaseStoppingMcp": "Stopping MCP servers",
   "shutdownPhaseStoppingLsp": "Stopping language servers",
-  "shutdownPhaseStopped": "Shutdown complete",
+  "shutdownPhaseClosingStores": "Closing databases",
+  "shutdownPhaseStopped": "Runtime stopped",
   "shutdownPendingCommits": "{count} commits pending",
   "@shutdownPendingCommits": {
     "placeholders": {

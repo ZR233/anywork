@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Studio 关机的固定阶段序列；只有刷新持久化阶段携带 pending commit 数。
+/// 可并发的 Studio 关机阶段；只有刷新持久化阶段携带 pending commit 数。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum StudioShutdownProgress {
@@ -12,6 +12,7 @@ pub enum StudioShutdownProgress {
     StoppingAgents(StoppingAgentsProgress),
     StoppingMcp(StoppingMcpProgress),
     StoppingLsp(StoppingLspProgress),
+    ClosingStores,
     Stopped(StoppedProgress),
 }
 

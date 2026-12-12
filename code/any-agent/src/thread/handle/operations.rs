@@ -12,17 +12,14 @@ enum InitialState {
 impl AgentHost {
     /// Takes the latest atomic view and follows commits from the same cursor.
     pub fn observe(&self) -> (AgentSnapshot, CommittedEvents) {
-        let wakeups = self.domain_events.subscribe();
+        let mut wakeups = self.snapshots.clone();
+        let view = Arc::clone(&wakeups.borrow_and_update().snapshot);
         let snapshot = AgentSnapshot {
-            view: Arc::clone(&wakeups.view),
-            cursor: wakeups.view.commit_sequence,
+            cursor: view.commit_sequence,
+            view,
         };
-        let events = CommittedEvents::new(
-            Arc::clone(&self.domain_events),
-            Arc::clone(&self.effect_window),
-            wakeups,
-            snapshot.cursor,
-        );
+        let events =
+            CommittedEvents::new(Arc::clone(&self.effect_window), wakeups, snapshot.cursor);
         (snapshot, events)
     }
 
@@ -104,9 +101,6 @@ impl AgentHost {
     /// # Errors
     /// Rejects an empty Thread identity before spawning the owner.
     pub fn start(id: String, model: DynModelSession) -> Result<Self, ThreadError> {
-        if id.is_empty() {
-            return Err(ThreadError::InvalidIdentity);
-        }
         let current = current::ThreadCurrent::new(id.clone(), current::RuntimeEpoch::new());
         Self::spawn_owner(
             id,
@@ -177,24 +171,18 @@ impl AgentHost {
         id: String,
         model: Option<DynModelSession>,
         initial: InitialState,
-        is_current_owner: bool,
+        unique_attempt_ids: bool,
         driver_mode: external::DriverMode,
     ) -> Result<Self, ThreadError> {
         if id.is_empty() {
             return Err(ThreadError::InvalidIdentity);
         }
-        let resumed = matches!(&initial, InitialState::RestoredCurrent(..));
-        let current_paused = resumed;
-        let restored_continuation = match &initial {
-            InitialState::RestoredCurrent(_, continuation) => continuation.clone(),
-            InitialState::FreshCurrent(_) => None,
+        let (current, resumed, restored_continuation) = match initial {
+            InitialState::FreshCurrent(current) => (current, false, None),
+            InitialState::RestoredCurrent(current, continuation) => (current, true, continuation),
         };
-        let (published, state, restored_current) = match initial {
-            InitialState::FreshCurrent(current) | InitialState::RestoredCurrent(current, _) => {
-                let state = current.state.to_paused_snapshot();
-                (state.clone(), state, Some(current))
-            }
-        };
+        let state = current.state.to_paused_snapshot();
+        let published = state.clone();
         let (user_commands, user_rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
         let event_bus = super::super::events::EventBatch::default();
@@ -223,11 +211,7 @@ impl AgentHost {
         let tools = crate::tool::opaque::ToolManager::default();
         let effect_window = Arc::new(EffectWindow::new());
         effect_window.release_through(state.commit_sequence);
-        let runtime_epoch = restored_current
-            .as_ref()
-            .map_or_else(current::RuntimeEpoch::new, |current| {
-                current.saved_runtime_epoch
-            });
+        let runtime_epoch = current.saved_runtime_epoch;
         let (final_current, final_current_rx) = watch::channel(None);
         let (current_dirty, current_dirty_rx) = watch::channel(0);
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -242,28 +226,21 @@ impl AgentHost {
             lifecycle: crate::thread::execution::LifecycleControl::Open,
             drain_waiters: Vec::new(),
             runtime_epoch,
-            current_call: None,
+            current_call: current.model_call,
             current_capture: None,
             current_dirty,
             current_model_running: false,
             current_snapshot_missing: false,
-            is_current_owner,
+            unique_attempt_ids,
             restored_continuation,
-            current_saved_execution: restored_current
-                .as_ref()
-                .filter(|_| current_paused)
-                .and_then(|current| current.state.execution.clone()),
-            current_saved_lifecycle: restored_current
-                .as_ref()
-                .filter(|_| current_paused)
-                .map(|current| current.state.lifecycle),
-            current_task_start_ordinal: restored_current
-                .as_ref()
-                .map_or(0, |current| current.state.task_start_ordinal),
-            current_retired_previews: restored_current
-                .as_ref()
-                .map(|current| current.state.tool_previews.clone())
-                .unwrap_or_default(),
+            current_saved_execution: if resumed {
+                current.state.execution
+            } else {
+                None
+            },
+            current_saved_lifecycle: resumed.then_some(current.state.lifecycle),
+            current_task_start_ordinal: current.state.task_start_ordinal,
+            current_retired_previews: current.state.tool_previews,
             final_current,
             runtime_binding: None,
             pending_bundle: None,
@@ -354,7 +331,6 @@ impl AgentHost {
             actionable_sequences: Default::default(),
             announced_inbox_sequence: std::cell::Cell::new(announced_inbox_sequence),
         };
-        owner.current_call = restored_current.and_then(|current| current.model_call);
         owner.publish()?;
         owner.publish_snapshot();
         tokio::spawn(owner.run(user_rx, event_rx));
@@ -502,12 +478,17 @@ impl AgentHost {
         self.interrupt.interrupt()
     }
 
+    /// Rejects new execution without cancelling the active Turn or closing delivery.
+    pub fn seal_execution_admission(&self) {
+        self.interrupt.seal_execution_admission();
+    }
+
     /// Signals global shutdown without waiting for commands, storage or resource joins.
     ///
     /// Cancels the active generation and independent background tools. Unlike [`Self::close`], this
     /// does not close the owner or publish a terminal fact: hosts must still call `close` and await
-    /// its result. New execution generations inherit the shutdown signal; existing results and
-    /// terminal producers remain owned until the normal close path drains them.
+    /// its result. New execution is rejected; existing results and terminal producers
+    /// remain owned until the normal close path drains them.
     pub fn request_shutdown(&self) {
         self.interrupt.request_shutdown();
     }
@@ -1645,15 +1626,15 @@ mod history_handoff_tests {
         // exact gap without adding a hook to the production owner or public API.
         let mut published = snapshot.clone();
         published.commit_sequence = sequence;
-        let export = Arc::new(HistoryExport {
-            effect: Arc::new(ThreadEffectBatch {
+        let export = Arc::new(HistoryExport::new(
+            Arc::new(ThreadEffectBatch {
                 thread_id: "history-publication-race".into(),
                 sequence,
                 ..Default::default()
             }),
-            state: published,
-            output_claim: None,
-        });
+            published,
+            None,
+        ));
         handle.effect_window.push_current(export.clone());
         assert_eq!(handle.snapshot().commit_sequence, snapshot.commit_sequence);
         let demand = std::num::NonZeroUsize::new(1).unwrap();

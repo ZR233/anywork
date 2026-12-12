@@ -96,7 +96,7 @@ impl Owner {
         id: String,
         cancellation: CancellationToken,
     ) -> Result<ToolExecutionFuture, ToolStartError> {
-        if cancellation.is_cancelled() || self.interrupt.is_closing() {
+        if cancellation.is_cancelled() || self.interrupt.execution_is_sealed() {
             return Err(ThreadError::Cancelled.into());
         }
         let call = self.pending.get(&id).ok_or(ThreadError::MissingCall)?;
@@ -134,7 +134,7 @@ impl Owner {
         admission: task::TaskAdmission,
         bootstrap: Option<ProcessBootstrap>,
     ) -> Result<ToolExecutionFuture, ThreadError> {
-        if cancellation.is_cancelled() || self.interrupt.is_closing() {
+        if cancellation.is_cancelled() || self.interrupt.execution_is_sealed() {
             self.release_tool_admission(&id);
             return Err(ThreadError::Cancelled);
         }
@@ -255,13 +255,14 @@ impl Owner {
             let ordinal = self.current_task_start_ordinal;
             // This is the final synchronous check before the task is published. Requests
             // racing publication after this check act on the independent task.
-            let result = if admission_cancellation.is_cancelled() || self.interrupt.is_closing() {
-                Err(ThreadError::Cancelled)
-            } else if !failed_call.executor.remains_authorized(&self.tools) {
-                Err(ThreadError::ToolPermissionRevoked)
-            } else {
-                self.start_task(&failed_call, &admission)
-            };
+            let result =
+                if admission_cancellation.is_cancelled() || self.interrupt.execution_is_sealed() {
+                    Err(ThreadError::Cancelled)
+                } else if !failed_call.executor.remains_authorized(&self.tools) {
+                    Err(ThreadError::ToolPermissionRevoked)
+                } else {
+                    self.start_task(&failed_call, &admission)
+                };
             if let Err(error) = result {
                 self.state = prior;
                 self.current_task_start_ordinal = ordinal;
@@ -847,11 +848,7 @@ impl Owner {
         } else {
             let record_id = super::background::unique_id(
                 &format!("tool-result:{id}"),
-                self.state
-                    .context
-                    .records
-                    .iter()
-                    .map(|record| record.id.as_str()),
+                &self.state.context.records,
             )?;
             current::pair_known_call_result(
                 &mut self.state.context,

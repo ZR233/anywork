@@ -22,6 +22,14 @@ use crate::runtime::{LspResult, LspRuntimeError, ResolvedLspServer};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Default)]
+pub(super) struct ClientShutdown {
+    pub(super) released: bool,
+    pub(super) issues: Vec<Arc<LspRuntimeError>>,
+    pub(super) transport_close: Option<tokio::task::JoinHandle<()>>,
+    pub(super) transport_unconfirmed: bool,
+}
+
 pub(crate) struct LspClient {
     pub(super) server: ResolvedLspServer,
     pub(super) driver: Arc<dyn LspServerDriver>,
@@ -36,7 +44,7 @@ pub(crate) struct LspClient {
     pub(super) connection_alive: Arc<AtomicBool>,
     pub(super) negotiated_operations: RwLock<Vec<crate::query::LspQueryOperation>>,
     pub(super) connection_generation: Arc<AtomicU64>,
-    pub(super) lifecycle_lock: Mutex<()>,
+    pub(super) lifecycle_lock: Mutex<ClientShutdown>,
     pub(super) shutdown_requested: CancellationToken,
     pub(super) process_monitor_stop: CancellationToken,
     pub(super) closed: AtomicBool,
@@ -65,8 +73,9 @@ impl LspClient {
     }
 
     pub(crate) fn reclaimed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-            && self.child.try_lock().is_ok_and(|child| child.is_none())
+        self.lifecycle_lock
+            .try_lock()
+            .is_ok_and(|shutdown| shutdown.released)
     }
 
     pub(crate) fn supports(&self, operation: crate::query::LspQueryOperation) -> bool {
@@ -111,7 +120,7 @@ impl LspClient {
             connection_alive: Arc::new(AtomicBool::new(false)),
             negotiated_operations: RwLock::new(Vec::new()),
             connection_generation: Arc::new(AtomicU64::new(0)),
-            lifecycle_lock: Mutex::new(()),
+            lifecycle_lock: Mutex::new(ClientShutdown::default()),
             shutdown_requested: CancellationToken::new(),
             process_monitor_stop: CancellationToken::new(),
             closed: AtomicBool::new(false),

@@ -72,7 +72,7 @@ async fn observe_previews(
                             dirty = true;
                         }
                         CoreEvent::Durable(commit)
-                            if commit.export.effect.attempt.as_ref().is_some_and(|step|
+                            if commit.attempt.as_ref().is_some_and(|step|
                                 matches!(&step.outcome, AttemptOutcome::Committed(output) if !output.tool_calls.is_empty())) =>
                         {
                             segments.clear();

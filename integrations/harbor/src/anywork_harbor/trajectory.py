@@ -280,7 +280,7 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
             "extra": {
                 "nativeRun": artifacts.manifest,
                 "nativeMember": member,
-                "traceComplete": artifacts.complete,
+                "traceComplete": (artifacts.result or {}).get("traceComplete", False),
                 "executionLifecycle": lifecycles[thread],
             },
         }

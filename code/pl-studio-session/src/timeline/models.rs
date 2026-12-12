@@ -448,7 +448,7 @@ pub enum TimelinePatch {
 pub enum LiveStatusPhase {
     Idle,
     Working {
-        items: Vec<WorkGroupMember>,
+        items: imbl::Vector<WorkGroupMember>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

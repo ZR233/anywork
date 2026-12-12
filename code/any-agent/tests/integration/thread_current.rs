@@ -319,6 +319,73 @@ fn full_tool_baseline_preserves_identity_version_text_without_old_lineage() {
 }
 
 #[test]
+fn plan_tail_restores_originals_atomically_and_only_once() {
+    use any_agent::thread::cold::DurableToolTask;
+
+    let mut current = ThreadCurrent::new("thread".into(), RuntimeEpoch::new());
+    current.state.context = ContextSnapshot {
+        revision: 1,
+        records: vec![ContextRecord {
+            id: "assistant".into(),
+            turn_id: Some("turn".into()),
+            source: ContextSource::Assistant,
+            content: vec![],
+            tool_data: Default::default(),
+            tool_calls: vec![call("wait"), call("first"), call("second")],
+        }]
+        .into(),
+    };
+    current.state.plan_tail = Some(
+        serde_json::from_value(serde_json::json!({
+            "waitCallId": "wait",
+            "callIds": ["first", "second"]
+        }))
+        .unwrap(),
+    );
+    let original = |id: &str| {
+        let mut task = task_record(id, 1);
+        task.status = task::TaskStatus::Succeeded;
+        task.invocation = Some(call(id));
+        DurableToolTask {
+            task,
+            delivery: Some(delivery(id, ToolDeliveryTarget::CallResult)),
+        }
+    };
+    let mut forged = original("second");
+    forged.task.turn_id = "different".into();
+    assert!(matches!(
+        current.add_plan_tail_results(vec![original("first"), forged]),
+        Err(CurrentError::InvalidIdentity),
+    ));
+    assert!(current.state.deliveries.is_empty());
+    assert_eq!(
+        current.pending_plan_tail_results().unwrap(),
+        ["first", "second"]
+    );
+    current
+        .add_plan_tail_results(vec![
+            original("wait"),
+            original("second"),
+            original("first"),
+            original("second"),
+        ])
+        .unwrap();
+    current
+        .add_plan_tail_results(vec![original("first")])
+        .unwrap();
+    assert!(current.pending_plan_tail_results().unwrap().is_empty());
+    assert_eq!(
+        current
+            .state
+            .deliveries
+            .iter()
+            .map(|delivery| delivery.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["second", "first"]
+    );
+}
+
+#[test]
 fn known_deliveries_win_unknown_pairs_and_nested_results_are_not_redispatched() {
     let epoch = RuntimeEpoch::new();
     let mut current = ThreadCurrent::new("thread".into(), epoch);

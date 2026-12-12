@@ -136,52 +136,50 @@ pub(super) fn current_facts(
 /// from the next model request when the workspace publishes a new snapshot or a tombstone.
 pub(super) fn reconcile_project_document(
     request: &mut ContextPreparationRequest,
-    replacement: &mut Option<any_agent::thread::ReplaceContext>,
     compaction_source: &mut any_agent::context::ContextSnapshot,
-) {
-    use any_agent::thread::{ContextReplacementReason, ReplaceContext};
-
-    if let Some(records) = latest_project_document(&compaction_source.records) {
-        compaction_source.records = records.into();
-    }
-    if let Some(records) = latest_project_document(&request.model.context.records) {
-        request.model.context.records = records.into();
-    }
-    if let Some(records) = latest_project_document(&request.committed_context.records) {
-        request.previous_usage = None;
-        request.committed_context.records = records.clone().into();
-        match replacement {
-            Some(replacement) => replacement.records = records,
-            None => {
-                *replacement = Some(ReplaceContext {
-                    expected_revision: request.committed_context.revision,
-                    reason: ContextReplacementReason::Rebuild,
-                    records,
-                })
-            }
+) -> bool {
+    let committed = &request.committed_context.records;
+    let update = latest_project_document(committed);
+    for records in [
+        &mut compaction_source.records,
+        &mut request.model.context.records,
+    ] {
+        let normalized = if records.ptr_eq(committed) {
+            update.clone()
+        } else {
+            latest_project_document(records)
+        };
+        if let Some(normalized) = normalized {
+            *records = normalized;
         }
+    }
+    if let Some(records) = update {
+        request.previous_usage = None;
+        request.committed_context.records = records;
+        true
+    } else {
+        false
     }
 }
 
 fn latest_project_document(
-    records: &[any_agent::context::ContextRecord],
-) -> Option<Vec<any_agent::context::ContextRecord>> {
-    use any_agent::context::ContextSource;
-    let source = ContextSource::RuntimeFact {
-        source_id: crate::instruction::PROJECT_INSTRUCTIONS_SOURCE.into(),
+    records: &any_agent::context::ContextRecords,
+) -> Option<any_agent::context::ContextRecords> {
+    let is_document = |record: &any_agent::context::ContextRecord| {
+        matches!(&record.source, any_agent::context::ContextSource::RuntimeFact { source_id }
+            if source_id == crate::instruction::PROJECT_INSTRUCTIONS_SOURCE)
     };
-    let latest = records.iter().rposition(|record| record.source == source)?;
-    records[..latest]
-        .iter()
-        .any(|record| record.source == source)
-        .then(|| {
-            records
-                .iter()
-                .enumerate()
-                .filter(|(index, record)| *index == latest || record.source != source)
-                .map(|(_, record)| record.clone())
-                .collect()
-        })
+    let mut count = records.iter().filter(|record| is_document(record)).count();
+    if count <= 1 {
+        return None;
+    }
+    Some(records.filtered(|record| {
+        if !is_document(record) {
+            return true;
+        }
+        count -= 1;
+        count == 0
+    }))
 }
 
 #[cfg(test)]
@@ -226,8 +224,12 @@ mod tests {
                 ),
                 record("latest-project", project(), content),
             ];
-            let expected = vec![records[0].clone(), records[2].clone(), records[3].clone()];
-            assert_eq!(latest_project_document(&records), Some(expected.clone()));
+            let expected: any_agent::context::ContextRecords =
+                [records[0].clone(), records[2].clone(), records[3].clone()].into();
+            assert_eq!(
+                latest_project_document(&records.into()),
+                Some(expected.clone())
+            );
             assert!(latest_project_document(&expected).is_none());
         }
     }

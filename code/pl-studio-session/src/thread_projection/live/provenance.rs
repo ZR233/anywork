@@ -13,11 +13,12 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 use crate::{ThreadContentLifecycle, ThreadToolState};
+use any_agent::thread::journal::encoded_json_bytes;
 use any_agent::{
     model::ContentBlock,
     thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EmittedToolStage {
@@ -328,35 +329,46 @@ pub(super) struct ProvenanceWindow<'a> {
 
 #[derive(Default)]
 pub(super) struct ProvenanceLedger {
-    atom_starts: BTreeMap<String, crate::ChatAtom>,
+    atom_starts: BTreeMap<String, (ChatAtom, u64)>,
     emitted_tool_stages: BTreeMap<String, EmittedToolStage>,
-    source_states: BTreeMap<crate::ChatSourceId, crate::ChatSourceState>,
+    source_states: BTreeMap<ChatSourceId, (ChatSourceState, u64)>,
+    charged_bytes: u64,
     pub(super) restored: bool,
 }
 
 impl RetainedBytes for ProvenanceLedger {
     fn retained_bytes(&self) -> u64 {
-        0_u64
-            .saturating_add(
-                serde_json::to_vec(&self.atom_starts).map_or(u64::MAX, |bytes| bytes.len() as u64),
-            )
-            .saturating_add(
-                (self.emitted_tool_stages.len() as u64)
-                    .saturating_mul(RETAINED_ENTRY_OVERHEAD)
-                    .saturating_add(
-                        self.emitted_tool_stages
-                            .keys()
-                            .fold(0_u64, |sum, id| sum.saturating_add(id.len() as u64)),
-                    ),
-            )
-            .saturating_add(
-                serde_json::to_vec(&self.source_states.values().collect::<Vec<_>>())
-                    .map_or(u64::MAX, |bytes| bytes.len() as u64),
-            )
+        // Each measured member includes a separator. Empty containers have
+        // two delimiters; nonempty ones only need one more byte.
+        self.charged_bytes
+            .saturating_add(if self.atom_starts.is_empty() { 2 } else { 1 })
+            .saturating_add(if self.source_states.is_empty() { 2 } else { 1 })
+            .saturating_add(self.emitted_tool_stages.keys().fold(0_u64, |sum, id| {
+                sum.saturating_add(RETAINED_ENTRY_OVERHEAD)
+                    .saturating_add(id.len() as u64)
+            }))
     }
 }
 
 impl ProvenanceLedger {
+    fn store_start(&mut self, atom: ChatAtom) -> Result<(), ProjectionError> {
+        // [key,value] is one byte longer than the object member key:value,.
+        let charge = encoded_json_bytes(&(&atom.id, &atom))
+            .map_err(|error| ProjectionError::History(error.to_string()))?
+            - 1;
+        if let Some((_, old)) = self.atom_starts.insert(atom.id.clone(), (atom, charge)) {
+            self.charged_bytes -= old;
+        }
+        self.charged_bytes += charge;
+        Ok(())
+    }
+
+    fn remove_start(&mut self, id: &str) -> Option<ChatAtom> {
+        let (atom, charge) = self.atom_starts.remove(id)?;
+        self.charged_bytes -= charge;
+        Some(atom)
+    }
+
     pub(super) fn has_start(&self, id: &str) -> bool {
         self.atom_starts.contains_key(id)
     }
@@ -365,7 +377,7 @@ impl ProvenanceLedger {
         &mut self,
         state: &ThreadSnapshot,
         placement: &PlacementWindow,
-        referenced: &BTreeSet<String>,
+        referenced: &super::placement_window::References<'_>,
     ) {
         self.emitted_tool_stages.retain(|call_id, _| {
             let tool_id = super::super::order::tool_id(call_id);
@@ -376,8 +388,14 @@ impl ProvenanceLedger {
     }
 
     pub(super) fn confirm_sources(&mut self, through: u64) {
-        self.source_states
-            .retain(|_, state| state.ended.is_none_or(|at| at.effect_seq > through));
+        self.source_states.retain(|_, (state, charge)| {
+            if state.ended.is_some_and(|at| at.effect_seq <= through) {
+                self.charged_bytes -= *charge;
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn source_change(
@@ -388,7 +406,7 @@ impl ProvenanceLedger {
         at: ChatFactPosition,
         sources: &mut Vec<ChatSourceState>,
     ) -> Result<(), ProjectionError> {
-        let old = self.source_states.get(&source);
+        let old = self.source_states.get(&source).map(|(state, _)| state);
         let started = old
             .and_then(|old| old.started)
             .or(actual_start.then_some(at));
@@ -403,7 +421,13 @@ impl ProvenanceLedger {
         if old == Some(&state) {
             return Ok(());
         }
-        self.source_states.insert(source, state.clone());
+        let charge = encoded_json_bytes(&state)
+            .map_err(|error| ProjectionError::History(error.to_string()))?
+            + 1;
+        if let Some((_, previous)) = self.source_states.insert(source, (state.clone(), charge)) {
+            self.charged_bytes -= previous;
+        }
+        self.charged_bytes += charge;
         sources.push(state);
         Ok(())
     }
@@ -546,7 +570,7 @@ impl ProvenanceLedger {
                     contents: Vec::new(),
                     payload: None,
                 };
-                self.atom_starts.insert(item_id.clone(), atom.clone());
+                self.store_start(atom)?;
             }
         }
         let conn_base = slots(&[
@@ -717,7 +741,7 @@ impl ProvenanceLedger {
                 started: Some(at),
                 status: ChatActiveStatus::Running,
             };
-            self.atom_starts.insert(id.clone(), atom);
+            self.store_start(atom)?;
         }
         if self.atom_starts.len() > LIVE_ITEM_WINDOW {
             return Err(ProjectionError::History(
@@ -812,15 +836,16 @@ impl ProvenanceLedger {
                 }
                 active_tool_stage = Some((tool, stage, cancel_requested, waiting));
             }
-            let old = self.atom_starts.get(&item.id).cloned();
+            let old = self.atom_starts.get(&item.id).map(|(atom, _)| atom);
             let mut atom = crate::chat_item::atom(item);
-            atom.source = old
-                .as_ref()
-                .map_or_else(|| atom.source.clone(), |old| old.source.clone());
-            atom.attempt_id = old.as_ref().and_then(|old| old.attempt_id.clone());
-            atom.contents = old
-                .as_ref()
-                .map_or_else(Vec::new, |old| old.contents.clone());
+            if let Some(previous) = old {
+                atom.source.clone_from(&previous.source);
+                atom.attempt_id.clone_from(&previous.attempt_id);
+                atom.contents.clone_from(&previous.contents);
+            } else {
+                atom.attempt_id = None;
+                atom.contents.clear();
+            }
             merge_item_contents(&mut atom, item, &current_owner_id)?;
             let actual_start = match item.state() {
                 ExecutionShape::Tool(tool) => {
@@ -837,9 +862,7 @@ impl ProvenanceLedger {
                         .is_some_and(|context| match context {
                             any_agent::thread::journal::ContextChange::Append {
                                 records, ..
-                            } => records.iter().any(|record| {
-                                record.tool_calls.iter().any(|tool| tool.call_id == call)
-                            }),
+                            } => records.call(call).is_some(),
                             any_agent::thread::journal::ContextChange::Replace(_) => false,
                         })
                 }
@@ -866,11 +889,7 @@ impl ProvenanceLedger {
                 .map_or(actual_start.then_some(effect.committed_at), |old| {
                     old.started_at
                 });
-            let first_start = old.is_none();
-            if old.as_ref() != Some(&atom) {
-                self.atom_starts.insert(atom.id.clone(), atom.clone());
-            }
-
+            let changed = old != Some(&atom);
             if let Some((tool, stage, cancel_requested, _)) = active_tool_stage {
                 let call_id = tool.invocation().tool_call_id();
                 if self.emitted_tool_stages.get(call_id).copied() != Some(stage) {
@@ -924,8 +943,9 @@ impl ProvenanceLedger {
                         staged.push((item_pos, history_event));
                     }
                 }
-            } else if first_start {
-                // Non-tool active starts stay strictly in Current RAM via self.atom_starts.
+            }
+            if changed {
+                self.store_start(atom)?;
             }
         }
 
@@ -937,6 +957,7 @@ impl ProvenanceLedger {
             ) {
             self.atom_starts
                 .values()
+                .map(|(atom, _)| atom)
                 .filter(|atom| {
                     atom.attempt_id.as_deref() == Some(attempt.attempt_id.as_str())
                         && matches!(atom.kind, ChatAtomKind::Text | ChatAtomKind::Reasoning)
@@ -1006,9 +1027,9 @@ impl ProvenanceLedger {
             atom.source_order = Some(item.ordinal);
             let old = if atom.delivery == ChatDeliveryKind::BackgroundHandoff {
                 previews.release_preview(&atom.id);
-                self.atom_starts.get(&atom.id).cloned()
+                self.atom_starts.get(&atom.id).map(|(atom, _)| atom.clone())
             } else {
-                self.atom_starts.remove(&atom.id)
+                self.remove_start(&atom.id)
             };
             if let Some(old) = &old {
                 atom.source_order = old.source_order;
@@ -1094,7 +1115,7 @@ impl ProvenanceLedger {
                     atom.source = ChatSourceId::Operation {
                         operation_id: operation_id.clone(),
                     };
-                    let source = self.source_states.get(&atom.source);
+                    let source = self.source_states.get(&atom.source).map(|(state, _)| state);
                     atom.delivery = ChatDeliveryKind::Independent;
                     atom.turn_id = old.as_ref().and_then(|atom| atom.turn_id.clone());
                     atom.lifecycle = ChatAtomLifecycle::Terminal {
@@ -1135,10 +1156,7 @@ impl ProvenanceLedger {
         }
 
         for (index, id) in interrupted_ids.into_iter().enumerate() {
-            let mut atom = self
-                .atom_starts
-                .remove(&id)
-                .expect("captured active identity");
+            let mut atom = self.remove_start(&id).expect("captured active identity");
             let ChatAtomLifecycle::Active { started, .. } = atom.lifecycle else {
                 continue;
             };
@@ -1223,4 +1241,50 @@ pub fn hidden(atom: &ChatAtom) -> bool {
                         ..
                     }
                 )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_charge_matches_serialized_window_across_update_and_ack() -> anyhow::Result<()> {
+        let mut ledger = ProvenanceLedger::default();
+        let mut changes = Vec::new();
+        for (effect_seq, id, outcome) in [
+            (1, "one", None),
+            (2, "two", Some(ChatTerminalOutcome::Completed)),
+            (3, "one", Some(ChatTerminalOutcome::Completed)),
+        ] {
+            ledger.source_change(
+                ChatSourceId::Operation {
+                    operation_id: id.into(),
+                },
+                outcome,
+                true,
+                ChatFactPosition {
+                    effect_seq,
+                    suborder: 0,
+                },
+                &mut changes,
+            )?;
+            let values: Vec<_> = ledger
+                .source_states
+                .values()
+                .map(|(state, _)| state)
+                .collect();
+            assert_eq!(
+                ledger.retained_bytes(),
+                2 + serde_json::to_vec(&values)?.len() as u64
+            );
+        }
+        ledger.confirm_sources(2);
+        assert_eq!(
+            ledger.retained_bytes(),
+            2 + serde_json::to_vec(&changes[2..])?.len() as u64
+        );
+        ledger.confirm_sources(3);
+        assert_eq!(ledger.retained_bytes(), 4);
+        Ok(())
+    }
 }

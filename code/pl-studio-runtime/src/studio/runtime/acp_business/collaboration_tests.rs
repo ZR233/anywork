@@ -20,6 +20,24 @@ async fn peer_opening(fixture: &Fixture) -> Result<()> {
     .await?
 }
 
+async fn wait_for_acknowledged_report(
+    resources: &super::AcpResources,
+    sequence: u64,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !resources.parent_report_acknowledged_for_test(sequence) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .with_context(|| {
+        format!(
+            "parent did not acknowledge report {sequence}: {:?}",
+            resources.delivery_error()
+        )
+    })
+}
+
 fn hold_peer_open(fixture: &Fixture) -> Result<()> {
     for name in ["opening", "release"] {
         let path = fixture.home.path().join(name);
@@ -995,6 +1013,7 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                 assert_eq!(row["lastCompleted"]["summary"], "actual answer");
                 assert_eq!(row["parentId"], caller.agent_id.as_str());
                 assert!(row.get("frozenModel").is_none());
+                wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
                 let send = host
                     .send(
                         call(&host, &caller, "send"),
@@ -2236,8 +2255,9 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
             instance: resources.instance,
         };
 
-        // SDK is idle. The replacement uses the latest completed run, releases the member
-        // permit, and pauses while its real Composer publication is still owned.
+        wait_for_acknowledged_report(&resources, first.completion_sequence).await?;
+        // At the acknowledged idle cut, replace the latest run. Composer
+        // releases the member permit but still owns the paused publication.
         let (entered, release) = resources.composer_submit_pause.arm(child_id);
         let composer = runtime.prepare_acp_composer(target.clone(), "force-race".into())?;
         let submission = composer.submit_with_expected_run(

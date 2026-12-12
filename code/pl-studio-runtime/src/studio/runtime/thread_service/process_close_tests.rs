@@ -123,10 +123,9 @@ async fn submit_read_program(
     loop {
         let batch = events.recv().await?;
         for event in batch.events.iter() {
-            let CoreEvent::Durable(commit) = event else {
+            let CoreEvent::Durable(effect) = event else {
                 continue;
             };
-            let effect = &commit.export.effect;
             program_deliveries.extend(
                 effect
                     .deliveries
@@ -283,10 +282,10 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             let batch = commits.recv().await?;
             for event in batch.events.iter() {
                 if let CoreEvent::Durable(commit) = event
-                    && let Some(task) =
-                        commit.export.effect.tasks.iter().find(|task| {
-                            task.kind == TaskKind::Process && task.status.is_terminal()
-                        })
+                    && let Some(task) = commit
+                        .tasks
+                        .iter()
+                        .find(|task| task.kind == TaskKind::Process && task.status.is_terminal())
                 {
                     break 'original task.clone();
                 }
@@ -517,8 +516,6 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
                             continue;
                         };
                         for task in commit
-                            .export
-                            .effect
                             .tasks
                             .iter()
                             .filter(|task| task.kind == TaskKind::Process)

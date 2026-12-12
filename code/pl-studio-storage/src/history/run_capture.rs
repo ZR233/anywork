@@ -10,7 +10,7 @@ use pl_studio_protocol::run_capture::{
 use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
 
-use super::event::{EVENT_SCHEMA, EventPayloadEnvelope, visit_product_resource_slots};
+use super::event::{EVENT_SCHEMA, visit_product_resource_slots};
 use super::{HistoryDemand, HistoryEvent, HistoryReader, HistoryStore, decode_event_envelope};
 use crate::resource_store::{FileResourceStore, ResourceReference};
 
@@ -36,6 +36,25 @@ impl RunHistoryLease {
     /// Only this lease's reader can issue the capability; callers cannot choose a watermark.
     pub fn issue_published_window(&self) -> Result<Arc<dyn RunHistoryWindow>> {
         let (cut, sequence) = self.reader.capture_published_position()?;
+        Ok(Arc::new(FrozenHistoryWindow {
+            source: self.clone(),
+            position: CapturedHistory { cut, sequence },
+        }))
+    }
+
+    /// Issue this reader's opaque cut at the owner's committed effect boundary,
+    /// even if newer events have already committed.
+    pub fn issue_receipt_window(
+        &self,
+        receipt: &crate::thread_writer::HistoryWriteReceipt,
+    ) -> Result<Arc<dyn RunHistoryWindow>> {
+        ensure!(
+            self.reader.database_id() == receipt.database_id(),
+            "History receipt belongs to another database"
+        );
+        let (cut, sequence) = self
+            .reader
+            .capture_published_through(Some(receipt.event_sequence()))?;
         Ok(Arc::new(FrozenHistoryWindow {
             source: self.clone(),
             position: CapturedHistory { cut, sequence },
@@ -156,17 +175,23 @@ impl OriginalBytes for OriginalFile {
 }
 
 pub fn capture_lifecycle(events: &[HistoryEvent]) -> Result<Vec<LifecycleFact>> {
+    // Prepared live events already carry product-owned envelopes. Skip bodies and
+    // previews here. The independent disk reader above still validates the full envelope.
+    #[derive(serde::Deserialize)]
+    struct LifecycleHead {
+        meta: super::HistoryEventMeta,
+    }
     events
         .iter()
         .filter(|event| event.payload_schema == EVENT_SCHEMA)
         .map(|event| {
-            let envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
+            let LifecycleHead { meta } = serde_json::from_str(&event.payload_json)?;
             Ok(LifecycleFact {
                 event_id: event.event_id.clone(),
                 event_kind: event.kind.clone(),
                 occurred_at: event.occurred_at,
                 recorded_at: event.recorded_at,
-                head: envelope.meta,
+                head: meta,
             })
         })
         .collect()

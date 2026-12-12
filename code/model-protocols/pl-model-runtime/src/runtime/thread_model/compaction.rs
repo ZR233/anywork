@@ -103,18 +103,17 @@ impl ThreadModel {
     /// Rejects malformed model frames and native checkpoints. Missing old text-summary metadata
     /// leaves provenance unknown without blocking ordinary text processing.
     pub fn latest_replay_binding(
-        records: &[ContextRecord],
+        records: &pl_model_types::context::ContextRecords,
         text_summary: Option<&TextCompactionBinding>,
     ) -> Result<Option<receipt::ModelCallBinding>, ModelError> {
         let summary = text_summary.and_then(|summary| {
             records
-                .iter()
-                .position(|record| record.id == format!("compaction:{}", summary.inference_id))
+                .record_position(&format!("compaction:{}", summary.inference_id))
                 .map(|index| (index, summary))
         });
         let boundary = summary
             .and_then(|(_, summary)| summary.retained_through_record_id.as_ref())
-            .and_then(|id| records.iter().position(|record| &record.id == id));
+            .and_then(|id| records.record_position(id));
         for (index, record) in records.iter().enumerate().rev() {
             if let Some((summary_index, summary)) = summary
                 && (index == summary_index || boundary.is_some_and(|boundary| index <= boundary))
@@ -144,7 +143,7 @@ impl ThreadModel {
         request: &ModelRequest,
         previous: Option<&pl_model_types::model::PreviousContextUsage>,
     ) -> Result<Option<pl_model_types::model::TokenEstimate>, ModelError> {
-        let encoded = self.encode_request(request)?.completion;
+        let encoded = self.encode_request(request, None)?.completion;
         let observed = (|| {
             // Host exclusions have already produced the final plan. Validate against that plan,
             // rather than the complete registry that existed before context preparation.
@@ -207,7 +206,7 @@ impl ThreadModel {
         options: ThreadCompactionOptions,
     ) -> Result<ThreadCompaction, ModelError> {
         let portable = options.strategy == ThreadCompactionStrategy::PortableTextSummary;
-        let mut encoded = self.encode_request(&request)?.completion;
+        let mut encoded = self.encode_request(&request, None)?.completion;
         let has_attachments = !encoded.attachments.is_empty();
         if !portable
             && self.runtime.remote_compaction_policy

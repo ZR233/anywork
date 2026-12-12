@@ -76,6 +76,11 @@ pub(crate) fn bridge_shutdown_report(report: StudioShutdownReport) -> BridgeShut
                 correlation_id: issue.correlation_id,
             })
             .collect(),
+        resources: report
+            .resources
+            .into_iter()
+            .map(bridge_resource_close_report)
+            .collect(),
         persistence: match report.persistence {
             StudioPendingPersistence::Unknown => BridgePendingPersistence::Unknown,
             StudioPendingPersistence::Pending { count } => {
@@ -83,6 +88,107 @@ pub(crate) fn bridge_shutdown_report(report: StudioShutdownReport) -> BridgeShut
             }
             StudioPendingPersistence::Drained => BridgePendingPersistence::Drained,
         },
+    }
+}
+
+fn bridge_resource_close_report(report: ResourceCloseReport) -> BridgeResourceCloseReport {
+    BridgeResourceCloseReport {
+        resource: bridge_shutdown_resource_id(report.resource),
+        operation: match report.operation {
+            ShutdownOperation::SealAdmission => BridgeShutdownOperation::SealAdmission,
+            ShutdownOperation::RequestStop => BridgeShutdownOperation::RequestStop,
+            ShutdownOperation::Settle => BridgeShutdownOperation::Settle,
+            ShutdownOperation::FlushThrough => BridgeShutdownOperation::FlushThrough,
+            ShutdownOperation::Finalize => BridgeShutdownOperation::Finalize,
+            ShutdownOperation::Close => BridgeShutdownOperation::Close,
+        },
+        status: match report.status {
+            CloseStatus::Closed => BridgeCloseStatus::Closed,
+            CloseStatus::Failed => BridgeCloseStatus::Failed,
+            CloseStatus::Blocked => BridgeCloseStatus::Blocked,
+            CloseStatus::TimedOut => BridgeCloseStatus::TimedOut,
+            CloseStatus::NotStarted => BridgeCloseStatus::NotStarted,
+        },
+        release: match report.release {
+            ReleaseState::Released => BridgeReleaseState::Released,
+            ReleaseState::Retained => BridgeReleaseState::Retained,
+            ReleaseState::Unknown => BridgeReleaseState::Unknown,
+        },
+        blocked_by: report
+            .blocked_by
+            .into_iter()
+            .map(bridge_shutdown_resource_id)
+            .collect(),
+        issues: report
+            .issues
+            .into_iter()
+            .map(|issue| BridgeResourceShutdownIssue {
+                code: match issue.code {
+                    ShutdownIssueCode::Thread => BridgeShutdownIssueCode::Thread,
+                    ShutdownIssueCode::ThreadAssembly => BridgeShutdownIssueCode::ThreadAssembly,
+                    ShutdownIssueCode::Program => BridgeShutdownIssueCode::Program,
+                    ShutdownIssueCode::TaskPanicked => BridgeShutdownIssueCode::TaskPanicked,
+                    ShutdownIssueCode::TaskCancelled => BridgeShutdownIssueCode::TaskCancelled,
+                    ShutdownIssueCode::Observation => BridgeShutdownIssueCode::Observation,
+                    ShutdownIssueCode::Storage => BridgeShutdownIssueCode::Storage,
+                    ShutdownIssueCode::Database => BridgeShutdownIssueCode::Database,
+                    ShutdownIssueCode::Io => BridgeShutdownIssueCode::Io,
+                    ShutdownIssueCode::PersistenceGap => BridgeShutdownIssueCode::PersistenceGap,
+                    ShutdownIssueCode::DeadlineExceeded => {
+                        BridgeShutdownIssueCode::DeadlineExceeded
+                    }
+                    ShutdownIssueCode::Unclassified => BridgeShutdownIssueCode::Unclassified,
+                },
+                source_code: issue.source_code,
+                correlation_id: issue.correlation_id,
+                retryable: issue.retryable,
+                message: issue.message,
+            })
+            .collect(),
+        elapsed_ms: report.elapsed_ms,
+        remaining_ms: report.remaining_ms,
+    }
+}
+
+fn bridge_shutdown_resource_id(id: ShutdownResourceId) -> BridgeShutdownResourceId {
+    use BridgeShutdownResourceDomain as Bridge;
+    use ShutdownResourceDomain as Runtime;
+
+    BridgeShutdownResourceId {
+        domain: match id.domain {
+            Runtime::Runtime => Bridge::Runtime,
+            Runtime::Lifecycle => Bridge::Lifecycle,
+            Runtime::Session => Bridge::Session,
+            Runtime::Thread => Bridge::Thread,
+            Runtime::Program => Bridge::Program,
+            Runtime::Acp => Bridge::Acp,
+            Runtime::ReliableDelivery => Bridge::ReliableDelivery,
+            Runtime::Observation => Bridge::Observation,
+            Runtime::Directory => Bridge::Directory,
+            Runtime::Current => Bridge::Current,
+            Runtime::History => Bridge::History,
+            Runtime::Calls => Bridge::Calls,
+            Runtime::ProductDatabase => Bridge::ProductDatabase,
+            Runtime::CallsDatabase => Bridge::CallsDatabase,
+            Runtime::RunExport => Bridge::RunExport,
+            Runtime::LocalExecutor => Bridge::LocalExecutor,
+            Runtime::RemoteExecutor => Bridge::RemoteExecutor,
+            Runtime::Mcp => Bridge::Mcp,
+            Runtime::Lsp => Bridge::Lsp,
+            Runtime::Ssh => Bridge::Ssh,
+            Runtime::Authentication => Bridge::Authentication,
+            Runtime::Catalog => Bridge::Catalog,
+            Runtime::Titles => Bridge::Titles,
+            Runtime::Recovery => Bridge::Recovery,
+            Runtime::Bot => Bridge::Bot,
+            Runtime::Bridge => Bridge::Bridge,
+            Runtime::Update => Bridge::Update,
+            Runtime::InstanceLock => Bridge::InstanceLock,
+        },
+        owner_id: id.owner_id,
+        agent_id: id.agent_id.map(|agent| agent.into_string()),
+        epoch: id.epoch.map(|epoch| epoch.to_string()),
+        resource_id: id.resource_id,
     }
 }
 

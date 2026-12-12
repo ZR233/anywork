@@ -1140,6 +1140,7 @@ impl ToolManager {
                 .filter(|(_, tool)| tool.authorization_active())
                 .map(|(id, tool)| (id.clone(), tool.clone()))
                 .collect(),
+            declarations: Default::default(),
             excluded_tool_ids: Default::default(),
             discovery: None,
         };
@@ -1204,6 +1205,9 @@ impl DiscoveryPlan {
 #[derive(Debug, Clone)]
 pub(crate) struct ToolPlan {
     tools: BTreeMap<String, FrozenTool>,
+    // Exclusions only affect nested tools. The top-level declarations are immutable
+    // for the life of a frozen plan and shared by preparation, admission and history.
+    declarations: std::sync::OnceLock<Arc<[ModelToolDeclaration]>>,
     excluded_tool_ids: std::collections::BTreeSet<String>,
     discovery: Option<DiscoveryPlan>,
 }
@@ -1294,10 +1298,13 @@ impl ToolPlan {
     }
 
     pub(crate) fn declarations(&self) -> Arc<[ModelToolDeclaration]> {
-        self.top_level()
-            .map(|tool| tool.declaration().clone())
-            .collect::<Vec<_>>()
-            .into()
+        self.declarations
+            .get_or_init(|| {
+                self.top_level()
+                    .map(|tool| tool.declaration().clone())
+                    .collect()
+            })
+            .clone()
     }
     pub(crate) fn get(&self, id: &str) -> Option<&FrozenTool> {
         self.tools.get(id).filter(|tool| tool.exposure.top_level())

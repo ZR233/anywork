@@ -23,8 +23,8 @@ pub fn background_receipts(
 > {
     effect.context.iter().flat_map(move |context| {
         let (revision, records) = match context {
-            any_agent::thread::journal::ContextChange::Append { revision, records } => (*revision, records.as_ref()),
-            any_agent::thread::journal::ContextChange::Replace(snapshot) => (snapshot.revision, snapshot.records.as_ref()),
+            any_agent::thread::journal::ContextChange::Append { revision, records } => (*revision, records),
+            any_agent::thread::journal::ContextChange::Replace(snapshot) => (snapshot.revision, &snapshot.records),
         };
         effect.tasks.iter().filter_map(move |task| {
             let ack = task.acknowledgement.as_ref()?;

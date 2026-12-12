@@ -1,6 +1,6 @@
 //! write-behind 队列与后台 writer task 的共享状态及对外句柄。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -21,7 +21,7 @@ use super::worker::{SqliteBatchCommit, supervise_writer};
 
 pub(super) struct WriterShared {
     pub(super) store: StudioStorage,
-    pub(super) queue: Mutex<VecDeque<QueuedMutation>>,
+    pub(super) queue: Mutex<DirectoryQueue>,
     /// 已从 queue 取出、但尚未 durable 的 typed mutation 副本。
     ///
     /// worker panic 时 supervisor 把它原序放回 queue；热状态从不依赖 worker
@@ -42,6 +42,39 @@ pub(super) struct WriterShared {
     /// writer，返回或取消时由 guard 自减，因此没有任何人等待时后台写入仍按
     /// `FLUSH_INTERVAL` 合并。
     pub(super) flush_waiters: AtomicUsize,
+}
+
+#[derive(Default)]
+pub(super) struct DirectoryQueue {
+    pub(super) entries: VecDeque<QueuedMutation>,
+    pub(super) cuts: BTreeSet<u64>,
+}
+
+/// An admitted prefix in one directory writer incarnation.
+#[derive(Debug, Clone)]
+pub struct DirectoryWriteTarget {
+    owner: std::sync::Weak<WriterShared>,
+    ticket: u64,
+}
+
+impl DirectoryWriteTarget {
+    pub fn ticket(&self) -> u64 {
+        self.ticket
+    }
+}
+
+/// The directory transaction committed at least the prefix named by this receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryWriteReceipt {
+    pub through_ticket: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DirectoryWriteError {
+    #[error("directory target belongs to another writer")]
+    WrongOwner,
+    #[error(transparent)]
+    Persistence(#[from] PureError),
 }
 
 /// 一次显式固定 ticket 等待的登记。
@@ -76,7 +109,7 @@ impl ThreadWriteBehindWriter {
         Self {
             shared: Arc::new(WriterShared {
                 store,
-                queue: Mutex::new(VecDeque::new()),
+                queue: Mutex::default(),
                 inflight: Mutex::new(VecDeque::new()),
                 work_notify: Notify::new(),
                 admitted_ticket: AtomicU64::new(0),
@@ -131,40 +164,75 @@ impl ThreadWriteBehindWriter {
 
     /// 登记已提交目录事实；不检查保存健康或队列容量。
     pub fn record_directory(&self, delta: DirectoryDelta) {
+        self.admit_directory(delta, false);
+    }
+
+    /// Record this mutation and freeze its actual queue position in the same critical section.
+    /// An empty delta transfers no persistence obligation.
+    pub fn record_directory_target(&self, delta: DirectoryDelta) -> Option<DirectoryWriteTarget> {
+        self.admit_directory(delta, true)
+    }
+
+    fn admit_directory(&self, delta: DirectoryDelta, freeze: bool) -> Option<DirectoryWriteTarget> {
         if delta.is_empty() {
-            return;
+            return None;
         }
         self.ensure_task();
         let mut queue = self.lock_queue_shared();
-        if try_coalesce_directory(&mut queue, &delta) {
-            drop(queue);
-            self.shared.work_notify.notify_one();
-            // Merging reuses the queued entry's ticket, so the flush target does not grow here.
-            return;
-        }
-        let ticket = self.next_ticket();
-        queue.push_back(queue_directory(ticket, delta));
-        self.record_visible_commit();
+        let coalesced = queue
+            .entries
+            .back()
+            .is_some_and(|tail| !queue.cuts.contains(&tail.ticket()))
+            && try_coalesce_directory(&mut queue.entries, &delta);
+        let ticket = if coalesced {
+            queue
+                .entries
+                .back()
+                .expect("coalesced a directory queue entry")
+                .ticket()
+        } else {
+            let ticket = self.next_ticket();
+            queue.entries.push_back(queue_directory(ticket, delta));
+            self.record_visible_commit();
+            ticket
+        };
+        let target = freeze.then(|| self.freeze_queue_position(&mut queue, ticket));
         drop(queue);
-        update_healthy_state(&self.shared, self.pending_commit_count());
+        if !coalesced {
+            update_healthy_state(&self.shared, self.pending_commit_count());
+        }
         self.shared.work_notify.notify_one();
+        target
     }
 
     pub fn record_worktree_lease(&self, lease: WorktreeLease) -> u64 {
-        self.admit_worktree_lease(lease, || ())
+        self.admit_worktree_lease(lease, || (), false).0
     }
 
-    fn admit_worktree_lease(&self, lease: WorktreeLease, before_enqueue: impl FnOnce()) -> u64 {
+    /// Register the lease and freeze its actual queue position, without waiting for later writes.
+    pub fn record_worktree_lease_target(&self, lease: WorktreeLease) -> DirectoryWriteTarget {
+        self.admit_worktree_lease(lease, || (), true)
+            .1
+            .expect("requested the lease target")
+    }
+
+    fn admit_worktree_lease(
+        &self,
+        lease: WorktreeLease,
+        before_enqueue: impl FnOnce(),
+        freeze: bool,
+    ) -> (u64, Option<DirectoryWriteTarget>) {
         self.ensure_task();
         let mut queue = self.lock_queue_shared();
         let ticket = self.next_ticket();
         before_enqueue();
-        queue.push_back(queue_worktree_lease(ticket, lease));
+        queue.entries.push_back(queue_worktree_lease(ticket, lease));
         self.record_visible_commit();
+        let target = freeze.then(|| self.freeze_queue_position(&mut queue, ticket));
         drop(queue);
         update_healthy_state(&self.shared, self.pending_commit_count());
         self.shared.work_notify.notify_one();
-        ticket
+        (ticket, target)
     }
 
     /// 持久化已进入 Blocked 时，flush 立即返回诊断；瞬时故障则继续等待自动恢复。
@@ -181,9 +249,44 @@ impl ThreadWriteBehindWriter {
         }
     }
 
+    /// Freeze the admitted prefix without sealing the writer or including later directory changes.
+    pub fn freeze_write_target(&self) -> DirectoryWriteTarget {
+        let mut queue = self.lock_queue_shared();
+        self.freeze_queue_position(&mut queue, self.admitted_ticket())
+    }
+
+    fn freeze_queue_position(
+        &self,
+        queue: &mut DirectoryQueue,
+        ticket: u64,
+    ) -> DirectoryWriteTarget {
+        if ticket > self.saved_watermark() {
+            queue.cuts.insert(ticket);
+        }
+        DirectoryWriteTarget {
+            owner: Arc::downgrade(&self.shared),
+            ticket,
+        }
+    }
+
+    /// Wait outside the admission lock for the real transaction, not queue emptiness.
+    pub async fn flush_write_target(
+        &self,
+        target: &DirectoryWriteTarget,
+    ) -> Result<DirectoryWriteReceipt, DirectoryWriteError> {
+        if !target.owner.ptr_eq(&Arc::downgrade(&self.shared)) {
+            return Err(DirectoryWriteError::WrongOwner);
+        }
+        self.flush_through(target.ticket).await?;
+        Ok(DirectoryWriteReceipt {
+            through_ticket: target.ticket,
+        })
+    }
+
     /// 等待当前已受理的全部 pending commit 完成落库。
     pub async fn flush(&self) -> Result<(), PureError> {
-        self.flush_through(self.admitted_ticket()).await
+        let target = self.freeze_write_target();
+        self.flush_through(target.ticket).await
     }
 
     /// 只等待调用时固定的目标 ticket 变为 durable，不等待整个系统空闲。
@@ -191,7 +294,11 @@ impl ThreadWriteBehindWriter {
         if target == 0 || *self.shared.durable_ticket.borrow() >= target {
             return Ok(());
         }
-        self.blocked_result()?;
+        if let Err(error) = self.blocked_result() {
+            return (self.saved_watermark() >= target)
+                .then_some(())
+                .ok_or(error);
+        }
         if self.shared.stopping.load(Ordering::Acquire) {
             return self.await_stopping_drain(target).await;
         }
@@ -214,7 +321,11 @@ impl ThreadWriteBehindWriter {
             if *progress.borrow_and_update() >= target {
                 return Ok(());
             }
-            self.blocked_result()?;
+            if let Err(error) = self.blocked_result() {
+                return (self.saved_watermark() >= target)
+                    .then_some(())
+                    .ok_or(error);
+            }
             if self.shared.stopping.load(Ordering::Acquire) {
                 return self.await_stopping_drain(target).await;
             }
@@ -270,9 +381,13 @@ impl ThreadWriteBehindWriter {
         let mut progress = self.shared.state.subscribe();
         let mut durability = self.shared.durable_ticket.subscribe();
         loop {
-            self.blocked_result()?;
             if *durability.borrow_and_update() >= target {
                 return Ok(());
+            }
+            if let Err(error) = self.blocked_result() {
+                return (self.saved_watermark() >= target)
+                    .then_some(())
+                    .ok_or(error);
             }
             if self.pending_commit_count() == 0 {
                 return Err(store_error(format!(
@@ -295,7 +410,7 @@ impl ThreadWriteBehindWriter {
         }
     }
 
-    fn lock_queue_shared(&self) -> std::sync::MutexGuard<'_, VecDeque<QueuedMutation>> {
+    fn lock_queue_shared(&self) -> std::sync::MutexGuard<'_, DirectoryQueue> {
         self.shared
             .queue
             .lock()
@@ -352,7 +467,7 @@ impl ThreadWriteBehindWriter {
         lease: WorktreeLease,
         before_enqueue: impl FnOnce(),
     ) -> u64 {
-        self.admit_worktree_lease(lease, before_enqueue)
+        self.admit_worktree_lease(lease, before_enqueue, false).0
     }
 
     /// Whether some admission currently holds the queue lock.
@@ -368,6 +483,7 @@ impl ThreadWriteBehindWriter {
             .queue
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .entries
             .iter()
             .map(QueuedMutation::ticket)
             .collect()

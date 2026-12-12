@@ -170,8 +170,14 @@ impl NativeProductPublication for ProductPublication {
         });
     }
 
-    fn flush_admitted_directory(&self) -> BoxFuture<'_, Result<()>> {
-        let target = self.writer.admitted_ticket();
-        Box::pin(async move { self.writer.flush_through(target).await.map_err(Into::into) })
+    fn flush_admitted_directory(&self) -> BoxFuture<'_, Result<u64>> {
+        let target = self.writer.freeze_write_target();
+        Box::pin(async move {
+            Ok(self
+                .writer
+                .flush_write_target(&target)
+                .await?
+                .through_ticket)
+        })
     }
 }

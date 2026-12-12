@@ -115,19 +115,13 @@ pub(crate) struct PendingHandoff {
     terminal: Option<Arc<TerminalDelivery>>,
     display_attempted: bool,
     pub(super) mode: HandoffMode,
-    pub(crate) batch: CommitBatch<FrozenFacts>,
+    pub(crate) batch: CommitBatch<Option<FrozenExport>>,
 }
 
-/// 一笔批次的原 effect 事实与独立的覆盖快照，均只冻结一次。
-pub(crate) struct FrozenFacts {
-    committed_at: i64,
-    export: bool,
-    coverage: FrozenCoverage,
-    window: Option<Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>>,
-}
-
-/// 同一物理 owner 的覆盖快照；它可以比本批 effect 更新，不能充当原 effect。
-struct FrozenCoverage {
+/// Only exported effects retain a coverage snapshot and the original History window.
+/// Coverage may be newer than the immutable effect and cannot substitute for it.
+pub(crate) struct FrozenExport {
+    window: Result<Arc<dyn pl_studio_protocol::run_capture::RunHistoryWindow>>,
     usage: UsageSummary,
     current_revision: u64,
     owner_id: String,
@@ -170,6 +164,11 @@ impl LiveOwner {
         let runtime_epoch = handle.runtime_epoch();
         conversation.require_current_owner(runtime_epoch).await?;
         conversation.attach_execution(&binding)?;
+        if export_history.is_some()
+            && let Some(exporter) = &projector.run_export
+        {
+            exporter.bind_member_epoch(&id, runtime_epoch);
+        }
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
         let prepared = async {
             bus.observe_loop(handle.clone());
@@ -347,106 +346,45 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// 阶段一：冻结本批事实和 writer 已发布的固定切点（只一次）。
-    fn freeze_pending(
-        &mut self,
-        services: &NativeDelivery,
-        snapshot: &ThreadSnapshot,
-    ) -> Result<()> {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return Ok(());
-        };
-        if pending.batch.stage() != BatchStage::Admitted {
-            return Ok(());
-        }
-        let export = self.export_history.is_some()
-            && services.run_export.as_ref().is_some_and(|exporter| {
-                exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
-            });
-        let owner_id = self
-            .retained
-            .projection
-            .owner_id()
-            .unwrap_or(&self.thread.id)
-            .to_owned();
-        let facts = FrozenFacts {
-            committed_at: pending.write.effect.committed_at,
-            export,
-            coverage: FrozenCoverage {
+    /// Freeze the coverage and writer cut exactly once after writer acceptance.
+    fn freeze_pending(&mut self, services: &NativeDelivery, snapshot: &ThreadSnapshot) {
+        let retained = &mut *self.retained;
+        let pending = retained.pending.as_mut().expect("admitted batch");
+        let export = self
+            .export_history
+            .as_ref()
+            .filter(|_| {
+                services.run_export.as_ref().is_some_and(|exporter| {
+                    exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
+                })
+            })
+            .map(|history| FrozenExport {
+                window: history.issue_published_window(),
                 usage: snapshot.usage_summary.clone(),
                 current_revision: snapshot.commit_sequence,
-                owner_id,
-            },
-            window: if export {
-                self.export_history
-                    .as_ref()
-                    .map(|history| history.issue_published_window())
-            } else {
-                None
-            },
-        };
-        if let Some(pending) = self.retained.pending.as_mut() {
-            pending.batch.freeze(facts);
-        }
-        Ok(())
-    }
-
-    /// 阶段二：原批本地 terminal handoff。
-    fn stage_local_handoff(&mut self) {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return;
-        };
-        if pending.batch.stage() != BatchStage::Frozen {
-            return;
-        }
-        let terminal = pending.terminal.clone();
-        if let Some(terminal) = terminal {
-            self.state.terminal_transfer.stage(terminal);
-        }
-        if let Some(pending) = self.retained.pending.as_mut() {
-            pending.batch.stage_terminal();
-        }
-    }
-
-    /// 阶段三：实际 terminal transfer 明确成功后才推进。
-    async fn transfer_pending_terminal(&mut self, services: &NativeDelivery) -> Result<()> {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return Ok(());
-        };
-        if pending.batch.stage() != BatchStage::Staged {
-            return Ok(());
-        }
-        super::worker::transfer_terminal(services, &self.state).await?;
-        if let Some(pending) = self.retained.pending.as_mut() {
-            pending.batch.transferred_terminal();
-        }
-        Ok(())
+                owner_id: retained
+                    .projection
+                    .owner_id()
+                    .unwrap_or(&self.thread.id)
+                    .to_owned(),
+            });
+        pending.batch.freeze(export);
     }
 
     /// Display is best effort, attempted once after terminal transfer and before export.
     /// Record the attempt before invoking callbacks so a cancelled export does not replay it.
     fn publish_pending_display(&mut self) {
-        let Some(pending) = self.retained.pending.as_mut() else {
-            return;
-        };
-        if pending.batch.stage() != BatchStage::Transferred || pending.display_attempted {
+        let pending = self.retained.pending.as_mut().expect("transferred batch");
+        if pending.display_attempted {
             return;
         }
         pending.display_attempted = true;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-            let pending = self
-                .retained
-                .pending
-                .as_ref()
-                .expect("retained display batch");
-            let frozen = pending
-                .batch
-                .facts()
-                .context("display batch has no frozen facts")?;
             if let Some(turn) = prepared_terminal_turn(&pending.prepared) {
                 self.terminal_display_dirty |= self.slot.set_last_turn(turn);
             }
-            let recorded_at = crate::history::milliseconds_from_seconds(frozen.committed_at)?;
+            let recorded_at =
+                crate::history::milliseconds_from_seconds(pending.write.effect.committed_at)?;
             self.bus.observe_effect(
                 pending.write.effect.turn.as_ref(),
                 &pending.prepared.history_events,
@@ -464,64 +402,37 @@ impl LiveOwner {
         }
     }
 
-    /// 阶段四：RunCapture；原 sink 返回后才推进，取消时留在 `Transferred` 重试。
-    async fn export_pending(&mut self, services: &NativeDelivery) {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return;
-        };
-        if pending.batch.stage() != BatchStage::Transferred {
-            return;
-        }
-        let Some(frozen) = pending.batch.facts() else {
-            return;
-        };
-        if frozen.export {
-            let Some(window) = frozen.window.as_ref() else {
-                // 窗口仍不可用：义务保留，不推进阶段。
-                return;
-            };
-            let Some(exporter) = services.run_export.as_ref() else {
-                return;
-            };
-            // 原窗口始终留在槽位直到 sink 返回：成功只克隆 Arc；失败保留原错误与完整错误链，
-            // 按现行 exporter 只格式化的合同重放错误链文本，不吞错误。
-            let history = match window {
+    /// A cancelled wait leaves the frozen window and transferred stage in the slot.
+    async fn export_pending(&mut self, services: &NativeDelivery) -> Result<()> {
+        let pending = self.retained.pending.as_mut().expect("transferred batch");
+        if let Some(frozen) = pending
+            .batch
+            .facts()
+            .context("missing frozen export decision")?
+        {
+            let exporter = services
+                .run_export
+                .as_ref()
+                .context("missing run exporter")?;
+            let history = match &frozen.window {
                 Ok(window) => Ok(Arc::clone(window)),
                 Err(error) => Err(anyhow::anyhow!("{error:#}")),
             };
-            let thread_id = self.thread.id.clone();
-            let sequence = pending.prepared.sequence;
             let lifecycle = crate::history::capture_lifecycle(&pending.prepared.history_events);
-            let usage = frozen.coverage.usage.clone();
-            let owner_id = frozen.coverage.owner_id.clone();
-            let current_revision = frozen.coverage.current_revision;
             exporter
                 .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
-                    thread_id: &thread_id,
-                    sequence,
+                    thread_id: &self.thread.id,
+                    sequence: pending.prepared.sequence,
                     lifecycle,
-                    usage: &usage,
-                    current_owner_id: &owner_id,
-                    current_revision,
+                    usage: &frozen.usage,
+                    current_owner_id: &frozen.owner_id,
+                    current_revision: frozen.current_revision,
                     history,
                 })
                 .await;
         }
-        if let Some(pending) = self.retained.pending.as_mut() {
-            pending.batch.exported();
-        }
-    }
-
-    /// 完成清槽：只有走完全部阶段才释放 retained handoff。
-    fn finish_pending_handoff(&mut self) {
-        if self
-            .retained
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.batch.stage() == BatchStage::Exported)
-        {
-            self.retained.pending = None;
-        }
+        pending.batch.exported();
+        Ok(())
     }
 
     /// Freezes the managed terminal-delivery authority beside the retained batch.
@@ -1035,17 +946,31 @@ impl LiveOwner {
                     .conversation
                     .admit_prepared(&self.binding, &mut self.retained)?;
             }
-            BatchStage::Admitted => self.freeze_pending(services, snapshot)?,
-            BatchStage::Frozen => self.stage_local_handoff(),
-            BatchStage::Staged => self.transfer_pending_terminal(services).await?,
+            BatchStage::Admitted => self.freeze_pending(services, snapshot),
+            BatchStage::Frozen => {
+                let pending = self.retained.pending.as_mut().expect("frozen batch");
+                if let Some(terminal) = &pending.terminal {
+                    self.state.terminal_transfer.stage(Arc::clone(terminal));
+                }
+                pending.batch.stage_terminal();
+            }
+            BatchStage::Staged => {
+                super::worker::transfer_terminal(services, &self.state).await?;
+                self.retained
+                    .pending
+                    .as_mut()
+                    .expect("staged batch")
+                    .batch
+                    .transferred_terminal();
+            }
             BatchStage::Transferred => {
                 self.publish_pending_display();
                 if self.terminal_display_is_dirty() {
                     self.publish_display(snapshot, display);
                 }
-                self.export_pending(services).await;
+                self.export_pending(services).await?;
             }
-            BatchStage::Exported => self.finish_pending_handoff(),
+            BatchStage::Exported => self.retained.pending = None,
         }
         Ok(())
     }

@@ -104,3 +104,98 @@ pub async fn wait_for_durable_ticket(writer: &ThreadWriteBehindWriter, target: u
     .context("writer durability channel closed")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod write_target_tests {
+    use super::*;
+    use crate::{
+        coordinator::ThreadPersistenceCoordinator,
+        current_file::LegacyCurrentCodec,
+        studio_store::{StorageDocumentCodecs, schema::LegacyAgentCloseUpgrade},
+        worktree_lease::{WorktreeLease, WorktreeLeaseOwnerKind},
+    };
+
+    struct FreshDatabase;
+
+    impl LegacyAgentCloseUpgrade for FreshDatabase {
+        async fn upgrade(_: &impl sea_orm::ConnectionTrait) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_write_target_does_not_wait_for_a_later_lease_receipt() -> Result<()> {
+        let store = StudioStorage::open_memory::<FreshDatabase>(
+            StorageDocumentCodecs {
+                catalog: |_, _| anyhow::bail!("fresh test database has no catalog"),
+                settings: |_, _| anyhow::bail!("fresh test database has no settings"),
+                workspaces: |_, _| anyhow::bail!("fresh test database has no workspaces"),
+            },
+            ThreadPersistenceCoordinator::new(
+                |path| Ok(path.to_string_lossy().into_owned()),
+                LegacyCurrentCodec {
+                    schema_version: |_| anyhow::bail!("unexpected legacy Current"),
+                    recognizes: |_| false,
+                    decode: |_, _, _| anyhow::bail!("unexpected legacy Current"),
+                },
+            ),
+        )
+        .await?;
+        let (writer, acks) = writer_with_lease_ack_gate(store.clone());
+        let lease = |id: &str| WorktreeLease {
+            revision: 1,
+            state: WorktreeLeaseState::Prepared,
+            owner_kind: WorktreeLeaseOwnerKind::Child,
+            owner_thread_id: id.into(),
+            root_thread_id: "root".into(),
+            workspace_id: "workspace".into(),
+            ssh_alias: None,
+            repository_root: "/repo".into(),
+            path: format!("/worktrees/{id}"),
+            base_commit: "a".repeat(40),
+        };
+        let (tail_committed, release_tail) = acks.arm("tail", WorktreeLeaseState::Prepared);
+        let prefix = writer.record_worktree_lease_target(lease("prefix"));
+        let tail = writer.record_worktree_lease_target(lease("tail"));
+        let other = ThreadWriteBehindWriter::new(store.clone());
+        assert!(matches!(
+            other.flush_write_target(&prefix).await,
+            Err(crate::write_behind::DirectoryWriteError::WrongOwner)
+        ));
+
+        let waiting = tokio::spawn({
+            let writer = writer.clone();
+            async move { writer.flush_write_target(&tail).await }
+        });
+        let limit = Duration::from_secs(5);
+        let prefix_saved =
+            tokio::time::timeout(limit, writer.flush_write_target(&prefix)).await??;
+        assert_eq!(prefix_saved.through_ticket, 1);
+        tokio::time::timeout(limit, tail_committed).await??;
+        assert_eq!(
+            writer.saved_watermark(),
+            1,
+            "the tail transaction committed but is not acknowledged"
+        );
+        let rows = store
+            .load_worktree_leases::<WorktreeLease>(Ok, |_| Ok(()))
+            .await?;
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.owner_thread_id.as_str())
+                .collect::<Vec<_>>(),
+            ["prefix", "tail"]
+        );
+        release_tail
+            .send(())
+            .map_err(|()| anyhow::anyhow!("tail gate closed"))?;
+        assert_eq!(
+            tokio::time::timeout(limit, waiting).await???.through_ticket,
+            2
+        );
+        assert_eq!(writer.flush_write_target(&prefix).await?, prefix_saved);
+        writer.shutdown().await?;
+        store.close().await?;
+        Ok(())
+    }
+}

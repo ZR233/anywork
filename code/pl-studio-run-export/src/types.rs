@@ -5,10 +5,14 @@ use std::path::PathBuf;
 use any_agent::thread::{UsagePricingSummary, UsageSummary};
 use anyhow::{Result, ensure};
 use pl_model::completion::InferenceBillingRecord;
-use pl_studio_protocol::prelude::{ChatContentRole, StudioShutdownReport, TurnFailure};
+use pl_studio_protocol::prelude::{
+    ChatContentRole, ShutdownResourceId, StudioShutdownReport, TurnFailure,
+};
 use pl_studio_protocol::run_capture::LifecycleFact;
+pub use pl_studio_protocol::run_capture::MissingObligation;
 use pl_tool::skill::{SkillDiscoverySourceSummary, SkillWinnerSummary};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use pl_studio_protocol::history::{
     HistoryBusinessRowScope, HistoryCut, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
@@ -20,7 +24,7 @@ pub const RUN_MANIFEST_SCHEMA_VERSION: u32 = 4;
 /// Schema version for `events.jsonl`.
 pub const EVENTS_SCHEMA_VERSION: u32 = 4;
 /// Schema version for `result.json`.
-pub const RESULT_SCHEMA_VERSION: u32 = 4;
+pub const RESULT_SCHEMA_VERSION: u32 = 5;
 
 /// Bound constants for the exporter bounded admission queue and content streaming.
 pub const MAX_QUEUED_BATCHES: usize = 256;
@@ -175,20 +179,6 @@ pub struct RunManifestV4 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ResultOutcome {
-    Completed,
-    InvalidInput,
-    BlockedOnInput,
-    BudgetExceeded,
-    Failed,
-    StartupFailed,
-    ExportFailed,
-    ShutdownFailed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum ExecutionOutcome {
     Completed,
     BlockedOnInput,
@@ -203,26 +193,123 @@ pub enum ExecutionErrorStage {
     Preflight,
     Startup,
     Turn,
-    Export,
-    Shutdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExecutionErrorV4 {
+pub struct ExecutionErrorV5 {
     pub stage: ExecutionErrorStage,
     pub code: String,
     pub message: String,
     pub turn_failure: Option<TurnFailure>,
 }
 
-impl ExecutionErrorV4 {
-    pub(super) fn export(code: &str, message: impl Into<String>) -> Self {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CaptureError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
-            stage: ExecutionErrorStage::Export,
             code: code.to_owned(),
             message: message.into(),
-            turn_failure: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoverageStatus {
+    NotApplicable,
+    Complete,
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemberSettlementStatus {
+    Settled,
+    SpawnAborted,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemberSettlement {
+    pub thread_id: String,
+    pub status: MemberSettlementStatus,
+    pub missing_obligations: Vec<MissingObligation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettlementReport {
+    pub status: CoverageStatus,
+    pub members: Vec<MemberSettlement>,
+}
+
+impl SettlementReport {
+    pub fn not_applicable() -> Self {
+        Self {
+            status: CoverageStatus::NotApplicable,
+            members: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PersistenceReceiptStatus {
+    Committed,
+    Unconfirmed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredPersistence {
+    pub resource: ShutdownResourceId,
+    pub status: PersistenceReceiptStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoverageReasonCode {
+    MemberRegistration,
+    MemberSettlement,
+    RequiredPersistence,
+    History,
+    InferenceReceipts,
+    AcceptedEvents,
+    TraceSeal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CoverageReason {
+    pub code: CoverageReasonCode,
+    pub thread_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactReport {
+    pub status: CoverageStatus,
+    pub required_persistence: Vec<RequiredPersistence>,
+    pub capture_error: Option<CaptureError>,
+    pub coverage_reasons: Vec<CoverageReason>,
+}
+
+impl ArtifactReport {
+    pub fn not_applicable() -> Self {
+        Self {
+            status: CoverageStatus::NotApplicable,
+            required_persistence: Vec::new(),
+            capture_error: None,
+            coverage_reasons: Vec::new(),
         }
     }
 }
@@ -329,11 +416,10 @@ pub struct UsageExportV4 {
 /// Terminal result file written atomically to `<output-dir>/result.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResultV4 {
+pub struct ResultV5 {
     pub schema_version: u32,
     pub run_id: String,
     pub root_thread_id: Option<String>,
-    pub outcome: ResultOutcome,
     pub execution_outcome: Option<ExecutionOutcome>,
     pub exit_code: i32,
     pub started_at: String,
@@ -346,9 +432,10 @@ pub struct ResultV4 {
     pub cost_complete: bool,
     pub trace: TraceSummaryV4,
     pub usage: Option<UsageExportV4>,
+    pub settlement: SettlementReport,
+    pub artifacts: ArtifactReport,
     pub shutdown: StudioShutdownReport,
-    pub error: Option<ExecutionErrorV4>,
-    pub execution_error: Option<ExecutionErrorV4>,
+    pub execution_error: Option<ExecutionErrorV5>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,14 +582,21 @@ impl From<LifecycleFact> for ExecutionLifecycleExportV4 {
     }
 }
 
-pub(super) fn handoff_fingerprint(
+/// Reuse the encoded queue charge for the run-local redelivery identity. Lifecycle
+/// facts consist of typed fields in declaration order. The JSON array is self-delimiting
+/// and the revision has fixed width, so the intervening owner ID is unambiguous.
+pub(super) fn measure_handoff(
     lifecycle: &[ExecutionLifecycleExportV4],
     current_owner_id: &str,
     current_revision: u64,
-) -> String {
-    let mut value = serde_json::json!([lifecycle, current_owner_id, current_revision]);
-    value.sort_all_objects();
-    any_agent::context::content_hash(value.to_string().as_bytes())
+) -> serde_json::Result<(usize, [u8; 32])> {
+    let bytes = serde_json::to_vec(lifecycle)?;
+    let fingerprint = Sha256::new()
+        .chain_update(&bytes)
+        .chain_update(current_owner_id.as_bytes())
+        .chain_update(current_revision.to_le_bytes())
+        .finalize();
+    Ok((bytes.len(), fingerprint.into()))
 }
 
 /// Typed `EventV4` payload variants (`type` + `data`).
@@ -633,5 +727,6 @@ pub struct RunExportReport {
     pub trace: TraceSummaryV4,
     pub usage: Option<UsageExportV4>,
     pub export_finalize_ms: Option<u64>,
-    pub failure: Option<ExecutionErrorV4>,
+    pub settlement: SettlementReport,
+    pub artifacts: ArtifactReport,
 }

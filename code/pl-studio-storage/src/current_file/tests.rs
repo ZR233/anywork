@@ -87,7 +87,7 @@ async fn verified_resources_are_reused_only_for_the_same_reference_and_owner() -
             .await
             .is_err()
     );
-    current.state.context.records = Arc::from([]);
+    current.state.context.records = Default::default();
     current.state.runtime_facts = Arc::from([]);
     current.state.deliveries = Arc::from([]);
     verify_recovery_resources(&current, &store, &mut verified, CancellationToken::new()).await?;

@@ -2,6 +2,54 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
+async fn completed_turn_stays_completed_after_seal_and_late_stop() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let make_input = |id: &str| TurnInput {
+        turn_id: id.into(),
+        attempt_prefix: id.into(),
+        content: vec![],
+        max_model_steps: ModelStepLimit::Unlimited,
+        cancellation: Default::default(),
+    };
+    let (completion, ()) = tokio::join!(thread.run_turn(make_input("completed")), async {
+        next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    });
+    assert_eq!(completion.unwrap().outcome, TurnOutcome::Completed);
+    let read_terminal_turns = || {
+        let cap = std::num::NonZeroUsize::new(32).unwrap();
+        thread
+            .history_export_page(0, cap)
+            .unwrap()
+            .into_iter()
+            .filter_map(|entry| entry.effect.turn.clone())
+            .filter(|turn| turn.state != TurnState::Running)
+            .collect::<Vec<_>>()
+    };
+    let original = read_terminal_turns();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].turn_id, "completed");
+    assert_eq!(
+        original[0].state,
+        TurnState::Finished(TurnOutcome::Completed)
+    );
+
+    thread.seal_execution_admission();
+    let late = tokio::time::timeout(Duration::from_secs(1), thread.run_turn(make_input("late")))
+        .await
+        .expect("a sealed owner rejects without model progress");
+    assert!(matches!(late, Err(ThreadError::Closed)), "{late:?}");
+    thread.request_shutdown();
+    thread.close().await.unwrap();
+
+    assert_eq!(read_terminal_turns(), original);
+    assert!(
+        steps.try_recv().is_err(),
+        "closing must not request another inference"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_sdk_step_completes_while_its_caller_holds_turn_admission() {
     let (thread, mut steps) = model_thread();
     install_idle_controls(&thread).await;

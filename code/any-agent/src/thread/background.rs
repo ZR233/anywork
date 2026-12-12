@@ -41,14 +41,7 @@ impl Owner {
             .revision
             .checked_add(1)
             .ok_or(ThreadError::RevisionExhausted)?;
-        let id = unique_id(
-            "task-receipt",
-            self.state
-                .context
-                .records
-                .iter()
-                .map(|record| record.id.as_str()),
-        )?;
+        let id = unique_id("task-receipt", &self.state.context.records)?;
         let receipt = task::TaskReceipt::from(&task);
         let receipt = serde_json::to_string(&receipt).map_err(|_| ThreadError::InvalidOutput)?;
         let content = vec![ContextContent::Text {
@@ -462,13 +455,12 @@ pub(super) fn preview_progress(progress: &crate::model::ToolProgress) -> String 
         })
 }
 
-pub(super) fn unique_id<'a>(
+pub(super) fn unique_id(
     prefix: &str,
-    existing: impl Iterator<Item = &'a str>,
+    existing: &crate::context::ContextRecords,
 ) -> Result<String, ThreadError> {
-    let existing = existing.collect::<std::collections::BTreeSet<_>>();
     (0..=existing.len())
         .map(|index| format!("{prefix}:{index}"))
-        .find(|candidate| !existing.contains(candidate.as_str()))
+        .find(|candidate| !existing.contains_id(candidate.as_str()))
         .ok_or(ThreadError::InvalidIdentity)
 }

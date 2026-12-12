@@ -5,7 +5,7 @@ pub(super) fn committed_output<'a>(
     attempt: &RequestAttempt,
 ) -> Option<&'a any_agent::context::ContextRecord> {
     let id = format!("{}:output", attempt.attempt_id);
-    state.context.records.iter().find(|record| record.id == id)
+    state.context.records.get_by_id(&id)
 }
 
 /// 活动摘要：当前步骤文本的最新非空逻辑行（只读**有界尾部**），或活跃工具的命令行摘要。

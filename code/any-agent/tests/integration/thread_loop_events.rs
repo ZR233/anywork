@@ -200,8 +200,6 @@ async fn user_rx_preempts_event_backlog_in_priority_window() {
             })
             .take(2)
             .any(|commit| commit
-                .export
-                .effect
                 .interactions
                 .iter()
                 .any(|row| { row.request.id == "prio-interaction" })),
@@ -280,8 +278,6 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
                 e,
                 CoreEvent::Durable(commit)
                     if commit
-                        .export
-                        .effect
                         .attempt
                         .as_ref()
                         .is_some_and(|a| matches!(a.outcome, AttemptOutcome::Committed(_)))
@@ -299,8 +295,6 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
                 e,
                 CoreEvent::Durable(commit)
                     if commit
-                        .export
-                        .effect
                         .turn
                         .as_ref()
                         .is_some_and(|t| t.state == TurnState::Finished(TurnOutcome::Completed))

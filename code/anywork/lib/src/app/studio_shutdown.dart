@@ -69,8 +69,8 @@ class StudioShutdownProgressState extends _$StudioShutdownProgressState {
 /// 占用彼此预算；也绝不在 runtime 返回后再取消进度、事后把外部 Degraded 合并进已释锁的
 /// Clean。所有独立取消都在 Rust finalizer 之前完整收敛，真实失败统一并入 externalIssues。
 ///
-/// 返回 runtime 的 typed 报告；只有真实 `Clean` 才发布 `Stopped`，degraded 与超时都不得
-/// 伪造终态。订阅创建/取消都有界：同步失败、取消错误或进度流错误都只累积为独立诊断，
+/// 返回 runtime 的 typed 报告；`Stopped` 只转发实际观察到的 Runtime 进度，
+/// 和报告是否 `Clean` 相互独立。订阅创建/取消都有界：同步失败、取消错误或进度流错误都只累积为独立诊断，
 /// 绝不覆盖可靠的 runtime 报告，也绝不挂起退出。
 Future<StudioExitReport> runStudioShutdown(
   StudioTransport api,
@@ -89,10 +89,6 @@ Future<StudioExitReport> runStudioShutdown(
   final issues = <StudioShutdownIssue>[];
   final unresolved = <UnresolvedResource>[];
   void publish(StudioShutdownProgress progress) {
-    if (progress.phase == StudioShutdownPhase.stopped) {
-      // 缓冲终态：只有协调器在完整关闭报告（含 Dart 订阅 / 诊断收尾）确认可靠后才发布。
-      return;
-    }
     onProgress(progress);
     StudioDriverState.publishShutdownProgress(progress);
   }
@@ -137,8 +133,7 @@ Future<StudioExitReport> runStudioShutdown(
     );
   }
   api.sealForShutdown();
-  // 本地受控进度：bridge 关机进度流在 runtime 收束前即被取消，故不依赖它仍存活；终态
-  // `Stopped` 只由协调器在可靠 Clean 之后发布。
+  // 本地订阅收束已开始；不假设已取消的 bridge 进度流还会交付后续阶段。
   publish(const StoppingSubscriptionsProgress());
   // The frozen exit intent reaches Rust before any Dart owner starts cleanup.
   StudioUpdateHandoff earlyHandoff = const NoStudioUpdateHandoff();
@@ -663,6 +658,7 @@ String shutdownPhaseLabel(
     StudioShutdownPhase.stoppingAgents => l10n.shutdownPhaseStoppingAgents,
     StudioShutdownPhase.stoppingMcp => l10n.shutdownPhaseStoppingMcp,
     StudioShutdownPhase.stoppingLsp => l10n.shutdownPhaseStoppingLsp,
+    StudioShutdownPhase.closingStores => l10n.shutdownPhaseClosingStores,
     StudioShutdownPhase.stopped => l10n.shutdownPhaseStopped,
   };
   if (progress case FlushingPersistenceProgress(:final pendingCommits)
