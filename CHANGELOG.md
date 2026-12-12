@@ -22,6 +22,30 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.90.0](https://github.com/ZR233/anywork/compare/v6.89.0...v6.90.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **lifecycle:** anywk result.json uses schema v5; run and event records stay v4. Use the matching Harbor adapter for current runs.
+
+### Features
+
+* **studio:** 按账号控制原生远程压缩 ([#869](https://github.com/ZR233/anywork/issues/869)) ([c7729aa](https://github.com/ZR233/anywork/commit/c7729aa14f7417fc6cde3f572b1b233f7653e4d1))
+
+
+### Bug Fixes
+
+* **harbor:** 修复工作区文件权限并提交 DeepSeek Flash 的 Codex 与 anywk 基线 ([#873](https://github.com/ZR233/anywork/issues/873)) ([94e187b](https://github.com/ZR233/anywork/commit/94e187bdee6c7fe02004249a2997162dc4d03012))
+* **lsp:** 避免向已退出的服务发送关闭握手，修复 Linux CI ([#872](https://github.com/ZR233/anywork/issues/872)) ([bea92ca](https://github.com/ZR233/anywork/commit/bea92ca287d64c3b81c816e5a82c73934227a68d))
+* **model:** 恢复 GPT-6.3 Astra 同步并支持 Responses 音频附件 ([#871](https://github.com/ZR233/anywork/issues/871)) ([ddc8bcb](https://github.com/ZR233/anywork/commit/ddc8bcbc0848abaa727709ae6301707fe36e5ca4))
+* **release:** 恢复 Windows 发布构建的 unzip 依赖 ([5deba27](https://github.com/ZR233/anywork/commit/5deba2784ae411d8b5f01375be2671b9d46d58f0))
+
+
+### Refactoring
+
+* **lifecycle:** 分离执行结算、数据封口与资源关停 ([#868](https://github.com/ZR233/anywork/issues/868)) ([d813711](https://github.com/ZR233/anywork/commit/d81371139e59b9c7b845902628feeba48143a13c))
+
 ## [6.89.0](https://github.com/ZR233/anywork/compare/v6.88.0...v6.89.0) (2026-12-11)
 
 
