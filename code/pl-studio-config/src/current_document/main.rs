@@ -6,7 +6,7 @@ use version_migrate::{IntoDomain, Versioned};
 
 use super::VERSION_KEY;
 use crate::desired::StudioConfig;
-use crate::document_wire::MainWire;
+use crate::document_wire::CurrentMainWire;
 use crate::toml_schema;
 use pl_model::config::AccountConfig;
 
@@ -15,9 +15,9 @@ pub const ENTITY: &str = "studio-config";
 pub const FIRST_MAINTAINED_SCHEMA: u32 = 34;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Versioned)]
-#[versioned(version = "36.0.0")]
+#[versioned(version = "37.0.0")]
 #[serde(transparent)]
-pub struct MainDocument(pub MainWire<AccountConfig>);
+pub struct MainDocument(pub CurrentMainWire<AccountConfig>);
 
 impl IntoDomain<MainDocument> for MainDocument {
     fn into_domain(self) -> Self {

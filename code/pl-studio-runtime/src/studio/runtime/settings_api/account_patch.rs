@@ -50,6 +50,7 @@ impl StudioRuntime {
                             && matches!(request.protocol, AccountTextPatch::Keep)
                             && matches!(request.secret, crate::AccountSecretUpdate::Preserve)
                             && matches!(request.custom_models, AccountModelsPatch::Keep)
+                            && request.remote_compaction_policy.is_none()
                         {
                             // A switch must not rebuild the account or touch sibling intents.
                             let mut next = desired.clone();
@@ -134,6 +135,7 @@ impl StudioRuntime {
                             .collect::<std::collections::BTreeSet<_>>();
                         let input = crate::AccountSettingsUpdate {
                             authentication: request.authentication,
+                            remote_compaction_policy: request.remote_compaction_policy,
                             account_id: id.to_string(),
                             template_id,
                             protocol,

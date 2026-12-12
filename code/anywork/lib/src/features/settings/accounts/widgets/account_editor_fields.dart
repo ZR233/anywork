@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:anywork_client/models.dart' show RemoteCompactionPolicy;
 
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
@@ -86,12 +87,14 @@ class AccountNativeConnectionFields extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.billingControl,
+    this.onRemoteCompactionPolicyChanged,
     this.hideApiCredentials = false,
     super.key,
   });
   final NativeAccountEditorPresentation value;
   final void Function(NativeAccountField field, String raw) onChanged;
   final Widget? billingControl;
+  final ValueChanged<RemoteCompactionPolicy>? onRemoteCompactionPolicyChanged;
   final bool hideApiCredentials;
 
   @override
@@ -102,6 +105,36 @@ class AccountNativeConnectionFields extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (value.showRemoteCompactionPolicy) ...[
+          DropdownButtonFormField<RemoteCompactionPolicy>(
+            key: const ValueKey('account-remote-compaction-policy'),
+            initialValue: value.remoteCompactionPolicy,
+            decoration: InputDecoration(labelText: l10n.remoteCompactionPolicy),
+            items: [
+              DropdownMenuItem(
+                value: RemoteCompactionPolicy.auto,
+                child: Text(l10n.remoteCompactionAuto),
+              ),
+              DropdownMenuItem(
+                value: RemoteCompactionPolicy.enabled,
+                child: Text(l10n.remoteCompactionEnabled),
+              ),
+              DropdownMenuItem(
+                value: RemoteCompactionPolicy.disabled,
+                child: Text(l10n.remoteCompactionDisabled),
+              ),
+            ],
+            onChanged: value.saving || onRemoteCompactionPolicyChanged == null
+                ? null
+                : (policy) {
+                    if (policy != null) {
+                      onRemoteCompactionPolicyChanged!(policy);
+                    }
+                  },
+          ),
+          Text(l10n.remoteCompactionResponsesOnly),
+          const SizedBox(height: 12),
+        ],
         LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth >= 660

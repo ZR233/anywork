@@ -32,6 +32,8 @@ pub struct AccountInput {
     #[serde(default)]
     pub authentication: super::BridgeAccountAuthenticationIntent,
     #[serde(default)]
+    pub remote_compaction_policy: Option<BridgeRemoteCompactionPolicy>,
+    #[serde(default)]
     pub template_id: Option<String>,
     pub protocol: String,
     pub name: String,
@@ -42,6 +44,34 @@ pub struct AccountInput {
     pub custom_models: Vec<AccountModelInput>,
     pub model_connection_modes: Vec<AccountModelConnectionInput>,
     pub model_auto_compact_limits: Vec<AccountModelAutoCompactInput>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeRemoteCompactionPolicy {
+    Auto,
+    Enabled,
+    Disabled,
+}
+
+impl From<pl_model::config::RemoteCompactionPolicy> for BridgeRemoteCompactionPolicy {
+    fn from(value: pl_model::config::RemoteCompactionPolicy) -> Self {
+        match value {
+            pl_model::config::RemoteCompactionPolicy::Auto => Self::Auto,
+            pl_model::config::RemoteCompactionPolicy::Enabled => Self::Enabled,
+            pl_model::config::RemoteCompactionPolicy::Disabled => Self::Disabled,
+        }
+    }
+}
+
+impl From<BridgeRemoteCompactionPolicy> for pl_model::config::RemoteCompactionPolicy {
+    fn from(value: BridgeRemoteCompactionPolicy) -> Self {
+        match value {
+            BridgeRemoteCompactionPolicy::Auto => Self::Auto,
+            BridgeRemoteCompactionPolicy::Enabled => Self::Enabled,
+            BridgeRemoteCompactionPolicy::Disabled => Self::Disabled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -365,6 +395,8 @@ pub struct BridgeModeModelSettingsDto {
 pub struct BridgeAccountSettingsDto {
     pub enabled: bool,
     pub authentication: super::BridgeAccountAuthenticationMethod,
+    pub remote_compaction_policy: BridgeRemoteCompactionPolicy,
+    pub has_responses_models: bool,
     pub chatgpt_account: Option<super::BridgeChatGptAccountInfo>,
     pub billing_kind: BridgeBillingKind,
     pub billing_policy: BridgeBillingPolicy,

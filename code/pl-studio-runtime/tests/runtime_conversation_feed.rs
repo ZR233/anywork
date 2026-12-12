@@ -495,6 +495,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
                 expected_revision: env.runtime.read_settings()?.config.revision,
                 account_id: "root-fixture".into(),
                 authentication: pl_studio_runtime::AccountAuthenticationIntent::ApiKey,
+                remote_compaction_policy: None,
                 name: Default::default(),
                 base_url: Default::default(),
                 template_id: Default::default(),

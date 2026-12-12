@@ -142,6 +142,8 @@ impl StudioActivationFactory for ReactivationFactory {
             model: model_info,
             effort: None,
             service_tier: None,
+            remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
+            compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
         };
         let model =
             pl_model::runtime::ThreadModel::new(pl_model::runtime::from_route(&route)?, None);

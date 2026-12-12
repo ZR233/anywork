@@ -30,6 +30,7 @@ pub async fn patch_account(
                 account_id,
                 enabled: input.enabled,
                 authentication: input.authentication.into(),
+                remote_compaction_policy: input.remote_compaction_policy.map(Into::into),
                 name: text(input.name),
                 base_url: text(input.base_url),
                 template_id: text(input.template_id),

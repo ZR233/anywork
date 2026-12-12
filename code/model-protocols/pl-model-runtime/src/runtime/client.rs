@@ -34,6 +34,8 @@ pub struct ModelRuntime {
     pub(super) request_admission: Option<ModelRequestAdmission>,
     context: crate::model::ModelContextResolution,
     pub(super) service_tier: Option<String>,
+    pub(super) remote_compaction_policy: crate::config::RemoteCompactionPolicy,
+    pub(super) compaction_mode: crate::config::ResolvedCompactionMode,
 }
 
 impl ModelRuntime {
@@ -57,6 +59,8 @@ impl ModelRuntime {
         Ok(Self {
             context: route.context,
             service_tier: route.service_tier,
+            remote_compaction_policy: route.remote_compaction_policy,
+            compaction_mode: route.compaction_mode,
             ..runtime
         })
     }
@@ -128,6 +132,12 @@ impl ModelRuntime {
         Ok(Self {
             context,
             service_tier: None,
+            remote_compaction_policy: crate::config::RemoteCompactionPolicy::Auto,
+            compaction_mode: crate::config::resolve_compaction_mode(
+                crate::config::RemoteCompactionPolicy::Auto,
+                model.extra.binding.transport.protocol,
+                endpoint.service_capabilities.remote_compaction,
+            ),
             account_id: account_id.clone(),
             endpoint,
             http_client,
@@ -253,7 +263,7 @@ impl ModelRuntime {
     /// Returns a real remote compaction capability only when the endpoint declares support.
     pub fn compaction(&self) -> Option<RemoteCompaction<'_>> {
         let runtime = self;
-        (runtime.endpoint().service_capabilities.remote_compaction
+        (runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
             && runtime.model().extra.binding.transport.protocol == WireApi::Responses
             && runtime
                 .model()
@@ -320,10 +330,7 @@ impl RemoteCompaction<'_> {
         }
         let response = super::compaction::compact_context(
             self.runtime,
-            ModelCompactionRequest {
-                mode: crate::completion::OpenAiCompactionMode::RemoteV2,
-                prefix: request,
-            },
+            ModelCompactionRequest { prefix: request },
             context,
             report,
         )

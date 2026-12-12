@@ -539,6 +539,7 @@ class BridgePatchAccountInput {
   final BridgeAccountTextPatch protocol;
   final AccountSecretInput secret;
   final BridgeAccountModelsPatch customModels;
+  final BridgeRemoteCompactionPolicy? remoteCompactionPolicy;
 
   const BridgePatchAccountInput({
     this.enabled,
@@ -549,6 +550,7 @@ class BridgePatchAccountInput {
     required this.protocol,
     required this.secret,
     required this.customModels,
+    this.remoteCompactionPolicy,
   });
 
   @override
@@ -560,7 +562,8 @@ class BridgePatchAccountInput {
       templateId.hashCode ^
       protocol.hashCode ^
       secret.hashCode ^
-      customModels.hashCode;
+      customModels.hashCode ^
+      remoteCompactionPolicy.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -574,7 +577,8 @@ class BridgePatchAccountInput {
           templateId == other.templateId &&
           protocol == other.protocol &&
           secret == other.secret &&
-          customModels == other.customModels;
+          customModels == other.customModels &&
+          remoteCompactionPolicy == other.remoteCompactionPolicy;
 }
 
 class BridgeSyncAccountModelsReply {

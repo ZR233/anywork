@@ -216,6 +216,14 @@ AccountSettingsView _accountSettingsFromFrb(
     standaloneWebSearch: value.standaloneWebSearch ?? '',
     promptCacheDialect: value.promptCacheDialect,
     responsesProgrammaticToolCalling: value.responsesProgrammaticToolCalling,
+    remoteCompactionPolicy: switch (value.remoteCompactionPolicy) {
+      frb.BridgeRemoteCompactionPolicy.auto => RemoteCompactionPolicy.auto,
+      frb.BridgeRemoteCompactionPolicy.enabled =>
+        RemoteCompactionPolicy.enabled,
+      frb.BridgeRemoteCompactionPolicy.disabled =>
+        RemoteCompactionPolicy.disabled,
+    },
+    hasResponsesModels: value.hasResponsesModels,
   );
 }
 

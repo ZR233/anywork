@@ -297,8 +297,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             .set_context_preparation(Some(preparer(
                 &route,
                 model,
-                OpenAiCompactionMode::Local,
-                with_mode.then_some(modes),
+                                with_mode.then_some(modes),
                 &config.models,
                 instructions.clone(),
                 None,
@@ -348,7 +347,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         "unexpected request after the compaction result"
     );
     assert!(sent[0].contains("ORIGINAL_LEDGER") && sent[0].contains("KEEP_ORIGINAL_USER_INPUT"));
-    assert!(sent[1].contains(&policy(OpenAiCompactionMode::Local, &instructions).requirement));
+    assert!(sent[1].contains(&policy(&instructions).requirement));
     for (_, text) in dynamic_facts {
         assert!(sent[0].contains(text));
         assert!(!sent[1].contains(text));
@@ -393,7 +392,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     let mut reported = responses_text("source answer", "source-turn", "source");
     reported.last_mut().unwrap()["response"]["usage"]["input_tokens"] = json!(37);
     let instructions = Arc::new(load_builtin_catalog());
-    let options = policy(OpenAiCompactionMode::Local, &instructions);
+    let options = policy(&instructions);
     let source = FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, ledger, 0, Reply::Sse(reported)),
         Step::prompt(
@@ -684,7 +683,6 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
             .set_context_preparation(Some(preparer(
                 &route,
                 model,
-                OpenAiCompactionMode::Local,
                 None,
                 &config.models,
                 Arc::new(load_builtin_catalog()),
@@ -960,7 +958,6 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
                 .set_context_preparation(Some(preparer(
                     &route,
                     model,
-                    OpenAiCompactionMode::Local,
                     None,
                     &config.models,
                     Arc::new(load_builtin_catalog()),

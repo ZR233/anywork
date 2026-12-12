@@ -4014,5 +4014,10 @@
   "timelineConnectionAttemptSummary": "第 {attempt} 次（上限 {max} 次）",
   "timelineConnectionAttemptSingle": "第 {attempt} 次",
   "liveStatusModelReconnectingTitle": "模型连接中断，正在重连",
-  "liveStatusRetryLimitHint": "自动重连中（上限 {max} 次）"
+  "liveStatusRetryLimitHint": "自动重连中（上限 {max} 次）",
+  "remoteCompactionPolicy": "原生远程压缩",
+  "remoteCompactionAuto": "自动（默认）",
+  "remoteCompactionEnabled": "启用",
+  "remoteCompactionDisabled": "禁用",
+  "remoteCompactionResponsesOnly": "仅影响 Responses 模型。"
 }

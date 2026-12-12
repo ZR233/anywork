@@ -137,6 +137,150 @@ void main() {
   });
 
   testWidgets(
+    'Responses compaction control preserves and saves per-account policy intent',
+    (tester) async {
+      final scenarios =
+          <
+            (
+              RemoteCompactionPolicy initial,
+              RemoteCompactionPolicy? selection,
+              bool editName,
+              RemoteCompactionPolicy? expected,
+              bool showsControl,
+            )
+          >[
+            (
+              RemoteCompactionPolicy.auto,
+              RemoteCompactionPolicy.enabled,
+              true,
+              RemoteCompactionPolicy.enabled,
+              true,
+            ),
+            (
+              RemoteCompactionPolicy.enabled,
+              RemoteCompactionPolicy.auto,
+              true,
+              RemoteCompactionPolicy.auto,
+              true,
+            ),
+            (
+              RemoteCompactionPolicy.auto,
+              RemoteCompactionPolicy.disabled,
+              false,
+              RemoteCompactionPolicy.disabled,
+              true,
+            ),
+            (RemoteCompactionPolicy.disabled, null, true, null, true),
+            (RemoteCompactionPolicy.disabled, null, true, null, false),
+          ];
+
+      for (final (initial, selection, editName, expected, showsControl)
+          in scenarios) {
+        final h = await _mountRouter(
+          tester,
+          remoteCompactionPolicy: initial,
+          hasResponsesModels: showsControl,
+        );
+        Object? caseFailure;
+        StackTrace? caseStack;
+        try {
+          const route = AccountEditRoute(
+            kind: AccountKind.native,
+            accountId: 'native',
+          );
+          h.router.go(route.location);
+          await _at(tester, h.router, route.location);
+          final entry = _actualEditorEntry(tester);
+          final sessionProvider = accountEditorSessionViewModelProvider(entry);
+          await pumpClientUntil(
+            tester,
+            () =>
+                h.container.read(sessionProvider).asData?.value.editor != null,
+            'Responses account editor',
+          );
+          final editorKey = h.container
+              .read(sessionProvider)
+              .requireValue
+              .editor!;
+          final editorProvider = accountEditorViewModelProvider(editorKey);
+          await pumpClientUntil(
+            tester,
+            () => h.container.read(editorProvider).hasValue,
+            'Responses account policy projection',
+          );
+          final control = find.byKey(
+            const ValueKey('account-remote-compaction-policy'),
+          );
+          final nativeView = tester.widget<NativeAccountEditorView>(
+            find.byType(NativeAccountEditorView),
+          );
+          expect(nativeView.value.remoteCompactionPolicy, initial);
+          expect(control, showsControl ? findsOneWidget : findsNothing);
+
+          if (selection != null && showsControl) {
+            final l10n = AppLocalizations.of(tester.element(control));
+            final label = switch (selection) {
+              RemoteCompactionPolicy.auto => l10n.remoteCompactionAuto,
+              RemoteCompactionPolicy.enabled => l10n.remoteCompactionEnabled,
+              RemoteCompactionPolicy.disabled => l10n.remoteCompactionDisabled,
+            };
+            await tester.ensureVisible(control);
+            await tester.tap(control);
+            await tester.pumpAndSettle();
+            await tester.tap(find.text(label).last);
+            await tester.pumpAndSettle();
+            expect(
+              h.container
+                  .read(editorProvider)
+                  .requireValue
+                  .native!
+                  .remoteCompactionPolicy,
+              selection,
+            );
+          }
+          if (editName) {
+            await tester.enterText(
+              _editorInput(editorKey.editorId, 'name'),
+              'Updated name',
+            );
+            await tester.pump();
+          }
+
+          h.accounts.patchWrite = () async => failedVmOperation(
+            OperationPhase.rejected,
+            id: 'remote-policy-save-${initial.name}-${selection?.name}',
+            error: StateError(
+              'The captured save intent is intentionally rejected',
+            ),
+          );
+          final save = find.byKey(const ValueKey('account-save'));
+          await tester.ensureVisible(save);
+          await tester.tap(save);
+          await tester.pumpAndSettle();
+          expect(h.accounts.patches, hasLength(1));
+          expect(
+            h.accounts.patches.single.remoteCompactionPolicy,
+            expected,
+            reason: 'A null intent keeps the canonical policy unchanged.',
+          );
+          if (editName) {
+            expect(
+              (h.accounts.patches.single.name as AccountTextSet).value,
+              'Updated name',
+            );
+          }
+        } catch (error, stack) {
+          caseFailure = error;
+          caseStack = stack;
+          rethrow;
+        } finally {
+          await _closeAfterCase(h.close, caseFailure, caseStack);
+        }
+      }
+    },
+  );
+
+  testWidgets(
     'new templates are pristine, reverted input leaves freely, and real changes remain protected',
     (tester) async {
       final h = await _mountRouter(tester);
@@ -2428,7 +2572,12 @@ Future<
     Future<void> Function() close,
   })
 >
-_mountRouter(WidgetTester tester, {bool manualModel = false}) async {
+_mountRouter(
+  WidgetTester tester, {
+  bool manualModel = false,
+  RemoteCompactionPolicy remoteCompactionPolicy = RemoteCompactionPolicy.auto,
+  bool hasResponsesModels = false,
+}) async {
   final graph = testAppGraph(
     transport: RecordingDemoTransport(),
     statisticsFeed: const TestStatisticsFeedPort(),
@@ -2437,6 +2586,8 @@ _mountRouter(WidgetTester tester, {bool manualModel = false}) async {
   final accounts = VmAccounts()
     ..put(
       vmNative(
+        remoteCompactionPolicy: remoteCompactionPolicy,
+        hasResponsesModels: hasResponsesModels,
         manual: manualModel
             ? const [
                 AccountModelCommand(

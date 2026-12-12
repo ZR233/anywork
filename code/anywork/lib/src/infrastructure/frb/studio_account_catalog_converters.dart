@@ -1,5 +1,13 @@
 part of 'studio_api.dart';
 
+frb.BridgeRemoteCompactionPolicy _remoteCompactionPolicyToFrb(
+  RemoteCompactionPolicy policy,
+) => switch (policy) {
+  RemoteCompactionPolicy.auto => frb.BridgeRemoteCompactionPolicy.auto,
+  RemoteCompactionPolicy.enabled => frb.BridgeRemoteCompactionPolicy.enabled,
+  RemoteCompactionPolicy.disabled => frb.BridgeRemoteCompactionPolicy.disabled,
+};
+
 AccountIdentity _accountIdentityFromFrb(
   frb_accounts.BridgeAccountIdentity identity,
 ) => switch (identity) {
@@ -51,6 +59,13 @@ NativeAccountDetails _nativeAccountDetailsFromFrb(
   chatgptAccount: value.chatgptAccount == null
       ? null
       : _chatGptAccountInfoFromFrb(value.chatgptAccount!),
+  remoteCompactionPolicy: switch (value.remoteCompactionPolicy) {
+    frb.BridgeRemoteCompactionPolicy.auto => RemoteCompactionPolicy.auto,
+    frb.BridgeRemoteCompactionPolicy.enabled => RemoteCompactionPolicy.enabled,
+    frb.BridgeRemoteCompactionPolicy.disabled =>
+      RemoteCompactionPolicy.disabled,
+  },
+  hasResponsesModels: value.hasResponsesModels,
   protocol: value.protocol,
   templateId: value.templateId,
   baseUrl: value.baseUrl,

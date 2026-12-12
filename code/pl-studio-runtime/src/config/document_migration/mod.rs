@@ -43,7 +43,10 @@ mod tests {
                 crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())
             })
             .unwrap();
-        assert_eq!(migrated.schema_version, 36);
+        assert_eq!(
+            migrated.schema_version,
+            crate::config::STUDIO_CONFIG_SCHEMA_VERSION
+        );
         assert_eq!(
             migrated.mode_model_routes[&crate::mode::ThreadModeId::auto()].model_id,
             "preferred-task-model"

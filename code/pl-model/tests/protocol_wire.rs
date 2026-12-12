@@ -3821,6 +3821,480 @@ async fn native_compaction_returns_checkpoint_and_retains_reported_usage() {
 }
 
 #[tokio::test]
+async fn enabled_policy_emits_native_request_when_service_has_no_default_declaration() {
+    use pl_model::config::{
+        AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig,
+        RemoteCompactionPolicy, ResolvedCompactionMode,
+    };
+
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        "enabled-native",
+        0,
+        Reply::Sse(vec![
+            json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"enabled-checkpoint"}}),
+            json!({"type":"response.completed","response":{"id":"enabled","usage":{"input_tokens":11,"output_tokens":2}}}),
+        ]),
+    )])
+    .await
+    .unwrap();
+    let mut info = ModelDefinition::compatible("enabled-model");
+    info.extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    let account = AccountConfig::from_explicit_models(
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
+        vec![info],
+    );
+    assert!(!account.service_capabilities().unwrap().remote_compaction);
+    let account_id = AccountId::new("fixture").unwrap();
+    let mut account = account;
+    account.remote_compaction_policy = RemoteCompactionPolicy::Enabled;
+    let config = AgentModelConfig {
+        accounts: [(account_id.clone(), account)].into_iter().collect(),
+        routes: Default::default(),
+    };
+    let route = config
+        .resolve_route(
+            AgentRoleId::new("main").unwrap(),
+            &ModelRouteConfig {
+                account_id,
+                model_id: "enabled-model".into(),
+                effort: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        route.compaction_mode,
+        ResolvedCompactionMode::NativeRemoteV2
+    );
+    assert!(!route.endpoint.service_capabilities.remote_compaction);
+    let runtime = pl_model::runtime::from_route(&route).unwrap();
+    let result = runtime
+        .compaction()
+        .expect("enabled account policy admits native Responses compaction")
+        .checkpoint(
+            CompletionRequest::builder()
+                .messages(vec![user("enabled-native")])
+                .build(),
+            ModelInvocationContext::new(Default::default()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.item, ModelContextItem::Compaction { encrypted_content } if encrypted_content == "enabled-checkpoint")
+    );
+    assert_eq!(result.accounting.usage.input_tokens, Some(11));
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].body["input"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["type"],
+        "compaction_trigger"
+    );
+}
+
+#[tokio::test]
+async fn disabled_policy_uses_text_summary_even_when_service_declares_native_support() {
+    use pl_model::config::{
+        AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig,
+        RemoteCompactionPolicy, ResolvedCompactionMode,
+    };
+    use pl_model::runtime::{ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel};
+    use pl_model_types::{
+        context::{ContextRecord, ContextSnapshot},
+        model::{ModelRequest, ToolCallMode},
+    };
+
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        "请根据以上完整上下文生成压缩摘要。",
+        0,
+        Reply::Sse(responses_text(
+            "text summary result",
+            "summary-1",
+            "disabled-model",
+        )),
+    )])
+    .await
+    .unwrap();
+    let info = model("disabled-model", ModelTransportProfile::responses_http());
+    let mut endpoint =
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url());
+    endpoint.service_capabilities.remote_compaction = true;
+    let mut account = AccountConfig::from_explicit_models(endpoint, vec![info]);
+    account.remote_compaction_policy = RemoteCompactionPolicy::Disabled;
+    let account_id = AccountId::new("fixture").unwrap();
+    let config = AgentModelConfig {
+        accounts: [(account_id.clone(), account)].into_iter().collect(),
+        routes: Default::default(),
+    };
+    let route = config
+        .resolve_route(
+            AgentRoleId::new("main").unwrap(),
+            &ModelRouteConfig {
+                account_id,
+                model_id: "disabled-model".into(),
+                effort: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(route.compaction_mode, ResolvedCompactionMode::TextSummary);
+    assert!(route.endpoint.service_capabilities.remote_compaction);
+    let model = ThreadModel::new(pl_model::runtime::from_route(&route).unwrap(), None);
+    let result = model
+        .compact(
+            ModelRequest {
+                thread_id: "disabled-thread".into(),
+                turn_id: "disabled-turn".into(),
+                attempt_id: "disabled-attempt".into(),
+                context: ContextSnapshot {
+                    revision: 3,
+                    records: vec![ContextRecord {
+                        tool_data: Default::default(),
+                        id: "user-record".into(),
+                        turn_id: Some("disabled-turn".into()),
+                        source: ContextSource::User,
+                        content: vec![ContextContent::Text {
+                            text: "disabled-text retain me".into(),
+                        }],
+                        tool_calls: vec![],
+                    }]
+                    .into(),
+                },
+                tools: Default::default(),
+                tool_call_mode: ToolCallMode::Parallel,
+                solo_tool_ids: Default::default(),
+                committed_private_context: None,
+                resources: None,
+                cancellation: Default::default(),
+                progress: None,
+                members: None,
+            },
+            ThreadCompactionOptions {
+                strategy: ThreadCompactionStrategy::PreferNative,
+                instructions: "summarize faithfully".into(),
+                requirement: "请根据以上完整上下文生成压缩摘要。".into(),
+                summary_prefix: "Summary".into(),
+                max_output_tokens: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.implementation, ThreadCompactionStrategy::TextSummary);
+    assert!(result.replacement.records.iter().any(|record| {
+        record.content.iter().any(|content| match content {
+            ContextContent::Text { text } => text.contains("text summary result"),
+            _ => false,
+        })
+    }));
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].body.to_string().contains("compaction_trigger"));
+}
+
+#[tokio::test]
+async fn codex_oauth_auto_native_checkpoint_replays_after_policy_is_disabled() {
+    use pl_model::config::{
+        AccountAuthenticationMethod, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig,
+        RemoteCompactionPolicy,
+    };
+    use pl_model::runtime::{ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel};
+    use pl_model_types::{
+        context::{ContextRecord, ContextSnapshot},
+        model::{ModelRequest, ModelToolDeclaration, ToolCallMode},
+    };
+
+    // Use only the registered Codex identity metadata. No session, token, or account service is
+    // opened; the real Codex resource is validated before the route is redirected to localhost.
+    let codex_identity = serde_json::from_value(json!({
+        "issuer":"https://auth.openai.com",
+        "subject":"fixture-subject",
+        "clientId":pl_model_auth::chatgpt::CODEX_CLIENT_ID,
+        "email":null,
+        "planUsageEnabled":true,
+        "codex":{"accountId":"fixture-workspace","planType":null}
+    }))
+    .unwrap();
+    let mut account = builtin_account_catalog()
+        .unwrap()
+        .templates
+        .into_iter()
+        .find(|template| template.id.as_str() == "openai")
+        .unwrap()
+        .account;
+    account.authentication = AccountAuthenticationMethod::ChatGpt;
+    account.chatgpt_account = Some(codex_identity);
+    account.base_url = pl_model_auth::chatgpt::CODEX_RESOURCE.into();
+    account.remote_compaction_policy = RemoteCompactionPolicy::Auto;
+    let selected_model = account
+        .effective_catalog(None)
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.model.extra.binding.transport.protocol == pl_model::protocol::WireApi::Responses
+                && entry.model.extra.capabilities.tools.function_calling
+        })
+        .expect("Codex catalog has a function-capable Responses model")
+        .model;
+    let model_id = selected_model.base.slug.clone();
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "codex-fixture-task",
+            0,
+            Reply::Sse(vec![
+                json!({"type":"response.created","response":{"id":"codex-normal","model":model_id}}),
+                json!({"type":"response.output_item.added","item":{"id":"codex-lookup-item","type":"function_call","name":"lookup"}}),
+                json!({"type":"response.function_call_arguments.delta","item_id":"codex-lookup-item","call_id":"codex-provider-call","delta":"{\"query\":\"fixture\"}"}),
+                json!({"type":"response.output_item.done","item":{"id":"codex-lookup-item","call_id":"codex-provider-call","type":"function_call","name":"lookup","arguments":"{\"query\":\"fixture\"}"}}),
+                json!({"type":"response.completed","response":{"id":"codex-normal","model":model_id,"usage":{"input_tokens":8,"output_tokens":2}}}),
+            ]),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "codex-fixture-task",
+            1,
+            Reply::Sse(vec![
+                json!({"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"codex-opaque-checkpoint"}}),
+                json!({"type":"response.completed","response":{"id":"codex-native","usage":{"input_tokens":19,"output_tokens":3}}}),
+            ]),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "codex-fixture-task",
+            2,
+            Reply::Sse(responses_text(
+                "continued from checkpoint",
+                "codex-replay",
+                &model_id,
+            )),
+        ),
+    ])
+    .await
+    .unwrap();
+
+    let account_id = AccountId::new("codex-fixture").unwrap();
+    let role = AgentRoleId::new("main").unwrap();
+    let route_config = ModelRouteConfig {
+        account_id: account_id.clone(),
+        model_id: model_id.clone(),
+        effort: None,
+    };
+    let resolve = |account| {
+        let config = AgentModelConfig {
+            accounts: [(account_id.clone(), account)].into_iter().collect(),
+            routes: Default::default(),
+        };
+        let mut route = config.resolve_route(role.clone(), &route_config).unwrap();
+        route.endpoint.base_url = fixture.base_url();
+        route
+    };
+
+    let auto_route = resolve(account.clone());
+    assert_eq!(
+        auto_route.remote_compaction_policy,
+        RemoteCompactionPolicy::Auto
+    );
+    assert_eq!(
+        auto_route.compaction_mode,
+        pl_model::config::ResolvedCompactionMode::NativeRemoteV2
+    );
+    assert!(auto_route.endpoint.service_capabilities.remote_compaction);
+    let auto_model = ThreadModel::new(pl_model::runtime::from_route(&auto_route).unwrap(), None);
+    let auto_identity = auto_model.route_identity();
+
+    let records = vec![ContextRecord {
+        tool_data: Default::default(),
+        id: "codex-user-task".into(),
+        turn_id: Some("codex-turn".into()),
+        source: ContextSource::User,
+        content: vec![ContextContent::Text {
+            text: "codex-fixture-task".into(),
+        }],
+        tool_calls: vec![],
+    }];
+    let make_request = |revision, records: Vec<ContextRecord>, attempt: &str| {
+        ModelRequest {
+        thread_id: "codex-thread".into(),
+        turn_id: "codex-turn".into(),
+        attempt_id: attempt.into(),
+        context: ContextSnapshot {
+            revision,
+            records: records.into(),
+        },
+        tools: vec![ModelToolDeclaration {
+            tool_id: "lookup".into(),
+            definition: pl_agent_tool::ToolDefinition::json(
+                "lookup",
+                "Look up fixture data",
+                json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+            )
+            .unwrap(),
+            allow_programmatic: false,
+            presentation_contract: None,
+        }]
+        .into(),
+        tool_call_mode: ToolCallMode::Parallel,
+        solo_tool_ids: Default::default(),
+        committed_private_context: None,
+        resources: None,
+        cancellation: Default::default(),
+        progress: None,
+        members: None,
+    }
+    };
+
+    let mut auto_session = ModelFactory::new(auto_model.clone())
+        .open_session()
+        .await
+        .unwrap();
+    let normal_output = auto_session
+        .prepare(make_request(1, records.clone(), "codex-normal-attempt"))
+        .await
+        .unwrap()
+        .execute()
+        .await
+        .unwrap();
+    auto_session.close().await.unwrap();
+    let (call_id, tool_id) = normal_output
+        .tool_calls
+        .first()
+        .map(|call| (call.call_id.clone(), call.tool_id.clone()))
+        .expect("fixture response contains a local lookup call");
+    assert_eq!(tool_id, "lookup");
+    let mut records = records;
+    records.push(ContextRecord {
+        tool_data: Default::default(),
+        id: "codex-normal-attempt:output".into(),
+        turn_id: Some("codex-turn".into()),
+        source: ContextSource::Assistant,
+        content: normal_output.content,
+        tool_calls: normal_output.tool_calls,
+    });
+    records.push(ContextRecord {
+        tool_data: Default::default(),
+        id: "codex-tool-result".into(),
+        turn_id: Some("codex-turn".into()),
+        source: ContextSource::ToolResult { call_id, tool_id },
+        content: vec![ContextContent::Text {
+            text: "tool-result-fixture".into(),
+        }],
+        tool_calls: vec![],
+    });
+    let compacted = auto_model
+        .compact(
+            make_request(1, records, "codex-compaction-attempt"),
+            ThreadCompactionOptions {
+                strategy: ThreadCompactionStrategy::PreferNative,
+                instructions: "preserve the task".into(),
+                requirement: "Summarize the complete context.".into(),
+                summary_prefix: "Summary".into(),
+                max_output_tokens: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        compacted.implementation,
+        ThreadCompactionStrategy::PreferNative
+    );
+    assert!(compacted.replacement.records.iter().any(|record| {
+        record.content.iter().any(|content| {
+            matches!(
+                content,
+                ContextContent::Opaque { payload }
+                    if payload.format() == "pl.model.compaction"
+                        && payload.content().contains("codex-opaque-checkpoint")
+            )
+        })
+    }));
+
+    account.remote_compaction_policy = RemoteCompactionPolicy::Disabled;
+    let disabled_route = resolve(account);
+    assert_eq!(
+        disabled_route.compaction_mode,
+        pl_model::config::ResolvedCompactionMode::TextSummary
+    );
+    let disabled_model = ThreadModel::new(
+        pl_model::runtime::from_route(&disabled_route).unwrap(),
+        None,
+    );
+    assert_eq!(disabled_model.route_identity(), auto_identity);
+    let mut disabled_session = ModelFactory::new(disabled_model)
+        .open_session()
+        .await
+        .unwrap();
+    disabled_session
+        .prepare(make_request(
+            compacted.replacement.expected_revision + 1,
+            compacted.replacement.records.to_vec(),
+            "codex-replay-attempt",
+        ))
+        .await
+        .unwrap()
+        .execute()
+        .await
+        .unwrap();
+    disabled_session.close().await.unwrap();
+
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        let input = request.body["input"].as_array().unwrap();
+        assert!(input.iter().any(|item| item["type"] == "function_call"));
+        assert!(input.iter().any(|item| {
+            item["type"] == "function_call_output"
+                && item["output"][0]["text"] == "tool-result-fixture"
+        }));
+    }
+    assert!(
+        requests[0].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "lookup")
+    );
+    assert!(
+        requests[0].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["type"] != "compaction_trigger")
+    );
+    assert!(
+        requests[1].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "compaction_trigger")
+    );
+    assert!(
+        requests[2].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "compaction")
+    );
+    assert!(
+        requests[2].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["type"] != "compaction_trigger")
+    );
+    assert!(
+        requests[2]
+            .body
+            .to_string()
+            .contains("codex-opaque-checkpoint")
+    );
+}
+
+#[tokio::test]
 async fn transient_provider_error_retries_one_logical_request_without_double_counting() {
     let fixture = FixtureServer::start(vec![
         Step::prompt(

@@ -418,6 +418,8 @@ mod contract_tests {
             context: runtime.context().clone(),
             effort: None,
             service_tier: None,
+            remote_compaction_policy: crate::config::RemoteCompactionPolicy::Auto,
+            compaction_mode: crate::config::ResolvedCompactionMode::TextSummary,
         };
         assert!(matches!(
             route.clone().with_service_tier(Some("invalid")),
@@ -483,6 +485,8 @@ mod contract_tests {
             context: legacy.context().clone(),
             effort: None,
             service_tier: None,
+            remote_compaction_policy: crate::config::RemoteCompactionPolicy::Auto,
+            compaction_mode: crate::config::ResolvedCompactionMode::TextSummary,
         };
         assert!(unsupported.clone().with_service_tier(None).is_ok());
         assert!(matches!(

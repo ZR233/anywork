@@ -36,7 +36,7 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 启动时校验版本键并直接解码当前主配置和用户 Profile。Settings、Catalog、附件清单和会话布局各自采用同样的当前版本读取方式。升级入口复用已构建的迁移链。配置迁移准备阶段共享同一次主文档解析的结果，用于目标配置与旧资源提取。
 
 现役配置迁移窗口（更早的历史版本已在截断点正式退役，遇到时按 fail-closed 返回明确错误，绝不删除或静默覆盖磁盘原件）：
-- **主配置 `34 → 35 → 36`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
+- **主配置 `34 → 35 → 36 → 37`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
   - `34 → 35`：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
   - `35 → 36`：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered`、`subscription`、`noCharge`、`unknown`），保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 默认保持 `overage = unknown`，同时模型费率字段升级为精确十进制 `Decimal`。
 - **用户 Profile `1 → 2 → 3`**（并继续保留专属无版本旧 `provider/model` 单文件导入）：`1 → 2` 将 Native 账号、模型、effort 与指令迁入封闭 `binding`；`2 → 3` 移除 ACP 进程内 `connection_revision`，改为直接引用稳定用户级 ACP ID。
@@ -78,6 +78,10 @@ Profile 的专属无版本 DTO 分别接收 `provider` / `account_id` 与 `model
 ### ACP 接入配置与模型阈值覆盖
 
 账号设置以 `Native` 与 `Acp` 类型化分支汇集两类接入，不使用空 `base_url` 或空模型目录伪装 ACP。ACP 定义唯一位于 `<StudioHome>/acp/<id>.toml`，所有项目与会话消费 ConfigRuntime 发布的同一用户级资源快照；不扫描项目、checkout、worktree、会话或父目录，不继承 LSP 的覆盖规则。文件不复制进会话目录，workspace 只决定本次真实 cwd。普通查询/订阅不扫描、不联网、不安装或启动服务；启动及显式重载读取目录，无配置是正常空目录。
+
+原生账号可在自身账号表保存 `remote_compaction_policy = "enabled"` 或 `"disabled"`，只影响该账号的 Responses 路由。缺省或选择 `auto` 表示由资源能力自动决定；保存时省略 Auto。账号包含 Responses 模型时在账号编辑中提供三态选择，其他账号不展示该项；编辑其他字段不清除已有策略。它与模型级自动压缩阈值独立，决策和历史回放见[模型协议](./06-model.md#上下文窗口自动压缩阈值与远程压缩)。
+
+旧全局压缩设置只在配置迁移边界读取：明确选择过文本压缩（旧值 `local`）时，为迁移时已有的适用账号保留关闭意愿；缺省或旧值 `remote_v2` 迁为默认 Auto。已有明确账号级选择优先，新建账号不继承旧全局设置。迁移保留账号身份、注册类型、凭据关联和历史，当前格式不再读取或写入全局选择。
 
 一文件一接入，根 `schema_version=1` 与 `id` 必填，ID 与文件名一致，仅接受 ASCII 字母、数字、`-`、`_`、`.`，拒绝空值、`.`、`..`。`display_name` 可省略并显示 ID，`enabled` 缺省 true，`args`/`env` 缺省为空。启动来源互斥：`command`（宿主 PATH 程序名或绝对路径，附独立 args）或 `template`（当前为 `antigravity`）；模板不能另填 command/args。显式 env 在宿主白名单后覆盖，不做 Shell 拼接、`~`、命令替换或隐式变量展开，不配置 cwd、Native API key、模型名单、effort、mode 或控件 schema。ID 沿用 account_id，不增加映射键。不同登录环境用不同 ID/显式 env，新增通用 ACP v1/stdio 程序无需修改供应商枚举。
 

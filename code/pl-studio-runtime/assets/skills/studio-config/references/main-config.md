@@ -1,6 +1,6 @@
 # Main configuration
 
-`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 36`. A missing
+`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 37`. A missing
 file uses in-memory defaults in interactive hosts; `anywk exec` requires an existing
 file and fails strictly. An invalid existing file is an error. Use Settings
 to create accounts from templates and preserve their provider-specific metadata.
@@ -168,7 +168,7 @@ This minimal API-account example requires a real credential supplied through the
 environment. Do not replace an existing file wholesale with this example:
 
 ```toml
-schema_version = 36
+schema_version = 37
 
 [models.accounts.deepseek]
 template = "deepseek"
@@ -196,7 +196,30 @@ from the URL. Optional
 Use the account editor for protocol-specific capabilities, manual model definitions
 and connection settings so their typed validation remains visible.
 
-### Account billing policy
+### Remote compaction policy
+
+Set the policy inside the Native account table, for example:
+
+```toml
+[models.accounts.my-responses-account]
+remote_compaction_policy = "disabled"
+```
+
+This snippet is a field to add to the existing account table, not a complete
+account. The default is `"auto"`; omit the field to restore Auto. Auto uses
+native remote compaction for verified official OpenAI API and Codex OAuth
+resources unless an explicit capability declaration says otherwise. Legacy
+SIWC OAuth and unknown compatible resources use text summaries by default.
+`"enabled"` attempts native compaction on Responses and returns errors without
+automatically retrying as a text summary. `"disabled"` uses text summaries but
+can still replay compatible checkpoints already in the conversation.
+
+Only Responses routes are affected. To verify the setting, reload after a file
+edit or reopen the saved Settings account, then check the actual implementation
+on a successful manual compaction. This setting does not change automatic
+compaction thresholds.
+
+## Account billing policy
 
 The optional `billing_policy` is an actual-charge policy, not the model's official
 standard price. On a Native account, omitting it selects the current inferred
@@ -471,7 +494,6 @@ credential transactions. A login or model listing does not prove quota or infere
 | --- | --- | --- |
 | `runtime.permission_mode` | `request-approval` (default), `auto-review`, `full-access` | Persisted desired value; this product currently enforces effective `full-access` |
 | `runtime.active_skills` | string array, `[]` | Explicitly active skills |
-| `runtime.openai_compaction_mode` | `remote_v2` (default), `local` | OpenAI compaction protocol selection |
 | `runtime.tool_capabilities` | boolean table | `exec`, `workspace_files`, `skills`, `mcp`, `lsp`, `ask_user` default `true`; `git` defaults `false` |
 | `delegation.mode` | `profile` (default), `automatic` | New-Thread child routing mode |
 | `delegation.preference` | `economy`, `balanced` (default), `fast` | Automatic routing preference; retained but inactive in profile mode |

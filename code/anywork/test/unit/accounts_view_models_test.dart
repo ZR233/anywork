@@ -188,11 +188,15 @@ NativeAccountDetails vmNative({
   bool hasBearerToken = true,
   account_domain.AccountAuthenticationMethod authentication =
       account_domain.AccountAuthenticationMethod.apiKey,
+  RemoteCompactionPolicy remoteCompactionPolicy = RemoteCompactionPolicy.auto,
+  bool hasResponsesModels = false,
 }) => NativeAccountDetails(
   identity: NativeAccountIdentity(id),
   name: name,
   enabled: enabled,
   authentication: authentication,
+  remoteCompactionPolicy: remoteCompactionPolicy,
+  hasResponsesModels: hasResponsesModels,
   protocol: 'open_ai',
   templateId: 'native',
   baseUrl: 'https://native.example/v1',

@@ -12,7 +12,6 @@ use any_agent::{
     },
 };
 use pl_model::{
-    completion::OpenAiCompactionMode,
     config::ResolvedModelRoute,
     runtime::{
         ThreadCompactionDecision, ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel,
@@ -28,15 +27,9 @@ use super::mode_workflow::{ModePreparation, freeze_mode_for_turn, prepare_workfl
 pub(crate) const LATEST_RECEIPT: &str = "studio.compaction.latest";
 
 /// Selects the product summary policy without changing provider capabilities.
-fn policy(
-    mode: OpenAiCompactionMode,
-    instructions: &InstructionCatalog,
-) -> ThreadCompactionOptions {
+fn policy(instructions: &InstructionCatalog) -> ThreadCompactionOptions {
     ThreadCompactionOptions {
-        strategy: match mode {
-            OpenAiCompactionMode::Local => ThreadCompactionStrategy::TextSummary,
-            OpenAiCompactionMode::RemoteV2 => ThreadCompactionStrategy::PreferNative,
-        },
+        strategy: ThreadCompactionStrategy::PreferNative,
         instructions: instructions.standalone(StandalonePurpose::Compaction),
         requirement: "请根据以上完整上下文生成压缩摘要。".into(),
         summary_prefix: "以下是此前对话的压缩摘要。".into(),
@@ -54,7 +47,6 @@ const SKILL_VIEW_FORMAT: &str = "pl.tool.skill-view";
 pub(crate) fn preparer(
     route: &ResolvedModelRoute,
     model: ThreadModel,
-    mode: OpenAiCompactionMode,
     modes: Option<crate::mode::ThreadModeManager>,
     models: &pl_model::config::AgentModelConfig,
     instructions: Arc<InstructionCatalog>,
@@ -69,7 +61,7 @@ pub(crate) fn preparer(
             .as_ref()
             .map(|effort| effort.as_str().to_owned()),
         context_window: route.context.context_window,
-        options: policy(mode, &instructions),
+        options: policy(&instructions),
         instructions,
         base_instructions: route
             .model

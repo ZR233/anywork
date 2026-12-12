@@ -9386,6 +9386,9 @@ impl SseDecode for crate::api::studio::types::settings::AccountInput {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_accountId = <String>::sse_decode(deserializer);
         let mut var_authentication = <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationIntent>::sse_decode(deserializer);
+        let mut var_remoteCompactionPolicy = <Option<
+            crate::api::studio::types::settings::BridgeRemoteCompactionPolicy,
+        >>::sse_decode(deserializer);
         let mut var_templateId = <Option<String>>::sse_decode(deserializer);
         let mut var_protocol = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
@@ -9406,6 +9409,7 @@ impl SseDecode for crate::api::studio::types::settings::AccountInput {
         return crate::api::studio::types::settings::AccountInput {
             account_id: var_accountId,
             authentication: var_authentication,
+            remote_compaction_policy: var_remoteCompactionPolicy,
             template_id: var_templateId,
             protocol: var_protocol,
             name: var_name,
@@ -10199,6 +10203,11 @@ impl SseDecode for crate::api::studio::types::settings::BridgeAccountSettingsDto
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_enabled = <bool>::sse_decode(deserializer);
         let mut var_authentication = <crate::api::studio::types::chatgpt_auth::BridgeAccountAuthenticationMethod>::sse_decode(deserializer);
+        let mut var_remoteCompactionPolicy =
+            <crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>::sse_decode(
+                deserializer,
+            );
+        let mut var_hasResponsesModels = <bool>::sse_decode(deserializer);
         let mut var_chatgptAccount = <Option<
             crate::api::studio::types::chatgpt_auth::BridgeChatGptAccountInfo,
         >>::sse_decode(deserializer);
@@ -10241,6 +10250,8 @@ impl SseDecode for crate::api::studio::types::settings::BridgeAccountSettingsDto
         return crate::api::studio::types::settings::BridgeAccountSettingsDto {
             enabled: var_enabled,
             authentication: var_authentication,
+            remote_compaction_policy: var_remoteCompactionPolicy,
+            has_responses_models: var_hasResponsesModels,
             chatgpt_account: var_chatgptAccount,
             billing_kind: var_billingKind,
             billing_policy: var_billingPolicy,
@@ -20301,6 +20312,9 @@ impl SseDecode for crate::api::studio::accounts::types::BridgePatchAccountInput 
             <crate::api::studio::accounts::types::BridgeAccountModelsPatch>::sse_decode(
                 deserializer,
             );
+        let mut var_remoteCompactionPolicy = <Option<
+            crate::api::studio::types::settings::BridgeRemoteCompactionPolicy,
+        >>::sse_decode(deserializer);
         return crate::api::studio::accounts::types::BridgePatchAccountInput {
             enabled: var_enabled,
             authentication: var_authentication,
@@ -20310,6 +20324,7 @@ impl SseDecode for crate::api::studio::accounts::types::BridgePatchAccountInput 
             protocol: var_protocol,
             secret: var_secret,
             custom_models: var_customModels,
+            remote_compaction_policy: var_remoteCompactionPolicy,
         };
     }
 }
@@ -20927,6 +20942,22 @@ impl SseDecode for crate::api::studio::types::runtime::BridgeRefreshingResource 
             operation_id: var_operationId,
             started_at: var_startedAt,
             last_checked_at: var_lastCheckedAt,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::settings::BridgeRemoteCompactionPolicy {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::settings::BridgeRemoteCompactionPolicy::Auto,
+            1 => crate::api::studio::types::settings::BridgeRemoteCompactionPolicy::Enabled,
+            2 => crate::api::studio::types::settings::BridgeRemoteCompactionPolicy::Disabled,
+            _ => unreachable!(
+                "Invalid variant for BridgeRemoteCompactionPolicy: {}",
+                inner
+            ),
         };
     }
 }
@@ -29960,6 +29991,21 @@ impl SseDecode for Option<crate::api::studio::types::updater::BridgeReadyUpdate>
     }
 }
 
+impl SseDecode for Option<crate::api::studio::types::settings::BridgeRemoteCompactionPolicy> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>::sse_decode(
+                    deserializer,
+                ),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::studio::types::presentation::BridgeResourceContentRef> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -31966,6 +32012,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::settings::Acco
         [
             self.account_id.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
+            self.remote_compaction_policy.into_into_dart().into_dart(),
             self.template_id.into_into_dart().into_dart(),
             self.protocol.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
@@ -32638,6 +32685,8 @@ impl flutter_rust_bridge::IntoDart
         [
             self.enabled.into_into_dart().into_dart(),
             self.authentication.into_into_dart().into_dart(),
+            self.remote_compaction_policy.into_into_dart().into_dart(),
+            self.has_responses_models.into_into_dart().into_dart(),
             self.chatgpt_account.into_into_dart().into_dart(),
             self.billing_kind.into_into_dart().into_dart(),
             self.billing_policy.into_into_dart().into_dart(),
@@ -44852,6 +44901,7 @@ impl flutter_rust_bridge::IntoDart
             self.protocol.into_into_dart().into_dart(),
             self.secret.into_into_dart().into_dart(),
             self.custom_models.into_into_dart().into_dart(),
+            self.remote_compaction_policy.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -45646,6 +45696,32 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::runtime::Bridg
     for crate::api::studio::types::runtime::BridgeRefreshingResource
 {
     fn into_into_dart(self) -> crate::api::studio::types::runtime::BridgeRefreshingResource {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::settings::BridgeRemoteCompactionPolicy
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Auto => 0.into_dart(),
+            Self::Enabled => 1.into_dart(),
+            Self::Disabled => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::settings::BridgeRemoteCompactionPolicy
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::settings::BridgeRemoteCompactionPolicy,
+    > for crate::api::studio::types::settings::BridgeRemoteCompactionPolicy
+{
+    fn into_into_dart(self) -> crate::api::studio::types::settings::BridgeRemoteCompactionPolicy {
         self
     }
 }
@@ -53327,6 +53403,10 @@ impl SseEncode for crate::api::studio::types::settings::AccountInput {
             self.authentication,
             serializer,
         );
+        <Option<crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>>::sse_encode(
+            self.remote_compaction_policy,
+            serializer,
+        );
         <Option<String>>::sse_encode(self.template_id, serializer);
         <String>::sse_encode(self.protocol, serializer);
         <String>::sse_encode(self.name, serializer);
@@ -53968,6 +54048,11 @@ impl SseEncode for crate::api::studio::types::settings::BridgeAccountSettingsDto
             self.authentication,
             serializer,
         );
+        <crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>::sse_encode(
+            self.remote_compaction_policy,
+            serializer,
+        );
+        <bool>::sse_encode(self.has_responses_models, serializer);
         <Option<crate::api::studio::types::chatgpt_auth::BridgeChatGptAccountInfo>>::sse_encode(
             self.chatgpt_account,
             serializer,
@@ -61825,6 +61910,10 @@ impl SseEncode for crate::api::studio::accounts::types::BridgePatchAccountInput 
             self.custom_models,
             serializer,
         );
+        <Option<crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>>::sse_encode(
+            self.remote_compaction_policy,
+            serializer,
+        );
     }
 }
 
@@ -62358,6 +62447,23 @@ impl SseEncode for crate::api::studio::types::runtime::BridgeRefreshingResource 
         <String>::sse_encode(self.operation_id, serializer);
         <i64>::sse_encode(self.started_at, serializer);
         <Option<i64>>::sse_encode(self.last_checked_at, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::settings::BridgeRemoteCompactionPolicy {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::studio::types::settings::BridgeRemoteCompactionPolicy::Auto => 0,
+                crate::api::studio::types::settings::BridgeRemoteCompactionPolicy::Enabled => 1,
+                crate::api::studio::types::settings::BridgeRemoteCompactionPolicy::Disabled => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
@@ -69310,6 +69416,18 @@ impl SseEncode for Option<crate::api::studio::types::updater::BridgeReadyUpdate>
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::types::updater::BridgeReadyUpdate>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::studio::types::settings::BridgeRemoteCompactionPolicy> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::settings::BridgeRemoteCompactionPolicy>::sse_encode(
+                value, serializer,
+            );
         }
     }
 }

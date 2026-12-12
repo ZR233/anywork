@@ -22,6 +22,7 @@ pub mod desired;
 pub mod document_wire;
 pub mod error;
 pub mod fs_util;
+pub mod legacy_document;
 pub mod mcp;
 pub mod mcp_document;
 pub mod mcp_resource;
@@ -36,7 +37,7 @@ pub mod toml_schema;
 
 pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";
 pub const STUDIO_CONFIG_DIR_NAME: &str = ".anywork";
-pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 36;
+pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 37;
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 65_536;
 
 pub use pl_model::config::{AccountId, AgentRoleId, ModelRouteConfig, ReasoningEffort};

@@ -353,13 +353,14 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
         model: model_info,
         effort: None,
         service_tier: None,
+        remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
+        compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
     };
     let model = pl_model::runtime::ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
     thread
         .set_context_preparation(Some(crate::context_preparation::preparer(
             &route,
             model,
-            pl_model::completion::OpenAiCompactionMode::Local,
             None,
             &Default::default(),
             crate::config::test_instructions(),

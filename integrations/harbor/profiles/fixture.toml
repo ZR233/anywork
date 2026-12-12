@@ -1,5 +1,5 @@
 # 仅用于离线合成任务；没有真实模型密钥或外部端点。
-schema_version = 36
+schema_version = 37
 
 [models.accounts.fixture]
 name = "Harbor fixture"
