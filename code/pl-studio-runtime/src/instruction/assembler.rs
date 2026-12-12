@@ -186,12 +186,16 @@ mod tests {
         let builtin_agents = BuiltinAgentCatalog::from_instructions(instructions.clone()).unwrap();
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio, &builtin_agents).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let assemble = |skill_catalog| {
+        let preference = instructions.delegation_preference(crate::DelegationPreference::Balanced);
+        let assemble = |skill_catalog, can_spawn: bool| {
             InstructionAssembler::assemble(InstructionAssemblyRequest {
                 catalog: &instructions,
                 instructions: None,
                 capabilities: InstructionCapabilities::for_native(
-                    |id| matches!(id, "skill_view" | "skills_list" | "spawn_agent"),
+                    |id| {
+                        matches!(id, "skill_view" | "skills_list")
+                            || (can_spawn && id == "spawn_agent")
+                    },
                     skill_catalog,
                     false,
                 ),
@@ -201,7 +205,7 @@ mod tests {
                 workspace_root: dir.path(),
                 current_dir: dir.path(),
                 workspace_documents: None,
-                delegation_preference: None,
+                delegation_preference: Some(&preference),
             })
             .unwrap()
             .trusted_text()
@@ -233,9 +237,14 @@ mod tests {
         };
         let user_only_catalog = catalog(false);
         let model_catalog = catalog(true);
-        let user_only = assemble(Some(&user_only_catalog));
-        let model_invocable = assemble(Some(&model_catalog));
-        assert_eq!(user_only, assemble(None));
+        let user_only = assemble(Some(&user_only_catalog), true);
+        let model_invocable = assemble(Some(&model_catalog), true);
+        assert_eq!(user_only, assemble(None, true));
+        assert!(user_only.contains(&preference));
+        let solo = assemble(Some(&model_catalog), false);
+        assert!(!solo.contains(&preference));
+        assert!(!solo.contains("`subagent-workflow`"));
+        assert!(solo.contains("`project-communication`"));
         for name in names {
             assert!(!user_only.contains(&format!("`{name}`")));
             assert!(model_invocable.contains(&format!("`{name}`")));
@@ -283,7 +292,7 @@ mod tests {
                 .all(|block| block.source.kind != InstructionSourceKind::RoleGuidance)
         );
         assert!(text.contains("能够直接执行和核验的简单任务优先亲自完成"));
-        assert!(text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
+        assert!(!text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
         assert!(text.contains("there is no next user Turn"));
         assert!(text.contains("Calling `return_control_now` while work remains"));

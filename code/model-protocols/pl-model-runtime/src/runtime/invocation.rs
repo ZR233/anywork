@@ -28,6 +28,7 @@ enum DispatchStage {
 // outside that future so cancellation and opening errors retain the same evidence.
 pub(super) struct AttemptDispatch<'a> {
     stage: AtomicU8,
+    budget: Option<&'a super::RunBudget>,
     progress: Option<&'a pl_model_types::model::ModelProgressSender>,
     telemetry: Option<Arc<TransportTelemetry>>,
 }
@@ -36,8 +37,10 @@ impl<'a> AttemptDispatch<'a> {
     fn new(
         progress: Option<&'a pl_model_types::model::ModelProgressSender>,
         generation: u32,
+        budget: Option<&'a super::RunBudget>,
     ) -> Self {
         Self {
+            budget,
             stage: AtomicU8::new(DispatchStage::Unsent as u8),
             progress,
             telemetry: progress
@@ -80,8 +83,16 @@ impl<'a> AttemptDispatch<'a> {
     pub(super) fn connecting(&self) {
         self.mark(DispatchStage::Connecting);
     }
-    pub(super) fn submitting(&self) {
+    pub(super) fn submitting(&self) -> pl_protocol::Result<()> {
+        // Charge here only. A WebSocket handshake and repeated route validation
+        // are not additional model requests.
+        if let Some(budget) = self.budget {
+            budget
+                .admit()
+                .map_err(|reason| PureError::LlmError(reason.to_string()))?;
+        }
         self.mark(DispatchStage::Submitted);
+        Ok(())
     }
 
     fn started(&self) -> bool {

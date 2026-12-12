@@ -81,7 +81,11 @@ impl ModelRuntime {
             Ok(prepared) => prepared,
             Err(error) => return StreamAttempt::unsent(error.into()),
         };
-        let dispatch = AttemptDispatch::new(context.progress.as_ref(), generation);
+        let dispatch = AttemptDispatch::new(
+            context.progress.as_ref(),
+            generation,
+            self.run_budget.as_ref(),
+        );
         let opening = self.stream_events(
             body,
             context.session.clone(),
@@ -243,6 +247,20 @@ impl ModelRuntime {
                 }
             }
         };
+        if let Some(budget) = dispatch.budget
+            && dispatch.submitted()
+        {
+            let usage = match &attempt.result {
+                Ok(response) => &response.accounting.usage,
+                Err(error) => &error.accounting.usage,
+            };
+            let output = usage
+                .output_tokens
+                .or_else(|| usage.total_tokens?.checked_sub(usage.input_tokens?));
+            if output.is_some() || attempt.result.is_ok() {
+                budget.settle_output(output);
+            }
+        }
         if let Some(telemetry) = &dispatch.telemetry {
             let outcome = match &attempt.result {
                 Ok(_) => ApiAttemptOutcome::Succeeded,

@@ -77,14 +77,11 @@ fn completion(reason: &str) -> CompletionInput {
 fn non_forced_unknown_target_and_disallowed_transition_return_rich_hints() {
     let mut machine = fixture_machine();
     let state = machine.state();
-    let run_id = state.current_run.as_ref().unwrap().run_id.clone();
     let revision = state.revision;
     let err_unknown = machine
         .apply_transition(
             TransitionInput {
-                expected_run_id: run_id.clone(),
-                expected_revision: revision,
-                expected_state_id: "intake".into(),
+                revision,
                 target_state_id: "nonexistent".into(),
                 force: false,
                 completion: completion("invalid target"),
@@ -109,9 +106,7 @@ fn non_forced_unknown_target_and_disallowed_transition_return_rich_hints() {
     let err_disallowed = machine
         .apply_transition(
             TransitionInput {
-                expected_run_id: run_id.clone(),
-                expected_revision: revision,
-                expected_state_id: "intake".into(),
+                revision,
                 target_state_id: "done".into(),
                 force: false,
                 completion: completion("skip directly"),
@@ -154,9 +149,7 @@ fn forced_transition_jumps_anywhere_including_out_of_final_state() {
     let jump_final = machine
         .apply_transition(
             TransitionInput {
-                expected_run_id: run_id.clone(),
-                expected_revision: 1,
-                expected_state_id: "intake".into(),
+                revision: 1,
                 target_state_id: "done".into(),
                 force: true,
                 completion: completion("force complete"),
@@ -182,9 +175,7 @@ fn forced_transition_jumps_anywhere_including_out_of_final_state() {
     let jump_back = machine
         .apply_transition(
             TransitionInput {
-                expected_run_id: run_id,
-                expected_revision: machine.state().revision,
-                expected_state_id: "done".into(),
+                revision: machine.state().revision,
                 target_state_id: "review".into(),
                 force: true,
                 completion: completion("reopen into planning"),
@@ -208,4 +199,62 @@ fn forced_transition_jumps_anywhere_including_out_of_final_state() {
     assert_eq!(run.updated_at, 102);
     assert_eq!(run.history_tail[0].transitioned_at, 101);
     assert_eq!(run.history_tail[1].transitioned_at, 102);
+}
+
+#[test]
+fn restarting_into_the_same_state_invalidates_old_transitions_even_when_forced() {
+    let mut machine = fixture_machine();
+    let revision = machine.state().revision;
+    let operation = WorkflowOperation {
+        turn_id: "turn".into(),
+        call_id: "restart".into(),
+    };
+    let restart = RestartInput {
+        revision,
+        reason: "new attempt".into(),
+    };
+    let accepted = machine
+        .apply_restart(restart.clone(), &operation, "restart-hash".into(), 101)
+        .unwrap();
+    assert!(accepted.accepted());
+    let after_restart = machine.state().clone();
+    assert_eq!(
+        after_restart.current_run.as_ref().unwrap().current_state_id,
+        "intake"
+    );
+    assert_eq!(after_restart.revision, revision + 1);
+    let replay = machine
+        .apply_restart(restart, &operation, "restart-hash".into(), 102)
+        .unwrap();
+    assert!(matches!(
+        replay,
+        WorkflowMutationResponse::Accepted {
+            code: "alreadyApplied",
+            ..
+        }
+    ));
+    let stale = machine
+        .apply_transition(
+            TransitionInput {
+                revision,
+                target_state_id: "done".into(),
+                force: true,
+                completion: completion("finished earlier run"),
+            },
+            &WorkflowOperation {
+                turn_id: "turn".into(),
+                call_id: "transition".into(),
+            },
+            "transition-hash".into(),
+            103,
+        )
+        .unwrap();
+    assert!(matches!(
+        stale,
+        WorkflowMutationResponse::Rejected {
+            code: "staleRevision",
+            ..
+        }
+    ));
+    assert_eq!(machine.state(), &after_restart);
 }

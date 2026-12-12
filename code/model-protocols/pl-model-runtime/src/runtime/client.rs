@@ -31,6 +31,7 @@ pub struct ModelRuntime {
     pub(super) billing_context: BillingContext,
     pub(super) files: Arc<BoundMethods<NativeFileIo, WirePart>>,
     pub(super) location_resolver: Option<Arc<dyn LocationResolver>>,
+    pub(super) run_budget: Option<super::RunBudget>,
     pub(super) request_admission: Option<ModelRequestAdmission>,
     context: crate::model::ModelContextResolution,
     pub(super) service_tier: Option<String>,
@@ -67,6 +68,12 @@ impl ModelRuntime {
 
     pub fn with_location_resolver(mut self, resolver: Arc<dyn LocationResolver>) -> Self {
         self.location_resolver = Some(resolver);
+        self
+    }
+
+    /// Shares the host invocation's admission counters across independently bound routes.
+    pub fn with_run_budget(mut self, budget: super::RunBudget) -> Self {
+        self.run_budget = Some(budget);
         self
     }
 
@@ -143,6 +150,7 @@ impl ModelRuntime {
             http_client,
             files: Arc::new(files),
             location_resolver: None,
+            run_budget: None,
             request_admission: None,
             billing_context: BillingContext {
                 account_id: crate::config::AccountId::new(account_id.clone())

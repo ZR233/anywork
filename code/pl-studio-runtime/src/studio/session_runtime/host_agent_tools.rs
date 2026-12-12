@@ -1,4 +1,5 @@
 //! One collaboration catalog consumed by Native and Host MCP without protocol-specific authors.
+pub(crate) mod once;
 pub(crate) mod query;
 use std::{marker::PhantomData, sync::Arc};
 
@@ -143,6 +144,9 @@ pub(crate) fn register<S: AgentToolSink>(
                 move || validation.validate_instance(),
             ),
         );
+    }
+    if !frozen_mcp && allow_spawn && once::available(&host) {
+        once::register(host.clone(), sink)?;
     }
     for kind in [
         QueryKind::Session,

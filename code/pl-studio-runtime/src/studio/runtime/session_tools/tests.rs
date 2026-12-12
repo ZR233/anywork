@@ -363,9 +363,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
         let current = host.workflow_current_json().await?;
         let transition = host.workflow_transition(
             serde_json::from_value(json!({
-                "expectedRunId": current["runId"],
-                "expectedRevision": current["revision"],
-                "expectedStateId": "triage",
+                "revision": current["revision"],
                 "targetStateId": "planning",
                 "force": true,
                 "completion": {"reason": "prepare interactions", "summary": "plan", "evidence": ["fixture"]}

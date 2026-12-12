@@ -94,6 +94,11 @@ fn run_native(runtime: &tokio::runtime::Runtime, request: PreparedExec) -> ExitC
         }
     };
     let code = report.exit_code();
+    if let Some(pl_studio_cli::CancellationSignal::Budget(reason)) = report.signal
+        && report.observation.is_none()
+    {
+        eprintln!("anywk: {reason}");
+    }
     if let Some(error) = &report.error {
         eprintln!("anywk: {error}");
     }

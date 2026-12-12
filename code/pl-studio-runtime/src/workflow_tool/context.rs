@@ -47,10 +47,10 @@ pub(crate) fn workflow_model_context_section(
             .map(|record| record.summary.as_str()),
         constraint: match run.lifecycle {
             WorkflowRunLifecycle::Active => {
-                "Use workflow_transition when the current completion criteria are met. If the snapshot is missing or stale, use workflow_current."
+                "When criteria hold, call workflow_transition alone with this revision, targetStateId and completion={reason=..., summary=...}. Use workflow_current only if the snapshot is missing."
             }
             WorkflowRunLifecycle::Terminal => {
-                "The workflow is terminal. Use workflow_restart for a new attempt."
+                "The workflow is terminal. For a new attempt call workflow_restart with this revision and reason."
             }
         },
     };

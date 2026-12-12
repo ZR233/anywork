@@ -782,9 +782,7 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     name: 'workflow_transition',
     contract: 'builtin.workflow_transition@1',
     arguments: {
-      'expectedRunId': 'preview-run',
-      'expectedRevision': 3,
-      'expectedStateId': 'implement',
+      'revision': 3,
       'targetStateId': 'verify',
       'completion': {
         'reason': '实现已完成，开始定向验证',
@@ -807,9 +805,7 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     name: 'workflow_restart',
     contract: 'builtin.workflow_restart@1',
     arguments: {
-      'expectedRunId': 'preview-run',
-      'expectedRevision': 4,
-      'expectedStateId': 'verify',
+      'revision': 4,
       'reason': '发现遗漏的错误显示场景',
     },
     toolData: ToolDataArtifactPresent({

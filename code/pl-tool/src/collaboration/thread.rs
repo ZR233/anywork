@@ -111,6 +111,9 @@ pub struct AgentSpawn {
     pub task_summary: AgentTaskSummary,
     /// 任务目标和关键约束，以及完整上下文或可访问交接文件的引用、用途与版本。二者共同覆盖已批准契约、事实、接口、责任归属和验证要求。应用层不限制长度。
     pub message: String,
+    /// Optional observations and response format. Omit for an isolated task.
+    #[serde(default)]
+    pub handoff: super::handoff::AgentHandoff,
     /// 可选的工作区相对可写目录，仅 directory Profile 接受。
     pub writable_paths: Option<Vec<String>>,
     /// 被审查的直接子智能体 agentId；review Profile 必填，其他 Profile 拒绝。宿主采用该成员的冻结工作区。

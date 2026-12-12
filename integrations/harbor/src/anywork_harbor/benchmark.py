@@ -32,6 +32,7 @@ from .render_profile import load_profile, render_profile
 HARBOR_COMMIT = "06d0e86a8cfbac213548e0caec533afc5d81ff31"
 DATASET = "terminal-bench/terminal-bench"
 DATASET_VERSION = "4.0.0"
+DEV_TIMEOUT_SECONDS = 1800
 
 
 def atomic_json(path: Path, value: dict):
@@ -144,6 +145,17 @@ def binary_identity(binary: Path, build_info: Path | None = None) -> dict:
     if info.get("binarySha256", digest) != digest:
         raise ValueError("二进制与构建声明摘要不一致")
     return {**info, "binarySha256": digest}
+
+
+def freeze_dev_deadline(directory: Path) -> None:
+    """Apply the actual developer-suite deadline to the shared, frozen task copy."""
+    path = directory / "instruction.md"
+    text = path.read_text()
+    notice = f"You have {DEV_TIMEOUT_SECONDS} seconds to complete this task."
+    text, count = re.subn(r"You have [0-9]+ seconds to complete this task\.", notice, text)
+    if not count:
+        text = f"{text.rstrip()}\n\n{notice}\n"
+    path.write_text(text)
 
 
 async def resolve_task_sources(configs, suite, requested_task_ids):
@@ -269,6 +281,8 @@ async def prepare(args) -> Path:
         destination = output / "tasks" / f"{index:04}"
         before = tree_hashes(source)
         shutil.copytree(source, destination)
+        if suite == "dev":
+            freeze_dev_deadline(destination)
         if suite == "smoke":
             if args.fixture_binary is None:
                 raise ValueError("离线 smoke 必须提供 --fixture-binary")
@@ -286,7 +300,7 @@ async def prepare(args) -> Path:
                 "contentHash": digest_object(frozen_files),
                 "taskConfig": task_config,
                 "images": image_inputs,
-                "agentTimeoutSec": 1800 if suite == "dev" else task.config.agent.timeout_sec,
+                "agentTimeoutSec": DEV_TIMEOUT_SECONDS if suite == "dev" else task.config.agent.timeout_sec,
             }
         )
     if requested_task_ids:
@@ -321,7 +335,7 @@ async def prepare(args) -> Path:
     if connection_mode == "profile" and base is not None:
         for variant in variants:
             if variant != "A":
-                profile = render_profile(base, variant, args.account, native_model, args.effort)
+                profile = render_profile(base, "B" if variant == "S" else variant, args.account, native_model, args.effort)
                 profile_path = output / f"profile-{variant}.toml"
                 profile_path.write_text(tomlkit.dumps(profile))
                 profiles[variant] = {
@@ -381,6 +395,8 @@ async def prepare(args) -> Path:
         "effort": args.effort,
         "mode": args.mode,
         "maxModelSteps": args.max_model_steps,
+        "maxInferences": args.max_inferences,
+        "maxOutputTokens": args.max_output_tokens,
         "baselineAgent": args.baseline_agent,
         "baselineVersion": args.baseline_version,
         "historySeedHash": seed_hash,
@@ -478,6 +494,9 @@ def job_config(plan, slot, output: Path, job_name: str) -> JobConfig:
             "binary_path": plan["binaryPath"],
             "mode": plan["mode"],
             "max_model_steps": plan["maxModelSteps"],
+            "no_subagents": slot["variant"] == "S",
+            "max_inferences": plan.get("maxInferences"),
+            "max_output_tokens": plan.get("maxOutputTokens"),
             "reasoning_effort": plan["effort"],
             "no_default_user_skills": True,
             "extra_skill_dirs": [skill["path"] for skill in plan["skills"]],
@@ -506,7 +525,7 @@ def job_config(plan, slot, output: Path, job_name: str) -> JobConfig:
             "kwargs": kwargs,
         }
     if plan["suite"] == "dev":
-        agent["override_timeout_sec"] = 1800
+        agent["override_timeout_sec"] = DEV_TIMEOUT_SECONDS
     return JobConfig.model_validate(
         {
             "job_name": job_name,
@@ -634,6 +653,13 @@ async def run_plan(args):
         atomic_json(state_path, state)
 
 
+def positive_count(value):
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("必须为正整数")
+    return parsed
+
+
 def positive(value):
     parsed = float(value)
     if not math.isfinite(parsed) or parsed <= 0:
@@ -679,7 +705,9 @@ def main(argv=None):
     prep.add_argument("--effort")
     prep.add_argument("--mode", default="mode.auto")
     prep.add_argument("--max-model-steps", type=int)
-    prep.add_argument("--variants", nargs="+", choices=list("ABCD"))
+    prep.add_argument("--max-inferences", type=positive_count)
+    prep.add_argument("--max-output-tokens", type=positive_count)
+    prep.add_argument("--variants", nargs="+", choices=list("ABCDS"))
     prep.add_argument("--attempts", type=int)
     prep.add_argument("--baseline-agent", default="codex")
     prep.add_argument("--baseline-version")

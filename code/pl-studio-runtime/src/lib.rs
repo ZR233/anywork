@@ -79,6 +79,7 @@ pub use config::{
 pub(crate) use config::{ModelCatalogRuntimeSnapshot, WebSearchLocation};
 pub use error_mapping::{studio_error_from_anyhow, studio_error_from_anyhow_ref};
 pub use host_mcp_assets::HostMcpSource;
+pub use pl_model::runtime::{RunBudget, RunBudgetExceeded};
 pub use pl_studio_protocol::prelude::*;
 
 pub use studio::LocationPreviewSnapshot;

@@ -224,3 +224,16 @@ async def test_resolve_only_selected_package_preserving_suite_index(tmp_path, mo
     sources = await resolve_task_sources(configs, "dev", ["suite/wanted"])
     cache.assert_awaited_once_with([selected])
     assert sources == [(1, selected, tmp_path)]
+
+
+@pytest.mark.parametrize("source", ["You have 28800 seconds to complete this task.", ""])
+def test_dev_deadline_overrides_only_the_execution_notice(tmp_path, source):
+    from anywork_harbor.benchmark import freeze_dev_deadline
+
+    task = tmp_path / "instruction.md"
+    task.write_text(f"Preserve 28800 rows.\n{source}")
+    freeze_dev_deadline(tmp_path)
+    freeze_dev_deadline(tmp_path)
+    assert task.read_text().count("You have 1800 seconds to complete this task.") == 1
+    assert "Preserve 28800 rows." in task.read_text()
+    assert "28800 seconds" not in task.read_text()

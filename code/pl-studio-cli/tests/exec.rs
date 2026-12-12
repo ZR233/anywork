@@ -762,6 +762,44 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
 }
 
 #[tokio::test]
+async fn tree_budget_denies_a_second_request_and_seals_the_run() -> Result<()> {
+    let server = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        PROMPT,
+        0,
+        program("list", "return tools.skills_list(args)", json!({})),
+    )])
+    .await?;
+    let environment = Environment::new(&server.base_url())?;
+    let directory = environment.temporary.path().join("budget-export");
+    let result = output(
+        environment
+            .command()
+            .args(["--no-subagents", "--max-inferences", "1", "--output-dir"])
+            .arg(&directory),
+    )
+    .await?;
+    assert_eq!(
+        result.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result: pl_studio_run_export::ResultV5 =
+        serde_json::from_slice(&std::fs::read(directory.join("result.json"))?)?;
+    assert_eq!(
+        result.execution_outcome,
+        Some(pl_studio_run_export::ExecutionOutcome::BudgetExceeded)
+    );
+    assert_eq!(
+        result.execution_error.context("budget reason")?.code,
+        "runBudgetExceeded"
+    );
+    assert_eq!(server.finish().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Result<()> {
     const QUESTION: &str = "Choose a CLI fixture option?";
     for (reply, expected, steps) in [
@@ -2207,5 +2245,141 @@ async fn keep_builtin_resources_preserve_uses_disk_edits_and_refresh_restores_bu
     );
 
     server.finish().await?;
+    Ok(())
+}
+
+async fn native_agent_once_fixture(
+    timeout: u32,
+    children: Vec<Reply>,
+    marker: &str,
+) -> Result<String> {
+    let question = "Locate the public entry point";
+    let mut task = format!(
+        "{question}\n\nOne-shot investigation, at most {timeout} seconds including setup. Return early with any uncertainty. Do not modify the workspace."
+    );
+    let mut handoff = pl_tool::collaboration::handoff::AgentHandoff::default();
+    handoff.require_findings();
+    handoff.append_to(&mut task)?;
+    let program_source = if children.len() == 1 {
+        "return tools.agent_once(args)"
+    } else {
+        "local ask = function() return tools.agent_once(args) end; return parallel({ask, ask})"
+    };
+    let mut steps = vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            0,
+            native_tool(
+                "discover_tools",
+                "discover-once",
+                json!({"op":"details","ids":["agent_once"]}),
+            ),
+        ),
+        Step::tool_output(
+            Protocol::ResponsesHttp,
+            "discover-once",
+            r#""id":"agent_once""#,
+            1,
+            program(
+                "once",
+                program_source,
+                json!({"task":question,"timeoutSeconds":timeout}),
+            ),
+        ),
+    ];
+    for reply in children {
+        steps.push(Step::prompt(
+            Protocol::ResponsesHttp,
+            task.clone(),
+            steps.len(),
+            reply,
+        ));
+    }
+    let parent = steps.len();
+    steps.push(Step::tool_output(
+        Protocol::ResponsesHttp,
+        "once",
+        marker,
+        parent,
+        Reply::Sse(pl_provider_fixture::responses_text(
+            "parent done",
+            "parent-done",
+            MODEL,
+        )),
+    ));
+    let server = FixtureServer::start(steps).await?;
+    let temporary = tempfile::tempdir()?;
+    let home = temporary.path().join("profile");
+    std::fs::create_dir(&home)?;
+    let result = output(
+        direct_command(&home, temporary.path(), &server.base_url())
+            .args(["--api-key-env", "ANYWK_DIRECT_TEST_KEY"])
+            .env("ANYWK_DIRECT_TEST_KEY", "one-run-synthetic-secret"),
+    )
+    .await?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(String::from_utf8(result.stdout)?, "parent done\n");
+    let requests = server.finish().await?;
+    // No extra parent turn or inline Inbox copy after consuming the direct result.
+    assert_eq!(requests.len(), parent + 1);
+    assert!(
+        !requests[parent].body["input"]
+            .to_string()
+            .contains("reportRef=studio.child.v2.")
+    );
+    observed_tool_output(&requests[parent].body, "once").context("direct result")
+}
+
+#[tokio::test]
+async fn native_agent_once_parallel_returns_each_report_once_without_an_inbox_turn() -> Result<()> {
+    let output = native_agent_once_fixture(
+        20,
+        ["ENTRY_REPORT_A", "ENTRY_REPORT_B"]
+            .into_iter()
+            .map(|id| {
+                Reply::Sse(pl_provider_fixture::responses_text(
+                    &json!({"summary":id,"findings":[],"unverified":[]}).to_string(),
+                    id,
+                    MODEL,
+                ))
+            })
+            .collect(),
+        "ENTRY_REPORT",
+    )
+    .await?;
+    let value: Value = serde_json::from_str(&output)?;
+    let answers = value.as_array().context("parallel results")?;
+    assert_eq!(answers.len(), 2);
+    let mut summaries = Vec::new();
+    for answer in answers {
+        assert_eq!(answer["completed"], true);
+        assert_eq!(answer["report"]["structured"], true);
+        summaries.push(answer["report"]["summary"].as_str().context("summary")?);
+    }
+    summaries.sort_unstable();
+    assert_eq!(summaries, ["ENTRY_REPORT_A", "ENTRY_REPORT_B"]);
+    for key in ["agentId", "reportRef"] {
+        assert!(
+            answers
+                .iter()
+                .all(|answer| answer[key].as_str().is_some_and(|s| !s.is_empty()))
+        );
+        assert_ne!(answers[0][key], answers[1][key]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_agent_once_deadline_joins_a_stalled_child_without_an_inbox_turn() -> Result<()> {
+    let reply = Reply::HangingSse(vec![json!({
+        "type":"response.created",
+        "response":{"id":"child-stalled","model":MODEL}
+    })]);
+    native_agent_once_fixture(3, vec![reply], "agent_once exceeded").await?;
     Ok(())
 }

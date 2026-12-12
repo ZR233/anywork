@@ -1,7 +1,7 @@
 //! Workflow run creation and reconciliation with a frozen graph.
 use std::sync::Arc;
 
-use super::state::{archive_run, lifecycle_for_state, validate_session_state_size};
+use super::state::{archive_run, lifecycle_for_state, next_revision, validate_session_state_size};
 use super::{CompiledWorkflowDefinition, WorkflowRun, WorkflowRunLifecycle, WorkflowSessionState};
 use crate::PureError;
 use crate::thread_mode_id::ThreadModeId;
@@ -37,7 +37,7 @@ pub(crate) fn reconcile_workflow_for_turn(
                 "Selected Mode has no workflow",
                 now,
             )?;
-            state.revision = state.revision.saturating_add(1);
+            state.revision = next_revision(&state)?;
         }
         validate_session_state_size(&state)?;
         return if is_empty_state(&state) {
@@ -62,7 +62,7 @@ pub(crate) fn reconcile_workflow_for_turn(
         if let Some(run) = state.current_run.take() {
             archive_run(&mut state, run, reason, "Started replacement run", now)?;
         }
-        let revision = state.revision.saturating_add(1);
+        let revision = next_revision(&state)?;
         let seed = format!("{identity_seed}:{reason}:{revision}");
         state.current_run = Some(new_run(&binding, replacement_lineage, &seed, now));
         state.revision = revision;

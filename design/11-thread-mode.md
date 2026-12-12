@@ -58,18 +58,16 @@
 - **`workflow_next`（只读查询）**：读取当前阶段的所有直接出边及其声明性守卫条件。
 - **`workflow_graph`（只读查询）**：读取本轮模式快照中的完整预设状态图。
 - **`workflow_history`（只读查询）**：读取当前运行实例的有序状态转换历史。
-- **`workflow_transition`（状态写入）**：通过「运行实例 ID + 修订号 + 当前阶段 ID」三重 CAS 校验完成当前阶段并跳转目标阶段。默认 `force: false`，必须沿合法的直接有向边转换；若切入非法目标，拒绝结果返回当前允许的下一阶段、全部有效状态以及可用 `force: true` 的恢复提示。显式传入 `force: true` 时，可绕过有向边拓扑与终态限制跳转至图中任意目标状态。
-- **`workflow_restart`（状态写入）**：归档当前运行实例，并按同一预设状态图从初始状态创建新的运行实例。
+- **`workflow_transition`（状态写入）**：调用方传入所见的线程工作流修订号 `revision`，宿主在对应快照中确定活动运行实例与来源阶段，完成当前阶段并跳转目标阶段。默认 `force: false`，必须沿合法的直接有向边转换；若切入非法目标，拒绝结果返回当前允许的下一阶段、全部有效状态以及可用 `force: true` 的恢复提示。显式传入 `force: true` 时，可绕过有向边拓扑与终态限制跳转至图中任意目标状态。
+- **`workflow_restart`（状态写入）**：传入 `revision` 与非空 `reason`，归档当前运行实例，并按同一预设状态图从初始状态创建新的运行实例。
 
-上述工作流工具经 Lua 调用。宿主依原 CAS 及授权接纳状态变更，多个程序的并行提交不改变状态写入的原子性。
+线程工作流的修订号在阶段转换、重启和模式切换时单调递增，修订号耗尽时拒绝写入。宿主检查调用授权及快照修订号，Native 写入仍通过扩展记录版本 CAS 保护提交，ACP 在所有者的串行事务内验证修订号。并发提交、跨重启旧请求和强制跳转均受相同检查约束。
 
-`workflow_transition` 的输入参数严格采用单一规范结构：顶层放置 CAS 期望字段与目标阶段 ID，阶段完成声明统一封装在 `completion` 对象内（包含 `reason`、`summary` 与 `evidence` 数组），不再支持将 `reason` 放在顶层的双轨格式：
+`workflow_transition` 的输入参数严格采用单一规范结构：顶层传入快照修订号与目标阶段 ID，阶段完成声明封装在 `completion` 对象内，其中 `reason` 与 `summary` 必填，`evidence` 为可选的字符串数组。
 
 ```json
 {
-  "expectedRunId": "run-...",
-  "expectedRevision": 3,
-  "expectedStateId": "working",
+  "revision": 3,
   "targetStateId": "integrating",
   "completion": {
     "reason": "计划成果已按当前实施策略交付，相关依赖与必要验证均已核对",
@@ -79,8 +77,8 @@
 }
 ```
 
-- **稳定拒绝码与自恢复引导**：非法转换返回结构化的 `accepted: false` 响应，携带稳定拒绝码（`workflowNotStarted`、`runMismatch`、`staleRevision`、`stateMismatch`、`modeSnapshotMismatch`、`invalidCompletion`、`invalidReason`、`transitionNotAllowed`、`operationIdentityConflict`）、最新规范快照、当前阶段约束提示与可直接执行的恢复动作建议。
-- **幂等键与原子提交**：写操作以 `(turnId, callId, argumentHash)` 为幂等键（完全相同的重放返回 `alreadyApplied`；同一 `turnId/callId` 传入不同参数则返回 `operationIdentityConflict`）。成功的转换由「助手工具调用 + 工具结果（内含新阶段约束提示） + 新工作流状态」在同一个线程检查点中原子提交。智能体在常规推进中直接依据宿主注入的 `pl.workflow` 投影发起 CAS 转换，仅在投影缺失或发生并发版本冲突时才按需调用 `workflow_current` / `workflow_next`。
+- **稳定拒绝码与自恢复引导**：非法转换返回结构化的 `accepted: false` 响应，携带稳定拒绝码（`workflowNotStarted`、`staleRevision`、`modeSnapshotMismatch`、`invalidCompletion`、`invalidReason`、`transitionNotAllowed`、`operationIdentityConflict`）、最新规范快照、当前阶段约束提示与可直接执行的恢复动作建议。
+- **幂等键与原子提交**：写操作以 `(turnId, callId, argumentHash)` 为幂等键（完全相同的重放返回 `alreadyApplied`；同一 `turnId/callId` 传入不同参数则返回 `operationIdentityConflict`）。成功的转换由「助手工具调用 + 工具结果（内含新阶段约束提示） + 新工作流状态」在同一个线程检查点中原子提交。智能体在常规推进中直接依据宿主注入的 `pl.workflow` 投影发起 CAS 转换，发生并发冲突时按返回的 `snapshot` 重新判断，缺少快照时才按需调用 `workflow_current` / `workflow_next`。
 
 ## 11.6 内置自动工作模式（`mode.auto`）
 

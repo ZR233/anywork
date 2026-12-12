@@ -1213,7 +1213,7 @@ fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Resul
         .context("workflow transition output schema")?;
     Ok(ToolDefinition::json(
         definition.name(),
-        const { pl_agent_tool::checked_tool_description("Complete the current workflow stage and follow an allowed next edge.\n\nRead the current run, revision and state from anywork_workflow_current. Call alone.") },
+        const { pl_agent_tool::checked_tool_description("Complete the current workflow stage and follow an allowed next edge.\n\nUse the workflow snapshot revision, targetStateId and completion with reason and summary. Call alone.") },
         compact_input_schema(definition)?.to_value(),
     )?
     .with_output_schema(output.clone())?)
@@ -1512,14 +1512,14 @@ impl pl_agent_tool::Tool for AcpWorkflowBindingTool {
                     .map_err(ToolError::new)?
             }
             WorkflowOperationKind::Transition => {
-                let args: TransitionInput = input.decode()?;
+                let args = TransitionInput::decode(&input)?;
                 self.owner
                     .workflow_transition(args, op, arg_hash)
                     .await
                     .map_err(ToolError::new)?
             }
             WorkflowOperationKind::Restart => {
-                let args: RestartInput = input.decode()?;
+                let args = RestartInput::decode(&input)?;
                 self.owner
                     .workflow_restart(args, op, arg_hash)
                     .await
