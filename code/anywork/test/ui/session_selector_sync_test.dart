@@ -439,7 +439,11 @@ void main() {
       ),
     );
     await _pasteShortcut(tester);
-    const paths = ['/clipboard/项目说明.txt', '/clipboard/diagram.png'];
+    const paths = [
+      '/clipboard/项目说明.txt',
+      '/clipboard/diagram.png',
+      '/clipboard/voice.wav',
+    ];
     clipboardReader.result.complete(const ClipboardAttachmentFiles(paths));
     await pumpClientUntil(
       tester,
@@ -448,7 +452,7 @@ void main() {
               .newThread(workspaceId)
               .attachments
               .length ==
-          2,
+          paths.length,
       'clipboard files admitted together',
     );
     expect(
@@ -456,14 +460,7 @@ void main() {
           .newThread(workspaceId)
           .attachments
           .map((item) => item.filename),
-      ['项目说明.txt', 'diagram.png'],
-    );
-    expect(
-      graph.client.drafts.attachments.state
-          .newThread(workspaceId)
-          .attachments
-          .map((item) => item.filename),
-      ['项目说明.txt', 'diagram.png'],
+      ['项目说明.txt', 'diagram.png', 'voice.wav'],
     );
     expect(drafts.state.forProject(workspaceId).text, 'abcd');
     final controller = tester.widget<TextField>(input).controller!;
@@ -494,7 +491,7 @@ void main() {
     expect(controller.selection, const TextSelection.collapsed(offset: 7));
     expect(
       graph.client.drafts.attachments.state.newThread(workspaceId).attachments,
-      hasLength(2),
+      hasLength(paths.length),
     );
 
     clipboardReader.result = Completer<ClipboardAttachment?>();

@@ -99,6 +99,20 @@ pub enum AttachmentModality {
     File,
 }
 
+impl AttachmentModality {
+    /// Local audio is retained as a file. Its MIME type selects the input codec
+    /// both on first send and when replaying the stored attachment.
+    pub fn model_modality(self, media_type: &str) -> crate::model::ModelModality {
+        use crate::model::ModelModality;
+        match self {
+            Self::Image => ModelModality::Image,
+            Self::Video => ModelModality::Video,
+            Self::File if media_type.starts_with("audio/") => ModelModality::Audio,
+            Self::File => ModelModality::File,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadAttachment {

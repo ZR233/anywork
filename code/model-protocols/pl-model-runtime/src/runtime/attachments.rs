@@ -20,7 +20,7 @@ use crate::completion::{
     AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest, ContentPart,
     MessageRole, ModelContextItem,
 };
-use crate::model::{ModelDefinition, ModelModality};
+use crate::model::ModelDefinition;
 
 #[derive(Debug)]
 pub(super) struct AttachmentPreparationError {
@@ -297,11 +297,7 @@ impl FileSources {
             .model
             .extra
             .capabilities
-            .input_capability(match input.modality {
-                AttachmentModality::Image => ModelModality::Image,
-                AttachmentModality::Video => ModelModality::Video,
-                AttachmentModality::File => ModelModality::File,
-            })
+            .input_capability(input.modality.model_modality(&input.media_type))
             .map(|cap| &cap.limits);
         let maximum = limits
             .and_then(|limits| limits.max_bytes)
@@ -470,7 +466,7 @@ impl ModelRuntime {
 mod tests {
     use super::*;
     use crate::completion::AttachmentModality;
-    use crate::model::ModelTransportProfile;
+    use crate::model::{ModelModality, ModelTransportProfile};
     use crate::runtime::ModelSession;
     use pl_model_wire::files::{FileUploadFailure, FileUploadService, UploadFailureOutcome};
     use pl_protocol::{ProviderFailure, ProviderFailureKind, RetryDisposition};

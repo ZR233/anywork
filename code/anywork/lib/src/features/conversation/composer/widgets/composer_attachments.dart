@@ -182,6 +182,9 @@ class _AttachmentReferenceRailState extends State<AttachmentReferenceRail> {
           icon: switch (attachment.modality) {
             AttachmentModalityView.image => Icons.link,
             AttachmentModalityView.video => Icons.movie_outlined,
+            AttachmentModalityView.file
+                when attachment.mediaType.startsWith('audio/') =>
+              Icons.graphic_eq,
             _ => null,
           },
           action: IconButton(

@@ -407,6 +407,65 @@ fn tiny_png() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn responses_audio_uses_inline_bytes_on_http_and_websocket() {
+    use pl_model_wire::{
+        config::ModelCatalogDiscovery, discovery::models, generic_catalog::rich_record,
+    };
+    for (protocol, transport, mime, format) in [
+        (
+            Protocol::ResponsesHttp,
+            ModelTransportProfile::responses_http(),
+            "audio/mpeg",
+            "mp3",
+        ),
+        (
+            Protocol::ResponsesWebSocket,
+            ModelTransportProfile::responses_websocket(),
+            "audio/wav",
+            "wav",
+        ),
+    ] {
+        let record = rich_record(json!({
+            "slug":"gpt-6.3-astra", "input_modalities":["text","image","audio"]
+        }))
+        .unwrap();
+        let model = models(
+            vec![record],
+            &ModelCatalogDiscovery { transport },
+            pl_model_openai::adapter::ADAPTER.discovery,
+            None,
+            &[],
+        )
+        .unwrap()
+        .remove(0);
+        let events = responses_text("heard", "audio-response", "gpt-6.3-astra");
+        let reply = if protocol == Protocol::ResponsesWebSocket {
+            Reply::WebSocket(events)
+        } else {
+            Reply::Sse(events)
+        };
+        let fixture = FixtureServer::start(vec![Step::prompt(protocol, "listen", 0, reply)])
+            .await
+            .unwrap();
+        let request = attachment_request(
+            "listen",
+            vec![0, 1, 255],
+            AttachmentModality::File,
+            &format!("clip.{format}"),
+            mime,
+        );
+        complete(&fixture, model, request, ModelSession::default()).await;
+        let requests = fixture.finish().await.unwrap();
+        assert_eq!(
+            requests[0].body["input"][0]["content"][1],
+            json!({
+                "type":"input_audio", "audio_url":format!("data:{mime};base64,AAH/")
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn responses_files_use_native_file_parts_and_preserve_the_reliable_bytes() {
     use base64::Engine;
     use pl_model::model::{MediaRepresentation, MediaWireFormat, ModelModality};

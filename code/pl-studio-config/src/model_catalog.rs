@@ -396,7 +396,7 @@ fn read_cache_file(
     }))
 }
 
-/// 在明确的缓存升级边界为当前查询身份认领退役身份（v1 指纹）的快照。
+/// 在明确的缓存升级边界为当前查询身份认领退役查询身份的快照。
 ///
 /// 顺序是认领 → 快照 → 完成：认领先落盘，因此中断后同目标可续接，而切换厂商协议后的另一
 /// 查询身份不会再导入同一份无厂商来源的旧快照。原始 `model.json` 只读，永不改写或删除。
@@ -407,9 +407,16 @@ fn import_legacy_cache(
     account: &AccountConfig,
     migrate_model: LegacyModelUpgrade,
 ) -> std::result::Result<Option<SuccessCache>, CacheWarning> {
+    let retired = query.retired_catalog_identity();
     let previous = query.previous_identity_for_migration();
     let previous_path = cache_path(directory, account_id, previous);
-    let legacy = if previous_path.try_exists().map_err(|_| CacheWarning::Read)? {
+    let legacy = if let Some(identity) = retired.as_deref()
+        && cache_path(directory, account_id, identity)
+            .try_exists()
+            .map_err(|_| CacheWarning::Read)?
+    {
+        identity
+    } else if previous_path.try_exists().map_err(|_| CacheWarning::Read)? {
         previous
     } else {
         query.legacy_v1_identity_for_migration()
@@ -528,4 +535,36 @@ pub fn query_error(error: ModelCatalogQueryError) -> Result<CatalogError> {
         ModelCatalogQueryError::CacheIdentity => CatalogError::CacheIdentity,
         ModelCatalogQueryError::UnexpectedNotModified => CatalogError::UnexpectedNotModified,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_model::{config::ModelCatalogId, protocol::providers::openai};
+
+    #[test]
+    fn catalog_version_upgrade_keeps_offline_models_without_reusing_etag() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = AccountId::new("test").unwrap();
+        let account = AccountConfig::from_bundled_catalog(
+            openai::endpoint(None),
+            ModelCatalogId::new("openai").unwrap(),
+            Vec::new(),
+        );
+        let query = ModelCatalogQuery::for_account(&account).unwrap();
+        let retired = query.retired_catalog_identity().unwrap();
+        let mut model = ModelDefinition::compatible("online");
+        model
+            .extra
+            .binding
+            .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
+        let cache = SuccessCache::new(&id, &retired, Some("old".into()), vec![model], 1, 1);
+        cache.persist(directory.path(), &id, &retired).unwrap();
+        let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported.models[0].base.slug, "online");
+        assert!(!imported.is_verified());
+        assert_eq!(imported.query_etag(), None);
+    }
 }

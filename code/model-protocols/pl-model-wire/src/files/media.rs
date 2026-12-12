@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use super::{FileUploadService, NativeFileIo, WirePart};
 use crate::{
-    completion::{AttachmentInput, AttachmentModality},
+    completion::AttachmentInput,
     model::{
         MediaMixPolicy, MediaRepresentation, MediaWireFormat, ModelDefinition, ModelInputLimits,
         ModelInputSource, ModelModality,
@@ -111,7 +111,8 @@ pub fn bind_media_with_policy(
         (LOCATION_BYTES, 1024 * 1024),
     ];
     for profile in &request.media {
-        let Some(modality) = attachment_modality(profile.modality) else {
+        let modality = profile.modality;
+        if modality == ModelModality::Text {
             continue;
         };
         let Some(capability) = model.extra.capabilities.input_capability(profile.modality) else {
@@ -186,15 +187,6 @@ fn rank(choices: &[MediaRepresentation], representation: MediaRepresentation) ->
         .map(|rank| rank as u16)
 }
 
-fn attachment_modality(modality: ModelModality) -> Option<AttachmentModality> {
-    match modality {
-        ModelModality::Image => Some(AttachmentModality::Image),
-        ModelModality::Video => Some(AttachmentModality::Video),
-        ModelModality::File => Some(AttachmentModality::File),
-        _ => None,
-    }
-}
-
 struct ModalityKeys {
     count: &'static str,
     bytes: &'static str,
@@ -203,23 +195,31 @@ struct ModalityKeys {
     costs: &'static [&'static str],
 }
 
-fn modality_keys(modality: AttachmentModality) -> ModalityKeys {
+fn modality_keys(modality: ModelModality) -> ModalityKeys {
     match modality {
-        AttachmentModality::Image => ModalityKeys {
+        ModelModality::Image => ModalityKeys {
             count: "image.count",
             bytes: "image.bytes",
             group: "image",
             methods: ["image.remote", "image.upload", "image.inline"],
             costs: &["image.count", "image.bytes", BATCH_BYTES, WIRE_BYTES, SLOTS],
         },
-        AttachmentModality::Video => ModalityKeys {
+        ModelModality::Text => unreachable!("text has no media profile"),
+        ModelModality::Audio => ModalityKeys {
+            count: "audio.count",
+            bytes: "audio.bytes",
+            group: "audio",
+            methods: ["audio.remote", "audio.upload", "audio.inline"],
+            costs: &["audio.count", "audio.bytes", BATCH_BYTES, WIRE_BYTES, SLOTS],
+        },
+        ModelModality::Video => ModalityKeys {
             count: "video.count",
             bytes: "video.bytes",
             group: "video",
             methods: ["video.remote", "video.upload", "video.inline"],
             costs: &["video.count", "video.bytes", BATCH_BYTES, WIRE_BYTES, SLOTS],
         },
-        AttachmentModality::File => ModalityKeys {
+        ModelModality::File => ModalityKeys {
             count: "file.count",
             bytes: "file.bytes",
             group: "file",
@@ -230,7 +230,7 @@ fn modality_keys(modality: AttachmentModality) -> ModalityKeys {
 }
 
 struct MediaMethod {
-    modality: AttachmentModality,
+    modality: ModelModality,
     wire: WireApi,
     media_wire: MediaWireFormat,
     representation: MediaRepresentation,
@@ -283,15 +283,16 @@ impl FileMethod<NativeFileIo, WirePart> for MediaMethod {
         let Some(preference) = preference else {
             return Ok(None);
         };
-        if self.modality != file.modality
-            || file.media_type.as_ref().is_none_or(|mime| {
-                !self.policy.media_types.is_empty()
-                    && !self
-                        .policy
-                        .media_types
-                        .iter()
-                        .any(|allowed| allowed == mime.as_ref())
-            })
+        let Some(mime) = file.media_type.as_deref() else {
+            return Ok(None);
+        };
+        if self.modality != file.modality.model_modality(mime)
+            || (!self.policy.media_types.is_empty()
+                && !self
+                    .policy
+                    .media_types
+                    .iter()
+                    .any(|allowed| allowed == mime))
             || file.dimensions.is_some_and(|(w, h)| {
                 self.policy.max_width.is_some_and(|max| w > max)
                     || self.policy.max_height.is_some_and(|max| h > max)
