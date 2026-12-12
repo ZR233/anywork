@@ -223,6 +223,9 @@ void main() {
 
   test('workspace links preserve target path semantics and reject foreign authorities', () {
     expect(workspaceLinkPath('images/a%20b+c.png#preview'), 'images/a b+c.png');
+    expect(workspaceLinkPath('图片/工作猫.png'), '图片/工作猫.png');
+    expect(workspaceLinkPath('章节/说明%20文档.md'), '章节/说明 文档.md');
+    expect(workspaceLinkPath('章节/%E8%AF%B4明.md'), '章节/说明.md');
     expect(workspaceLinkPath('docs/../a%2520b.txt'), 'docs/../a%20b.txt');
     expect(workspaceLinkPath('file:///home/a.md'), '/home/a.md');
     for (final value in [
@@ -236,6 +239,8 @@ void main() {
       'a%2fb.txt',
       'a%5cb.txt',
       '%ZZ',
+      '图片/%FF.jpg',
+      '图%2F片.png',
     ]) {
       expect(workspaceLinkPath(value), isNull, reason: value);
     }

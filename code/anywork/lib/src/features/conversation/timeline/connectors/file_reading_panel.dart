@@ -311,7 +311,14 @@ String? workspaceLinkPath(String value) {
     return null;
   }
   try {
-    path = Uri.decodeComponent(path);
+    // decodeComponent accepts ASCII only. Markdown can mix literal Unicode
+    // with escaped UTF-8 and spaces in the same path segment.
+    if (path.contains('%')) {
+      path = path.replaceAllMapped(
+        RegExp(r'[\x00-\x7f]+'),
+        (run) => Uri.decodeComponent(run[0]!),
+      );
+    }
   } on FormatException {
     return null;
   } on ArgumentError {
