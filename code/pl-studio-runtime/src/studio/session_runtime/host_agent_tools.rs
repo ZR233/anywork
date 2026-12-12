@@ -8,7 +8,10 @@ use any_agent::{
     model::ToolPresentationContract,
     tool::{
         ToolOutput,
-        opaque::{CallContext, PreparedRegistration, Registration, ToolDocumentation, ToolError},
+        opaque::{
+            CallContext, PreparedRegistration, Registration, ToolDocumentation, ToolError,
+            ToolExposure,
+        },
     },
 };
 use anyhow::Result;
@@ -25,6 +28,7 @@ use pl_studio_session::history_query::SessionInput;
 pub(crate) struct AgentToolOptions {
     pub presentation: Option<&'static str>,
     pub documentation: ToolDocumentation,
+    pub parallel: bool,
 }
 
 pub(crate) trait AgentToolSink {
@@ -74,7 +78,10 @@ impl AgentToolSink for NativeAgentTools {
     {
         let mut registration = prepared
             .attach(ToolHandle::new(tool))
-            .with_documentation(options.documentation);
+            .with_documentation(options.documentation)
+            .with_exposure(ToolExposure::Program {
+                parallel: options.parallel,
+            });
         if let Some(presentation) = options.presentation {
             registration = registration
                 .with_presentation_contract(ToolPresentationContract::new(presentation));
@@ -116,6 +123,7 @@ pub(crate) fn register<S: AgentToolSink>(
             continue;
         };
         let options = AgentToolOptions {
+            parallel: false,
             documentation: match kind {
                 AgentControlKind::Interrupt => ToolDocumentation::OnDemand,
                 AgentControlKind::Send
@@ -197,6 +205,7 @@ fn register_query_kind<S: AgentToolSink>(
     let prepared = sink.prepare(
         &definition,
         AgentToolOptions {
+            parallel: false,
             documentation: ToolDocumentation::OnDemand,
             presentation: match kind {
                 QueryKind::Session => Some("builtin.read_agent_session@1"),

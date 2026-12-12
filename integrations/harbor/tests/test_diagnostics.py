@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from anywork_harbor.artifacts import CompletionOriginal, read_and_validate_run_artifacts
 from anywork_harbor.diagnostics import (
+    _agent_once_timing,
     aggregate_diagnostics,
     extract_baseline_metrics,
     extract_native_metrics,
@@ -91,7 +92,9 @@ def test_tool_handoffs_nested_calls_and_retries_are_distinct(archive):
     parent, child = tree["threads"]
     assert parent["referenceCostUsd"] == "0.00012"
     assert parent["tokens"]["output"] == 50
-    assert parent["sumAgentOnceMs"] == 2100
+    assert parent["sumAgentOnceMs"] == parent["activeAgentOnceMs"] == 2100
+    assert parent["parallelAgentOnceMs"] == 0
+    assert child["activeAgentOnceMs"] is None
     assert child["role"] == "executor"
     assert child["referenceCostUsd"] is None
     assert child["sumExplicitWaitMs"] is None
@@ -137,3 +140,14 @@ def test_mixed_error_rate_remains_unknown_when_baseline_has_no_terminal_states(t
     metrics = aggregate_diagnostics([baseline, native])
     assert metrics["toolCalls"] == 2
     assert metrics["toolErrorRate"] is None
+
+
+def test_agent_once_time_counts_concurrent_intervals_once():
+    assert _agent_once_timing([(5, 7), (0, 6), (3, 8), (8, 12), (20, 21)]) == {
+        "sumAgentOnceMs": 18,
+        "activeAgentOnceMs": 13,
+        "parallelAgentOnceMs": 4,
+    }
+    assert _agent_once_timing([(2, 2)])["activeAgentOnceMs"] == 0
+    for invalid in [(None, 5), (2, None), (5, 4)]:
+        assert all(v is None for v in _agent_once_timing([(0, 3), invalid]).values())
