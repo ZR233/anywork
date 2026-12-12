@@ -158,7 +158,7 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
         "tools.agent_once{task='Locate the public entry point'}"
     };
     let description = format!(
-        "Run a bounded one-shot explorer and return its findings directly.\n{usage} returns {{agentId,reportRef,completed,report}}. Independent checks can run in parallel. Specify the target and what evidence suffices. The host supplies the report format (summary, findings, unverified). You can pass prior observations as handoff={{evidence={{{{source=path,summary=observation}}}}}}. No Inbox copy or follow-up. Use spawn_agent for ongoing collaboration."
+        "Run a bounded one-shot explorer and return its findings directly.\n{usage} returns {{agentId,reportRef,completed,report}}. Independent checks can run in parallel. Name the exact targets and what evidence suffices. Ask for facts in the built-in report (summary, findings, unverified). Format the final answer yourself. You can pass prior observations as handoff={{evidence={{{{source=path,summary=observation}}}}}}. No Inbox copy or follow-up. Use spawn_agent for ongoing collaboration."
     );
     let definition = ToolDefinition::json("agent_once", description, schema)?
         .with_output_schema(pl_agent_tool::typed::output_schema_for::<Output>())?;
