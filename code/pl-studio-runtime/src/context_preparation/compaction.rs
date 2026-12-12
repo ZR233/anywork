@@ -194,7 +194,10 @@ impl StudioCompaction {
             .ptr_eq(&source_context.records);
         let repaired_document =
             super::facts::reconcile_project_document(&mut request, &mut source_context);
-        let facts = current_facts(&request, mode.as_deref(), self.supports_function_calling)?;
+        let mut facts = current_facts(&request, mode.as_deref(), self.supports_function_calling)?;
+        if self.supports_function_calling {
+            super::targets::refresh(&request, &mut facts).await;
+        }
         inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
         let (previous_summary, handoff) = if request.compaction_applied {
             (None, None)

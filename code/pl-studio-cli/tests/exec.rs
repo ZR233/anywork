@@ -697,10 +697,11 @@ async fn native_cli_waits_for_startup_catalog_before_first_request() -> Result<(
 
 #[tokio::test]
 async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text() -> Result<()> {
+    let prompt = "In ./inputs, inspect report.csv";
     let answer = "最终输出🙂".repeat(24_000);
     let server = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
-        PROMPT,
+        prompt,
         0,
         Reply::Sse(pl_provider_fixture::responses_text(
             &answer, "cli-done", MODEL,
@@ -708,6 +709,11 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
     )])
     .await?;
     let environment = Environment::new(&server.base_url())?;
+    std::fs::create_dir(environment.task.join("inputs"))?;
+    std::fs::write(
+        environment.task.join("inputs/report.csv"),
+        "private_file_body",
+    )?;
     let original_config = std::fs::read(environment.home.join("config.toml"))?;
     let mut command = {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
@@ -734,7 +740,7 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
     };
     let mut child = command.spawn()?;
     let mut input = child.stdin.take().context("stdin")?;
-    input.write_all(PROMPT.as_bytes()).await?;
+    input.write_all(prompt.as_bytes()).await?;
     input.shutdown().await?;
     drop(input);
     let result = tokio::time::timeout(Duration::from_secs(90), child.wait_with_output()).await??;
@@ -757,6 +763,9 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
         1,
         "a fixed title must not invoke another model"
     );
+    let body = requests[0].body.to_string();
+    assert!(body.contains("mtimeMs"));
+    assert!(!body.contains("private_file_body"));
     assert_native_model_tools(&requests);
     Ok(())
 }
@@ -2253,9 +2262,9 @@ async fn native_agent_once_fixture(
     children: Vec<Reply>,
     marker: &str,
 ) -> Result<String> {
-    let question = "Locate the public entry point";
+    let question = "Locate the public entry point in entry.rs";
     let mut task = format!(
-        "{question}\n\nOne-shot investigation, at most {timeout} seconds including setup. Start with the requested check on known targets. Combine related reads in one pass when possible. Skip preliminary inventory unless needed. Return early with any uncertainty. Do not modify the workspace."
+        "{question}\n\nOne-shot investigation, at most {timeout} seconds including setup. Do not modify the workspace. This call ends with your report. Return any decision needed from the parent in unverified."
     );
     let mut handoff = pl_tool::collaboration::handoff::AgentHandoff::default();
     handoff.require_findings();
@@ -2312,6 +2321,7 @@ async fn native_agent_once_fixture(
     ));
     let server = FixtureServer::start(steps).await?;
     let temporary = tempfile::tempdir()?;
+    std::fs::write(temporary.path().join("entry.rs"), "private_file_body")?;
     let home = temporary.path().join("profile");
     std::fs::create_dir(&home)?;
     let result = output(
@@ -2327,6 +2337,12 @@ async fn native_agent_once_fixture(
     );
     assert_eq!(String::from_utf8(result.stdout)?, "parent done\n");
     let requests = server.finish().await?;
+    for child in &requests[2..parent] {
+        let body = child.body.to_string();
+        assert!(body.contains("Existing workspace targets at task start"));
+        assert!(body.contains("mtimeMs"));
+        assert!(!body.contains("private_file_body"));
+    }
     // No extra parent turn or inline Inbox copy after consuming the direct result.
     assert_eq!(requests.len(), parent + 1);
     assert!(

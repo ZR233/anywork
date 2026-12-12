@@ -63,7 +63,7 @@ impl Input {
             profile_id: PROFILE.into(),
             task_summary: title.try_into()?,
             message: format!(
-                "{}\n\nOne-shot investigation, at most {} seconds including setup. Start with the requested check on known targets. Combine related reads in one pass when possible. Skip preliminary inventory unless needed. Return early with any uncertainty. Do not modify the workspace.",
+                "{}\n\nOne-shot investigation, at most {} seconds including setup. Do not modify the workspace. This call ends with your report. Return any decision needed from the parent in unverified.",
                 self.task, self.timeout_seconds
             ),
             handoff: self.handoff,
@@ -158,7 +158,7 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
         "tools.agent_once{task='Locate the public entry point'}"
     };
     let description = format!(
-        "Run a bounded one-shot explorer and return its findings directly.\n{usage} returns {{agentId,reportRef,completed,report}}. Reuse evidence with handoff.evidence. Use parallel for independent checks. Ask only for the needed result and evidence. Avoid redundant cross-checks. No Inbox copy or follow-up. Use spawn_agent for ongoing collaboration."
+        "Run a bounded one-shot explorer and return its findings directly.\n{usage} returns {{agentId,reportRef,completed,report}}. Independent checks can run in parallel. State the intended outcome and what evidence suffices. Preserve essential qualifiers, scope and disclosure limits when the task is read on its own. The built-in report uses summary, findings and unverified. Format the final answer yourself. You can pass prior observations as handoff={{evidence={{{{source=path,summary=observation}}}}}}. No Inbox copy or follow-up. Use spawn_agent for ongoing collaboration."
     );
     let definition = ToolDefinition::json("agent_once", description, schema)?
         .with_output_schema(pl_agent_tool::typed::output_schema_for::<Output>())?;

@@ -87,9 +87,9 @@ impl AgentHandoff {
             message.push_str(
                 r#"
 
-Return only a concise JSON object (up to 6144 UTF-8 bytes) with this shape:
+Return one bare JSON object (up to 6144 UTF-8 bytes). No Markdown fences or surrounding text.
 {"summary":"short conclusion","findings":[{"issue":"new finding","evidence":"location or observation"}],"unverified":["remaining uncertainty"]}
-Use [] for empty lists. Prioritize actionable findings. Omit the activity log."#,
+Put the requested facts in summary. Use [] for empty lists. Include only relevant findings and uncertainties."#,
             );
         }
         Ok(())

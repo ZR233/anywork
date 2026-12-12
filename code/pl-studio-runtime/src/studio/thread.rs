@@ -62,7 +62,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "simple",
         title: "直接处理",
-        instructions: "轻量交付遵循既有设计的修复、维护或已授权操作，无需 Plan。主智能体优先亲自执行并核验明确的简单操作，直接执行更经济时不选模、不派发；仅在有实际收益时委派，按风险安排必要验收。遇到局部缺口先查证再询问用户；若发现需要调整设计或深入规划，保留现场并转入 planning。仅要求分析时只交付结论。",
+        instructions: "轻量交付遵循既有设计的修复、维护或已授权操作，无需 Plan。简单操作通常可直接执行，按风险安排必要验收。遇到局部缺口先查证再询问用户；若发现需要调整设计或深入规划，保留现场并转入 planning。仅要求分析时只交付结论。",
         completion_criteria: &["已完成用户要求的交付与适用验证，或因需重新规划转入 planning。"],
         kind: WorkflowStateKind::Atomic,
     },

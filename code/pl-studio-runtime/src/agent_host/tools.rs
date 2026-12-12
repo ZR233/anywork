@@ -90,6 +90,24 @@ pub(crate) fn execution_facts(domains: &ThreadExecutionDomains) -> Vec<RuntimeFa
         if alias.is_some() {
             continue;
         }
+        if summary.commands
+            && matches!(summary.status, ExecutionDomainStatus::Ready)
+            && domains
+                .lease(domain)
+                .is_ok_and(|lease| lease.executor().is_local())
+        {
+            let commands = ["python3", "python", "git", "rg", "node", "cargo", "uv"]
+                .into_iter()
+                .filter(|cmd| which::which(cmd).is_ok())
+                .collect::<Vec<_>>();
+            if !commands.is_empty() {
+                let _ = writeln!(
+                    platform,
+                    "  Found on local PATH at setup (no version probe): {}",
+                    commands.join(", ")
+                );
+            }
+        }
         let layout = domains
             .lease(domain)
             .ok()
