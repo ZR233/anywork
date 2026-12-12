@@ -1,4 +1,7 @@
-import 'package:anywork_client/models.dart' show StudioFailureCode;
+import 'dart:convert';
+
+import 'package:anywork_client/models.dart'
+    show StudioFailure, StudioFailureCode, StudioFailureReason;
 
 import '../../rust/api/studio/types/error.dart' as frb_error;
 
@@ -28,4 +31,28 @@ StudioFailureCode studioFailureCodeFromBridge(frb_error.BridgeErrorCode code) {
     frb_error.BridgeErrorCode.update => StudioFailureCode.update,
     frb_error.BridgeErrorCode.internal => StudioFailureCode.internal,
   };
+}
+
+StudioFailure studioFailureFromBridge(frb_error.BridgeError bridge) =>
+    StudioFailure(
+      code: studioFailureCodeFromBridge(bridge.code),
+      message: bridge.message,
+      retryable: bridge.retryable,
+      correlationId: bridge.correlationId,
+      detailsJson: bridge.detailsJson,
+      reason: _failureReasonFromDetails(bridge.detailsJson),
+    );
+
+/// Typed reason 只从结构化详情里的 `reason` 标签读取，不解析提示文本。
+StudioFailureReason? _failureReasonFromDetails(String? detailsJson) {
+  if (detailsJson == null) return null;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(detailsJson);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map) return null;
+  final label = decoded['reason'];
+  return label is String ? StudioFailureReason.fromLabel(label) : null;
 }

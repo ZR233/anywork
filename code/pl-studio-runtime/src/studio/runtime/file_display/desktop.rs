@@ -154,15 +154,36 @@ impl StudioRuntime {
             files.validate_deferred_file(&target).await?;
             target
         } else {
+            let mut relative = request.path.as_str();
             let base = if let Some(source) = request.document {
                 let source = files.resolve_query_path(&source, true).await?;
-                executor
+                let mut directory = executor
                     .parent_path(&source)?
-                    .context("Missing document directory")?
+                    .context("Missing document directory")?;
+                // Walk only the verified document ancestry. Never collapse an
+                // unverified child/.. pair or relax the backend's link policy.
+                while let Some((component, rest)) = relative.split_once('/') {
+                    match component {
+                        "." => {}
+                        ".." => {
+                            directory = executor
+                                .parent_path(&directory)?
+                                .context("Missing parent directory")?;
+                            ensure!(
+                                executor.relative_path(&root, &directory)?.is_some(),
+                                "File outside workspace"
+                            );
+                        }
+                        _ => break,
+                    }
+                    ensure!(!rest.starts_with('/'), "Invalid relative path");
+                    relative = rest;
+                }
+                directory
             } else {
                 root.clone()
             };
-            let path = executor.join_path(&base, &request.path)?;
+            let path = executor.join_path(&base, relative)?;
             files.defer_file(path.as_str()).await?
         };
         let path = executor.path(&target.canonical_path)?;

@@ -465,6 +465,17 @@ async fn desktop_reads_relative_to_document_and_keeps_copies_independent() -> Re
             })
         };
         let doc = read(DesktopAction::Text, "manual/index.md", None, None).await?;
+        let linked = |path: &str| {
+            read(
+                DesktopAction::Text,
+                path,
+                Some(doc.source.clone()),
+                Some(doc.connection.clone()),
+            )
+        };
+        assert_eq!(linked("../notes.txt").await?.bytes, b"root");
+        assert!(linked("../../config.toml").await.is_err());
+        assert!(linked("missing/../notes.txt").await.is_err());
         let text = read(
             DesktopAction::Text,
             "notes.txt",

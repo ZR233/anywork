@@ -4,6 +4,8 @@ import 'package:anywork_client/desktop_files.dart';
 
 import '../../domain/timeline_file_download.dart';
 import '../../rust/api/studio/handlers/file_download.dart' as native;
+import '../../rust/api/studio/types/error.dart' show BridgeError;
+import 'studio_bridge_error.dart';
 
 class FrbTimelineFileDownload implements TimelineFileDownload {
   FrbTimelineFileDownload._(this._handle) {
@@ -112,34 +114,38 @@ class FrbDesktopFiles implements DesktopFiles {
     FileReceipt? receipt,
   }) async {
     await _ready();
-    final value = await native.desktopFile(
-      request: native.BridgeDesktopRequest(
-        threadId: threadId,
-        action: switch (action) {
-          DesktopAction.status => native.BridgeDesktopAction.status,
-          DesktopAction.mount => native.BridgeDesktopAction.mount,
-          DesktopAction.unmount => native.BridgeDesktopAction.unmount,
-          DesktopAction.text => native.BridgeDesktopAction.text,
-          DesktopAction.image => native.BridgeDesktopAction.image,
-          DesktopAction.open => native.BridgeDesktopAction.open,
-          DesktopAction.copy => native.BridgeDesktopAction.copy,
-          DesktopAction.reveal => native.BridgeDesktopAction.reveal,
-        },
-        path: path,
-        connection: base?.connection,
-        document: base?.document,
-        itemId: receipt?.itemId,
-        index: receipt?.index,
-      ),
-    );
-    return DesktopFile(
-      source: value.source,
-      connection: value.connection,
-      bytes: value.bytes,
-      path: value.path,
-      copyReason: value.copyReason,
-      enabled: value.enabled,
-      remote: value.remote,
-    );
+    try {
+      final value = await native.desktopFile(
+        request: native.BridgeDesktopRequest(
+          threadId: threadId,
+          action: switch (action) {
+            DesktopAction.status => native.BridgeDesktopAction.status,
+            DesktopAction.mount => native.BridgeDesktopAction.mount,
+            DesktopAction.unmount => native.BridgeDesktopAction.unmount,
+            DesktopAction.text => native.BridgeDesktopAction.text,
+            DesktopAction.image => native.BridgeDesktopAction.image,
+            DesktopAction.open => native.BridgeDesktopAction.open,
+            DesktopAction.copy => native.BridgeDesktopAction.copy,
+            DesktopAction.reveal => native.BridgeDesktopAction.reveal,
+          },
+          path: path,
+          connection: base?.connection,
+          document: base?.document,
+          itemId: receipt?.itemId,
+          index: receipt?.index,
+        ),
+      );
+      return DesktopFile(
+        source: value.source,
+        connection: value.connection,
+        bytes: value.bytes,
+        path: value.path,
+        copyReason: value.copyReason,
+        enabled: value.enabled,
+        remote: value.remote,
+      );
+    } on BridgeError catch (error) {
+      throw studioFailureFromBridge(error);
+    }
   }
 }
