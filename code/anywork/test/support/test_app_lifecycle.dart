@@ -4,6 +4,8 @@ import 'package:anywork_client/observation_requests.dart';
 import 'dart:async';
 
 import 'package:anywork/src/app/app_graph.dart';
+import 'package:anywork/src/domain/timeline_file_download.dart';
+import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork/src/app/studio_startup_host.dart';
 import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart';
 import 'package:anywork_client/accounts_ports.dart';
@@ -147,6 +149,8 @@ AppGraph testAppGraph({
   AcpBusinessPort? acpBusinessPort,
   AgentStatisticsPort? agentStatistics,
   StudioStartupHost? startupHost,
+  DesktopFiles? desktopFiles,
+  TimelineFileDownloadStart Function(String)? fileDownloads,
   ObservationTransport? observationTransport,
 }) {
   final root = _transportRoot(transport);
@@ -178,6 +182,8 @@ AppGraph testAppGraph({
     acpPort: acpPort,
     acpBusinessPort: acpBusinessPort,
     startupHost: startupHost,
+    desktopFiles: desktopFiles,
+    fileDownloads: fileDownloads,
   );
 }
 

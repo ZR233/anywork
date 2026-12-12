@@ -342,9 +342,14 @@ async fn exercise(manager: &SshManager, remote_path: &str, artifacts: &Path) -> 
         ] {
             let FileDisplayResult::Ready { resource, filename, modality:actual, origin } = &receipt.files[index]
                 else { anyhow::bail!("expected success at index {index}: {:?}", receipt.files[index]); };
-            ensure!(filename == name && *actual == modality && matches!(origin, FileDisplayOrigin::Remote),
+            ensure!(filename == name && *actual == modality && matches!(origin, FileDisplayOrigin::Remote { .. }),
                 "remote result lost order/name/modality or exposed a local path");
-            ensure!(serde_json::to_value(origin)? == serde_json::json!({"kind":"remote"}));
+            let expected_origin = if name == "report.md" {
+                serde_json::json!({"kind":"remote","document":name})
+            } else {
+                serde_json::json!({"kind":"remote"})
+            };
+            ensure!(serde_json::to_value(origin)? == expected_origin);
             ensure!(resource.byte_len() == expected.len() as u64);
             let bytes = retained_bytes(&media, resource)?;
             ensure!(&bytes == expected, "download did not use the archived original");

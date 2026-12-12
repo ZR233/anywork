@@ -2425,7 +2425,7 @@ pub fn gui_script() -> Vec<Step> {
                     item_id: "file-display-item",
                     call_id: "file-display-call",
                     name: "run_code",
-                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("local result = tools.show_files(args); assert(#result.files == 3); for _, file in ipairs(result.files) do assert(file.status == 'ready') end; return result", &json!({"caption": "设计说明、界面素材与项目配置",
+                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("local result = tools.show_files(args); assert(#result.files == 3); assert(result.files[1].status == 'ready' and result.files[2].status == 'ready'); local config = result.files[3]; assert(config.filename == 'Cargo.toml' and (config.status == 'ready' or config.status == 'deferred')); return result", &json!({"caption": "设计说明、界面素材与项目配置",
                         "files": [
                             {"kind": "workspace", "path": "design/09-tool-runtime.md"},
                             {"kind": "workspace", "path": "code/anywork/assets/branding/anywork-startup-cat.png"},

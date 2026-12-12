@@ -219,7 +219,7 @@ class _FileReadingPanelState extends ConsumerState<FileReadingPanel> {
       imageBuilder: (_, url) =>
           links?.image(url) ?? TimelineRemoteImageConnector(url: url),
     );
-    if (links == null) return markdown;
+    if (links == null || widget.request.resource != null) return markdown;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -332,6 +332,27 @@ class WorkspaceLinks {
   final String threadId;
   final bool Function() active;
   final DesktopSource? base;
+
+  /// Keep the archived text readable even when its live workspace is gone.
+  Future<WorkspaceLinks?> forSnapshot(
+    String document, {
+    required bool remote,
+  }) async {
+    if (!active()) return null;
+    try {
+      final status = await files.access(threadId, DesktopAction.status);
+      if (!active() || status.remote != remote) return null;
+      return WorkspaceLinks(
+        files,
+        threadId,
+        active,
+        base: (document: document, connection: status.connection),
+      );
+    } on Exception {
+      return null;
+    }
+  }
+
   bool accepts(String raw) => workspaceLinkPath(raw) != null;
   Widget image(String raw) {
     final path = workspaceLinkPath(raw);

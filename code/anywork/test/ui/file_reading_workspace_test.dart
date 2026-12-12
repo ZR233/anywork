@@ -29,6 +29,8 @@ import '../support/test_statistics_feed.dart';
 const _document = '# Read after row unmount';
 
 class _AttachmentTransport extends RecordingDemoTransport {
+  _AttachmentTransport(this.remote);
+  final bool remote;
   final reads = <(String, String)>[];
   final bytes = Completer<Uint8List>();
 
@@ -102,7 +104,9 @@ class _AttachmentTransport extends RecordingDemoTransport {
                     'bytes': utf8.encode(_document).length,
                     'mediaType': 'text/markdown',
                   },
-                  'origin': {'kind': 'archive'},
+                  'origin': remote
+                      ? {'kind': 'remote', 'document': 'docs/notes.md'}
+                      : {'kind': 'archive'},
                 },
               ],
             }),
@@ -244,11 +248,16 @@ void main() {
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1200, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        final transport = _AttachmentTransport();
+        final transport = _AttachmentTransport(!revokeDuringRead);
+        final desktop = _DocumentFiles();
         final graph = testAppGraph(
           statisticsFeed: const TestStatisticsFeedPort(),
           transport: transport,
           clientId: 'file-reading-workspace',
+          desktopFiles: desktop,
+          fileDownloads: (_) =>
+              ({required itemId, required index, required destination}) =>
+                  throw UnimplementedError(),
         );
         await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
         await pumpClientFuture(
@@ -329,6 +338,18 @@ void main() {
         await tester.tap(find.text('notes.md'));
         await tester.pump();
         await tester.pump();
+        final request = tester
+            .widget<FileReadingPanel>(find.byType(FileReadingPanel))
+            .request;
+        if (revokeDuringRead) {
+          expect(request.links, isNull);
+          expect(desktop.reads, isEmpty);
+        } else {
+          expect(request.links?.base, (
+            connection: 'original',
+            document: 'docs/notes.md',
+          ));
+        }
         expect(find.textContaining('ancestor'), findsNothing);
         expect(transport.reads, [('thread-main', 'notes')]);
         final panel = tester.state(find.byType(FileReadingPanel));
