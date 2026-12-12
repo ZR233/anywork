@@ -2253,7 +2253,7 @@ async fn native_agent_once_fixture(
     children: Vec<Reply>,
     marker: &str,
 ) -> Result<String> {
-    let question = "Locate the public entry point";
+    let question = "Locate the public entry point in entry.rs";
     let mut task = format!(
         "{question}\n\nOne-shot investigation, at most {timeout} seconds including setup. Start with the requested check on known targets. Combine related reads in one pass when possible. Skip preliminary inventory unless needed. Return early with any uncertainty. Do not modify the workspace."
     );
@@ -2312,6 +2312,7 @@ async fn native_agent_once_fixture(
     ));
     let server = FixtureServer::start(steps).await?;
     let temporary = tempfile::tempdir()?;
+    std::fs::write(temporary.path().join("entry.rs"), "private_file_body")?;
     let home = temporary.path().join("profile");
     std::fs::create_dir(&home)?;
     let result = output(
@@ -2327,6 +2328,12 @@ async fn native_agent_once_fixture(
     );
     assert_eq!(String::from_utf8(result.stdout)?, "parent done\n");
     let requests = server.finish().await?;
+    for child in &requests[2..parent] {
+        let body = child.body.to_string();
+        assert!(body.contains("Existing workspace targets at task start"));
+        assert!(body.contains("mtimeMs"));
+        assert!(!body.contains("private_file_body"));
+    }
     // No extra parent turn or inline Inbox copy after consuming the direct result.
     assert_eq!(requests.len(), parent + 1);
     assert!(
