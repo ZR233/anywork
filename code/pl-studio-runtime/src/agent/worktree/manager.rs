@@ -288,7 +288,13 @@ impl WorktreeManager {
                     "registration does not name the existing managed checkout".into(),
                 ));
             }
-            let site = self.git_common_dir(&handle.path).await?;
+            let site = match self.git_common_dir(&handle.path).await {
+                // A redirected or bare checkout cannot establish the managed identity.
+                Err(WorktreeError::Embedded(pl_git::Failure::Unsupported(reason))) => {
+                    return Err(WorktreeError::IdentityMismatch(reason));
+                }
+                result => result?,
+            };
             let repository = self.git_common_dir(&self.repo_root).await?;
             if site.is_none() || site != repository {
                 return Err(WorktreeError::IdentityMismatch(

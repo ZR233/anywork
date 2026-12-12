@@ -93,13 +93,15 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(host.files().is_same_binding(&cached.files()));
     drop(cached);
+    let backend =
+        pl_tool::execution::ExecutorExecutionBackend::new(host.execution.executor().clone());
     let files = Arc::new(host.files().clone());
     if scope == "lsp" {
         // A focused protocol entry, independent of unrelated command/capture-layout checks.
         // The default full suite below remains unchanged.
         let observed = async {
             let environment = run_remote(
-                &host.git(),
+                &backend,
                 host.files().canonical_path(),
                 vec!["sh".into(), "-c".into(), "printf '%s' \"$PATH\"".into()],
             )
@@ -369,7 +371,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
     }
 
     let environment = run_remote(
-        &host.git(),
+        &backend,
         host.files().canonical_path(),
         vec!["sh".into(), "-c".into(), "printf '%s' \"$PATH\"".into()],
     )
@@ -398,7 +400,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         .await?;
     if let Ok(tool) = std::env::var("PURE_SSH_TEST_TOOL") {
         let output = run_remote(
-            &host.git(),
+            &backend,
             host.files().canonical_path(),
             vec![tool, "--version".into()],
         )
@@ -442,7 +444,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
 
     // Git/worktree 没有归档读者，直传结果不应继承 exec 的磁盘额度。
     let large = run_remote(
-        &host.git(),
+        &backend,
         host.files().canonical_path(),
         vec![
             "sh".into(),
@@ -452,7 +454,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
     )
     .await?;
     anyhow::ensure!(large.status == 0 && large.stdout.len() == 20_000_000);
-    validate_git(&host.git(), files.as_ref()).await?;
+    validate_git(&backend, files.as_ref()).await?;
     validate_skills(files.clone()).await?;
     validate_image_bytes(files.as_ref()).await?;
     validate_lsp_backend(host.clone(), files.as_ref()).await?;
@@ -1201,7 +1203,7 @@ root = "{workspaceRoot}/init"
     let execution = host.execution.clone();
     let sample = || async {
         run_remote(
-            &execution.git(),
+            &pl_tool::execution::ExecutorExecutionBackend::new(execution.executor().clone()),
             execution.root(),
             vec![
                 "sh".into(),
