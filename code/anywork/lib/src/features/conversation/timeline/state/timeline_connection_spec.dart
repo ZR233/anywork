@@ -70,6 +70,9 @@ final class TimelineConnectionSpec {
     final recoverable = data['recoverable'] == true;
     final outcome = switch (stateRaw) {
       'reconnected' => TimelineConnectionOutcome.recovered,
+      // SSH recovery requires an explicit reconnect, including for old events.
+      _ when scope == TimelineConnectionScope.ssh =>
+        TimelineConnectionOutcome.disconnected,
       _ when recoverable => TimelineConnectionOutcome.reconnecting,
       _ => TimelineConnectionOutcome.disconnected,
     };
@@ -179,13 +182,18 @@ final class TimelineConnectionSpec {
         l10n.timelineConnectionGenericDisconnected,
     };
 
-    final reasonSummary = localizedReasonKind(l10n, reasonKind);
+    final reasonSummary = localizedReasonKind(
+      l10n,
+      scope == TimelineConnectionScope.ssh && code == 'sshDisconnected'
+          ? code
+          : reasonKind,
+    );
 
     final durationLabel = formatConnectionDuration(l10n, durationMs);
     final pills = <String>[
-      if (outcome == TimelineConnectionOutcome.reconnecting &&
+      if (outcome == TimelineConnectionOutcome.disconnected &&
           scope == TimelineConnectionScope.ssh)
-        l10n.timelineConnectionPillRecoverable,
+        '${l10n.sidebarSettings} → ${l10n.settingsSshTab} → ${l10n.settingsSshReconnect}',
       ?durationLabel,
     ];
 

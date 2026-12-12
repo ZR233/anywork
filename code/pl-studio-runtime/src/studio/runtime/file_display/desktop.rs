@@ -113,7 +113,11 @@ impl StudioRuntime {
                 .connection
                 .as_ref()
                 .is_none_or(|expected| expected == &connection),
-            "Workspace changed"
+            crate::StudioError::new(
+                crate::StudioErrorCode::Conflict,
+                "Workspace connection changed. Reopen the document from the conversation.",
+                false,
+            )
         );
         let root = executor.path(files.canonical_path())?;
         let remote = !executor.is_local();

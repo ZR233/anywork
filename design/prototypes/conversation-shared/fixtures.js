@@ -1022,14 +1022,14 @@
       {
         id: 'conn-hist-ssh-disc',
         kind: 'connection',
-        outcome: 'reconnecting',
+        outcome: 'disconnected',
         title: 'SSH 连接已断开',
         reasonSummary: 'SSH 隧道连接断开',
-        pills: ['SSH', '自动重连中'],
+        pills: ['设置 → SSH → 重新连接'],
         details: [
           { label: '范围', value: 'SSH 远程隧道' },
           { label: '目标主机', value: 'runner@10.3.10.194', mono: true },
-          { label: '当前状态', value: '等待自动重连' }
+          { label: '当前状态', value: 'SSH 隧道连接断开' }
         ],
         rawDiagnostic: 'SSH channel closed unexpectedly (exit-status missing)'
       },

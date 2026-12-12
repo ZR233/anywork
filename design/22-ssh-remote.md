@@ -14,7 +14,7 @@ SSH 是本地产品运行时选择的执行位置。Flutter 仅展示类型化�
 
 连接所有者在接纳可用执行器时通知该别名的业务观察者，在撤销准入时清除该代次。Native 工具刷新以这条通知取得精确代次的工作区绑定，安装前复查该代次及其存活状态。重连到同一 SSH 地址也会产生新的执行器身份。界面状态可以稍后发布，工具刷新独立完成。
 
-状态为 `disconnected → connecting → ready → closing → disconnected`，连接或握手失败为 `failed`。不提供自动重连、接续、租约、心跳、h2 PING 监视、输出回放、操作去重或结果追索。网络故障发现跟随 OpenSSH；业务期限与连接存活独立。显式重新连接创建新 server，不重新提交旧操作。
+状态为 `disconnected → connecting → ready → closing → disconnected`，连接或握手失败为 `failed`。不提供自动重连、接续、租约、心跳、h2 PING 监视、输出回放、操作去重或结果追索。网络故障发现跟随 OpenSSH；业务期限与连接存活独立。显式重新连接创建新 server，不重新提交旧操作。SSH 断线事件的 recoverable 表示用户可以恢复连接。时间线显示「设置 → SSH → 重新连接」，不显示自动重试进度。恢复后从会话重新打开文档，旧文档链接不能沿用新连接。
 
 SSH EOF、SSH 退出、h2 致命错误或 Disconnect 使 owner 一次进入 Closing：停止准入、取消准备与 I/O、终止仍持有的直接子进程并回收。客户端和 server 各自从观察到关闭起最多等待两秒；客户端超时保留已登记的本地清理 owner，不能宣称远端清理完成。server 超时从同步 main 对 runtime 执行零等待关闭并以非零码退出，避免 runtime 析构无限等待阻塞 I/O。SIGKILL、机器故障、不可中断内核等待及自行脱离的后代不提供全部回收保证。
 

@@ -484,15 +484,18 @@ async fn desktop_reads_relative_to_document_and_keeps_copies_independent() -> Re
         )
         .await?;
         assert_eq!(text.bytes, b"inside");
-        assert!(
-            read(
-                DesktopAction::Text,
-                "notes.txt",
-                None,
-                Some("retired".into())
-            )
-            .await
-            .is_err()
+        let stale = read(
+            DesktopAction::Text,
+            "notes.txt",
+            None,
+            Some("retired".into()),
+        )
+        .await
+        .err()
+        .context("stale connection accepted")?;
+        assert_eq!(
+            pl_studio_runtime::studio_error_from_anyhow(stale).code,
+            pl_studio_runtime::StudioErrorCode::Conflict,
         );
         assert!(
             read(DesktopAction::Text, "../config.toml", None, None)

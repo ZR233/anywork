@@ -337,6 +337,14 @@ impl StudioRuntime {
             .workspace_usage
             .upgrade()
             .context("Original workspace lease expired")?;
+        if binding.workspace_unavailable && binding.ssh_profile.is_some() {
+            return Err(crate::StudioError::new(
+                crate::StudioErrorCode::Unavailable,
+                "SSH workspace unavailable. Check Settings → SSH and reopen the document.",
+                true,
+            )
+            .into());
+        }
         ensure!(
             !binding.workspace_unavailable && binding.workspace_authorization.is_active(),
             "Workspace unavailable"
