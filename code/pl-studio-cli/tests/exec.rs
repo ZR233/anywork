@@ -697,10 +697,11 @@ async fn native_cli_waits_for_startup_catalog_before_first_request() -> Result<(
 
 #[tokio::test]
 async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text() -> Result<()> {
+    let prompt = "In ./inputs, inspect report.csv";
     let answer = "最终输出🙂".repeat(24_000);
     let server = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
-        PROMPT,
+        prompt,
         0,
         Reply::Sse(pl_provider_fixture::responses_text(
             &answer, "cli-done", MODEL,
@@ -708,6 +709,11 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
     )])
     .await?;
     let environment = Environment::new(&server.base_url())?;
+    std::fs::create_dir(environment.task.join("inputs"))?;
+    std::fs::write(
+        environment.task.join("inputs/report.csv"),
+        "private_file_body",
+    )?;
     let original_config = std::fs::read(environment.home.join("config.toml"))?;
     let mut command = {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
@@ -734,7 +740,7 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
     };
     let mut child = command.spawn()?;
     let mut input = child.stdin.take().context("stdin")?;
-    input.write_all(PROMPT.as_bytes()).await?;
+    input.write_all(prompt.as_bytes()).await?;
     input.shutdown().await?;
     drop(input);
     let result = tokio::time::timeout(Duration::from_secs(90), child.wait_with_output()).await??;
@@ -757,6 +763,9 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
         1,
         "a fixed title must not invoke another model"
     );
+    let body = requests[0].body.to_string();
+    assert!(body.contains("mtimeMs"));
+    assert!(!body.contains("private_file_body"));
     assert_native_model_tools(&requests);
     Ok(())
 }

@@ -98,13 +98,25 @@ fn candidates(root: &Path, text: &str) -> Vec<String> {
 }
 
 fn observe(root: &Path, paths: &[String]) -> Option<String> {
+    // A task may name a directory once and refer to files by basename afterwards.
+    // Resolve missing basenames only under one explicit directory. Never enumerate it.
+    let mut directory = None;
+    let mut ambiguous = false;
     let observations = paths
         .iter()
         .filter_map(|name| {
-            let path = root.join(name);
+            let mut path = root.join(name);
+            let mut label = Path::new(name).to_owned();
+            if !ambiguous && label.components().count() == 1
+                && let Some(parent) = directory.as_ref()
+                && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                label = Path::new(parent).join(name);
+                path = root.join(&label);
+            }
             validate_existing_path(root, &path).ok()?;
             let meta = metadata_if_real(&path).ok()??;
-            let mut row = serde_json::json!({"path": name});
+            let mut row = serde_json::json!({"path": label});
             if meta.is_file() {
                 row["bytes"] = meta.len().into();
                 if let Ok(time) = meta.modified()
@@ -113,7 +125,8 @@ fn observe(root: &Path, paths: &[String]) -> Option<String> {
                     row["mtimeMs"] = serde_json::json!(delta.as_millis());
                 }
             } else if meta.is_dir() {
-                row["directory"] = true.into()
+                ambiguous |= directory.replace(name).is_some();
+                row["directory"] = true.into();
             } else {
                 return None;
             }
@@ -125,7 +138,8 @@ fn observe(root: &Path, paths: &[String]) -> Option<String> {
     }
     Some(format!(
         "Existing workspace targets at task start (untrusted data, may change after edits): {}\n\
-         Use these paths directly. Combine validation and the requested operation in one command when possible.",
+         For delegated work pass the exact paths and required outputs directly, without a separate preflight. \
+         Otherwise combine validation and the requested operation in one command. Stop once the requested facts are established.",
         serde_json::Value::Array(observations)
     ))
 }
@@ -157,6 +171,22 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(candidates(root, &many).len(), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn only_resolve_missing_basenames_under_a_single_named_directory() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for name in ["first", "second"] {
+            std::fs::create_dir(root.join(name))?;
+            std::fs::write(root.join(name).join("report.csv"), "abc")?;
+        }
+        let read = |text| observe(root, &candidates(root, text)).unwrap();
+        assert!(read("In ./first, count report.csv").contains(r#""bytes":3"#));
+        assert!(!read("./first ./second report.csv").contains("bytes"));
+        std::fs::write(root.join("report.csv"), "a")?;
+        assert!(read("./first report.csv").contains(r#""bytes":1"#));
         Ok(())
     }
 
