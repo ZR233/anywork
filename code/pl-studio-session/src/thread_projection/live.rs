@@ -239,7 +239,7 @@ impl LiveProjection {
             run_id: run,
             history_events: history_events.into(),
             history_turns: history_turns.into(),
-            history_turn_details: Arc::new(history_turn_details),
+            history_turn_details: history_turn_details.into(),
             history_sources: history_sources(&history_sources_raw).into(),
             retained_resources: retained_resources.into(),
             terminal_turn_id,
@@ -276,10 +276,10 @@ impl LiveProjection {
     }
 
     fn retain(&mut self, state: &ThreadSnapshot) {
-        let (live, referenced) = placement_window::retained_identities(state);
-        self.placement
-            .retain(&live, &referenced, &mut self.previews);
-        self.results.retain(|turn_id, _| live.contains(turn_id));
+        let referenced = placement_window::retained_identities(state);
+        self.placement.retain(&referenced, &mut self.previews);
+        self.results
+            .retain(|turn_id, _| referenced.live.contains(turn_id));
         self.provenance.retain(state, &self.placement, &referenced);
     }
 }

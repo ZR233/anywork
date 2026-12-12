@@ -73,22 +73,18 @@ impl ContextPreparationRequest {
     pub fn preview_with_facts(&self, facts: &[RuntimeFact]) -> Result<ModelRequest, ThreadError> {
         let facts = super::facts::complete_facts(&self.current_facts, facts.iter().cloned())?;
         let mut preview = self.model.clone();
-        let mut records = preview.context.records.to_vec();
-        let input = self
+        let records = &mut preview.context.records;
+        let before = self
             .first_input_record
             .as_ref()
-            .and_then(|id| records.iter().position(|record| &record.id == id))
-            .map(|start| records.split_off(start));
+            .and_then(|id| records.record_position(id))
+            .unwrap_or(records.len());
         let revision = self
             .committed_context
             .revision
             .checked_add(1)
             .ok_or(ThreadError::RevisionExhausted)?;
-        super::facts::restore_facts(&mut records, &facts, revision);
-        if let Some(input) = input {
-            records.extend(input);
-        }
-        preview.context.records = records.into();
+        super::facts::restore_facts(records, &facts, revision, before);
         Ok(preview)
     }
 
@@ -549,7 +545,7 @@ impl Owner {
                         }
                         if require_shorter {
                             let bytes = |context: &ContextSnapshot| {
-                                crate::model::encoded_member_bytes(&context.records)
+                                crate::thread::journal::encoded_json_bytes(&context.records)
                                     .map_err(|_| ThreadError::InvalidContext)
                             };
                             if !compacted

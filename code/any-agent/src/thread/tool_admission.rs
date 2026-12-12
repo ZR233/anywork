@@ -93,26 +93,38 @@ pub(super) fn reserve_exact(
     }
 }
 
-pub(super) struct AdmissionWatch(Option<watch::Receiver<()>>);
+pub(super) struct AdmissionWatch {
+    local: Option<watch::Receiver<()>>,
+    capacity: Option<watch::Receiver<u64>>,
+}
 
 impl AdmissionWatch {
-    pub(super) fn before_attempt(updates: Option<&watch::Receiver<()>>) -> Self {
-        let updates = updates.cloned().map(|mut receiver| {
-            receiver.mark_unchanged();
-            receiver
-        });
-        Self(updates)
+    pub(super) fn before_attempt(io: &super::owner::OwnerIo) -> Self {
+        let mut watch = Self {
+            local: io.pressure_updates.clone(),
+            capacity: io.capacity_updates.clone(),
+        };
+        if let Some(local) = &mut watch.local {
+            local.mark_unchanged();
+        }
+        if let Some(capacity) = &mut watch.capacity {
+            capacity.mark_unchanged();
+        }
+        watch
     }
 
     pub(super) fn waiting(&self) -> bool {
         matches!(
-            self.0.as_ref().map(watch::Receiver::has_changed),
+            self.local.as_ref().map(watch::Receiver::has_changed),
             Some(Ok(false))
-        )
+        ) && !self
+            .capacity
+            .as_ref()
+            .is_some_and(|rx| rx.has_changed().unwrap_or(false))
     }
 
     pub(super) fn after_refusal(mut self, owner: &Owner, refusal: AdmissionRefusal) -> Self {
-        if let (Some(updates), Some(store)) = (self.0.as_mut(), owner.cold.as_ref())
+        if let (Some(updates), Some(store)) = (self.local.as_mut(), owner.cold.as_ref())
             && !refusal.provisional.is_empty()
         {
             let rolled_back = refusal
@@ -121,12 +133,19 @@ impl AdmissionWatch {
                 .map(OutputBudget::limit)
                 .sum::<u64>();
             let before = store.pressure(&owner.id);
-            let already_notified = updates.has_changed().unwrap_or(false);
+            let already_notified = updates.has_changed().unwrap_or(false)
+                || self
+                    .capacity
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(false));
             refusal.release();
             if !already_notified {
                 // 回滚本身也可能发通知。先消化该通知，再读存储进度，以免吞掉
                 // 与回滚同时发生的落盘或其他调用释放的真实额度。
                 updates.mark_unchanged();
+                if let Some(capacity) = &mut self.capacity {
+                    capacity.mark_unchanged();
+                }
                 let after = store.pressure(&owner.id);
                 if after.thread_bytes < before.thread_bytes.saturating_sub(rolled_back)
                     || after.store_bytes < before.store_bytes.saturating_sub(rolled_back)

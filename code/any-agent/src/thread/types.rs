@@ -19,8 +19,7 @@ const TERMINAL_TASK_LEDGER_CAPACITY: usize = 64;
 /// One committed effect batch as retained by the live window.
 #[derive(Default)]
 struct EffectWindowState {
-    batches: std::collections::VecDeque<Arc<ThreadEffectBatch>>,
-    current_exports: std::collections::BTreeMap<u64, Arc<HistoryExport>>,
+    exports: std::collections::VecDeque<Arc<HistoryExport>>,
     /// Highest `sequence` already handed off to durable history. Every commit at or below it has
     /// been released, so a consumer behind it resynchronizes from the durable store instead of
     /// reading the exact live batch.
@@ -36,6 +35,56 @@ pub struct HistoryExport {
     pub state: ThreadSnapshot,
     /// Transient reliable-output reservation transferred with this exact export.
     pub output_claim: Option<String>,
+    measured: std::sync::OnceLock<(std::sync::Weak<ThreadEffectBatch>, Option<u64>)>,
+}
+
+impl HistoryExport {
+    pub fn new(
+        effect: Arc<ThreadEffectBatch>,
+        state: ThreadSnapshot,
+        output_claim: Option<String>,
+    ) -> Self {
+        Self {
+            effect,
+            state,
+            output_claim,
+            measured: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Charge the commit shell and owned maps as well as the encoded delta. The persistent
+    /// context and identity indexes share their prefix, so do not charge the whole transcript
+    /// again. This is an admission estimate, not an allocator measurement.
+    pub fn retained_bytes(&self) -> Option<u64> {
+        fn entries<T>(map: &std::collections::BTreeMap<String, T>) -> u64 {
+            (map.len() as u64).saturating_mul(std::mem::size_of::<(String, T)>() as u64)
+        }
+        let state = &self.state;
+        Some(
+            self.encoded_effect_bytes()?
+                .saturating_add(std::mem::size_of::<Self>() as u64)
+                .saturating_add(entries(&state.tasks))
+                .saturating_add(entries(&state.permissions))
+                .saturating_add(entries(&state.extensions))
+                .saturating_add(entries(&state.interactions))
+                .saturating_add(entries(&state.tool_progress)),
+        )
+    }
+
+    /// Compact JSON length shared by output reservations, pressure and admission retries.
+    /// A detached clone may replace the effect via Arc::make_mut. The weak identity keeps
+    /// that clone from reusing the old length without retaining the old effect content.
+    pub fn encoded_effect_bytes(&self) -> Option<u64> {
+        let measure = || crate::thread::journal::encoded_json_bytes(self.effect.as_ref()).ok();
+        let (effect, bytes) = self
+            .measured
+            .get_or_init(|| (Arc::downgrade(&self.effect), measure()));
+        if std::ptr::eq(effect.as_ptr(), Arc::as_ptr(&self.effect)) {
+            *bytes
+        } else {
+            measure()
+        }
+    }
 }
 
 /// Shared transient live effect window for committed execution facts.
@@ -69,7 +118,7 @@ impl std::fmt::Debug for EffectWindow {
         match self.state.try_read() {
             Ok(state) => formatter
                 .debug_struct("EffectWindow")
-                .field("batches", &state.batches.len())
+                .field("batches", &state.exports.len())
                 .field("durable_through", &state.durable_through)
                 .finish(),
             Err(_) => formatter.write_str("EffectWindow { <locked> }"),
@@ -97,9 +146,7 @@ impl EffectWindow {
     }
 
     pub(super) fn push_current(&self, export: Arc<HistoryExport>) {
-        let mut state = self.write();
-        state.batches.push_back(export.effect.clone());
-        state.current_exports.insert(export.effect.sequence, export);
+        self.write().exports.push_back(export);
     }
 
     pub(super) fn current_page(
@@ -115,12 +162,7 @@ impl EffectWindow {
         {
             return Err(ThreadError::InvalidContext);
         }
-        Ok(state
-            .current_exports
-            .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
-            .take(limit)
-            .map(|(_, export)| export.clone())
-            .collect())
+        Ok(state.after(after).take(limit).cloned().collect())
     }
 
     /// Releases every batch covered by a confirmed durable watermark.
@@ -135,17 +177,18 @@ impl EffectWindow {
 
     pub(super) fn acknowledge_durable_through(&self, through: u64) {
         let mut outputs = Vec::new();
-        self.write().release_through(through, |batch| {
-            if batch
+        self.write().release_through(through, |export| {
+            if export
+                .effect
                 .deliveries
                 .iter()
                 .any(|delivery| delivery.output.has_process_output_handoff())
             {
-                outputs.push(batch);
+                outputs.push(export);
             }
         });
-        for batch in outputs {
-            batch.acknowledge_durable_process_outputs();
+        for export in outputs {
+            export.effect.acknowledge_durable_process_outputs();
         }
     }
 
@@ -187,19 +230,21 @@ impl EffectWindow {
         }
         WindowPage::Page(
             state
-                .batches
-                .iter()
-                .filter(|batch| batch.sequence > after)
-                .take_while(|batch| batch.sequence <= through)
+                .after(after)
+                .take_while(|export| export.effect.sequence <= through)
                 .take(limit)
-                .cloned()
+                .map(|export| Arc::clone(&export.effect))
                 .collect(),
         )
     }
 
     /// Every retained (not yet durable) batch, oldest first.
     pub(super) fn retained(&self) -> Vec<Arc<ThreadEffectBatch>> {
-        self.read().batches.iter().cloned().collect()
+        self.read()
+            .exports
+            .iter()
+            .map(|export| Arc::clone(&export.effect))
+            .collect()
     }
 }
 
@@ -213,30 +258,37 @@ pub(super) enum WindowPage {
 }
 
 impl EffectWindowState {
+    /// Both readers use the same ordered window. Seek under the window lock so a
+    /// concurrent handoff cannot turn a gap into an apparently empty page.
+    fn after(&self, sequence: u64) -> impl Iterator<Item = &Arc<HistoryExport>> {
+        let start = self
+            .exports
+            .partition_point(|export| export.effect.sequence <= sequence);
+        self.exports.range(start..)
+    }
+
     fn published_through(&self) -> u64 {
-        self.batches.back().map_or(self.durable_through, |batch| {
-            batch.sequence.max(self.durable_through)
+        self.exports.back().map_or(self.durable_through, |export| {
+            export.effect.sequence.max(self.durable_through)
         })
     }
 
-    fn release_through(&mut self, through: u64, mut released: impl FnMut(Arc<ThreadEffectBatch>)) {
+    fn release_through(&mut self, through: u64, mut released: impl FnMut(Arc<HistoryExport>)) {
         self.durable_through = self.durable_through.max(through);
-        while self
-            .batches
-            .front()
-            .is_some_and(|batch| batch.sequence <= self.durable_through)
+        let durable = self.durable_through;
+        while let Some(export) = self
+            .exports
+            .pop_front_if(|export| export.effect.sequence <= durable)
         {
-            released(self.batches.pop_front().expect("checked the batch head"));
+            released(export);
         }
-        self.current_exports
-            .retain(|sequence, _| *sequence > through);
     }
 
     /// First commit sequence the window can still serve, if anything was ever released.
     fn frontier(&self) -> Option<u64> {
-        self.batches
+        self.exports
             .front()
-            .map(|batch| batch.sequence)
+            .map(|export| export.effect.sequence)
             .or_else(|| (self.durable_through > 0).then(|| self.durable_through.saturating_add(1)))
     }
 }
@@ -252,7 +304,11 @@ pub(crate) fn recent_effect_fact<T>(
     mut select: impl FnMut(&ThreadEffectBatch) -> Option<T>,
 ) -> Option<T> {
     let window = window.read();
-    window.batches.iter().rev().find_map(|batch| select(batch))
+    window
+        .exports
+        .iter()
+        .rev()
+        .find_map(|export| select(&export.effect))
 }
 
 /// Explicit phase of the model execution driver for the newest step.
@@ -435,13 +491,13 @@ pub struct ThreadSnapshot {
     /// This lightweight identity ledger outlives context compaction and Turn completion. It holds
     /// no arguments or results; reliable history remains the authority for those bodies.
     #[serde(default)]
-    pub live_calls: std::collections::BTreeMap<String, String>,
+    pub live_calls: imbl::OrdMap<String, String>,
     /// Thread-wide admitted attempt identity to original owning Turn.
     ///
     /// Entries survive request release, compaction and restart, so an admitted identity cannot be
     /// reused after its request body has left memory.
     #[serde(default)]
-    pub attempt_ids: std::collections::BTreeMap<String, String>,
+    pub attempt_ids: imbl::OrdMap<String, String>,
     /// Newest attempt with measured input usage, retained across unmeasured failures.
     /// Its origin is replaced together with the counters; accounting remains in attempt effects.
     #[serde(default)]
@@ -1777,6 +1833,28 @@ impl ThreadError {
 #[cfg(test)]
 mod collection_tests {
     use super::*;
+
+    #[test]
+    fn history_pressure_tracks_the_exact_effect_after_copy_on_write() {
+        let mut export = HistoryExport::new(
+            Arc::new(ThreadEffectBatch::default()),
+            ThreadSnapshot::default(),
+            None,
+        );
+        let size = |export: &HistoryExport| {
+            export
+                .effect
+                .encode()
+                .expect("valid effect")
+                .content()
+                .len() as u64
+        };
+        let original = size(&export);
+        assert_eq!(export.encoded_effect_bytes(), Some(original));
+        Arc::make_mut(&mut export.effect).thread_id = "large-\"thread\"-中文".into();
+        assert_ne!(size(&export), original);
+        assert_eq!(export.encoded_effect_bytes(), Some(size(&export)));
+    }
 
     #[test]
     fn exhausted_collection_pruning_keeps_export_buffers_and_original_members() {

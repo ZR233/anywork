@@ -6,14 +6,6 @@ use crate::model::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Immutable durable commit emitted by the serial Thread owner.
-#[derive(Debug, Clone)]
-pub struct CoreCommitEvent {
-    pub thread_id: String,
-    pub sequence: u64,
-    pub export: Arc<HistoryExport>,
-}
-
 /// Ephemeral realtime event emitted by the serial Thread owner (never persisted verbatim).
 #[derive(Debug, Clone)]
 pub enum CoreLiveEvent {
@@ -74,7 +66,7 @@ pub enum CoreLiveEvent {
 /// Unified Core output event: durable commits plus ephemeral streaming signals.
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
-    Durable(Arc<CoreCommitEvent>),
+    Durable(Arc<ThreadEffectBatch>),
     Live(CoreLiveEvent),
 }
 

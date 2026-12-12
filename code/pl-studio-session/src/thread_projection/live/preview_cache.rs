@@ -266,6 +266,7 @@ impl PreviewCache {
         let Some(attempt) = state
             .attempts
             .iter()
+            .rev()
             .find(|attempt| attempt.attempt_id == preview.attempt_id)
         else {
             if self.preview_attempt.as_deref() == Some(preview.attempt_id.as_str()) {

@@ -269,7 +269,7 @@ async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() 
     while let Ok(batch) = domain.receiver.try_recv() {
         for event in &batch.events {
             if let CoreEvent::Durable(commit) = event
-                && let Some(attempt) = &commit.export.effect.attempt
+                && let Some(attempt) = &commit.attempt
                 && let AttemptOutcome::Committed(output) = &attempt.outcome
             {
                 commits.push(

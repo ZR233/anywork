@@ -176,14 +176,18 @@ fn live_work_keeps_forwarded_bodies_and_hides_the_internal_receipt() -> Result<(
     layer.on_history_record(&question.to_record());
     layer.replace_from_baseline(&[]);
     layer.on_history_record(&started.to_record()).unwrap();
-    layer.on_history_record(&healthy.to_record()).unwrap();
+    let first = layer.on_history_record(&healthy.to_record()).unwrap();
     layer.on_history_record(&parent.to_record()).unwrap();
     let snapshot = layer.on_history_record(&unrelated.to_record()).unwrap();
     let LiveStatusPhase::Working { items, .. } = snapshot.phase else {
         anyhow::bail!("expected the completed Programs in live work");
     };
     assert!(matches!(
-        &items[..],
+        first.phase,
+        LiveStatusPhase::Working { items: original, .. } if original.len() == 1 && original.front() == items.front()
+    ));
+    assert!(matches!(
+        items.iter().collect::<Vec<_>>().as_slice(),
         [
             WorkGroupMember::ToolCall { call_id: nested, result_preview: Some(public), .. },
             WorkGroupMember::ToolCall { call_id: owner, result_preview: None, payload_json, .. },

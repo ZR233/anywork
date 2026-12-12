@@ -12,19 +12,19 @@ use pl_studio_storage::thread_writer::PreparedHistoryFacts;
 use std::time::Duration;
 
 pub(crate) fn ticket(thread_id: &str, sequence: u64) -> Arc<HistoryExport> {
-    Arc::new(HistoryExport {
-        effect: Arc::new(ThreadEffectBatch {
+    Arc::new(HistoryExport::new(
+        Arc::new(ThreadEffectBatch {
             thread_id: thread_id.to_owned(),
             sequence,
             committed_at: 1,
             ..Default::default()
         }),
-        state: ThreadSnapshot {
+        ThreadSnapshot {
             commit_sequence: sequence,
             ..Default::default()
         },
-        output_claim: None,
-    })
+        None,
+    ))
 }
 
 pub(super) fn test_thread(thread_id: &str) -> crate::Thread {
@@ -389,17 +389,17 @@ pub(in crate::studio) async fn stage_terminal_report_with_run_id(
     };
     snapshot.lifecycle = any_agent::thread::ThreadLifecycle::Closed;
     snapshot.turns = Arc::from([turn.clone()]);
-    let terminal = Arc::new(HistoryExport {
-        effect: Arc::new(ThreadEffectBatch {
+    let terminal = Arc::new(HistoryExport::new(
+        Arc::new(ThreadEffectBatch {
             thread_id: thread.id.clone(),
             sequence,
             committed_at: 1,
             turn: Some(turn),
             ..Default::default()
         }),
-        state: snapshot,
-        output_claim: None,
-    });
+        snapshot,
+        None,
+    ));
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
     let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(

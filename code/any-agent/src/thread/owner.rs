@@ -27,31 +27,10 @@ pub(super) struct NestedScope {
     pub invocations: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-pub(super) enum PendingWrite {
-    History(Arc<HistoryExport>),
-}
-impl PendingWrite {
-    pub(super) fn effect(&self) -> &Arc<ThreadEffectBatch> {
-        match self {
-            Self::History(export) => &export.effect,
-        }
-    }
-}
-
-pub(super) struct PendingEffect {
-    pub(super) write: PendingWrite,
-    /// Encoded byte length of this effect, measured at most once while it stays pending.
-    ///
-    /// Pressure admission must not re-serialize the whole still-pending queue on every model step:
-    /// that made a long Turn quadratic in its commit count. The measurement is memoized here, so an
-    /// effect is serialized once no matter how many admission checks observe it, and a Thread with
-    /// an attached store (whose queue drains on every publish) never serializes it here at all.
-    pub(super) encoded_bytes: Option<u64>,
-}
-
 pub(super) struct OwnerIo {
     user_rx: mpsc::Receiver<UserCommand>,
     event_rx: mpsc::Receiver<LoopEvent>,
+    pub(super) capacity_updates: Option<watch::Receiver<u64>>,
     pub(super) pressure_updates: Option<watch::Receiver<()>>,
     pub(super) wake_updates: watch::Receiver<u64>,
     pressure_subscribed: bool,
@@ -72,7 +51,7 @@ pub(super) struct Owner {
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,
     pub(super) current_snapshot_missing: bool,
-    pub(super) is_current_owner: bool,
+    pub(super) unique_attempt_ids: bool,
     pub(super) restored_continuation: Option<super::continuation::RestoredContinuation>,
     pub(super) current_saved_execution: Option<ActiveExecution>,
     pub(super) current_saved_lifecycle: Option<ThreadLifecycle>,
@@ -92,7 +71,7 @@ pub(super) struct Owner {
         std::collections::BTreeMap<String, crate::tool::opaque::ExecutionAuthority>,
     pub(super) pending_runtime_facts: std::collections::BTreeMap<String, RuntimeFact>,
     pub(super) context_preparation: Option<context_preparation::ContextPreparer>,
-    pub(super) validated_context: Option<std::sync::Weak<[ContextRecord]>>,
+    pub(super) validated_context: Option<crate::context::ContextRecords>,
     pub(super) compaction_call: Option<context_preparation::CompactionCall>,
     pub(super) pending_context_compactions: Vec<ContextCompactionEvent>,
     pub(super) model_progress: Option<(String, watch::Receiver<crate::model::ModelProgress>)>,
@@ -146,7 +125,7 @@ pub(super) struct Owner {
     /// Cleared before publishing its result, so poison/close still comes from the session.
     pub(super) capacity: ContextCapacity,
     pub(super) effect_window: Arc<EffectWindow>,
-    pub(super) pending_effects: std::collections::VecDeque<PendingEffect>,
+    pub(super) pending_effects: std::collections::VecDeque<Arc<HistoryExport>>,
     pub(super) memory_history_bytes: u64,
     pub(super) memory_history_evicted: bool,
     pub(super) auxiliary_settlements: Arc<super::model_calls::AuxiliarySettlements>,
@@ -479,6 +458,10 @@ impl Owner {
         let mut io = OwnerIo {
             user_rx,
             event_rx,
+            capacity_updates: self
+                .cold
+                .as_ref()
+                .and_then(|store| store.0.subscribe_capacity()),
             pressure_updates: self.subscribe_pressure(),
             wake_updates: self.wake_registry.subscribe(),
             pressure_subscribed: self.cold.is_some(),
@@ -563,6 +546,10 @@ impl Owner {
             self.fail_owner_work(error);
         }
         if !io.pressure_subscribed && self.cold.is_some() {
+            io.capacity_updates = self
+                .cold
+                .as_ref()
+                .and_then(|store| store.0.subscribe_capacity());
             io.pressure_updates = self.subscribe_pressure();
             io.pressure_subscribed = true;
             self.admit_cold();
@@ -665,6 +652,17 @@ impl Owner {
                 if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
             },
             () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_snapshot(),
+            // A sibling can free the last bytes needed to resume after our own writer
+            // has drained. Only stalled owners wait on this process-wide signal.
+            changed = async { match io.capacity_updates.as_mut() {
+                Some(updates) => updates.changed().await.is_ok(),
+                None => std::future::pending().await,
+            } }, if self.storage_pressure_paused() => {
+                if !changed { io.capacity_updates = None; }
+                self.admit_cold();
+                self.refresh_storage_pressure();
+                if !self.storage_pressure_paused() { self.publish_snapshot(); }
+            },
             changed = async { match io.pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
                 if !changed { io.pressure_updates = None; self.pressure_watch_closed = true; }
                 self.admit_cold(); self.refresh_storage_pressure();
@@ -1614,25 +1612,6 @@ impl Owner {
             self.pending_output_claim = None;
             return Ok(());
         };
-        let mut output_claim = self.pending_output_claim.take();
-        let mut encoded_bytes = None;
-        if let Some(budget) = output_claim
-            .as_ref()
-            .and_then(|operation| self.operation_budgets.get(operation))
-            .filter(|budget| budget.tracks_member_claims())
-        {
-            let funded = crate::model::encoded_member_bytes(&effect)
-                .map_err(|source| cold::ColdStoreError {
-                    source: Box::new(source),
-                })
-                .and_then(|bytes| {
-                    encoded_bytes = Some(bytes);
-                    budget.register_output_claim(bytes)
-                });
-            if funded.is_err() {
-                output_claim = None;
-            }
-        }
         let effect = Arc::new(effect);
         self.state.interaction_collection_revision = revision;
         self.state.commit_sequence = sequence;
@@ -1668,26 +1647,27 @@ impl Owner {
                     attempt_id: id.clone(),
                     progress: receiver.borrow().clone(),
                 });
-        let export = Arc::new(HistoryExport {
-            effect,
-            state: history_state,
-            output_claim,
-        });
+        let mut export =
+            HistoryExport::new(effect, history_state, self.pending_output_claim.take());
+        if let Some(budget) = export
+            .output_claim
+            .as_ref()
+            .and_then(|operation| self.operation_budgets.get(operation))
+            .filter(|budget| budget.tracks_member_claims())
+            && export
+                .encoded_effect_bytes()
+                .is_none_or(|bytes| budget.register_output_claim(bytes).is_err())
+        {
+            export.output_claim = None;
+        }
+        let export = Arc::new(export);
         self.retain_live_facts()?;
         self.published = self.state.clone();
         self.effect_window.push_current(export.clone());
-        self.pending_effects.push_back(PendingEffect {
-            write: PendingWrite::History(export.clone()),
-            encoded_bytes,
-        });
+        self.pending_effects.push_back(export.clone());
         self.bound_memory_history();
-        self.event_bus.emit(events::CoreEvent::Durable(Arc::new(
-            events::CoreCommitEvent {
-                thread_id: self.id.clone(),
-                sequence,
-                export: export.clone(),
-            },
-        )));
+        self.event_bus
+            .emit(events::CoreEvent::Durable(Arc::clone(&export.effect)));
         self.admit_cold();
         self.publish_snapshot();
         if tracing::enabled!(target: "any_agent::program_terminal_evidence", tracing::Level::TRACE)
@@ -1723,26 +1703,19 @@ impl Owner {
         const MAX_BATCHES: usize = 512;
         const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-        if !self.is_current_owner || self.cold.is_some() {
+        if self.cold.is_some() {
             return;
         }
-        let newest = self.pending_effects.back_mut().expect("just published");
-        let bytes = *newest.encoded_bytes.get_or_insert_with(|| {
-            newest
-                .write
-                .effect()
-                .encode()
-                .map_or(MAX_BYTES, |payload| payload.content().len() as u64)
-        });
+        let newest = self.pending_effects.back().expect("just published");
+        let bytes = newest.retained_bytes().unwrap_or(MAX_BYTES);
         self.memory_history_bytes = self.memory_history_bytes.saturating_add(bytes);
         while self.pending_effects.len() > MAX_BATCHES
             || (self.pending_effects.len() > 1 && self.memory_history_bytes > MAX_BYTES)
         {
             let retired = self.pending_effects.pop_front().expect("nonempty history");
-            self.memory_history_bytes -= retired.encoded_bytes.expect("weighed on publication");
+            self.memory_history_bytes -= retired.retained_bytes().unwrap_or(MAX_BYTES);
             self.memory_history_evicted = true;
-            self.effect_window
-                .release_through(retired.write.effect().sequence);
+            self.effect_window.release_through(retired.effect.sequence);
         }
     }
 

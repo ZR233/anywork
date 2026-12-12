@@ -300,7 +300,7 @@ async fn physical_refresh_preserves_the_prompt_prefix_and_compaction_replays_lat
         let after = thread.snapshot();
         assert_eq!(after.runtime_facts.as_ref(), first_facts);
         if generation == "ssh-2" {
-            assert!(Arc::ptr_eq(&after.context.records, &before.context.records));
+            assert!(after.context.records.ptr_eq(&before.context.records));
             assert_eq!(after.context.revision, before.context.revision);
             assert_eq!(
                 after.runtime_bundle.revision,

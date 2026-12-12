@@ -358,7 +358,9 @@ impl ContextPreparationHook for ObserveFilteredUsage {
             without_controls.tools = Default::default();
             assert!(!previous.matches_input(&without_controls));
             let mut altered = request.model.clone();
-            Arc::make_mut(&mut altered.context.records)[0].content = vec![text("changed prefix")];
+            let mut records = altered.context.records.to_vec();
+            records[0].content = vec![text("changed prefix")];
+            altered.context.records = records.into();
             assert!(!previous.matches_input(&altered));
             altered = request.model.clone();
             altered.tool_call_mode = any_agent::model::ToolCallMode::Sequential;
@@ -554,7 +556,7 @@ async fn changed_facts_append_without_mutating_observed_history_and_clear_explic
         .unwrap();
     let unchanged = thread.snapshot().context;
     assert_eq!(unchanged.revision, before.revision);
-    assert!(Arc::ptr_eq(&unchanged.records, &before.records));
+    assert!(unchanged.records.ptr_eq(&before.records));
     thread.update_facts(vec![]).await.unwrap();
     let cleared = thread.snapshot().context;
     assert_eq!(cleared.records[0], first);

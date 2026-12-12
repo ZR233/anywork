@@ -78,7 +78,7 @@ impl Owner {
             let content = output.content().to_vec();
             let id = super::background::unique_id(
                 &format!("cancelled:{}:{call_id}", context.revision),
-                context.records.iter().map(|record| record.id.as_str()),
+                &context.records,
             )?;
             current::pair_known_call_result(
                 &mut context,

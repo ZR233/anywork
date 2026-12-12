@@ -637,6 +637,18 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
     )?]);
     let final_window = history.issue_window();
     let summary = admit_live_effect(coordinator.as_ref(), "t-idem", final_window.clone()).await?;
+    // Replaying the accepted effect cannot require a replacement for its original lease.
+    coordinator
+        .admit_live_handoff(LiveEffect {
+            thread_id: "t-idem",
+            sequence: 1,
+            lifecycle: Ok(Vec::new()),
+            usage: &summary,
+            current_owner_id: "fixture-current-owner",
+            current_revision: 1,
+            history: Err(anyhow::anyhow!("History lease already retired")),
+        })
+        .await;
     // Synthetic positive owner receipts: this fixture has no real Current/Directory writers.
     let runtime_epoch = RuntimeEpoch::new();
     coordinator.bind_member_epoch("t-idem", runtime_epoch);

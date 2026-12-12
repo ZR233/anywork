@@ -1866,6 +1866,9 @@ struct ScriptState {
     cursor: usize,
     requests: Vec<RecordedRequest>,
     selecting_step: Option<usize>,
+    // Duplicate optional prompts are a script constraint, independent of evidence retention.
+    unseen_optional_prompts: HashSet<String>,
+    omit_accepted_bodies: bool,
 }
 
 #[derive(Clone)]
@@ -1889,6 +1892,9 @@ pub struct FixtureOptions {
     /// Maximum buffered request bytes. `None` keeps the ordinary 1 MiB limit;
     /// large-history scenarios opt into an explicit nonzero bounded capacity.
     pub request_body_limit: Option<NonZeroUsize>,
+    /// Record null in place of accepted strict-script bodies after matching. Useful for
+    /// long HTTP runs that replay an ever-growing history on every request.
+    pub omit_accepted_bodies: bool,
     /// Serve the native web-search / MCP acceptance endpoints. `None` keeps the
     /// listener limited to the classic conversation surfaces.
     pub web_search: Option<WebSearchOptions>,
@@ -1954,6 +1960,15 @@ impl FixtureServer {
                 .request_body_limit
                 .map_or(1024 * 1024, NonZeroUsize::get),
             script: Arc::new(Mutex::new(ScriptState {
+                unseen_optional_prompts: steps
+                    .iter()
+                    .filter(|step| step.optional)
+                    .filter_map(|step| match step.request.base() {
+                        RequestMatch::Prompt { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                omit_accepted_bodies: options.omit_accepted_bodies,
                 steps,
                 ..Default::default()
             })),
@@ -2223,14 +2238,14 @@ impl FixtureServer {
             task.await.context("fixture listener task failed")??;
         }
         let catalog_hits = self.state.model_catalog_hits.snapshot();
-        let state = self.state.script.lock().expect("fixture state poisoned");
+        let mut state = self.state.script.lock().expect("fixture state poisoned");
         let stress = self
             .state
             .stress
             .lock()
             .expect("fixture stress state poisoned");
         Ok(FixtureReport {
-            requests: state.requests.clone(),
+            requests: std::mem::take(&mut state.requests),
             consumed_steps: state.cursor,
             expected_steps: state.steps.len(),
             remaining_optional: state.steps[state.cursor..].iter().all(|step| step.optional),
@@ -4828,18 +4843,19 @@ fn match_step(
                                 == Some(previous_response_id.as_str())
                             && body["input"].as_array().is_some_and(Vec::is_empty)
                     }
-                    RequestMatch::Prompt { text, step } => {
-                        *step == index
+                    RequestMatch::Prompt {
+                        text,
+                        step: ordinal,
+                    } => {
+                        *ordinal == index
                             && prompt(body).is_some_and(|prompt| {
                                 prompt == text
                                     || (text == "请根据以上完整上下文生成压缩摘要。"
                                         && prompt.ends_with(&format!("\n\n{text}")))
                             })
-                            && !(script.steps[index].optional
-                                && script.selecting_step != Some(index)
-                                && script.requests.iter().any(|request| {
-                                    request.accepted && prompt(&request.body) == Some(text.as_str())
-                                }))
+                            && (!step.optional
+                                || script.selecting_step == Some(index)
+                                || script.unseen_optional_prompts.contains(text))
                     }
                     RequestMatch::InteractionAnswers {
                         call_id,
@@ -4946,16 +4962,31 @@ fn match_step(
                     }
                 }
         });
-    let accepted = selected.is_some();
-    let diagnostic = (!accepted).then(|| reject_diagnostic(&script, method, path, body));
+    let diagnostic = selected
+        .is_none()
+        .then(|| reject_diagnostic(&script, method, path, body));
+    let reply = selected
+        .ok_or(MatchError::Unexpected)
+        .and_then(|index| prepare_step(&mut script, index, body));
+    let accepted = reply.is_ok();
+    if accepted
+        && !script.unseen_optional_prompts.is_empty()
+        && let Some(text) = prompt(body)
+    {
+        script.unseen_optional_prompts.remove(text);
+    }
+    let omit_body = accepted && script.omit_accepted_bodies;
     script.requests.push(RecordedRequest {
         method: method.to_owned(),
         path: path.to_owned(),
-        body: body.clone(),
+        body: if omit_body { Value::Null } else { body.clone() },
         accepted,
         diagnostic,
     });
-    let index = selected.ok_or(MatchError::Unexpected)?;
+    reply
+}
+
+fn prepare_step(script: &mut ScriptState, index: usize, body: &Value) -> Result<Reply, MatchError> {
     let pending = match script.steps[index].request.base() {
         RequestMatch::ToolOutput {
             call_id, marker, ..
@@ -4976,7 +5007,7 @@ fn match_step(
     if pending.is_some_and(|pending| !pending.is_empty()) {
         return Ok(empty_model_reply(
             script.steps[index].protocol,
-            &format!("pending-{index}-{}", script.requests.len()),
+            &format!("pending-{index}-{}", script.requests.len() + 1),
             "fixture-model",
         ));
     }
@@ -4989,11 +5020,6 @@ fn match_step(
         Ok(None) => {}
         Err(error) => {
             eprintln!("fixture tool directory: {error:#}");
-            script
-                .requests
-                .last_mut()
-                .expect("recorded request")
-                .accepted = false;
             return Err(MatchError::Unexpected);
         }
     }
@@ -5958,8 +5984,14 @@ fn segmented_sse_reply(
                 let (reached, release) = &gates[position];
                 reached.cancel();
                 tokio::select! {
-                    () = release.cancelled() => {}
+                    biased;
                     () = stopping.cancelled() => return None,
+                    () = release.cancelled() => {}
+                    // A live gate can outlast the client's HTTP read-idle limit. An SSE
+                    // comment keeps the transport alive without consuming a scripted frame.
+                    () = tokio::time::sleep(Duration::from_secs(30)) => {
+                        return Some((Ok(Bytes::from_static(b": keep-alive\n\n")), index));
+                    }
                 }
             }
             Some((Ok::<_, std::io::Error>(bytes), index + 1))
@@ -6590,6 +6622,43 @@ mod timeline_history_20k_tests {
                 .to_string()
                 .contains("3 rejected")
         );
+    }
+
+    #[tokio::test]
+    async fn omitting_accepted_bodies_preserves_duplicate_detection_and_rejection_evidence() {
+        let step = |index| {
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                "same",
+                index,
+                Reply::Sse(responses_text("ok", "id", "fixture-model")),
+            )
+        };
+        let fixture = FixtureServer::start_with_options(
+            vec![step(0), step(1).optional()],
+            FixtureOptions {
+                omit_accepted_bodies: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::new();
+        assert_eq!(
+            read_profile_prompt(&client, &fixture, "same").await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            read_profile_prompt(&client, &fixture, "same").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let report = fixture.shutdown().await.unwrap();
+        assert_eq!(report.consumed_steps, 1);
+        assert_eq!(report.requests.len(), 2);
+        assert!(report.requests[0].accepted && report.requests[0].body.is_null());
+        assert!(!report.requests[1].accepted);
+        assert_eq!(prompt(&report.requests[1].body), Some("same"));
+        assert!(report.verify().is_err());
     }
 
     #[tokio::test]

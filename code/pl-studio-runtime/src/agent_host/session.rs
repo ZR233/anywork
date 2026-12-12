@@ -304,7 +304,7 @@ impl ComposedAgentSession {
                 Ok(None) => anyhow::bail!("connector owner closed before committing the turn"),
                 Err(gap @ EventReadError::EventGap { next_available, .. }) => {
                     let released = next_available - 1;
-                    if self.channel.subscribe().borrow().committed_sequence < released {
+                    if self.channel.committed_sequence() < released {
                         return Err(gap.into());
                     }
                     // Every commit in this durable prefix passed through the isolated sink.
@@ -324,7 +324,7 @@ impl ComposedAgentSession {
         self.current
             .wait_with_confirmed_current(self.thread.runtime_epoch(), self.thread.flush())
             .await??;
-        let history = self.channel.subscribe().borrow().admitted_sequence;
+        let history = self.channel.admitted_sequence();
         self.channel
             .await_admitted_durable(self.id(), history)
             .await?;
@@ -646,7 +646,7 @@ mod tests {
             let terminal = loop {
                 let batch = published.receiver.recv().await?;
                 if let Some(sequence) = batch.events.iter().find_map(|event| match event {
-                    CoreEvent::Durable(commit) if terminal_turn(&commit.export.effect, input_id).is_some() => {
+                    CoreEvent::Durable(commit) if terminal_turn(commit, input_id).is_some() => {
                         Some(commit.sequence)
                     }
                     _ => None,

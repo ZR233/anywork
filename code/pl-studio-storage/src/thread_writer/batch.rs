@@ -25,17 +25,55 @@ pub(super) struct FrozenBatch {
     events: Option<EventSegments>,
 }
 
+/// The queue and the frozen SQLite prefix share this same immutable handoff.
+/// Only a native terminal obligation will consult the original snapshot again.
+#[derive(Debug)]
 pub(super) struct Effect {
     pub(super) sequence: u64,
-    pub(super) write: Arc<HistoryExport>,
+    pub(super) effect: Arc<any_agent::thread::ThreadEffectBatch>,
     pub(super) prepared: Arc<PreparedHistoryFacts>,
+    original: std::sync::Weak<HistoryExport>,
+    terminal: Option<Arc<HistoryExport>>,
+    pub(super) execution_id: Option<String>,
     bytes: u64,
+}
+
+impl Effect {
+    pub(super) fn new(
+        original: &Arc<HistoryExport>,
+        prepared: Arc<PreparedHistoryFacts>,
+        bytes: u64,
+    ) -> Self {
+        // A writer replacement may freeze this prefix. Use the report format, not the
+        // presence of the current writer's projection adapter, to decide what to keep.
+        let terminal = prepared
+            .parent_report
+            .as_ref()
+            .filter(|report| {
+                report.payload.format() == "pl.studio.turn-report" && report.payload.version() == 3
+            })
+            .map(|_| Arc::clone(original));
+        Self {
+            sequence: original.effect.sequence,
+            effect: Arc::clone(&original.effect),
+            prepared,
+            original: Arc::downgrade(original),
+            terminal,
+            execution_id: original.state.execution.as_ref().map(|run| run.id.clone()),
+            bytes,
+        }
+    }
+
+    pub(super) fn accepts(&self, original: &Arc<HistoryExport>) -> bool {
+        // The weak pointer prevents address reuse without retaining the snapshot's contents.
+        self.original.as_ptr() == Arc::as_ptr(original)
+    }
 }
 
 pub(super) enum Selection {
     Idle,
     Wait(Instant),
-    Ready(Vec<Effect>),
+    Ready(Vec<Arc<Effect>>),
 }
 
 pub(super) fn select(
@@ -47,7 +85,7 @@ pub(super) fn select(
     let Some(head) = progress.effects.front() else {
         return Selection::Idle;
     };
-    if head.prepared.is_none() {
+    if head.prepared().is_none() {
         return Selection::Idle;
     }
     if progress.in_flight.is_none() {
@@ -64,7 +102,7 @@ pub(super) fn select(
             });
         let flushing = cut.is_some();
         for effect in &progress.effects {
-            if effect.prepared.is_none()
+            if effect.prepared().is_none()
                 || (count > 0 && last.checked_add(1) != Some(effect.sequence))
             {
                 gap = true;
@@ -111,16 +149,7 @@ pub(super) fn select(
         .effects
         .iter()
         .take(frozen.count)
-        .map(|effect| Effect {
-            sequence: effect.sequence,
-            write: effect.write.clone(),
-            prepared: effect
-                .prepared
-                .as_ref()
-                .expect("frozen prepared prefix")
-                .clone(),
-            bytes: effect.bytes,
-        })
+        .map(|queued| Arc::clone(queued.prepared().expect("frozen prepared prefix")))
         .collect();
     Selection::Ready(selected)
 }
@@ -128,7 +157,7 @@ pub(super) fn select(
 async fn freeze_batch(
     inner: &Inner,
     history: &HistoryStore,
-    effects: &[Effect],
+    effects: &[Arc<Effect>],
 ) -> Result<EventSegments> {
     let previous = lock_progress(inner)
         .in_flight
@@ -156,7 +185,7 @@ async fn freeze_batch(
                 prior_events: &events,
             },
             &effect.prepared,
-            &effect.write.effect,
+            &effect.effect,
             recorded_at,
             &run,
         )
@@ -165,13 +194,12 @@ async fn freeze_batch(
             events.push(Arc::from(effect_events));
         }
         if let Some(projection) = &inner.native_projection
+            && let Some(terminal) = &effect.terminal
             && let Some(original) = &effect.prepared.parent_report
-            && original.payload.format() == "pl.studio.turn-report"
-            && original.payload.version() == 3
             && let Some(obligation) = projection
                 .terminal_obligation(
                     original,
-                    &effect.write.state,
+                    &terminal.state,
                     effect.prepared.parent_finish.clone(),
                     &inner.resources,
                     recorded_at,
@@ -192,7 +220,6 @@ async fn freeze_batch(
         if inner.retain_inbox_originals {
             let mut originals = Vec::new();
             for record in effect
-                .write
                 .effect
                 .inbox
                 .iter()
@@ -228,10 +255,10 @@ async fn validate_capture_repairs(
     history: &HistoryStore,
     resources: &crate::resource_store::FileResourceStore,
     effect: &Effect,
-    prefix: &[Effect],
+    prefix: &[Arc<Effect>],
     frozen: &[Arc<[HistoryEvent]>],
 ) -> Result<()> {
-    let repairs = &effect.write.effect.process_capture_repairs;
+    let repairs = &effect.effect.process_capture_repairs;
     if repairs.is_empty() {
         return Ok(());
     }
@@ -239,25 +266,19 @@ async fn validate_capture_repairs(
     let validated = async {
         for repair in repairs.iter() {
             ensure!(
-                effect
-                    .write
-                    .effect
-                    .delivery_repairs
-                    .iter()
-                    .any(|supplement| {
-                        supplement.call_id == repair.call_id
-                            && supplement.reference.same_material(&repair.reference)
-                    })
-                    && effect.prepared.retained_resources.iter().any(|fact| {
-                        fact.call_id == repair.call_id
-                            && fact.reference.same_material(&repair.reference)
-                    }),
+                effect.effect.delivery_repairs.iter().any(|supplement| {
+                    supplement.call_id == repair.call_id
+                        && supplement.reference.same_material(&repair.reference)
+                }) && effect.prepared.retained_resources.iter().any(|fact| {
+                    fact.call_id == repair.call_id
+                        && fact.reference.same_material(&repair.reference)
+                }),
                 "process capture supplement has no matching retained resource fact"
             );
             ensure!(
                 prefix
                     .iter()
-                    .flat_map(|item| item.write.effect.process_capture_repairs.iter())
+                    .flat_map(|item| item.effect.process_capture_repairs.iter())
                     .all(|other| other.call_id != repair.call_id
                         || other.stream != repair.stream
                         || other == repair),
@@ -297,7 +318,7 @@ async fn validate_capture_repairs(
     validated
 }
 
-pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<()> {
+pub(super) async fn persist(inner: &Inner, effects: &[Arc<Effect>]) -> Result<()> {
     ensure!(!effects.is_empty(), "cannot persist an empty history batch");
     let started = Instant::now();
     ensure!(

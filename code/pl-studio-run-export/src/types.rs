@@ -12,6 +12,7 @@ use pl_studio_protocol::run_capture::LifecycleFact;
 pub use pl_studio_protocol::run_capture::MissingObligation;
 use pl_tool::skill::{SkillDiscoverySourceSummary, SkillWinnerSummary};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use pl_studio_protocol::history::{
     HistoryBusinessRowScope, HistoryCut, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
@@ -581,14 +582,21 @@ impl From<LifecycleFact> for ExecutionLifecycleExportV4 {
     }
 }
 
-pub(super) fn handoff_fingerprint(
+/// Reuse the encoded queue charge for the run-local redelivery identity. Lifecycle
+/// facts consist of typed fields in declaration order. The JSON array is self-delimiting
+/// and the revision has fixed width, so the intervening owner ID is unambiguous.
+pub(super) fn measure_handoff(
     lifecycle: &[ExecutionLifecycleExportV4],
     current_owner_id: &str,
     current_revision: u64,
-) -> String {
-    let mut value = serde_json::json!([lifecycle, current_owner_id, current_revision]);
-    value.sort_all_objects();
-    any_agent::context::content_hash(value.to_string().as_bytes())
+) -> serde_json::Result<(usize, [u8; 32])> {
+    let bytes = serde_json::to_vec(lifecycle)?;
+    let fingerprint = Sha256::new()
+        .chain_update(&bytes)
+        .chain_update(current_owner_id.as_bytes())
+        .chain_update(current_revision.to_le_bytes())
+        .finalize();
+    Ok((bytes.len(), fingerprint.into()))
 }
 
 /// Typed `EventV4` payload variants (`type` + `data`).

@@ -216,8 +216,7 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         .unwrap()
         .unwrap();
     assert!(with_solo.tokens > with_hosted.tokens);
-    let mut records = request.context.records.to_vec();
-    records.push(ContextRecord {
+    request.context.records.push(ContextRecord {
         tool_data: Default::default(),
         id: "pending-input".into(),
         turn_id: Some("pending-turn".into()),
@@ -227,7 +226,6 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         }],
         tool_calls: vec![],
     });
-    request.context.records = records.into();
     let preview = hosted
         .estimate_input(&request, None)
         .await
@@ -3989,14 +3987,14 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
         .into(),
     };
     assert!(source.validate_context_origin(&legacy_context).is_err());
-    let ContextContent::Opaque { payload } =
-        &mut std::sync::Arc::make_mut(&mut legacy_context.records)[0].content[0]
-    else {
+    let mut migrated = legacy_context.records[0].clone();
+    let ContextContent::Opaque { payload } = &mut migrated.content[0] else {
         panic!("legacy native payload")
     };
     *payload = pl_model::runtime::migration::migrate_payload(payload)
         .unwrap()
         .unwrap();
+    legacy_context.records = [migrated].into();
     // Explicit migration produces the only format accepted by normal request preparation.
     let before = legacy_context.records[0].content.clone();
     source.validate_context_origin(&legacy_context).unwrap();
@@ -4110,14 +4108,13 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     // The same explicit family allows the migrated legacy record to replay.
     explicit.validate_context_origin(&legacy_context).unwrap();
     let mut duplicate = context.clone();
-    let mut records = duplicate.records.to_vec();
-    let mut second = records[0].clone();
-    second.id = "second-native".into();
-    records.push(second);
-    duplicate.records = records.into();
+    duplicate.records.push(ContextRecord {
+        id: "second-native".into(),
+        ..context.records[0].clone()
+    });
     assert!(source.validate_context_origin(&duplicate).is_err());
     let mut old = context.clone();
-    let records = Arc::make_mut(&mut old.records);
+    let mut records = old.records.to_vec();
     let record = &mut records[0];
     let ContextContent::Opaque { payload } = &record.content[0] else {
         panic!("native material missing")
@@ -4137,6 +4134,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
         upgraded["item"]["encryptedContent"],
         "origin-bound-material"
     );
+    old.records = records.into();
     source.validate_context_origin(&old).unwrap();
     fixture.finish().await.unwrap();
 }

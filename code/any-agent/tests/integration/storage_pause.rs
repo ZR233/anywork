@@ -101,6 +101,7 @@ struct StoreState {
 
 #[derive(Debug, Clone)]
 struct GatedStore {
+    peer_bytes: Option<watch::Sender<u64>>,
     failure: Failure,
     state: Arc<Mutex<StoreState>>,
     changed: Arc<Mutex<Option<watch::Sender<()>>>>,
@@ -114,6 +115,7 @@ impl GatedStore {
         let (changed, _) = watch::channel(());
         Self {
             failure,
+            peer_bytes: None,
             state: Arc::new(Mutex::new(StoreState {
                 armed: true,
                 active: false,
@@ -742,12 +744,10 @@ impl HistorySink for GatedStore {
             } else {
                 bytes
             },
-            // This fake models one Thread at a time, so its process budget is exactly the Thread
-            // bytes it reports above — the same body is never counted twice here.
             store_bytes: if active && self.failure == Failure::QueueFull {
                 64 * 1024 * 1024
             } else {
-                bytes
+                bytes + self.peer_bytes.as_ref().map_or(0, |peer| *peer.borrow())
             },
             durable_sequence: state.durable,
             // The typed category rides the same report as the text: a failing generation names
@@ -769,6 +769,10 @@ impl HistorySink for GatedStore {
             pressure: self.pressure(thread_id),
             reclaimable_thread_bytes: None,
         }
+    }
+
+    fn subscribe_capacity(&self) -> Option<watch::Receiver<u64>> {
+        self.peer_bytes.as_ref().map(watch::Sender::subscribe)
     }
 
     fn subscribe_pressure(&self, _thread_id: &str) -> Option<watch::Receiver<()>> {
@@ -1385,6 +1389,27 @@ async fn an_idle_owner_retries_the_same_terminal_effect_without_a_command() {
             .any(|effect| effect.sequence == rejected.sequence)
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
+    within(thread.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn idle_writer_resumes_on_peer_capacity_without_a_local_notification() {
+    let (peer, _) = watch::channel(192 * 1024 * 1024);
+    let mut store = GatedStore::new(Failure::QueueFull);
+    store.peer_bytes = Some(peer.clone());
+    let (model, requests) = ScriptedModel::new(&[]);
+    let thread = crate::support::start("shared-pressure".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
+    thread
+        .attach_history(HistorySinkHandle::new(store))
+        .await
+        .unwrap();
+    let paused = await_snapshot(&thread, |s| s.persistence.pressure_paused).await;
+    assert_eq!(paused.persistence.pending_thread_bytes, 0);
+    peer.send_replace(128 * 1024 * 1024);
+    await_snapshot(&thread, |s| !s.persistence.pressure_paused).await;
+    assert!(requests.lock().unwrap().is_empty());
     within(thread.close()).await.unwrap();
 }
 

@@ -14,7 +14,6 @@ use super::compaction::receipt_error;
 #[derive(Default)]
 pub(super) struct InstructionRepair {
     pub(super) binding: Option<InstructionRevisionBinding>,
-    pub(super) replacement: Option<any_agent::thread::ReplaceContext>,
     pub(super) mutations: Vec<ExtensionMutation>,
 }
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -147,7 +146,6 @@ pub(super) fn restore_current_instructions(
     if current.is_canonical_for(&complete) && (!binding_changed || latest.is_none()) {
         return Ok(InstructionRepair {
             binding: None,
-            replacement: None,
             mutations,
         });
     }
@@ -188,39 +186,26 @@ pub(super) fn restore_current_instructions(
         }],
         tool_calls: Vec::new(),
     };
-    let normalize = |records: &[ContextRecord]| {
-        if binding.append_snapshots && !binding_changed {
-            let mut next = records.to_vec();
-            next.push(canonical.clone());
-            return next;
-        }
-        std::iter::once(canonical.clone())
-            .chain(
-                records
-                    .iter()
-                    .filter(|record| {
-                        !matches!(
-                            record.source,
-                            ContextSource::Instruction | ContextSource::InstructionSnapshot { .. }
-                        )
-                    })
-                    .cloned(),
-            )
-            .collect::<Vec<_>>()
-    };
-    request.model.context.records = normalize(&request.model.context.records).into();
-    // Rebuilding the observed prefix invalidates its measurement even when the record count
-    // happens to remain equal. The model validates any remaining candidate against final input.
+    let append = binding.append_snapshots && !binding_changed;
+    let normalize = crate::instruction::with_instruction_snapshot;
+    let shared = request
+        .model
+        .context
+        .records
+        .ptr_eq(&request.committed_context.records);
+    if !shared {
+        request.model.context.records =
+            normalize(&request.model.context.records, canonical.clone(), append);
+    }
+    let records = normalize(&request.committed_context.records, canonical, append);
+    if shared {
+        request.model.context.records = records.clone();
+    }
+    // A changed prefix invalidates previous usage even if its length is unchanged.
     request.previous_usage = None;
-    let records = normalize(&request.committed_context.records);
-    request.committed_context.records = records.clone().into();
+    request.committed_context.records = records;
     Ok(InstructionRepair {
         binding: instruction_binding,
-        replacement: Some(any_agent::thread::ReplaceContext {
-            expected_revision: request.committed_context.revision,
-            reason: any_agent::thread::ContextReplacementReason::Rebuild,
-            records,
-        }),
         mutations,
     })
 }

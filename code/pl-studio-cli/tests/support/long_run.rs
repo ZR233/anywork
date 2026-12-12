@@ -113,6 +113,7 @@ impl ChildFixture {
         let server = FixtureServer::start_with_options(
             script,
             FixtureOptions {
+                omit_accepted_bodies: true,
                 request_body_limit: NonZeroUsize::new(4 * 1024 * 1024),
                 ..FixtureOptions::default()
             },
@@ -306,7 +307,14 @@ async fn scenario(child_steps: &[usize], minimum_events: u64, budget: Duration) 
     }
     let root_stages: Vec<_> = (0..=children.len()).map(|_| ReplyStage::new()).collect();
     let root_steps = 3 + children.len();
-    let root = FixtureServer::start(root_script(&children, &root_stages)).await?;
+    let root = FixtureServer::start_with_options(
+        root_script(&children, &root_stages),
+        FixtureOptions {
+            omit_accepted_bodies: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     let env = setup(&root, &children)?;
     let out = env.temporary.path().join("long-export");
     let mut command = env.command_for(env.account.as_str(), MODEL);

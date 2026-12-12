@@ -12,7 +12,7 @@ mod types;
 mod usage;
 mod worker;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -100,7 +100,6 @@ impl std::fmt::Debug for RunExportCoordinator {
 struct CoordinatorState {
     enrolled_roots: BTreeSet<String>,
     primary_root_thread_id: Option<String>,
-    admitted_effect_fingerprints: BTreeMap<String, BTreeMap<u64, String>>,
     finalization: Option<Finalization>,
 }
 
@@ -476,7 +475,7 @@ impl RunCapture for RunExporter {
                 current_revision,
                 history,
             } = effect;
-            {
+            let possible_retry = {
                 let guard = self
                     .inner
                     .shared_members
@@ -488,53 +487,41 @@ impl RunCapture for RunExporter {
                 if effect_seq <= member.initial_effect_seq {
                     return;
                 }
-            }
-            let lifecycle: Arc<[ExecutionLifecycleExportV4]> = match lifecycle {
+                effect_seq <= member.latest_effect_seq
+            };
+            let lifecycle: Vec<ExecutionLifecycleExportV4> = match lifecycle {
                 Ok(facts) => facts.into_iter().map(Into::into).collect(),
                 Err(error) => {
                     self.inner.queue.fail_source(CaptureError::new(
-                    "lifecycleExportFailed",
-                    format!(
-                        "failed to decode History lifecycle export for thread {thread_id}: {error}"
-                    ),
-                ));
+                        "lifecycleExportFailed",
+                        format!("failed to decode History lifecycle export for thread {thread_id}: {error}"),
+                    ));
                     return;
                 }
             };
-            let lifecycle_bytes = match serde_json::to_vec(&lifecycle) {
-                Ok(bytes) => bytes.len(),
+            let (lifecycle_bytes, fingerprint) = match types::measure_handoff(
+                &lifecycle,
+                current_owner_id,
+                current_revision,
+            ) {
+                Ok(measured) => measured,
                 Err(error) => {
                     self.inner.queue.fail_source(CaptureError::new(
-                    "lifecycleExportFailed",
-                    format!(
-                        "failed to encode History lifecycle export for thread {thread_id}: {error}"
-                    ),
-                ));
+                        "lifecycleExportFailed",
+                        format!("failed to encode History lifecycle export for thread {thread_id}: {error}"),
+                    ));
                     return;
                 }
             };
-            let effect_fp =
-                types::handoff_fingerprint(&lifecycle, current_owner_id, current_revision);
-            {
-                let mut guard = self
+            // An accepted replay does not need another History lease. The admission lock
+            // also checks for a concurrent producer that wins while this one is waiting.
+            if possible_retry
+                && self
                     .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let effects = guard
-                    .admitted_effect_fingerprints
-                    .entry(thread_id.to_string())
-                    .or_default();
-                if let Some(existing) = effects.get(&effect_seq) {
-                    if *existing == effect_fp {
-                        return;
-                    }
-                    drop(guard);
-                    self.inner.queue.fail_source(CaptureError::new("effectRedeliveryConflict", format!(
-                        "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
-                    )));
-                    return;
-                }
+                    .queue
+                    .already_admitted(thread_id, effect_seq, fingerprint)
+            {
+                return;
             }
 
             let Some(history) = self.inner.history_for_thread(thread_id, "live", history) else {
@@ -564,32 +551,22 @@ impl RunCapture for RunExporter {
                 thread_id: thread_id.to_string(),
                 effect_seq,
                 lifecycle,
+                fingerprint,
                 history: history.clone(),
                 current_owner_id,
                 current_revision,
             }));
-            if self.inner.queue.admit(cmd, metadata_bytes).await.is_ok() {
-                // Admission may wait and be cancelled. Only accepted batches suppress a later
-                // retained-handoff retry; the writer independently validates all redeliveries.
-                self.inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .admitted_effect_fingerprints
-                    .entry(thread_id.to_string())
-                    .or_default()
-                    .insert(effect_seq, effect_fp);
-                if let Some(member) = self
+            if matches!(self.inner.queue.admit(cmd, metadata_bytes).await, Ok(true))
+                && let Some(member) = self
                     .inner
                     .shared_members
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .members
                     .get_mut(thread_id)
-                    && history.position().sequence >= member.latest_history.position().sequence
-                {
-                    member.latest_history = history;
-                }
+                && history.position().sequence >= member.latest_history.position().sequence
+            {
+                member.latest_history = history;
             }
         })
     }

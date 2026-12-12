@@ -18,6 +18,7 @@ base64 = { workspace = true }
 dunce = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
+imbl = { workspace = true }
 pl-agent-tool = { workspace = true }
 pl-bus = { workspace = true }
 pl-lifecycle = { workspace = true }

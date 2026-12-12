@@ -5,13 +5,36 @@
 //! describes what changed rather than what the owner currently retains.
 use super::*;
 
+#[derive(Default)]
+struct EncodedBytes(u64);
+
+impl std::io::Write for EncodedBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len() as u64);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Length of the compact JSON payload without allocating a temporary string or byte vector.
+pub fn encoded_json_bytes(
+    value: &(impl serde::Serialize + ?Sized),
+) -> Result<u64, serde_json::Error> {
+    let mut encoded = EncodedBytes::default();
+    serde_json::to_writer(&mut encoded, value)?;
+    Ok(encoded.0)
+}
+
 /// Context mutation within an atomic Thread commit.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum ContextChange {
     Append {
         revision: u64,
-        records: Arc<[ContextRecord]>,
+        records: crate::context::ContextRecords,
     },
     Replace(ContextSnapshot),
 }
@@ -207,9 +230,10 @@ impl ThreadEffectBatch {
         {
             Some(ContextChange::Append {
                 revision: current.context.revision,
-                records: current.context.records[previous.context.records.len()..]
-                    .to_vec()
-                    .into(),
+                records: current
+                    .context
+                    .records
+                    .suffix(previous.context.records.len()),
             })
         } else {
             Some(ContextChange::Replace(current.context.clone()))

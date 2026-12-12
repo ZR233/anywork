@@ -103,6 +103,12 @@ struct CurrentAssistantFrame {
 }
 
 pub(super) fn decode_frame(payload: &OpaquePayload) -> Result<AssistantFrame, ModelError> {
+    let frame = parse_frame(payload)?;
+    validate_call_bindings(&frame)?;
+    Ok(frame)
+}
+
+fn parse_frame(payload: &OpaquePayload) -> Result<AssistantFrame, ModelError> {
     if payload.version() != FRAME_VERSION {
         return Err(invalid("unsupported model response receipt"));
     }
@@ -114,8 +120,43 @@ pub(super) fn decode_frame(payload: &OpaquePayload) -> Result<AssistantFrame, Mo
         serde_json::from_str(payload.content())
             .map_err(|source| failure(ModelFailureKind::UnsupportedContent, source))?,
     );
-    validate_call_bindings(&frame)?;
     Ok(frame)
+}
+
+/// Private to one physical session. A request consumes the retained prefix in order and
+/// rebuilds it only from frames that pass all current envelope, binding and route checks.
+/// A mismatched frame invalidates the remaining suffix, even if a revision was reused.
+#[derive(Default)]
+pub(super) struct FrameCache {
+    frames: std::collections::VecDeque<(String, OpaquePayload, AssistantFrame)>,
+    source_bytes: usize,
+}
+
+impl FrameCache {
+    fn take(&mut self, id: &str, payload: &OpaquePayload) -> Result<AssistantFrame, ModelError> {
+        if let Some((prior_id, prior_payload, frame)) = self.frames.pop_front() {
+            if prior_id == id && prior_payload == *payload {
+                return Ok(frame);
+            }
+            self.frames.clear();
+        }
+        parse_frame(payload)
+    }
+
+    fn retain(&mut self, id: &str, payload: &OpaquePayload, frame: AssistantFrame) {
+        // Bound both frame count and encoded material. Once the prefix fills up, never
+        // admit a later small frame in the middle of a gap.
+        const MAX_BYTES: usize = 2 * 1024 * 1024;
+        const MAX_FRAMES: usize = 256;
+        self.source_bytes = self
+            .source_bytes
+            .saturating_add(id.len())
+            .saturating_add(payload.byte_len());
+        if self.frames.len() < MAX_FRAMES && self.source_bytes <= MAX_BYTES {
+            self.frames
+                .push_back((id.to_owned(), payload.clone(), frame));
+        }
+    }
 }
 
 pub(super) fn validate_call_bindings(
@@ -187,36 +228,29 @@ pub(super) fn validate_call_bindings(
 pub(super) fn receipt(
     output: &ModelStepOutput,
 ) -> Result<Option<super::receipt::ModelResponseReceipt>, ModelError> {
-    for content in &output.content {
-        if let ContextContent::Opaque { payload } = content
-            && payload.format() == FRAME_FORMAT
-            && let Some(source) = decode_frame(payload)?.source
-            && source.source_attempt_id != output.attempt_id
-        {
+    receipt_parts(&output.content, &output.tool_calls, |source| {
+        if source.source_attempt_id != output.attempt_id {
             return Err(invalid("model output differs from its source attempt"));
         }
-    }
-    receipt_parts(&output.content, &output.tool_calls)
+        Ok(())
+    })
 }
 
 pub(super) fn record_receipt(
     record: &pl_model_types::context::ContextRecord,
 ) -> Result<Option<super::receipt::ModelResponseReceipt>, ModelError> {
-    for content in &record.content {
-        if let ContextContent::Opaque { payload } = content
-            && payload.format() == FRAME_FORMAT
-            && let Some(source) = decode_frame(payload)?.source
-            && record.id != format!("{}:output", source.source_attempt_id)
-        {
+    receipt_parts(&record.content, &record.tool_calls, |source| {
+        if record.id.strip_suffix(":output") != Some(source.source_attempt_id.as_str()) {
             return Err(invalid("assistant record differs from its source attempt"));
         }
-    }
-    receipt_parts(&record.content, &record.tool_calls)
+        Ok(())
+    })
 }
 
 fn receipt_parts(
     content: &[ContextContent],
     tool_calls: &[ModelToolCall],
+    validate_source: impl FnOnce(&FrameSource) -> Result<(), ModelError>,
 ) -> Result<Option<super::receipt::ModelResponseReceipt>, ModelError> {
     let mut frames = content.iter().filter_map(|content| match content {
         ContextContent::Opaque { payload } if payload.format() == FRAME_FORMAT => Some(payload),
@@ -232,6 +266,9 @@ fn receipt_parts(
         return Err(invalid("unsupported or repeated model response receipt"));
     }
     let frame = decode_frame(payload)?;
+    if let Some(source) = &frame.source {
+        validate_source(source)?;
+    }
     let text = content
         .iter()
         .filter_map(|content| match content {
@@ -327,7 +364,9 @@ fn tool_scheduling_rules(request: &ModelRequest) -> Result<Vec<String>, ModelErr
 pub(super) fn request(
     request: &ModelRequest,
     runtime: &super::ModelRuntime,
+    mut cache: Option<&mut FrameCache>,
 ) -> Result<CompletionRequest, ModelError> {
+    let mut previous = cache.as_deref_mut().map(std::mem::take).unwrap_or_default();
     request
         .context
         .validate_complete()
@@ -459,7 +498,10 @@ pub(super) fn request(
                         "assistant contract requires explicit migration with actual source-attempt context",
                     ));
                 }
-                let frame = decode_frame(payload)
+                let frame = previous
+                    .take(&record.id, payload)
+                    .map_err(|_| invalid("unknown assistant frame version"))?;
+                let mapped = validate_call_bindings(&frame)
                     .map_err(|_| invalid("unknown assistant frame version"))?;
                 let text = record
                     .content
@@ -490,7 +532,6 @@ pub(super) fn request(
                 {
                     return Err(invalid("assistant record differs from its source attempt"));
                 }
-                let mapped = validate_call_bindings(&frame)?;
                 for binding in &frame.bindings {
                     let call = mapped
                         .get(binding.call_id.as_str())
@@ -544,6 +585,9 @@ pub(super) fn request(
                     .map_err(|error| failure(ModelFailureKind::IncompatibleContext, error))?;
                 input = encoded.input;
                 replay_spans = encoded.replay_spans;
+                if let Some(cache) = cache.as_deref_mut() {
+                    cache.retain(&record.id, payload, frame);
+                }
                 continue;
             }
             if !frames.is_empty() || !record.tool_calls.is_empty() {
@@ -902,6 +946,52 @@ fn message(role: MessageRole, content: MessageContent) -> Message {
         tool_calls: None,
         tool_result: None,
         metadata: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod replay_cache_tests {
+    use super::*;
+
+    #[test]
+    fn exact_frame_reuse_discarding_changed_suffix_and_oversized_material() {
+        let (_temp, runtime) = crate::runtime::invocation::chatgpt_tests::fixture_for(false);
+        let json = serde_json::json!({
+            "receipt": {
+                "binding": super::super::receipt::ModelCallBinding::capture(&runtime, "turn"),
+                "response": {
+                    "model": "fixture",
+                    "accounting": crate::model::InferenceAccounting::default()
+                }
+            },
+            "bindings": [],
+            "sourceAttemptId": "one",
+            "callBindings": []
+        });
+        let payload = OpaquePayload::new(FRAME_FORMAT, FRAME_VERSION, json.to_string()).unwrap();
+        let mut cache = FrameCache::default();
+        let frame = decode_frame(&payload).unwrap();
+        let original = frame.receipt.response.model.as_ptr();
+        cache.retain("one:output", &payload, frame);
+        let reused = cache.take("one:output", &payload).unwrap();
+        assert_eq!(reused.receipt.response.model.as_ptr(), original);
+
+        cache.retain("one:output", &payload, reused);
+        cache.retain("two:output", &payload, decode_frame(&payload).unwrap());
+        let malformed = OpaquePayload::new(FRAME_FORMAT, FRAME_VERSION, "{}").unwrap();
+        assert!(cache.take("one:output", &malformed).is_err());
+        assert!(cache.frames.is_empty());
+
+        let mut cache = FrameCache::default();
+        let large = OpaquePayload::new(
+            FRAME_FORMAT,
+            FRAME_VERSION,
+            format!("{}{}", json, " ".repeat(2 * 1024 * 1024)),
+        )
+        .unwrap();
+        cache.retain("one:output", &large, decode_frame(&large).unwrap());
+        cache.retain("two:output", &payload, decode_frame(&payload).unwrap());
+        assert!(cache.frames.is_empty());
     }
 }
 

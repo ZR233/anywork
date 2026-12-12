@@ -1,7 +1,6 @@
 //! Call-scoped admission of model member lifecycle facts.
 use std::sync::Arc;
 
-use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
@@ -10,27 +9,7 @@ use super::{
     ModelMemberSender, ModelStartedMember, ObservedPartIdentity, ObservedPartKind,
 };
 use crate::context::OpaquePayload;
-use crate::thread::ThreadError;
-
-#[derive(Default)]
-struct EncodedBytes(u64);
-
-impl std::io::Write for EncodedBytes {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(bytes.len() as u64);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(crate) fn encoded_member_bytes(value: &impl Serialize) -> Result<u64, serde_json::Error> {
-    let mut encoded = EncodedBytes::default();
-    serde_json::to_writer(&mut encoded, value)?;
-    Ok(encoded.0)
-}
+use crate::thread::{ThreadError, journal::encoded_json_bytes};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StartedKey {
@@ -179,7 +158,7 @@ impl MemberAdmissionSender {
             generation,
             identity,
         };
-        let encoded = encoded_member_bytes(&member).map_err(|source| {
+        let encoded = encoded_json_bytes(&member).map_err(|source| {
             ModelMemberError::Rejected(Arc::new(ThreadError::Storage(Arc::new(
                 crate::thread::cold::ColdStoreError {
                     source: Box::new(source),
@@ -252,7 +231,7 @@ impl MemberAdmissionSender {
             generation,
             identity,
         };
-        let encoded = encoded_member_bytes(&member).map_err(|source| {
+        let encoded = encoded_json_bytes(&member).map_err(|source| {
             ModelMemberError::Rejected(Arc::new(ThreadError::Storage(Arc::new(
                 crate::thread::cold::ColdStoreError {
                     source: Box::new(source),
@@ -365,7 +344,7 @@ impl MemberAdmissionSender {
             member_id,
             payload,
         };
-        let encoded = encoded_member_bytes(&member).map_err(|error| {
+        let encoded = encoded_json_bytes(&member).map_err(|error| {
             ModelMemberError::Rejected(Arc::new(ThreadError::Storage(Arc::new(
                 crate::thread::cold::ColdStoreError {
                     source: Box::new(error),
@@ -440,7 +419,7 @@ impl MemberAdmissionSender {
             reason: fact.reason,
             duration_ms: fact.duration_ms,
         };
-        let encoded = encoded_member_bytes(&event).map_err(|error| {
+        let encoded = encoded_json_bytes(&event).map_err(|error| {
             ModelMemberError::Rejected(Arc::new(ThreadError::Storage(Arc::new(
                 crate::thread::cold::ColdStoreError {
                     source: Box::new(error),

@@ -158,7 +158,7 @@ impl AgentMessageKind {
 #[serde(rename_all = "camelCase")]
 pub struct ContextSnapshot {
     pub revision: u64,
-    pub records: Arc<[ContextRecord]>,
+    pub records: super::ContextRecords,
 }
 
 /// Invalid framework relationships in a context replacement or restored snapshot.
@@ -187,21 +187,16 @@ impl ContextSnapshot {
         call_id: &str,
         index: usize,
     ) -> Option<&crate::model::ModelToolCall> {
-        let (calls, ordinal) = self.records.iter().find_map(|record| {
-            record
-                .tool_calls
-                .iter()
-                .position(|call| call.call_id == call_id)
-                .map(|ordinal| (&record.tool_calls, ordinal))
-        })?;
-        (index < ordinal).then(|| &calls[index])
+        let (position, ordinal) = self.records.call_rank(call_id)?;
+        (index < ordinal).then(|| &self.records[position].tool_calls[index])
     }
+
     /// Validates framework relationships without decoding text, resources or opaque payloads.
     ///
     /// # Errors
     /// Rejects identity conflicts, forged call attribution, unmatched results and unfinished pairs.
     pub fn validate_complete(&self) -> Result<(), ContextError> {
-        if !self.pending_calls()?.is_empty() {
+        if !self.validate_relationships()?.is_empty() {
             return Err(ContextError::PendingCalls);
         }
         Ok(())
@@ -212,15 +207,26 @@ impl ContextSnapshot {
     /// # Errors
     /// Rejects identity conflicts, invalid call sources and unmatched results.
     pub fn pending_calls(&self) -> Result<Vec<crate::model::ModelToolCall>, ContextError> {
-        let mut records = std::collections::BTreeSet::new();
-        let mut calls = std::collections::BTreeSet::new();
+        Ok(self
+            .validate_relationships()?
+            .into_values()
+            .cloned()
+            .collect())
+    }
+
+    // The persistent indexes point at the first occurrence. Compare positions rather than
+    // record pointers because a malformed concatenation can reuse the same payload twice.
+    // Only the currently unfinished assistant batch needs temporary storage.
+    fn validate_relationships(
+        &self,
+    ) -> Result<std::collections::BTreeMap<&str, &crate::model::ModelToolCall>, ContextError> {
         let mut pending = std::collections::BTreeMap::new();
-        for record in self.records.iter() {
+        for (position, record) in self.records.iter().enumerate() {
             if !pending.is_empty() && !matches!(record.source, ContextSource::ToolResult { .. }) {
                 return Err(ContextError::InterruptedBatch(record.id.clone()));
             }
 
-            if record.id.is_empty() || !records.insert(&record.id) {
+            if record.id.is_empty() || self.records.record_position(&record.id) != Some(position) {
                 return Err(ContextError::RecordIdentity(record.id.clone()));
             }
             if !record.tool_calls.is_empty() && record.source != ContextSource::Assistant {
@@ -231,28 +237,64 @@ impl ContextSnapshot {
             {
                 return Err(ContextError::InvalidToolDataSource(record.id.clone()));
             }
-            for call in &record.tool_calls {
+            for (ordinal, call) in record.tool_calls.iter().enumerate() {
                 if call.call_id.is_empty()
                     || call.tool_id.is_empty()
-                    || !calls.insert(&call.call_id)
+                    || self.records.call_rank(&call.call_id) != Some((position, ordinal))
                 {
                     return Err(ContextError::CallIdentity(call.call_id.clone()));
                 }
-                pending.insert(&call.call_id, call);
+                pending.insert(call.call_id.as_str(), call);
             }
             if let ContextSource::ToolResult { call_id, tool_id } = &record.source
-                && pending.remove(call_id).map(|call| &call.tool_id) != Some(tool_id)
+                && pending.remove(call_id.as_str()).map(|call| &call.tool_id) != Some(tool_id)
             {
                 return Err(ContextError::UnmatchedResult(call_id.clone()));
             }
         }
-        Ok(pending.into_values().cloned().collect())
+        Ok(pending)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_shared_record_and_reused_call_id_fail_at_their_second_position() {
+        let call = crate::model::ModelToolCall {
+            call_id: "call".into(),
+            tool_id: "tool".into(),
+            arguments: OpaquePayload::text("{}"),
+            presentation_contract: None,
+            rejection: None,
+        };
+        let mut assistant = ContextRecord {
+            id: "message".into(),
+            turn_id: None,
+            source: ContextSource::Assistant,
+            content: vec![],
+            tool_data: Default::default(),
+            tool_calls: vec![],
+        };
+        let mut snapshot = ContextSnapshot {
+            revision: 1,
+            records: [assistant.clone()].into(),
+        };
+        let shared = snapshot.records.clone();
+        snapshot.records.append(&shared);
+        assert_eq!(
+            snapshot.validate_complete(),
+            Err(ContextError::RecordIdentity("message".into()))
+        );
+
+        assistant.tool_calls = vec![call.clone(), call];
+        snapshot.records = [assistant].into();
+        assert_eq!(
+            snapshot.validate_complete(),
+            Err(ContextError::CallIdentity("call".into()))
+        );
+    }
 
     #[test]
     fn only_paired_tool_results_can_carry_program_data() {
@@ -269,8 +311,9 @@ mod tests {
         };
         assert_eq!(snapshot.validate_complete(), Ok(()));
 
-        Arc::make_mut(&mut snapshot.records)[0].tool_data =
-            ToolData::Value(serde_json::Value::Null);
+        let mut invalid = snapshot.records[0].clone();
+        invalid.tool_data = ToolData::Value(serde_json::Value::Null);
+        snapshot.records = [invalid].into();
         assert_eq!(
             snapshot.validate_complete(),
             Err(ContextError::InvalidToolDataSource("user".into()))

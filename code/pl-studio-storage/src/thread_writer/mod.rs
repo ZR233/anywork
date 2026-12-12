@@ -44,7 +44,7 @@ pub use channel::{
     HistoryChannel, HistoryStatus, HistoryTargetWrongOwner, HistoryWriteTarget,
     PendingProjectionRetention, ProjectionRetention, ProjectionTransfer, ReviewDeliveryRetention,
 };
-pub use prepared::{PreparedHistoryFacts, RetainedResourceFact, ReviewDeliveryFact};
+pub use prepared::{MeasuredJson, PreparedHistoryFacts, RetainedResourceFact, ReviewDeliveryFact};
 use sink::*;
 pub use sink::{
     AdmissionObserver, HistoryWriteReceipt, NativeHistoryProjection, ThreadStorageSink,

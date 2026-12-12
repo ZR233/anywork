@@ -1,6 +1,6 @@
 use tokio_util::sync::CancellationToken;
 
-use super::super::queue::{BoundedExportQueue, ExportCommand};
+use super::super::queue::{BoundedExportQueue, ExportCommand, LiveHandoff};
 use super::super::types::MAX_QUEUED_BATCHES;
 use pl_studio_protocol::run_capture::{RunMembership, RunSettlement};
 
@@ -36,9 +36,49 @@ async fn freeing_a_queue_slot_unblocks_a_waiting_producer() {
     ));
     assert!(matches!(
         futures::poll!(&mut waiting),
-        std::task::Poll::Ready(Ok(()))
+        std::task::Poll::Ready(Ok(true))
     ));
     assert!(!cancellation.is_cancelled());
+}
+
+#[tokio::test]
+async fn only_accepted_effects_suppress_replay_and_conflicting_revisions_cancel_capture() {
+    let cancellation = CancellationToken::new();
+    let queue = BoundedExportQueue::new(cancellation.clone());
+    let source = super::FixtureHistory::new("t-root");
+    let live = |revision| {
+        let (_, fingerprint) =
+            super::super::types::measure_handoff(&[], "owner", revision).unwrap();
+        ExportCommand::LiveHandoff(Box::new(LiveHandoff {
+            thread_id: "t-root".into(),
+            effect_seq: 1,
+            lifecycle: Vec::new(),
+            fingerprint,
+            history: source.issue_window(),
+            current_owner_id: "owner".into(),
+            current_revision: revision,
+        }))
+    };
+    fill(&queue).await;
+    let mut cancelled = Box::pin(queue.admit(live(1), 64));
+    assert!(futures::poll!(&mut cancelled).is_pending());
+    drop(cancelled);
+    let mut retry = Box::pin(queue.admit(live(2), 64));
+    assert!(futures::poll!(&mut retry).is_pending());
+    assert!(matches!(
+        queue.pop().await,
+        Some(ExportCommand::SkillsDiscovered { .. })
+    ));
+    assert!(queue.admit(live(2), 64).await.unwrap());
+    // The other producer secured the last slot. This replay must finish even at capacity.
+    assert!(matches!(
+        futures::poll!(&mut retry),
+        std::task::Poll::Ready(Ok(false))
+    ));
+    assert!(!cancellation.is_cancelled());
+    let error = queue.admit(live(3), 64).await.unwrap_err();
+    assert_eq!(error.code, "effectRedeliveryConflict");
+    assert!(cancellation.is_cancelled());
 }
 
 #[tokio::test]

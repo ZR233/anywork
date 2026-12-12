@@ -108,19 +108,19 @@ impl WriterFixture {
         let active = &mut working[0];
         let sequence = active.sequence + 1;
         let id = active.sink.thread_id().to_owned();
-        let write = Arc::new(HistoryExport {
-            effect: Arc::new(any_agent::thread::ThreadEffectBatch {
+        let write = Arc::new(HistoryExport::new(
+            Arc::new(any_agent::thread::ThreadEffectBatch {
                 thread_id: id.clone(),
                 sequence,
                 committed_at: crate::studio::benchmark::FIXTURE_TIME,
                 ..Default::default()
             }),
-            state: ThreadSnapshot {
+            ThreadSnapshot {
                 commit_sequence: sequence,
                 ..Default::default()
             },
-            output_claim: None,
-        });
+            None,
+        ));
         let started = std::time::Instant::now();
         self.calls.observation().record_history_effect_encoding();
         active.sink.admit(&id, write)?;

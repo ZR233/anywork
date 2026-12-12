@@ -128,13 +128,6 @@ pub(super) fn lock_progress(inner: &Inner) -> std::sync::MutexGuard<'_, Progress
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Encoded size of one effect, or `u64::MAX` when it cannot be encoded.
-fn encoded_bytes(effect: &any_agent::thread::ThreadEffectBatch) -> u64 {
-    effect
-        .encode()
-        .map_or(u64::MAX, |payload| payload.content().len() as u64)
-}
-
 /// Accepted output bytes that can transfer to the operation's durable fact.
 fn retained_output_draw(progress: &Progress, operation: &str, want: u64) -> u64 {
     progress
@@ -557,8 +550,8 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
     };
     batch::persist(inner, &selected).await?;
     for candidate in &selected {
-        candidate.write.effect.acknowledge_durable_process_outputs();
-        for repair in candidate.write.effect.process_capture_repairs.iter() {
+        candidate.effect.acknowledge_durable_process_outputs();
+        for repair in candidate.effect.process_capture_repairs.iter() {
             repair.acknowledge_verified();
         }
     }
@@ -566,7 +559,7 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
     Ok(Step::Progressed)
 }
 
-fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
+fn acknowledge_batch(inner: &Inner, selected: &[Arc<batch::Effect>]) -> Result<()> {
     let mut progress = lock_progress(inner);
     ensure!(
         progress.effects.len() >= selected.len()
@@ -575,18 +568,21 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
                 .iter()
                 .zip(selected)
                 .all(|(head, written)| {
-                    head.sequence == written.sequence && Arc::ptr_eq(&head.write, &written.write)
+                    head.sequence == written.sequence
+                        && head
+                            .prepared()
+                            .is_some_and(|prepared| Arc::ptr_eq(prepared, written))
                 }),
         "history queue prefix changed before acknowledgement"
     );
     let mut index = inner.channel.order_index.lock_state();
     let event_sequence = inner.history.durable_head();
     let mut released_bytes = 0_u64;
-    for _ in selected {
+    for written in selected {
         let committed = progress.effects.pop_front().expect("checked queue prefix");
         let bytes = committed.bytes;
         let prepared_bytes = committed.prepared_bytes;
-        progress.release_saved_at(committed.write.effect.committed_at);
+        progress.release_saved_at(written.effect.committed_at);
         progress.prepared_bytes = progress.prepared_bytes.saturating_sub(prepared_bytes);
         progress.effect_bytes -= bytes;
         released_bytes = released_bytes
@@ -917,7 +913,7 @@ impl ThreadStorageSink {
             });
         }
         let sequence = write.effect.sequence;
-        let bytes = encoded_bytes(&write.effect);
+        let bytes = write.retained_bytes().unwrap_or(u64::MAX);
         let mut progress = lock_progress(&self.0);
         if progress.stopped {
             return Err(cold_error("history writer is stopped"));
@@ -1057,10 +1053,8 @@ impl ThreadStorageSink {
                 _projection: self.0.retained_projection.clone(),
                 sequence,
                 admitted_at,
-                write: write.clone(),
+                write: QueuedWrite::Admitted(Arc::clone(&write)),
                 bytes,
-                // The projection owner takes this entry over from the same queue, in this order.
-                prepared: None,
                 prepared_bytes: 0,
             });
             progress.refresh_head_stage(admitted_at);
@@ -1175,6 +1169,13 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
     fn subscribe_pressure(&self, thread: &str) -> Option<tokio::sync::watch::Receiver<()>> {
         ThreadStorageSink::subscribe_pressure(self, thread)
     }
+    fn subscribe_capacity(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.0
+            .channel
+            .capacity_changed
+            .as_ref()
+            .map(tokio::sync::watch::Sender::subscribe)
+    }
     fn admit(&self, thread: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
         self.admit_export(thread, export)
     }
@@ -1189,7 +1190,7 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
                 "Inbox original belongs to another Thread or history owner",
             ));
         }
-        let cut = self.0.channel.subscribe().borrow().admitted_sequence;
+        let cut = self.0.channel.admitted_sequence();
         self.0
             .channel
             .await_admitted_durable(thread, cut)
@@ -1310,6 +1311,50 @@ mod write_target_tests {
     };
     use any_agent::thread::{AgentHost, ThreadEffectBatch, current::RuntimeEpoch};
 
+    fn prepared_facts(export: &HistoryExport) -> PreparedHistoryFacts {
+        PreparedHistoryFacts {
+            sequence: export.effect.sequence,
+            committed_at: export.effect.committed_at,
+            run_id: RuntimeEpoch::new(), // distinct persisted run event in each effect
+            history_events: Arc::default(),
+            history_turns: Arc::default(),
+            history_turn_details: BTreeMap::new().into(),
+            history_sources: Arc::default(),
+            retained_resources: Vec::new().into(),
+            terminal_turn_id: None,
+            parent_report: None,
+            parent_finish: None,
+            terminal_retention: None,
+            review_delivery: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn only_the_native_terminal_obligation_holds_the_original_cut() -> Result<()> {
+        for version in [1, 3] {
+            let export = Arc::new(HistoryExport::new(Arc::default(), Default::default(), None));
+            let mut facts = prepared_facts(&export);
+            facts.parent_report = Some(Arc::new(any_agent::thread::inbox::ThreadMessage {
+                id: "report".into(),
+                source_id: "child".into(),
+                kind: any_agent::context::AgentMessageKind::Report,
+                payload: any_agent::context::OpaquePayload::new(
+                    "pl.studio.turn-report",
+                    version,
+                    "{}",
+                )?,
+                context: vec![],
+            }));
+            let original = Arc::downgrade(&export);
+            let handoff = batch::Effect::new(&export, Arc::new(facts), 0);
+            drop(export);
+            assert_eq!(original.upgrade().is_some(), version == 3);
+            drop(handoff);
+            assert!(original.upgrade().is_none());
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn history_write_target_keeps_its_committed_event_cut_after_tail_commits() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -1351,27 +1396,9 @@ mod write_target_tests {
                 committed_at: 1_700_000_000,
                 ..Default::default()
             });
-            let export = Arc::new(HistoryExport {
-                effect,
-                state: core.snapshot(),
-                output_claim: None,
-            });
+            let export = Arc::new(HistoryExport::new(effect, core.snapshot(), None));
             sink.admit_export(thread, export.clone())?;
-            let prepared = Arc::new(PreparedHistoryFacts {
-                sequence,
-                committed_at: export.effect.committed_at,
-                run_id: RuntimeEpoch::new(), // distinct persisted run event in each effect
-                history_events: Arc::default(),
-                history_turns: Arc::default(),
-                history_turn_details: Arc::default(),
-                history_sources: Arc::default(),
-                retained_resources: Arc::default(),
-                terminal_turn_id: None,
-                parent_report: None,
-                parent_finish: None,
-                terminal_retention: None,
-                review_delivery: Arc::default(),
-            });
+            let prepared = Arc::new(prepared_facts(&export));
             Ok((export, prepared))
         };
 
@@ -1380,8 +1407,36 @@ mod write_target_tests {
         let prefix = sink.freeze_write_target();
         let (second, second_facts) = enqueue(2)?;
         let tail = sink.freeze_write_target();
-        channel.accept_prepared(&first, first_facts)?;
+        // Hold the writer, so successful projection must release the cut before any SQL ACK.
+        let writer = channel.step_lock.lock().await;
+        let detached = Arc::new((*first).clone());
+        assert!(
+            channel
+                .accept_prepared(&detached, first_facts.clone())
+                .is_err()
+        );
+        channel.accept_prepared(&first, first_facts.clone())?;
+        channel.accept_prepared(&first, first_facts.clone())?;
+        assert!(
+            channel
+                .accept_prepared(&detached, first_facts.clone())
+                .is_err()
+        );
+        assert!(
+            channel
+                .accept_prepared(&first, Arc::new((*first_facts).clone()))
+                .is_err()
+        );
+        let cut = Arc::downgrade(&first);
+        drop(first);
+        assert!(
+            cut.upgrade().is_none(),
+            "prepared queue retained an ordinary snapshot"
+        );
+        assert!(Arc::ptr_eq(&channel.next_unprojected().unwrap(), &second));
         channel.accept_prepared(&second, second_facts)?;
+        assert!(channel.next_unprojected().is_none());
+        drop(writer);
 
         let reported =
             tokio::time::timeout(Duration::from_secs(5), coordinator.flush_admitted_history())

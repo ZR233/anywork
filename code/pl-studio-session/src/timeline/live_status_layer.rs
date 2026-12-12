@@ -47,7 +47,9 @@ impl LiveReasoningBuffer {
 struct State {
     revision: u64,
     phase: Option<LiveStatusPhase>,
-    working_items: Vec<WorkGroupMember>,
+    // Published phases share the unmodified prefix with the next revision.
+    working_items: imbl::Vector<WorkGroupMember>,
+    positions: std::collections::HashMap<String, usize>,
     reasoning_preview: Option<String>,
     reasoning_buffers: Vec<LiveReasoningBuffer>,
     reasoning_dirty: bool,
@@ -66,19 +68,20 @@ struct State {
 }
 
 impl State {
-    fn current_phase(&self) -> LiveStatusPhase {
-        self.phase.clone().unwrap_or(LiveStatusPhase::Idle)
+    fn current_phase(&self) -> &LiveStatusPhase {
+        self.phase.as_ref().unwrap_or(&LiveStatusPhase::Idle)
     }
 
     fn snapshot(&self) -> LiveStatusSnapshot {
         LiveStatusSnapshot {
             revision: self.revision,
-            phase: self.current_phase(),
+            phase: self.current_phase().clone(),
         }
     }
 
     fn clear_working_container(&mut self) {
         self.working_items.clear();
+        self.positions.clear();
         self.reasoning_preview = None;
         self.reasoning_buffers.clear();
         self.reasoning_dirty = false;
@@ -134,15 +137,17 @@ impl State {
         self.turn_active = false;
     }
 
+    fn push_member(&mut self, member: WorkGroupMember) {
+        self.positions
+            .insert(member.id().to_owned(), self.working_items.len());
+        self.working_items.push_back(member);
+    }
+
     fn upsert_work_member(&mut self, member: WorkGroupMember) {
-        if let Some(existing) = self
-            .working_items
-            .iter_mut()
-            .find(|existing| existing.id() == member.id())
-        {
-            merge_work_group_member(existing, member);
+        if let Some(&index) = self.positions.get(member.id()) {
+            merge_work_group_member(&mut self.working_items[index], member);
         } else {
-            self.working_items.push(member);
+            self.push_member(member);
         }
     }
 
@@ -202,6 +207,10 @@ impl State {
             }
             self.reasoning_buffers
                 .retain(|buf| buf.work_item_id != old_id);
+            if old_id != decoded.id() {
+                self.positions.remove(&old_id);
+                self.positions.insert(decoded.id().to_owned(), idx);
+            }
             self.working_items[idx] = decoded.clone();
         } else {
             if let WorkGroupMember::Reasoning {
@@ -217,7 +226,7 @@ impl State {
                     *finished_at_ms = Some(now_ms);
                 }
             }
-            self.working_items.push(decoded.clone());
+            self.push_member(decoded.clone());
         }
 
         let completed_preview = match &decoded {
@@ -691,19 +700,15 @@ impl LiveStatusDataLayer {
                 }
                 let tail = tool_progress_tail(progress);
                 let observed_execution = progress.execution();
+                let index = state.working_items.iter().position(|member| {
+                    matches!(member, WorkGroupMember::ToolCall { call_id: existing, .. } if existing == call_id)
+                });
                 if let Some(WorkGroupMember::ToolCall {
                     result_preview,
                     execution,
                     ..
-                }) = state.working_items.iter_mut().find(|member| {
-                    matches!(
-                        member,
-                        WorkGroupMember::ToolCall {
-                            call_id: existing_call_id,
-                            ..
-                        } if existing_call_id == call_id
-                    )
-                }) {
+                }) = index.and_then(|index| state.working_items.get_mut(index))
+                {
                     if execution.is_none()
                         && let Some(observed_execution) = observed_execution
                     {
@@ -713,7 +718,7 @@ impl LiveStatusDataLayer {
                         *result_preview = Some(tail);
                     }
                 } else {
-                    state.working_items.push(WorkGroupMember::ToolCall {
+                    state.push_member(WorkGroupMember::ToolCall {
                         id: format!("call:{call_id}"),
                         seq: 0,
                         call_id: call_id.clone(),

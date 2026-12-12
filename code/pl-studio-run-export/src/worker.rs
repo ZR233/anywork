@@ -291,8 +291,8 @@ struct WriterMemberState {
     initial_effect_seq: u64,
     exported_history_seq: u64,
     last_history_cut: HistoryCut,
-    admitted_effects: BTreeMap<u64, String>,
-    completions_by_seq: BTreeMap<u64, (String, String)>,
+    last_effect_seq: u64,
+    completions_by_seq: BTreeMap<u64, [u8; 32]>,
 }
 
 struct WriterExitGuard {
@@ -483,7 +483,7 @@ impl WriterWorker {
                     initial_effect_seq,
                     exported_history_seq: initial_history_seq,
                     last_history_cut: initial_history_cut.clone(),
-                    admitted_effects: BTreeMap::new(),
+                    last_effect_seq: initial_effect_seq,
                     completions_by_seq: BTreeMap::new(),
                 };
                 self.write_event(
@@ -547,30 +547,20 @@ impl WriterWorker {
             history,
             current_owner_id,
             current_revision,
+            fingerprint: _,
         } = handoff;
         let member = self
             .members
             .get_mut(&thread_id)
             .with_context(|| format!("live handoff arrived for unregistered thread {thread_id}"))?;
-        let effect_fp =
-            super::types::handoff_fingerprint(&lifecycle, &current_owner_id, current_revision);
-        if let Some(prev_fp) = member.admitted_effects.get(&effect_seq) {
-            ensure!(
-                *prev_fp == effect_fp,
-                "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
-            );
-            return Ok(());
-        }
-        let previous = member
-            .admitted_effects
-            .last_key_value()
-            .map_or(member.initial_effect_seq, |(sequence, _)| *sequence);
+        // Admission deduplicates by identity. The writer must still prove continuity.
+        let previous = member.last_effect_seq;
         ensure!(
             previous.checked_add(1) == Some(effect_seq),
             "lifecycle effect gap for thread {thread_id}: after {previous}, got {effect_seq}"
         );
 
-        member.admitted_effects.insert(effect_seq, effect_fp);
+        member.last_effect_seq = effect_seq;
         if !lifecycle.is_empty() {
             self.write_event(
                 Some(thread_id.clone()),
@@ -580,9 +570,7 @@ impl WriterWorker {
                     current_revision: Some(current_revision),
                     ..Default::default()
                 },
-                EventBodyV4::ExecutionLifecycle {
-                    facts: lifecycle.to_vec(),
-                },
+                EventBodyV4::ExecutionLifecycle { facts: lifecycle },
             )
             .await?;
         }
@@ -614,19 +602,14 @@ impl WriterWorker {
                     .source
                     .history_event_seq
                     .context("exported History original omitted its event sequence")?;
-                let event_id = record
-                    .source
-                    .history_event_id
-                    .clone()
-                    .context("exported History original omitted its event identity")?;
+                // The canonical header digest already covers event_id and sequence.
                 let member = self
                     .members
-                    .get_mut(thread_id)
+                    .get(thread_id)
                     .with_context(|| format!("missing member {thread_id}"))?;
-                if let Some((previous_id, previous_fp)) = member.completions_by_seq.get(&sequence) {
+                if let Some(previous) = member.completions_by_seq.get(&sequence) {
                     ensure!(
-                        *previous_id == event_id
-                            && *previous_fp == record.header_payload_fingerprint,
+                        *previous == record.header_payload_fingerprint,
                         "conflicting History original at ({thread_id}, seq={sequence})"
                     );
                     continue;
@@ -646,7 +629,7 @@ impl WriterWorker {
                     .get_mut(thread_id)
                     .expect("writer owns this member")
                     .completions_by_seq
-                    .insert(sequence, (event_id, record.header_payload_fingerprint));
+                    .insert(sequence, record.header_payload_fingerprint);
             }
             if !page.has_more {
                 let member = self
@@ -819,11 +802,7 @@ impl WriterWorker {
                 let mut effects_complete = false;
                 if let Some(member) = self.members.get(thread_id) {
                     let exported_history_seq = member.exported_history_seq;
-                    let last_effect = member
-                        .admitted_effects
-                        .last_key_value()
-                        .map_or(member.initial_effect_seq, |(sequence, _)| *sequence);
-                    effects_complete = last_effect == through;
+                    effects_complete = member.last_effect_seq == through;
                     if terminal && !effects_complete {
                         artifacts.record(CoverageReasonCode::AcceptedEvents, Some(thread_id));
                     }

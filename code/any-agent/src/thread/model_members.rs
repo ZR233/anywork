@@ -195,7 +195,7 @@ impl Owner {
             Arc::from([]),
         )
         .expect("a member always produces an effect");
-        let funded = crate::model::encoded_member_bytes(&effect)
+        let funded = crate::thread::journal::encoded_json_bytes(&effect)
             .map_err(|error| cold::ColdStoreError {
                 source: Box::new(error),
             })

@@ -2410,7 +2410,8 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
         11
     );
     // A retained resource descriptor must not erase the measured prefix's capacity signal.
-    Arc::make_mut(&mut request.context.records)
+    let mut records = request.context.records.to_vec();
+    records
         .last_mut()
         .unwrap()
         .content
@@ -2422,6 +2423,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             )
             .unwrap(),
         });
+    request.context.records = records.into();
     assert!(
         source
             .estimate_input(&request, Some(&previous))
@@ -2441,11 +2443,13 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     request.resources = Some(any_agent::context::ResourceAccess::new(PreviewImage(
         bytes.into(),
     )));
-    Arc::make_mut(&mut request.context.records)
+    let mut records = request.context.records.to_vec();
+    records
         .last_mut()
         .unwrap()
         .content
         .push(pl_model::runtime::attachment_content(reference, AttachmentModality::Image).unwrap());
+    request.context.records = records.into();
     assert!(
         source
             .estimate_input(&request, Some(&previous))

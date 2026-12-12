@@ -848,11 +848,7 @@ impl Owner {
         } else {
             let record_id = super::background::unique_id(
                 &format!("tool-result:{id}"),
-                self.state
-                    .context
-                    .records
-                    .iter()
-                    .map(|record| record.id.as_str()),
+                &self.state.context.records,
             )?;
             current::pair_known_call_result(
                 &mut self.state.context,

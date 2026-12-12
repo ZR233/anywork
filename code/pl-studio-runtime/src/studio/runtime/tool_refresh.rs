@@ -6,7 +6,10 @@ use super::{
 use crate::studio::model_binding::{
     ModelKey, NativeBundleOwner, NativeModelConfiguration, model_dependency_keys,
 };
-use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle, task::TaskStatus};
+use any_agent::{
+    context::{ContextContent, ContextRecords, ContextSource},
+    thread::{AgentHost, ThreadError, ThreadLifecycle, ThreadSnapshot, task::TaskStatus},
+};
 use std::collections::BTreeMap;
 
 use pl_remote_helper::ExecutorId;
@@ -238,7 +241,7 @@ impl StudioRuntime {
         let lifetime = binding.lifetime.clone();
         let project = binding.project;
         let child = thread
-            .snapshot()
+            .snapshot_shared()
             .extensions
             .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
         let mut membership = (!child).then(|| {
@@ -279,7 +282,7 @@ impl StudioRuntime {
             members: membership.as_mut().map(|signal| signal.receiver().clone()),
         };
         let mut snapshots = thread.subscribe();
-        let mut attempted = None;
+        let mut attempted: Option<(u64, CatalogRevision)> = None;
         let mut observed_ssh_loss = None;
         let mut lsp_bundle_revision = None;
         #[cfg(feature = "bot")]
@@ -288,7 +291,7 @@ impl StudioRuntime {
         let bot_tools = None;
         let mut child_tools = None;
         let mut model_keys = [None, None];
-        let mut model_context = None;
+        let mut model_context: Option<ModelInputs> = None;
 
         while !stopping.is_cancelled() && !lifetime.cancellation.is_cancelled() {
             if subscriptions.mcp_authority.is_none() {
@@ -298,7 +301,7 @@ impl StudioRuntime {
             if subscriptions.mcp_catalog.is_none() {
                 subscriptions.mcp_catalog = self.thread_factory.subscribe_thread_mcp_catalog(id);
             }
-            let snapshot = thread.snapshot();
+            let snapshot = thread.snapshot_shared();
             if lsp_bundle_revision != Some(snapshot.runtime_bundle.revision) {
                 subscriptions.lsp = self
                     .thread_factory
@@ -315,8 +318,11 @@ impl StudioRuntime {
                     bot_tools = Some((revision, self.bots.has_authorized_bot(&project.id).await));
                 }
             }
-            let context = ThreadToolRevision::model_context(&snapshot);
-            if model_context != Some(context) {
+            let context = ModelInputs::read(&snapshot);
+            if model_context
+                .as_ref()
+                .is_none_or(|previous| !context.same_dependencies(previous))
+            {
                 let keys = match model_dependency_keys(&snapshot) {
                     Ok(keys) => keys,
                     Err(error) => {
@@ -334,8 +340,9 @@ impl StudioRuntime {
                     }
                 }
                 model_keys = keys;
-                model_context = Some(context);
             }
+            // Advance the prefix even on a cache hit, so the next append has a direct parent.
+            model_context = Some(context);
             let mut sources = subscriptions.read_and_mark(bot_tools, &model_keys);
             if let Some(updates) = membership_reads.as_mut()
                 && (child_tools.is_none() || updates.has_changed().unwrap_or_default())
@@ -348,21 +355,33 @@ impl StudioRuntime {
                 continue;
             }
             let cleanup_was_pending = snapshot.tool_cleanup.pending > 0;
-            self.refresh_thread_catalog(
-                &sources,
-                &mut attempted,
-                id,
-                thread,
-                stopping,
-                &subscriptions,
-            )
-            .await;
-            if cleanup_was_pending && thread.snapshot().tool_cleanup.pending == 0 {
+            // Most publications only advance streaming or tool results. Avoid the session
+            // lookup, candidate cleanup and installation gate for a known installed catalog.
+            // Failed candidates and pending cleanup still go through the retry path.
+            let installed = attempted.as_ref().is_some_and(|(base, previous)| {
+                previous.installed
+                    && *base == snapshot.runtime_bundle.revision
+                    && previous.sources.same_inputs(&sources)
+                    && previous.thread == ThreadToolRevision::read(&snapshot)
+            });
+            if !installed || cleanup_was_pending || snapshot.lifecycle != ThreadLifecycle::Open {
+                self.refresh_thread_catalog(
+                    &sources,
+                    &mut attempted,
+                    id,
+                    thread,
+                    stopping,
+                    &subscriptions,
+                )
+                .await;
+            }
+            if cleanup_was_pending && thread.snapshot_shared().tool_cleanup.pending == 0 {
                 continue;
             }
-            let active_ssh = self
-                .thread_factory
-                .binding_snapshot(id)
+            let active_ssh = project
+                .ssh_alias
+                .as_ref()
+                .and_then(|_| self.thread_factory.binding_snapshot(id))
                 .filter(|binding| {
                     !binding.workspace_unavailable && !binding.lifetime.target_invalidated()
                 })
@@ -388,7 +407,7 @@ impl StudioRuntime {
                 () = stopping.cancelled() => break,
                 () = lifetime.cancellation.cancelled() => break,
                 active = subscriptions.changed() => if !active { break; },
-                snapshot = snapshots.next() => if snapshot.is_none() { break; },
+                snapshot = snapshots.next_shared() => if snapshot.is_none() { break; },
             }
         }
     }
@@ -419,19 +438,20 @@ impl StudioRuntime {
         };
         let cleanup = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            self.rejected_tools.retry(Some(thread)),
+            resources_scope.candidates.retry(Some(thread)),
         )
         .await;
         if !matches!(cleanup, Ok(Ok(()))) {
             tracing::warn!(thread_id = %id, error = ?cleanup, "candidate cleanup remains pending");
             return;
         }
-        let snapshot = thread.snapshot();
-        let authority_invalidated = self
-            .thread_factory
-            .binding_snapshot(id)
-            .is_some_and(|binding| !binding.authorization.is_active());
-        if snapshot.tool_cleanup.pending > 0 && !authority_invalidated {
+        let snapshot = thread.snapshot_shared();
+        if snapshot.tool_cleanup.pending > 0
+            && self
+                .thread_factory
+                .binding_snapshot(id)
+                .is_none_or(|binding| binding.authorization.is_active())
+        {
             return;
         }
         if snapshot.lifecycle != ThreadLifecycle::Open {
@@ -548,13 +568,14 @@ impl StudioRuntime {
         if stopping.is_cancelled()
             || cancellation.is_cancelled()
             || !latest.is_current(sources)
-            || thread.snapshot().lifecycle != ThreadLifecycle::Open
+            || thread.snapshot_shared().lifecycle != ThreadLifecycle::Open
         {
             return;
         }
         *attempted = Some((
             result.as_ref().copied().unwrap_or(base_revision),
             CatalogRevision {
+                installed: result.is_ok(),
                 sources: sources.clone(),
                 thread: thread_revision,
             },
@@ -619,6 +640,7 @@ fn refresh_was_interrupted(error: &anyhow::Error) -> bool {
 }
 
 struct CatalogRevision {
+    installed: bool,
     sources: SourceRevision,
     thread: ThreadToolRevision,
 }
@@ -632,19 +654,56 @@ struct ThreadToolRevision {
     profile: Option<u64>,
 }
 
-impl ThreadToolRevision {
-    fn model_context(
-        snapshot: &any_agent::thread::ThreadSnapshot,
-    ) -> (u64, Option<u64>, Option<u64>, Option<u64>) {
+/// Only the latest context is retained. An immutable append proof avoids comparing or
+/// decoding the whole history on every tool result in the same assistant batch.
+struct ModelInputs {
+    records: ContextRecords,
+    route: Option<u64>,
+    profile: Option<u64>,
+    receipt: Option<u64>,
+}
+
+impl ModelInputs {
+    fn read(snapshot: &ThreadSnapshot) -> Self {
         let revision = |key| snapshot.extensions.get(key).map(|entry| entry.revision);
-        (
-            snapshot.context.revision,
-            revision(crate::studio::model_route::MODEL_ROUTE_EXTENSION),
-            revision(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
-            revision(crate::context_preparation::LATEST_RECEIPT),
-        )
+        Self {
+            records: snapshot.context.records.clone(),
+            route: revision(crate::studio::model_route::MODEL_ROUTE_EXTENSION),
+            profile: revision(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
+            receipt: revision(crate::context_preparation::LATEST_RECEIPT),
+        }
     }
 
+    fn same_dependencies(&self, previous: &Self) -> bool {
+        if self.route != previous.route
+            || self.profile != previous.profile
+            || self.receipt != previous.receipt
+        {
+            return false;
+        }
+        if self.records.ptr_eq(&previous.records) {
+            return true;
+        }
+        // With a summary, a record ID can also mark a retention boundary. Opaque
+        // content must always go through the provider checkpoint validator.
+        self.receipt.is_none()
+            && self.records.directly_extends(&previous.records)
+            && self
+                .records
+                .iter()
+                .rev()
+                .take(self.records.len() - previous.records.len())
+                .all(|record| {
+                    matches!(record.source, ContextSource::ToolResult { .. })
+                        && !record
+                            .content
+                            .iter()
+                            .any(|content| matches!(content, ContextContent::Opaque { .. }))
+                })
+    }
+}
+
+impl ThreadToolRevision {
     fn read(snapshot: &any_agent::thread::ThreadSnapshot) -> Self {
         use crate::studio::model_route::{AGENT_PROFILE_EXTENSION, MODEL_ROUTE_EXTENSION};
         let extension = |id| snapshot.extensions.get(id).map(|entry| entry.revision);

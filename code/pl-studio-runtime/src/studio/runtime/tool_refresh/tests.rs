@@ -1012,3 +1012,49 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
     requests?;
     Ok(())
 }
+
+#[test]
+fn refresh_reuses_model_keys_only_for_plain_result_appends() {
+    use any_agent::context::{ContextRecord, OpaquePayload};
+
+    let mut snapshot = ThreadSnapshot::default();
+    let result = ContextRecord {
+        id: "result".into(),
+        turn_id: None,
+        source: ContextSource::ToolResult {
+            call_id: "call".into(),
+            tool_id: "discover_tools".into(),
+        },
+        content: vec![ContextContent::Text { text: "ok".into() }],
+        tool_data: Default::default(),
+        tool_calls: Vec::new(),
+    };
+    let before = ModelInputs::read(&snapshot);
+    snapshot.context.records.push(result.clone());
+    let mut appended = ModelInputs::read(&snapshot);
+    assert!(appended.same_dependencies(&before));
+    appended.route = Some(3);
+    assert!(!appended.same_dependencies(&before));
+    appended.route = None;
+    appended.profile = Some(2);
+    assert!(!appended.same_dependencies(&before));
+    appended.profile = None;
+    appended.receipt = Some(1);
+    assert!(!appended.same_dependencies(&before));
+
+    snapshot.context.records.push(ContextRecord {
+        id: "assistant".into(),
+        source: ContextSource::Assistant,
+        ..result.clone()
+    });
+    assert!(!ModelInputs::read(&snapshot).same_dependencies(&before));
+    let assistant = ModelInputs::read(&snapshot);
+    snapshot.context.records.push(ContextRecord {
+        id: "opaque".into(),
+        content: vec![ContextContent::Opaque {
+            payload: OpaquePayload::text("checkpoint"),
+        }],
+        ..result
+    });
+    assert!(!ModelInputs::read(&snapshot).same_dependencies(&assistant));
+}

@@ -9,8 +9,7 @@ use std::{
     },
 };
 
-pub const MAX_HISTORY_THREAD_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_HISTORY_PROCESS_BYTES: u64 = 256 * 1024 * 1024;
+pub use any_agent::thread::cold::{MAX_HISTORY_PROCESS_BYTES, MAX_HISTORY_THREAD_BYTES};
 
 /// Borrowed execution metadata for one effect's single funded index commit.
 /// Unknown placement is assigned only when every identity and stamp can fit.

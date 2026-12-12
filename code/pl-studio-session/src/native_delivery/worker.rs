@@ -657,7 +657,7 @@ impl ProjectionWorker {
             let retained_mode = live.retained.pending.as_ref().map(|pending| pending.mode);
             let mut next = next_projection_write(&live.retained.pending, &live.channel);
             if next.is_none() {
-                let after = live.channel.subscribe().borrow().admitted_sequence;
+                let after = live.channel.admitted_sequence();
                 if let Some(export) = thread
                     .history_export_page(after, std::num::NonZeroUsize::new(1).unwrap())?
                     .into_iter()

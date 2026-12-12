@@ -196,55 +196,60 @@ impl StudioCompaction {
         {
             instruction_repair.mutations.push(mutation);
         }
-        super::facts::reconcile_project_document(
-            &mut request,
-            &mut instruction_repair.replacement,
-            &mut source_context,
-        );
+        let repaired_instructions = !request
+            .committed_context
+            .records
+            .ptr_eq(&source_context.records);
+        let repaired_document =
+            super::facts::reconcile_project_document(&mut request, &mut source_context);
         let facts = current_facts(&request, mode.as_deref(), self.supports_function_calling)?;
-        let unchanged = |inputs| ContextPreparation::Prepared {
-            excluded_tool_ids: excluded_tool_ids.clone(),
-            inputs,
-            instruction_binding: instruction_repair.binding.clone(),
-            rejected_mutations: Vec::new(),
-            replacement: instruction_repair.replacement.as_ref().map(|repair| {
-                any_agent::thread::ReplaceContext {
-                    expected_revision: repair.expected_revision,
-                    reason: repair.reason,
-                    records: repair.records.clone(),
-                }
-            }),
-            facts: facts.clone(),
-            mutations: instruction_repair.mutations.clone(),
-        };
         inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
-        if request.compaction_applied {
-            return Ok(unchanged(inputs));
-        }
-        let previous_summary = active_text_summary(&source_context.records, &request.extensions);
-        // Check the committed source before the target attempts to encode old tool calls,
-        // attachments or provider checkpoints, independent of the two context windows.
-        let handoff = self.handoff_source(&source_context.records, previous_summary.as_ref())?;
-        if handoff.is_none() {
-            if source_context
+        let (previous_summary, handoff) = if request.compaction_applied {
+            (None, None)
+        } else {
+            // Resolve source provenance before the target encodes old tool calls or checkpoints.
+            let summary = active_text_summary(&source_context.records, &request.extensions);
+            let handoff = self.handoff_source(&source_context.records, summary.as_ref())?;
+            (summary, handoff)
+        };
+        let keep = if handoff.is_some() {
+            false
+        } else if request.compaction_applied
+            || source_context
                 .records
                 .iter()
                 .all(|record| record.source == any_agent::context::ContextSource::Instruction)
-            {
-                return Ok(unchanged(inputs));
-            }
+        {
+            true
+        } else {
             let preview = request.preview_with_facts(&facts).map_err(receipt_error)?;
-            let decision = self
-                .model
+            self.model
                 .compaction_decision(
                     &preview,
                     request.previous_usage.as_ref(),
                     request.force_compaction,
                 )
-                .await?;
-            if decision == ThreadCompactionDecision::Keep {
-                return Ok(unchanged(inputs));
-            }
+                .await?
+                == ThreadCompactionDecision::Keep
+        };
+        if keep {
+            // Only a non-compacting commit needs the repaired records as an owned candidate.
+            let replacement = (repaired_instructions || repaired_document).then(|| {
+                any_agent::thread::ReplaceContext {
+                    expected_revision: request.committed_context.revision,
+                    reason: any_agent::thread::ContextReplacementReason::Rebuild,
+                    records: request.committed_context.records.to_vec(),
+                }
+            });
+            return Ok(ContextPreparation::Prepared {
+                excluded_tool_ids,
+                inputs,
+                instruction_binding: instruction_repair.binding,
+                rejected_mutations: Vec::new(),
+                replacement,
+                facts,
+                mutations: instruction_repair.mutations,
+            });
         }
         let (compactor, reasoning_effort, context_window) = match &handoff {
             Some((model, route)) => (
@@ -293,11 +298,7 @@ impl StudioCompaction {
         } else {
             request.committed_context.clone()
         };
-        let retained = model_request
-            .context
-            .records
-            .iter()
-            .filter(|record| {
+        model_request.context.records = model_request.context.records.filtered(|record| {
                 use crate::agent_host::tools::{PLATFORM_SOURCE, SESSION_FILES_SOURCE};
                 use crate::instruction::PROJECT_INSTRUCTIONS_SOURCE;
                 use any_agent::context::ContextSource;
@@ -306,10 +307,7 @@ impl StudioCompaction {
                 // Their text cannot be reliably removed once paraphrased into a summary.
                 !matches!(&record.source, ContextSource::RuntimeFact { source_id }
                     if is_tool_sdk_source(source_id) || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
-            })
-            .cloned()
-            .collect();
-        model_request.context.records = retained;
+            });
         model_request.attempt_id = call.inference_id.clone();
         model_request.members = Some(members);
         let mut options = self.options.clone();
@@ -341,8 +339,9 @@ impl StudioCompaction {
                     .last()
                     .map(|record| record.id.clone());
                 if handoff.is_some() {
-                    request.committed_context.records = result.replacement.records.clone().into();
-                    request.model.context.records = result.replacement.records.clone().into();
+                    request.committed_context.records =
+                        std::mem::take(&mut result.replacement.records).into();
+                    request.model.context.records = request.committed_context.records.clone();
                     match restore_current_instructions(
                         &mut request,
                         &self.instructions,
@@ -353,6 +352,7 @@ impl StudioCompaction {
                         Vec::new(),
                     ) {
                         Ok(repair) => {
+                            result.replacement.records = request.committed_context.records.to_vec();
                             if repair.binding.is_some() {
                                 instruction_repair.binding = repair.binding;
                             }
@@ -362,7 +362,6 @@ impl StudioCompaction {
                             return failure_with_receipt(error, previous, receipt);
                         }
                     }
-                    result.replacement.records = request.committed_context.records.to_vec();
                 }
                 let mut rejected = receipt.clone();
                 rejected.error =
@@ -414,7 +413,7 @@ impl StudioCompaction {
     }
     fn handoff_source(
         &self,
-        records: &[any_agent::context::ContextRecord],
+        records: &any_agent::context::ContextRecords,
         summary: Option<&pl_model::runtime::TextCompactionBinding>,
     ) -> Result<Option<(ThreadModel, ResolvedModelRoute)>, any_agent::model::ModelError> {
         use pl_model::config::{AccountId, ModelRouteConfig, ReasoningEffort};
@@ -519,7 +518,7 @@ pub(crate) fn replay_model_key(
 }
 
 fn active_text_summary(
-    records: &[any_agent::context::ContextRecord],
+    records: &any_agent::context::ContextRecords,
     extensions: &BTreeMap<String, ExtensionRecord>,
 ) -> Option<pl_model::runtime::TextCompactionBinding> {
     let record = extensions.get(LATEST_RECEIPT)?;
@@ -536,9 +535,8 @@ fn active_text_summary(
                 portable: false,
             })
     });
-    origin.filter(|origin| records.iter().any(|record| {
-        record.id == format!("compaction:{}", origin.inference_id)
-            && matches!(&record.source, any_agent::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
+    origin.filter(|origin| records.get_by_id(&format!("compaction:{}", origin.inference_id)).is_some_and(|record| {
+        matches!(&record.source, any_agent::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
             && record.content.iter().any(|content| matches!(content, any_agent::context::ContextContent::Text { .. }))
     }))
 }

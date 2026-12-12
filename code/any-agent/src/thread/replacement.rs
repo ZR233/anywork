@@ -17,7 +17,7 @@ impl Owner {
 
 pub(super) fn stage_replacement(
     state: &mut ThreadSnapshot,
-    mut replacement: ReplaceContext,
+    replacement: ReplaceContext,
 ) -> Result<ContextSnapshot, ThreadError> {
     if state.lifecycle != ThreadLifecycle::Open {
         return Err(ThreadError::Closed);
@@ -40,11 +40,10 @@ pub(super) fn stage_replacement(
     let revision = actual
         .checked_add(1)
         .ok_or(ThreadError::RevisionExhausted)?;
-    super::facts::restore_facts(&mut replacement.records, &state.runtime_facts, revision);
-    let current = ContextSnapshot {
-        revision,
-        records: replacement.records.into(),
-    };
+    let before = replacement.records.len();
+    let mut records = replacement.records.into();
+    super::facts::restore_facts(&mut records, &state.runtime_facts, revision, before);
+    let current = ContextSnapshot { revision, records };
     current.validate_complete()?;
     let mut replacements = state.context_replacements.to_vec();
     replacements.push(ContextReplacement {

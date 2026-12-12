@@ -1,5 +1,6 @@
 use any_agent::{
-    Agent,
+    Agent, AgentHost,
+    model::DynModelSession,
     thread::{EventReadError, RuntimeFact},
 };
 use std::{num::NonZeroUsize, time::Duration};
@@ -9,7 +10,19 @@ use crate::support::text;
 #[tokio::test]
 async fn memory_agent_keeps_recent_commits_and_reports_explicit_gaps() {
     let agent = Agent::start_without_model("observation".into()).unwrap();
-    let host = agent.host();
+    assert_retention_gap(agent.host()).await;
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn attempt_id_format_does_not_disable_history_eviction() {
+    let (model, _) = crate::support::ScriptedModel::new(&[]);
+    let host = AgentHost::start("legacy-observation".into(), DynModelSession::new(model)).unwrap();
+    assert_retention_gap(&host).await;
+    host.close().await.unwrap();
+}
+
+async fn assert_retention_gap(host: &AgentHost) {
     let (snapshot, mut observer) = host.observe();
     let after = snapshot.cursor;
     assert_eq!(after, snapshot.view.commit_sequence);
@@ -65,5 +78,4 @@ async fn memory_agent_keeps_recent_commits_and_reports_explicit_gaps() {
     let next = observer.next().await.unwrap().unwrap();
     assert_eq!(next.sequence(), next_available + 1);
     assert!(!host.snapshot().persistence.pressure_paused);
-    agent.close().await.unwrap();
 }

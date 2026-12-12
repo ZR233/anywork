@@ -125,7 +125,7 @@ impl MetaEventBus {
                                 // Only the ordered history handoff may admit durable facts. After
                                 // a lag, a broadcast commit could otherwise overtake its backlog.
                                 if let CoreEvent::Live(event) = event
-                                    && current_live_source(event, &batch.view)
+                                    && batch.is_current_live_source(event)
                                     && tx.send(BusInput::Event(event.clone())).await.is_err()
                                 {
                                     return;
@@ -230,26 +230,6 @@ impl MetaEventBus {
         self.inner.tasks.close();
         self.inner.tasks.wait().await;
     }
-}
-
-/// Model callbacks are attempt-scoped. A queued delta can outlive its attempt but cannot
-/// describe a different foreground execution. Tool progress remains independently scoped.
-fn current_live_source(event: &CoreLiveEvent, view: &any_agent::thread::ThreadSnapshot) -> bool {
-    let attempt_id = match event {
-        CoreLiveEvent::TextStreamStarted { attempt_id, .. }
-        | CoreLiveEvent::TextStreamDelta { attempt_id, .. }
-        | CoreLiveEvent::TextStreamEnded { attempt_id, .. }
-        | CoreLiveEvent::ReasoningDelta { attempt_id, .. }
-        | CoreLiveEvent::ModelRecovery { attempt_id, .. }
-        | CoreLiveEvent::ModelRecoveryCleared { attempt_id } => attempt_id,
-        _ => return true,
-    };
-    let Some(turn_id) = view.execution.as_ref().and_then(|run| run.turn_id.as_ref()) else {
-        return false;
-    };
-    view.attempts
-        .iter()
-        .any(|attempt| &attempt.attempt_id == attempt_id && &attempt.turn_id == turn_id)
 }
 
 async fn run_serial_actor(

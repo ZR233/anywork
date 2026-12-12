@@ -276,12 +276,9 @@ fn prepare_mode_application(
     let binding_missing = saved_binding.is_none();
     let current = crate::instruction::current_instruction_context(&state.context.records);
     let has_latest_snapshot = current.latest_snapshot().is_some();
-    let latest_hash = state
-        .context
-        .records
-        .iter()
-        .rev()
-        .find_map(|record| match &record.source {
+    let latest_hash = current
+        .latest_snapshot()
+        .and_then(|record| match &record.source {
             any_agent::context::ContextSource::InstructionSnapshot { content_hash, .. } => {
                 Some(content_hash.clone())
             }
@@ -318,33 +315,13 @@ fn prepare_mode_application(
             extension_id: INSTRUCTIONS_EXTENSION.into(),
         };
         let append = same_route && binding_matches && binding.append_snapshots;
-        let mut records = if append {
-            state.context.records.to_vec()
-        } else {
-            state
-                .context
-                .records
-                .iter()
-                .filter(|record| {
-                    !matches!(
-                        record.source,
-                        any_agent::context::ContextSource::Instruction
-                            | any_agent::context::ContextSource::InstructionSnapshot { .. }
-                    )
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        if append {
-            records.push(snapshot);
-        } else {
-            records.insert(0, snapshot);
-        }
+        let records =
+            crate::instruction::with_instruction_snapshot(&state.context.records, snapshot, append);
         (
             Some(ReplaceContext {
                 expected_revision: state.context.revision,
                 reason: ContextReplacementReason::Rebuild,
-                records,
+                records: records.to_vec(),
             }),
             Some(version_binding),
         )

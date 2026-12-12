@@ -44,17 +44,40 @@ pub(super) struct QueuedEffect {
     pub(super) sequence: u64,
     /// Starts the private batching deadline; later arrivals never reset it.
     pub(super) admitted_at: Instant,
-    pub(super) write: Arc<HistoryExport>,
-    /// Encoded size of `write.effect`, measured once at admission.
+    pub(super) write: QueuedWrite,
+    /// Encoded size of the original effect, measured once at admission.
     pub(super) bytes: u64,
-    /// The product content the Thread's single live projection owner prepared for this commit.
-    ///
-    /// `None` until the projection owner took the fact over. The writer never projects an effect
-    /// itself, so a fact whose reliable handoff is still unfinished stays queued instead of being
-    /// written out of the projection's order.
-    pub(super) prepared: Option<Arc<PreparedHistoryFacts>>,
     /// Retained bytes of `prepared`, charged to the reliable budget while this entry holds it.
     pub(super) prepared_bytes: u64,
+}
+
+/// Projection consumes the original cut exactly once. A prepared prefix can be retried
+/// or transferred to another writer without keeping ordinary Thread snapshots alive.
+#[derive(Debug)]
+pub(super) enum QueuedWrite {
+    Admitted(Arc<HistoryExport>),
+    Prepared(Arc<batch::Effect>),
+}
+
+impl QueuedEffect {
+    pub(super) fn prepared(&self) -> Option<&Arc<batch::Effect>> {
+        match &self.write {
+            QueuedWrite::Admitted(_) => None,
+            QueuedWrite::Prepared(effect) => Some(effect),
+        }
+    }
+
+    fn diagnostic_ids(&self) -> (&str, Option<&str>) {
+        match &self.write {
+            QueuedWrite::Admitted(write) => (
+                &write.effect.thread_id,
+                write.state.execution.as_ref().map(|run| run.id.as_str()),
+            ),
+            QueuedWrite::Prepared(batch) => {
+                (&batch.effect.thread_id, batch.execution_id.as_deref())
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +182,7 @@ impl Progress {
             return;
         }
         let stage = self.effects.front().map(|head| {
-            if head.prepared.is_some() {
+            if head.prepared().is_some() {
                 HistoryStage::WriterQueue
             } else {
                 HistoryStage::ProjectionPrepare
@@ -171,7 +194,7 @@ impl Progress {
     pub(super) fn prepared_through(&self) -> u64 {
         let mut through = self.durable;
         for effect in &self.effects {
-            if effect.prepared.is_none() || through.checked_add(1) != Some(effect.sequence) {
+            if effect.prepared().is_none() || through.checked_add(1) != Some(effect.sequence) {
                 break;
             }
             through = effect.sequence;
@@ -889,6 +912,15 @@ impl HistoryChannel {
         self.release_process_bytes(retained);
     }
 
+    /// Snapshot a single watermark without registering a transient watch receiver.
+    pub fn admitted_sequence(&self) -> u64 {
+        self.status.borrow().admitted_sequence
+    }
+
+    pub fn committed_sequence(&self) -> u64 {
+        self.status.borrow().committed_sequence
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<HistoryStatus> {
         self.status.subscribe()
     }
@@ -914,7 +946,7 @@ impl HistoryChannel {
             ensure!(
                 offset.is_some_and(|offset| {
                     let effect = &progress.effects[offset];
-                    effect.sequence == pending.sequence && effect.prepared.is_none()
+                    effect.sequence == pending.sequence && effect.prepared().is_none()
                 }),
                 "projection retention does not name an unprepared admitted effect"
             );
@@ -1000,18 +1032,22 @@ impl HistoryChannel {
         let Some(index) = progress.queue_offset(sequence) else {
             anyhow::bail!("reliable channel refused prepared effect");
         };
-        ensure!(
-            Arc::ptr_eq(&progress.effects[index].write, original),
-            "original effect is not this channel's accepted write"
-        );
-        if let Some(existing) = &progress.effects[index].prepared {
-            // Retries hand over the original frozen batch; replacing it could lose a published
-            // completion or change the bytes behind an unchanged reliable-budget charge.
-            ensure!(
-                Arc::ptr_eq(existing, &prepared),
-                "prepared effect identity differs"
-            );
-            return Ok(());
+        match &progress.effects[index].write {
+            QueuedWrite::Admitted(write) => ensure!(
+                Arc::ptr_eq(write, original),
+                "original effect is not this channel's accepted write"
+            ),
+            QueuedWrite::Prepared(existing) => {
+                ensure!(
+                    existing.accepts(original),
+                    "original effect is not this channel's accepted write"
+                );
+                ensure!(
+                    Arc::ptr_eq(&existing.prepared, &prepared),
+                    "prepared effect identity differs"
+                );
+                return Ok(());
+            }
         }
         if progress.next_unprojected_offset() != Some(index) {
             anyhow::bail!("reliable channel refused prepared effect");
@@ -1041,7 +1077,12 @@ impl HistoryChannel {
         }
         progress.prepared_bytes = progress.prepared_bytes.saturating_add(bytes);
         progress.effects[index].prepared_bytes = bytes;
-        progress.effects[index].prepared = Some(prepared);
+        let queued = &mut progress.effects[index];
+        queued.write = QueuedWrite::Prepared(Arc::new(batch::Effect::new(
+            original,
+            prepared,
+            queued.bytes,
+        )));
         progress.handoff = sequence;
         progress.refresh_head_stage(Instant::now());
         self.commit_residents(&progress, &order_index);
@@ -1070,7 +1111,10 @@ impl HistoryChannel {
         progress
             .next_unprojected_offset()
             .and_then(|offset| progress.effects.get(offset))
-            .map(|queued| queued.write.clone())
+            .and_then(|queued| match &queued.write {
+                QueuedWrite::Admitted(write) => Some(Arc::clone(write)),
+                QueuedWrite::Prepared(_) => None,
+            })
     }
 
     /// Publishes the failure of one admitted fact's projection.
@@ -1376,16 +1420,14 @@ impl HistoryChannel {
         reasons: &[&str],
     ) {
         let head = progress.effects.front();
-        let execution_id = head
-            .and_then(|effect| effect.write.state.execution.as_ref())
-            .map(|execution| execution.id.as_str());
+        let ids = head.map(QueuedEffect::diagnostic_ids);
         // The reliable queue carries execution identity, not live provider request/generation
         // metadata. Attempt IDs and the execution counter cannot substitute for those identities.
         tracing::warn!(
             target: "conversation_work",
             operation = "history_persistence",
-            thread_id = ?head.map(|effect| effect.write.effect.thread_id.as_str()),
-            execution_id = ?execution_id,
+            thread_id = ?ids.map(|(thread, _)| thread),
+            execution_id = ?ids.and_then(|(_, execution)| execution),
             request_id = ?Option::<&str>::None,
             generation = ?Option::<u32>::None,
             effect = ?head.map(|effect| effect.sequence),

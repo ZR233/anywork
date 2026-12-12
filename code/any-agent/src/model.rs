@@ -7,7 +7,7 @@ mod output;
 mod tool_progress;
 pub(crate) use member::{
     AdmittedPart, MemberAdmissionSender, MemberFact, MemberRegistry, ModelMemberAdmission,
-    StartedKey, encoded_member_bytes, same_started_identity,
+    StartedKey, same_started_identity,
 };
 pub(crate) use output::{ModelOutputPort, OutputBudget, OutputRefusal, OutputRefusalNotice};
 pub use tool_progress::{

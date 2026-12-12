@@ -290,14 +290,17 @@ pub fn project_effect_items(
             Some(_) => return Err(ProjectionError::DuplicateCall(call_id.into())),
             None => None,
         };
-        let context_call = state.context.records.iter().find_map(|record| {
-            record.turn_id.as_deref().zip(
+        let context_call = state
+            .context
+            .records
+            .call_rank(call_id)
+            .and_then(|(pos, ordinal)| {
+                let record = &state.context.records[pos];
                 record
-                    .tool_calls
-                    .iter()
-                    .find(|call| call.call_id == call_id),
-            )
-        });
+                    .turn_id
+                    .as_deref()
+                    .map(|turn| (turn, &record.tool_calls[ordinal]))
+            });
         if let (Some(context), Some(task)) = (context_call, task_call)
             && context != task
         {

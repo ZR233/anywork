@@ -56,7 +56,7 @@ fn fresh_background_ack_reserves_identity_without_claiming_completion() -> Resul
         committed_at: 2,
         context: Some(ContextChange::Append {
             revision: 4,
-            records: Arc::from([receipt]),
+            records: [receipt].into(),
         }),
         tasks: Arc::from([task]),
         ..Default::default()

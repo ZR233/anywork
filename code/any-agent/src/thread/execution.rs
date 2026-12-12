@@ -585,7 +585,7 @@ impl Owner {
             {
                 return None;
             }
-            let watch = AdmissionWatch::before_attempt(io.pressure_updates.as_ref());
+            let watch = AdmissionWatch::before_attempt(io);
             match reserve_exact(owner.cold.clone(), &owner.id, &operation, bytes) {
                 Ok(reservation) => {
                     owner

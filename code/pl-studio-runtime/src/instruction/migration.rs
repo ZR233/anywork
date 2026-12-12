@@ -123,26 +123,21 @@ fn upgrade_snapshot(
 fn migrate_context_sources(state: &mut ThreadSnapshot, snapshot: &InstructionSnapshot) {
     use any_agent::context::ContextSource;
     let is_instruction_fact = |source: &str| source.starts_with("studio.instructions:");
-    let mut installed = false;
-    let mut records = Vec::new();
-    for record in state.context.records.iter() {
-        let replace = match &record.source {
-            ContextSource::Instruction | ContextSource::InstructionSnapshot { .. } => true,
-            ContextSource::RuntimeFact { source_id } | ContextSource::Runtime { source_id } => {
-                is_instruction_fact(source_id)
-            }
-            _ => false,
-        };
-        if replace {
-            if !installed {
-                records.extend(snapshot.context_records("upgraded"));
-                installed = true;
-            }
-        } else {
-            records.push(record.clone());
+    let replace = |record: &any_agent::context::ContextRecord| match &record.source {
+        ContextSource::Instruction | ContextSource::InstructionSnapshot { .. } => true,
+        ContextSource::RuntimeFact { source_id } | ContextSource::Runtime { source_id } => {
+            is_instruction_fact(source_id)
         }
+        _ => false,
+    };
+    let position = state.context.records.iter().position(replace);
+    if let Some(position) = position {
+        let mut records = state.context.records.filtered(|record| !replace(record));
+        for (offset, record) in snapshot.context_records("upgraded").into_iter().enumerate() {
+            records.insert(position + offset, record);
+        }
+        state.context.records = records;
     }
-    state.context.records = records.into();
     state.runtime_facts = state
         .runtime_facts
         .iter()

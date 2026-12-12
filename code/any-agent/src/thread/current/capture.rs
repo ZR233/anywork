@@ -142,7 +142,7 @@ impl Owner {
     }
 
     pub(in crate::thread) fn turn_attempt_identity(&self, prefix: &str, step: u32) -> String {
-        if !self.is_current_owner {
+        if !self.unique_attempt_ids {
             return format!("{prefix}:{step}");
         }
         Uuid::new_v4().to_string()

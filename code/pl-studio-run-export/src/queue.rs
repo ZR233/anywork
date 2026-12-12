@@ -7,7 +7,7 @@ use super::types::{
 use anyhow::Result;
 use pl_studio_protocol::history::HistoryCut;
 use pl_studio_protocol::run_capture::{RunHistoryWindow, RunLedgerSource, RunSettlement};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -42,7 +42,8 @@ pub enum ExportCommand {
 pub(crate) struct LiveHandoff {
     pub(super) thread_id: String,
     pub(super) effect_seq: u64,
-    pub(super) lifecycle: Arc<[ExecutionLifecycleExportV4]>,
+    pub(super) lifecycle: Vec<ExecutionLifecycleExportV4>,
+    pub(super) fingerprint: [u8; 32],
     pub(super) history: Arc<dyn RunHistoryWindow>,
     pub(super) current_owner_id: String,
     pub(super) current_revision: u64,
@@ -109,6 +110,9 @@ struct QueuedItem {
 #[derive(Default)]
 struct QueueState {
     queue: VecDeque<QueuedItem>,
+    // The only lifecycle identity ledger. Insert under the same lock as the command,
+    // never for a producer that is still waiting for capacity.
+    admitted_effects: BTreeMap<String, BTreeMap<u64, [u8; 32]>>,
     queued_batches: usize,
     queued_bytes: usize,
     seal_reason: Option<CaptureError>,
@@ -117,6 +121,32 @@ struct QueueState {
     progress: BatchProgress,
     writer_stop_requested: bool,
     writer_exited: bool,
+}
+
+impl QueueState {
+    fn check_replay(
+        &self,
+        thread_id: &str,
+        sequence: u64,
+        fingerprint: [u8; 32],
+    ) -> Result<bool, CaptureError> {
+        let Some(previous) = self
+            .admitted_effects
+            .get(thread_id)
+            .and_then(|effects| effects.get(&sequence))
+        else {
+            return Ok(false);
+        };
+        if *previous == fingerprint {
+            return Ok(true);
+        }
+        Err(CaptureError::new(
+            "effectRedeliveryConflict",
+            format!(
+                "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {sequence}"
+            ),
+        ))
+    }
 }
 
 /// Disposition of ordered data batches. This does not prove durability; a
@@ -193,11 +223,32 @@ impl BoundedExportQueue {
         })
     }
 
+    pub(super) fn already_admitted(
+        &self,
+        thread_id: &str,
+        sequence: u64,
+        fingerprint: [u8; 32],
+    ) -> bool {
+        let replay = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .check_replay(thread_id, sequence, fingerprint);
+        match replay {
+            Ok(seen) => seen,
+            Err(conflict) => {
+                self.fail_source(conflict);
+                true
+            }
+        }
+    }
+
+    /// Returns true only for a newly accepted command.
     pub async fn admit(
         &self,
         cmd: ExportCommand,
         metadata_bytes: usize,
-    ) -> Result<(), Box<CaptureError>> {
+    ) -> Result<bool, Box<CaptureError>> {
         loop {
             let notified = {
                 let mut guard = self
@@ -209,6 +260,18 @@ impl BoundedExportQueue {
                 }
                 if let Some(reason) = &guard.seal_reason {
                     return Err(Box::new(reason.clone()));
+                }
+                if let ExportCommand::LiveHandoff(live) = &cmd {
+                    match guard.check_replay(&live.thread_id, live.effect_seq, live.fingerprint) {
+                        Ok(true) => return Ok(false),
+                        Ok(false) => {}
+                        Err(conflict) => {
+                            guard.fatal_error = Some(conflict.clone());
+                            drop(guard);
+                            self.notify_fault();
+                            return Err(Box::new(conflict));
+                        }
+                    }
                 }
                 if metadata_bytes > MAX_QUEUED_METADATA_BYTES {
                     let err = CaptureError::new(
@@ -226,6 +289,16 @@ impl BoundedExportQueue {
                     && guard.queued_bytes.saturating_add(metadata_bytes)
                         <= MAX_QUEUED_METADATA_BYTES
                 {
+                    if let ExportCommand::LiveHandoff(live) = &cmd {
+                        let effects = match guard.admitted_effects.get_mut(&live.thread_id) {
+                            Some(effects) => effects,
+                            None => guard
+                                .admitted_effects
+                                .entry(live.thread_id.clone())
+                                .or_default(),
+                        };
+                        effects.insert(live.effect_seq, live.fingerprint);
+                    }
                     guard.queued_batches += 1;
                     guard.queued_bytes += metadata_bytes;
                     guard.progress.accepted_through += 1;
@@ -235,7 +308,7 @@ impl BoundedExportQueue {
                     });
                     drop(guard);
                     self.work_notify.notify_one();
-                    return Ok(());
+                    return Ok(true);
                 }
                 self.slot_notify.notified()
             };
@@ -400,10 +473,12 @@ impl BoundedExportQueue {
             });
         }
         let pending = std::mem::take(&mut guard.queue);
+        let admitted = std::mem::take(&mut guard.admitted_effects);
         guard.queued_batches = 0;
         guard.queued_bytes = 0;
         drop(guard);
         drop(pending);
+        drop(admitted);
         if unexpected {
             self.notify_fault();
         } else {

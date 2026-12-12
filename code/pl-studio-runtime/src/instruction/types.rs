@@ -137,7 +137,7 @@ pub struct InstructionBlock {
 
 /// Effective instruction material recovered from the current generic context records.
 pub(crate) struct CurrentInstructionContext<'a> {
-    body: String,
+    body: std::borrow::Cow<'a, str>,
     canonical: bool,
     latest_snapshot: Option<&'a any_agent::context::ContextRecord>,
 }
@@ -158,10 +158,32 @@ impl CurrentInstructionContext<'_> {
     }
 }
 
+/// Keep the same ordering rules for Mode changes and pre-inference repairs.
+pub(crate) fn with_instruction_snapshot(
+    records: &any_agent::context::ContextRecords,
+    snapshot: any_agent::context::ContextRecord,
+    append: bool,
+) -> any_agent::context::ContextRecords {
+    use any_agent::context::ContextSource;
+    if append {
+        let mut next = records.clone();
+        next.push(snapshot);
+        return next;
+    }
+    let mut next = records.filtered(|record| {
+        !matches!(
+            record.source,
+            ContextSource::Instruction | ContextSource::InstructionSnapshot { .. }
+        )
+    });
+    next.insert(0, snapshot);
+    next
+}
+
 /// Projects the current instruction authority from generic context without interpreting its
 /// producer payload. This shared comparison keeps restoration and Mode no-op decisions aligned.
 pub(crate) fn current_instruction_context(
-    records: &[any_agent::context::ContextRecord],
+    records: &any_agent::context::ContextRecords,
 ) -> CurrentInstructionContext<'_> {
     use any_agent::context::{ContextContent, ContextSource};
 
@@ -177,6 +199,22 @@ pub(crate) fn current_instruction_context(
             .filter(|record| record.source == ContextSource::Instruction)
             .collect::<Vec<_>>()
     };
+    if let [record] = current_records.as_slice()
+        && let [ContextContent::Text { text }] = record.content.as_slice()
+    {
+        let valid_hash = match &record.source {
+            ContextSource::InstructionSnapshot { content_hash, .. } => {
+                *content_hash == any_agent::context::content_hash(text.as_bytes())
+            }
+            _ => true,
+        };
+        return CurrentInstructionContext {
+            body: std::borrow::Cow::Borrowed(text.as_ref()),
+            canonical: record.turn_id.is_none() && record.tool_calls.is_empty() && valid_hash,
+            latest_snapshot,
+        };
+    }
+    // Legacy or malformed multi-part instructions still participate in replacement lineage.
     let body = current_records
         .iter()
         .flat_map(|record| &record.content)
@@ -186,34 +224,9 @@ pub(crate) fn current_instruction_context(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let canonical = match latest_snapshot {
-        Some(record) => {
-            let valid_hash = matches!(
-                &record.source,
-                ContextSource::InstructionSnapshot { content_hash, .. }
-                    if *content_hash == any_agent::context::content_hash(body.as_bytes())
-            );
-            record.turn_id.is_none()
-                && record.tool_calls.is_empty()
-                && matches!(
-                    record.content.as_slice(),
-                    [ContextContent::Text { text }] if text.as_ref() == body
-                )
-                && valid_hash
-        }
-        None => {
-            current_records.len() == 1
-                && current_records[0].turn_id.is_none()
-                && current_records[0].tool_calls.is_empty()
-                && matches!(
-                    current_records[0].content.as_slice(),
-                    [ContextContent::Text { text }] if text.as_ref() == body
-                )
-        }
-    };
     CurrentInstructionContext {
-        body,
-        canonical,
+        body: std::borrow::Cow::Owned(body),
+        canonical: false,
         latest_snapshot,
     }
 }
