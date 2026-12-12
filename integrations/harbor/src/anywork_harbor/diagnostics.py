@@ -123,6 +123,31 @@ def _sum_present_ints(values: list[int | None]) -> int | None:
     return sum(present) if present else None
 
 
+def _agent_once_timing(intervals: list[tuple[int | None, int | None]]) -> dict:
+    """Per caller, count elapsed time once even with three or more overlapping calls."""
+    unknown = dict.fromkeys(("sumAgentOnceMs", "activeAgentOnceMs", "parallelAgentOnceMs"))
+    if not intervals:
+        return unknown
+    changes: Counter[int] = Counter()
+    for start, end in intervals:
+        if start is None or end is None or end < start:
+            return unknown
+        changes[start] += 1
+        changes[end] -= 1
+    previous = min(changes)
+    count = total = active = parallel = 0
+    for timestamp, delta in sorted(changes.items()):
+        elapsed = timestamp - previous
+        total += count * elapsed
+        if count:
+            active += elapsed
+        if count >= 2:
+            parallel += elapsed
+        count += delta
+        previous = timestamp
+    return {"sumAgentOnceMs": total, "activeAgentOnceMs": active, "parallelAgentOnceMs": parallel}
+
+
 def _core_attempt(call_id: str) -> str | None:
     """Decode pl_model_wire::scoped_call_id, whose lengths count UTF-8 bytes."""
     if not call_id.startswith("model-call:"):
@@ -368,12 +393,14 @@ def extract_native_metrics(
             thread_counts["agentOnceCalls" if once else "explicitWaitCalls"] += 1
             start = call_starts.get(key, atom.get("startedAt"))
             finish = atom.get("finishedAt")
-            durations = once_times if once else wait_times
-            durations[thread_id].append(
-                finish - start
-                if start is not None and finish is not None and finish >= start
-                else None
-            )
+            if once:
+                once_times[thread_id].append((start, finish))
+            else:
+                wait_times[thread_id].append(
+                    finish - start
+                    if start is not None and finish is not None and finish >= start
+                    else None
+                )
         if tool_name == "exec":
             thread_counts["execCalls"] += 1
             exec_times[thread_id].append(payload.get("durationMs"))
@@ -438,7 +465,7 @@ def extract_native_metrics(
                 **_call_totals(counts[thread]),
                 # Summed durations can overlap. Never infer parent wait from a silent interval.
                 "sumExplicitWaitMs": _sum_optional_ints(wait_times[thread]),
-                "sumAgentOnceMs": _sum_optional_ints(once_times[thread]),
+                **_agent_once_timing(once_times[thread]),
                 "sumExecMs": _sum_optional_ints(exec_times[thread]),
                 "sumModelResponseMs": _sum_optional_ints([r["responseMs"] for r in records]),
             }

@@ -2339,21 +2339,41 @@ async fn native_agent_once_fixture(
 
 #[tokio::test]
 async fn native_agent_once_parallel_returns_each_report_once_without_an_inbox_turn() -> Result<()> {
-    let output = native_agent_once_fixture(
+    let stages = [ReplyStage::new(), ReplyStage::new()];
+    let scenario = native_agent_once_fixture(
         20,
         ["ENTRY_REPORT_A", "ENTRY_REPORT_B"]
             .into_iter()
-            .map(|id| {
-                Reply::Sse(pl_provider_fixture::responses_text(
-                    &json!({"summary":id,"findings":[],"unverified":[]}).to_string(),
-                    id,
-                    MODEL,
-                ))
+            .zip(&stages)
+            .map(|(id, stage)| {
+                stage.gated(
+                    vec![],
+                    pl_provider_fixture::responses_text(
+                        &json!({"summary":id,"findings":[],"unverified":[]}).to_string(),
+                        id,
+                        MODEL,
+                    ),
+                )
             })
             .collect(),
         "ENTRY_REPORT",
-    )
-    .await?;
+    );
+    // Neither child can finish until both requests have reached the provider.
+    let barrier = async {
+        let reached = tokio::time::timeout(Duration::from_secs(10), async {
+            for stage in &stages {
+                stage.wait_reached().await;
+            }
+        })
+        .await;
+        for stage in &stages {
+            stage.release();
+        }
+        reached.context("agent_once requests did not overlap")
+    };
+    let (output, overlap) = tokio::join!(scenario, barrier);
+    overlap?;
+    let output = output?;
     let value: Value = serde_json::from_str(&output)?;
     let answers = value.as_array().context("parallel results")?;
     assert_eq!(answers.len(), 2);

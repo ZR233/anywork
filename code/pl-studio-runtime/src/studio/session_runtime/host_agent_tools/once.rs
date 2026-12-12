@@ -165,6 +165,8 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
     let prepared = sink.prepare(
         &definition,
         AgentToolOptions {
+            // Each invocation owns its child and direct reply channel.
+            parallel: true,
             presentation: None,
             documentation: ToolDocumentation::Resident,
         },
