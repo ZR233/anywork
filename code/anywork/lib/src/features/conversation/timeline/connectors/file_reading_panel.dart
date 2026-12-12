@@ -11,6 +11,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../platform/local_file_dialogs.dart';
 import '../../../../shared/studio_markdown.dart';
+import '../../workspace/conversation_workspace.dart';
 import '../views/markdown_document_body.dart';
 import 'timeline_media_connector.dart';
 import '../widgets/timeline_resource_reader.dart';
@@ -42,6 +43,42 @@ class FileReadingScope extends InheritedWidget {
     required this.onOpen,
     required super.child,
   });
+
+  /// The reading area and the sidebar are siblings. Both need the same
+  /// navigation handler, but the sidebar owns its own display lifetime.
+  factory FileReadingScope.workspace({
+    required ConversationWorkspaceSidebar sidebar,
+    required Widget child,
+    bool Function() Function()? retain,
+  }) {
+    void open(FileReadingRequest request) {
+      if (!request.isActive()) return;
+      sidebar.openFile(
+        ConversationWorkspaceFile(
+          identity: request.identity,
+          filename: request.filename,
+          isCurrent: retain?.call() ?? request.isActive,
+          builder: (isActive) => FileReadingScope(
+            onOpen: open,
+            child: FileReadingPanel(
+              request: FileReadingRequest(
+                identity: request.identity,
+                filename: request.filename,
+                readBytes: request.readBytes,
+                isActive: isActive,
+                links: request.links,
+                resource: request.resource,
+                resourceReader: request.resourceReader,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return FileReadingScope(onOpen: open, child: child);
+  }
+
   final ValueChanged<FileReadingRequest> onOpen;
 
   static FileReadingScope? maybeOf(BuildContext context) =>

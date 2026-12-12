@@ -358,6 +358,31 @@ void main() {
           await tester.pump();
           expect(find.byType(FileReadingPanel), findsNothing);
           expect(tester.element(timelineFinder), same(timeline));
+
+          // Cross the production sidebar boundary, including the nested reader.
+          final files = _DocumentFiles();
+          final links = WorkspaceLinks(files, threadId, () => true);
+          await links.open(tester.element(timelineFinder), 'docs/guide.md');
+          await tester.pump();
+          await tester.pump();
+          final markdown = tester.widget<StudioMarkdown>(document);
+          expect(markdown.isSafeLink!('next%20part.md'), isTrue);
+          markdown.onLink!('next%20part.md');
+          await tester.pump();
+          await tester.pump();
+          expect(files.reads.last, (
+            threadId,
+            DesktopAction.text,
+            'next part.md',
+            (connection: 'original', document: '/project/docs/guide.md'),
+          ));
+          expect(
+            tester
+                .widget<FileReadingPanel>(find.byType(FileReadingPanel))
+                .request
+                .filename,
+            'next part.md',
+          );
         }
         expect(tester.takeException(), isNull);
         // Retiring the real Thread lease revokes the retained production reader.

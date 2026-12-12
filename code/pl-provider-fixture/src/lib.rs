@@ -2444,7 +2444,7 @@ pub fn gui_script() -> Vec<Step> {
                 step: 8,
             },
             reply: Reply::Sse(responses_text(
-                "文件展示请求已处理。可以点击 Markdown 阅读正文，或打开文件菜单保存原件。",
+                "文件展示请求已处理。打开[工具运行时设计](design/09-tool-runtime.md)查看关联章节，或使用文件菜单保存原件。\n\n![项目图标](code/anywork/assets/branding/anywork-startup-cat.png)",
                 "file-display-answer",
                 "fixture-model",
             )),
