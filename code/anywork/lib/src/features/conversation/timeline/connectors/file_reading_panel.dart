@@ -479,7 +479,12 @@ class _WorkspaceImageState extends State<_WorkspaceImage> {
     if (!widget.links.active()) return const SizedBox.shrink();
     Widget retry() => IconButton(
       tooltip: context.l10n.workspaceUnavailableImage,
-      onPressed: () => setState(() => _data = _load()),
+      onPressed: () {
+        final next = _load();
+        setState(() {
+          _data = next;
+        });
+      },
       icon: const Icon(Icons.broken_image_outlined),
     );
     return FutureBuilder<DesktopFile>(

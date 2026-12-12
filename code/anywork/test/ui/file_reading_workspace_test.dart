@@ -123,6 +123,7 @@ class _AttachmentTransport extends RecordingDemoTransport {
 class _DocumentFiles implements DesktopFiles {
   _DocumentFiles({this.image});
   final Uint8List? image;
+  bool offline = false;
   final reads = <(String, DesktopAction, String, DesktopSource?)>[];
 
   @override
@@ -134,6 +135,7 @@ class _DocumentFiles implements DesktopFiles {
     FileReceipt? receipt,
   }) async {
     reads.add((threadId, action, path, base));
+    if (offline) throw StateError('SSH disconnected');
     return DesktopFile(
       source: '/project/docs/guide.md',
       connection: 'original',
@@ -152,6 +154,30 @@ class _DocumentFiles implements DesktopFiles {
 }
 
 void main() {
+  testWidgets('failed inline image retries after reconnect', (tester) async {
+    const path = 'assets/branding/anywork-startup-cat.png';
+    final bytes = await tester.runAsync(() => rootBundle.load(path));
+    final files = _DocumentFiles(image: bytes!.buffer.asUint8List())
+      ..offline = true;
+    final links = WorkspaceLinks(files, 'thread', () => true);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(body: links.image(path)),
+      ),
+    );
+    await tester.pump();
+    files.offline = false;
+    await tester.tap(find.byIcon(Icons.broken_image_outlined));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
+    expect(
+      files.reads,
+      List.filled(2, ('thread', DesktopAction.image, path, null)),
+    );
+  });
   testWidgets(
     'project images stay inline and open the full image without another read',
     (tester) async {
