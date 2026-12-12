@@ -262,7 +262,7 @@ For stdin, start the process with tools.exec{{command=..., interactive=true}}, t
 Use proc.ps() or tools.list_commands{{}} to find commands opened by this agent, including their pid, original command, resolved cwd, interactive flag, and status. Both accept filters pid, domain, and activeOnly. proc.ps returns an array unless pid is supplied, then it returns one command.
 Pass the returned pid to proc.wait(pid,{{domain?,timeoutMs?}}?), proc.kill(pid,{{domain?}}?), proc.read(pid,fd,{{domain?,cursor?,limit?,encoding?}}?), proc.write(pid,0,data,{{domain?}}?), or proc.close(pid,0,{{domain?}}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
 Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
-Use top-level {task_tool} to read retained original results by task ID. No periodic model wakeups are scheduled by default. Optional leading directives: --! wake_ms=300000 (explicit periodic wakeups; -1 disables), --! timeout_ms=600000 (execution deadline), --! max_output_bytes=32768."#
+A run_code receipt identifies a program. Never pass its task ID to proc.wait. Reuse the task_completed result or read missing output with top-level {task_tool}. No periodic model wakeups are scheduled by default. Optional leading directives: --! wake_ms=300000 (explicit periodic wakeups; -1 disables), --! timeout_ms=600000 (execution deadline), --! max_output_bytes=32768."#
     )
 }
 
