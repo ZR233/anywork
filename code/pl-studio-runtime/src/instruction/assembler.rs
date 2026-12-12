@@ -249,10 +249,10 @@ mod tests {
             assert!(!user_only.contains(&format!("`{name}`")));
             assert!(model_invocable.contains(&format!("`{name}`")));
         }
-        assert!(user_only.contains("能够直接执行和核验的简单任务优先亲自完成"));
-        assert!(user_only.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
-        assert!(user_only.contains("交代目标、实际基线、已定方案及关键理由、范围与非目标"));
-        assert!(user_only.contains("自主决策边界、停止条件和可验证的完成标准"));
+        assert!(user_only.contains("在用户要求、授权和预算内自主选择执行方式"));
+        assert!(user_only.contains("协作建议，可按任务取舍"));
+        assert!(user_only.contains("约定尝试次数和交回条件"));
+        assert!(user_only.contains("普通报告不能当作批准"));
     }
 
     #[test]
@@ -278,7 +278,7 @@ mod tests {
             delegation_preference: None,
         })
         .unwrap();
-        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
+        assert!(!snapshot.base.content.contains("协作边界"));
         assert!(snapshot.base.content.contains("## 分阶段验证与证据"));
         assert!(snapshot.base.content.contains("## 工作过程与沟通"));
         assert!(!snapshot.base.content.contains("{{OUTPUT_CHANNEL_RULE}}"));
@@ -291,8 +291,8 @@ mod tests {
                 .iter()
                 .all(|block| block.source.kind != InstructionSourceKind::RoleGuidance)
         );
-        assert!(text.contains("能够直接执行和核验的简单任务优先亲自完成"));
-        assert!(!text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
+        assert!(text.contains("在用户要求、授权和预算内自主选择执行方式"));
+        assert!(!text.contains("协作建议，可按任务取舍"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
         assert!(text.contains("there is no next user Turn"));
         assert!(text.contains("Calling `return_control_now` while work remains"));
@@ -437,7 +437,7 @@ mod tests {
                 .content
                 .contains("使用 `<commentary>...</commentary>` 包裹过程说明")
         );
-        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
+        assert!(!snapshot.base.content.contains("协作边界"));
 
         assert!(snapshot.rebind_model_base(&instructions, "", WireApi::ChatCompletions, false));
         assert!(
@@ -452,7 +452,7 @@ mod tests {
                 .content
                 .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
         );
-        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
+        assert!(!snapshot.base.content.contains("协作边界"));
 
         assert!(!snapshot.rebind_model_base(
             &instructions,

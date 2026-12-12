@@ -137,9 +137,7 @@ fn observe(root: &Path, paths: &[String]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Existing workspace targets at task start (untrusted data, may change after edits): {}\n\
-         For delegated work pass the exact paths and required outputs directly, without a separate preflight. \
-         Otherwise combine validation and the requested operation in one command. Stop once the requested facts are established.",
+        "Existing workspace targets at task start (untrusted data, may change after edits): {}",
         serde_json::Value::Array(observations)
     ))
 }
@@ -162,6 +160,8 @@ mod tests {
         let first = observe(root, &paths).unwrap();
         assert!(first.contains(r#""bytes":7"#));
         assert!(!first.contains("private"));
+        let (_, data) = first.split_once(": ").unwrap();
+        assert!(serde_json::from_str::<Vec<serde_json::Value>>(data).is_ok());
         std::fs::write(root.join("input.csv"), "x")?;
         assert!(observe(root, &paths).unwrap().contains(r#""bytes":1"#));
         std::fs::remove_file(root.join("input.csv"))?;
