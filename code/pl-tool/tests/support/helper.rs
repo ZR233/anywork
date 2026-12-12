@@ -17,8 +17,12 @@ fn locate() -> PathBuf {
     if let Some(path) = existing(&name, profile) {
         return path;
     }
-    let status = std::process::Command::new(env!("CARGO"))
-        .args(["build", "--locked", "-p", "pl-remote-helper"])
+    let mut build = std::process::Command::new(env!("CARGO"));
+    build.args(["build", "--locked", "-p", "pl-remote-helper"]);
+    if profile == "release" {
+        build.arg("--release");
+    }
+    let status = build
         .status()
         .expect("spawn cargo to build pl-remote-helper");
     assert!(
