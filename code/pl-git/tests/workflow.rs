@@ -218,3 +218,28 @@ fn index_lock_blocks_an_external_writer_without_losing_staged_work() {
     );
     assert_eq!(read(repo.path(), "index.lock"), "another writer");
 }
+
+#[test]
+fn only_explicit_discard_can_retire_a_checkout_with_a_corrupt_index() {
+    let (_dir, mut git, _repo) = setup();
+    let base = git.commit("base", true).unwrap();
+    let pool = tempdir().unwrap();
+    let child = pool.path().join("child");
+    git.create_detached("child", &child, base).unwrap();
+    let index = Repository::open(&child).unwrap().path().join("index");
+    fs::write(index, b"invalid disposable Git index").unwrap();
+    let expected = base.to_string();
+    assert!(
+        git.removal_registration(&child, false, Some(&expected))
+            .is_err()
+    );
+    assert!(
+        git.removal_registration(&child, true, Some("changed"))
+            .is_err()
+    );
+    assert_eq!(
+        git.removal_registration(&child, true, Some(&expected))
+            .unwrap(),
+        "child"
+    );
+}

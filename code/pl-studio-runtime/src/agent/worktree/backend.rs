@@ -56,6 +56,17 @@ pub trait WorktreeBackend: fmt::Debug + Send + Sync {
         worktree_path: &'a Path,
     ) -> BoxFuture<'a, Result<String, WorktreeError>>;
 
+    fn site<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<(String, String), WorktreeError>> {
+        async move {
+            let status = self.status(path).await?;
+            Ok((status.head, status.site_id))
+        }
+        .boxed()
+    }
+
     fn status<'a>(
         &'a self,
         worktree_path: &'a Path,
@@ -352,6 +363,19 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         async move {
             match self.request(worktree_path, Action::Head).await? {
                 Response::Head(head) => head.ok_or(WorktreeError::MissingHead),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn site<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<(String, String), WorktreeError>> {
+        async move {
+            match self.request(path, Action::Site).await? {
+                Response::Site { head, site_id } => Ok((head, site_id)),
                 _ => Err(WorktreeError::OutcomeUnknown),
             }
         }

@@ -23,6 +23,7 @@ pub enum Action {
     Admin,
     Common,
     Head,
+    Site,
     Status,
     List,
     Contains {
@@ -45,6 +46,7 @@ pub enum Response {
     Tool(serde_json::Value),
     Path(String),
     Head(Option<String>),
+    Site { head: String, site_id: String },
     Status(pl_git::WorktreeStatus, String),
     List(Vec<pl_git::Registration>),
     Contains(bool),
@@ -173,6 +175,17 @@ impl Action {
             Self::Head => Ok(Response::Head(
                 Checkout::open(root)?.head_id()?.map(|id| id.to_string()),
             )),
+            Self::Site => {
+                let site_id = site_identity(root)?;
+                let head = Checkout::open(root)?
+                    .head_id()?
+                    .ok_or(Error::Changed)?
+                    .to_string();
+                if site_id != site_identity(root)? {
+                    return Err(Error::Changed);
+                }
+                Ok(Response::Site { head, site_id })
+            }
             Self::Status => {
                 let site = site_identity(root)?;
                 let status = Checkout::open(root)?.inspect()?;

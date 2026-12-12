@@ -238,15 +238,27 @@ impl Checkout {
         {
             return Err(Error::Changed);
         }
-        if !linked.submodules()?.is_empty() {
-            return Err(Error::Unsupported("submodule checkout"));
-        }
-        let status = Self(linked).inspect()?;
-        if expected_head.is_some_and(|head| head != status.head) {
+        let head = linked.head()?.peel_to_commit()?;
+        if expected_head.is_some_and(|id| id != head.id().to_string()) {
             return Err(Error::Changed);
         }
-        if !force && !status.changed_files.is_empty() {
-            return Err(Error::Invalid("dirty worktree"));
+        // Explicit discard must work even with a corrupt index. Check the committed
+        // tree for gitlinks and let the filesystem owner reject nested repositories.
+        let mut gitlink = false;
+        head.tree()?
+            .walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+                gitlink |= entry.kind() == Some(git2::ObjectType::Commit);
+                git2::TreeWalkResult::Ok
+            })?;
+        if gitlink || target.join(".gitmodules").try_exists()? {
+            return Err(Error::Unsupported("submodule checkout"));
+        }
+        drop(head);
+        if !force {
+            let status = Self(linked).inspect()?;
+            if !status.changed_files.is_empty() || !status.ignored_files.is_empty() {
+                return Err(Error::Invalid("dirty worktree"));
+            }
         }
         Ok(name.into())
     }

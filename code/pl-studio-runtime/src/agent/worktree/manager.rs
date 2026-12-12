@@ -343,12 +343,12 @@ impl WorktreeManager {
         handle: &WorktreeHandle,
     ) -> Result<(Option<String>, bool), WorktreeError> {
         let (exists, registered) = self.inspect_identity(handle).await?;
-        let head = if exists {
-            Some(self.backend.resolve_head(&handle.path).await?)
+        let site = if exists {
+            Some(self.backend.site(&handle.path).await?.1)
         } else {
             None
         };
-        Ok((head, registered.is_some()))
+        Ok((site, registered.is_some()))
     }
 
     async fn validate_child_delivery(
@@ -486,15 +486,6 @@ impl WorktreeManager {
         self.cleanup_with_authority(handle, policy, None).await
     }
 
-    /// The permanent deletion caller durably owns the verified checkout and removal intent.
-    pub(crate) async fn permanently_delete(
-        &self,
-        handle: &WorktreeHandle,
-    ) -> Result<(), WorktreeError> {
-        self.cleanup_with_authority(handle, WorktreeCleanupPolicy::Discard, None)
-            .await
-    }
-
     pub(crate) async fn cleanup_with_authority(
         &self,
         handle: &WorktreeHandle,
@@ -502,28 +493,28 @@ impl WorktreeManager {
         expected_site: Option<&str>,
     ) -> Result<(), WorktreeError> {
         let (exists, registered) = self.inspect_identity(handle).await?;
-        let observed = if exists {
-            Some(self.backend.status(&handle.path).await?)
-        } else {
-            None
-        };
-        if let Some(expected) = expected_site
-            && observed.as_ref().is_some_and(|s| s.site_id != expected)
-        {
-            return Err(WorktreeError::IdentityMismatch(
-                "replacement checkout preserved".into(),
-            ));
-        }
-        if policy == WorktreeCleanupPolicy::Safe {
+        let observed = if policy == WorktreeCleanupPolicy::Safe {
             if !exists {
                 return Err(WorktreeError::Missing);
             }
-            let status = observed.as_ref().ok_or(WorktreeError::Missing)?;
+            let status = self.backend.status(&handle.path).await?;
             if !status.changed_files.is_empty() || !status.ignored_files.is_empty() {
                 return Err(WorktreeError::InvalidResource(
                     "cleanup refused tracked, untracked or ignored local content".into(),
                 ));
             }
+            Some((status.head, status.site_id))
+        } else if exists {
+            Some(self.backend.site(&handle.path).await?)
+        } else {
+            None
+        };
+        if let Some(expected) = expected_site
+            && observed.as_ref().is_some_and(|(_, site)| site != expected)
+        {
+            return Err(WorktreeError::IdentityMismatch(
+                "replacement checkout preserved".into(),
+            ));
         }
         if registered.as_ref().is_some_and(|entry| entry.locked) {
             return Err(WorktreeError::Embedded(pl_git::Failure::Invalid(
@@ -536,8 +527,8 @@ impl WorktreeManager {
                     &self.repo_root,
                     &handle.path,
                     policy == WorktreeCleanupPolicy::Discard,
-                    observed.as_ref().map(|s| s.head.as_str()),
-                    observed.as_ref().map(|s| s.site_id.as_str()),
+                    observed.as_ref().map(|(head, _)| head.as_str()),
+                    observed.as_ref().map(|(_, site)| site.as_str()),
                 )
                 .await?;
         }
