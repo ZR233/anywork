@@ -129,11 +129,19 @@ mod migration_tests {
                 .remove("projectId")
                 .context("legacy owner")?;
             payload["workspaceId"] = owner;
+            if owned {
+                payload["worktree"]["lease"]["gitPhase"] = "legacyUnknown".into();
+                payload["git"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("removalStarted");
+                payload["git"]["phase"] = "complete".into();
+            }
             expected.push(payload);
         }
         // A current representation is validated without a rewrite even when this step is pending.
         let mut current = legacy_row(temp.path(), "c-current", false)?;
-        current.schema_version = 3;
+        current.schema_version = 4;
         let mut payload: Value = serde_json::from_str(&current.payload_json)?;
         let owner = payload
             .as_object_mut()
@@ -147,7 +155,7 @@ mod migration_tests {
         crate::studio::store::schema::migrate(&db).await?;
         let rows = close_rows(&db).await?;
         for (row, expected) in rows[..2].iter().zip(expected) {
-            assert_eq!(row.schema_version, 3);
+            assert_eq!(row.schema_version, 4);
             assert_eq!(row.revision, 7);
             assert_eq!(row.updated_at, 123456);
             assert_eq!(row.payload_hash, content_hash(row.payload_json.as_bytes()));
@@ -157,7 +165,7 @@ mod migration_tests {
             );
         }
         assert_eq!(rows[2], current);
-        assert_eq!(product_format(&db).await?, 28);
+        assert_eq!(product_format(&db).await?, 29);
         assert!(
             db.query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
@@ -213,12 +221,17 @@ mod migration_tests {
                     .context("lease owner")?;
                 old["worktree"]["lease"]["workspaceId"] = owner;
             }
+            if owned {
+                old["worktree"]["lease"]["gitPhase"] = "legacyUnknown".into();
+                old["git"].as_object_mut().unwrap().remove("removalStarted");
+                old["git"]["phase"] = "complete".into();
+            }
             expected.push(old);
         }
         crate::studio::store::schema::migrate(&db).await?;
         let rows = close_rows(&db).await?;
         for (row, expected) in rows.iter().zip(expected) {
-            assert_eq!(row.schema_version, 3);
+            assert_eq!(row.schema_version, 4);
             assert_eq!(row.revision, 7);
             assert_eq!(row.updated_at, 123456);
             assert_eq!(
@@ -326,6 +339,58 @@ mod migration_tests {
             );
             db.close().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn schema_28_upgrades_started_grants_once_and_keeps_terminal_facts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = product_25().await?;
+        crate::studio::store::schema::migrate(&db).await?;
+        db.execute_unprepared("DELETE FROM seaql_migrations WHERE version='m20261212_000008_embedded_git'; PRAGMA user_version=28").await?;
+        for (agent, started, terminal) in [
+            ("done", true, true),
+            ("pending", true, false),
+            ("ready", false, false),
+        ] {
+            let mut row = legacy_row(temp.path(), agent, true)?;
+            let mut value = legacy_record(temp.path(), agent, true);
+            let owner = value.as_object_mut().unwrap().remove("projectId").unwrap();
+            value["workspaceId"] = owner.clone();
+            let lease = value["worktree"]["lease"].as_object_mut().unwrap();
+            lease.remove("projectId");
+            lease.remove("branch");
+            lease.remove("restoreAuthorizedAt");
+            lease.insert("workspaceId".into(), owner);
+            value["git"]["removalStarted"] = started.into();
+            if !terminal {
+                value["worktreeCleanup"] = json!({"kind":"pending"});
+            }
+            row.schema_version = 3;
+            row.payload_json = value.to_string();
+            row.payload_hash = content_hash(row.payload_json.as_bytes());
+            row.into_active_model().insert(&db).await?;
+        }
+        crate::studio::store::schema::migrate(&db).await?;
+        let rows = close_rows(&db).await?;
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert_eq!(row.schema_version, 4);
+            let value: Value = serde_json::from_str(&row.payload_json)?;
+            assert_eq!(
+                value["git"]["phase"],
+                match row.owner_id.as_str() {
+                    "done" => "complete",
+                    "pending" => "legacyUnknown",
+                    "ready" => "preflight",
+                    _ => unreachable!(),
+                }
+            );
+            assert_eq!(value["worktree"]["lease"]["gitPhase"], "legacyUnknown");
+            decode_object::<AgentCloseRecord>(row.clone())?;
+        }
+        crate::studio::store::schema::migrate(&db).await?;
+        assert_eq!(rows, close_rows(&db).await?);
         Ok(())
     }
 }

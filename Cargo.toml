@@ -27,6 +27,7 @@ members = [
     "code/pl-observation",
     "code/any-agent",
     "code/pl-dev-support",
+    "code/pl-git",
     "code/pl-tool",
     "code/pl-tool-session-note",
     "code/tools/filesystem",

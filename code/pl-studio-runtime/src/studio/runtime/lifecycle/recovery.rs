@@ -16,27 +16,6 @@ use pl_tool::workspace::resolve_workspace_root;
 
 use super::super::StudioRuntime;
 
-async fn background_git_output(
-    directory: &Path,
-    args: &[&str],
-) -> std::io::Result<std::process::Output> {
-    use pl_remote_helper::process::{spawn_background_command, wrap_background_command};
-    use std::process::Stdio;
-
-    let mut command = tokio::process::Command::new("git");
-    #[cfg(windows)]
-    command.args(["-c", "core.longpaths=true"]);
-    command
-        .args(args)
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    spawn_background_command(&mut wrap_background_command(command))?
-        .wait_with_output()
-        .await
-}
-
 /// Shared preview and publication for workspace recovery. The Session table owns
 /// the callback, which borrows this publisher through a weak reference.
 pub(in crate::studio::runtime) struct WorkspaceRecovery {
@@ -210,15 +189,12 @@ impl StudioRuntime {
                 continue;
             }
             let project_path = PathBuf::from(&project.path);
-            let root =
-                background_git_output(&project_path, &["rev-parse", "--show-toplevel"]).await;
-            let Ok(root) = root else {
+            let Some((root, registered)) =
+                tokio::task::spawn_blocking(move || pl_git::registrations(&project_path)).await??
+            else {
                 continue;
             };
-            if !root.status.success() {
-                continue;
-            }
-            let root = normalized_local_path(Path::new(String::from_utf8(root.stdout)?.trim()));
+            let root = normalized_local_path(&root);
             let managed = root.join(".anywork/worktrees");
             let mut found = BTreeSet::new();
             if let Ok(mut parents) = tokio::fs::read_dir(&managed).await {
@@ -232,20 +208,10 @@ impl StudioRuntime {
                     }
                 }
             }
-            let registered =
-                background_git_output(&root, &["worktree", "list", "--porcelain", "-z"]).await?;
-            anyhow::ensure!(
-                registered.status.success(),
-                "cannot inspect registered worktrees for {}: {}",
-                project.id,
-                String::from_utf8_lossy(&registered.stderr)
-            );
-            for field in registered.stdout.split(|byte| *byte == 0) {
-                if let Some(path) = field.strip_prefix(b"worktree ") {
-                    let path = normalized_local_path(Path::new(std::str::from_utf8(path)?));
-                    if path.starts_with(&managed) {
-                        found.insert(path);
-                    }
+            for path in registered {
+                let path = normalized_local_path(&path);
+                if path.starts_with(&managed) {
+                    found.insert(path);
                 }
             }
             for path in found.difference(&known) {

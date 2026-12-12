@@ -47,13 +47,7 @@ async fn managed_worktrees_are_detached_and_keep_every_branch_on(
     assert!(
         matches!(
             manager.resolve_head(&temp.path().join("missing")).await,
-            Err(WorktreeError::Execution {
-                source: pl_tool::execution::ExecutionFailure::Spawn(pl_remote_helper::SpawnError {
-                    knowledge: pl_remote_helper::StartKnowledge::NotStarted,
-                    ..
-                }),
-                ..
-            })
+            Err(WorktreeError::Embedded(_))
         ),
         "real execution failures must not be mislabeled as a missing initial commit"
     );
@@ -257,7 +251,7 @@ async fn cleanup_preserves_dirty_content_and_git_locks_until_explicit_discard_on
         repo.manager
             .cleanup(&handle, WorktreeCleanupPolicy::Discard)
             .await,
-        Err(WorktreeError::GitExited { .. })
+        Err(WorktreeError::InvalidResource(_))
     ));
     assert!(
         handle.path.join("ignored.txt").exists(),

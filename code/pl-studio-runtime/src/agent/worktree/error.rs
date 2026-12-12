@@ -1,7 +1,9 @@
-use pl_tool::execution::ExecutionFailure;
-
 #[derive(Debug, thiserror::Error)]
 pub enum WorktreeError {
+    #[error(transparent)]
+    Embedded(#[from] pl_git::Failure),
+    #[error("Git outcome unknown, inspect the worktree before retrying")]
+    OutcomeUnknown,
     #[error("worktree path is missing; no cleanup was performed")]
     Missing,
     #[error("工作区没有有效的 HEAD commit；请先完成初始 commit 后重试")]
@@ -10,25 +12,11 @@ pub enum WorktreeError {
     IdentityMismatch(String),
     #[error("invalid worktree resource: {0}")]
     InvalidResource(String),
-    #[error("git {args} exited with {exit_code}: {stderr}")]
-    GitExited {
-        args: String,
-        exit_code: i32,
-        stderr: String,
-    },
-    #[error("git {args} status is unknown: {stderr}")]
-    GitStatusUnknown { args: String, stderr: String },
     #[error("{operation}: target file operation failed")]
     Target {
         operation: &'static str,
         #[source]
         source: pl_tool::workspace_file::WorkspaceFileError,
-    },
-    #[error("git {}: {}", super::diagnostic::git_operation(.args), super::diagnostic::execution_cause(.source))]
-    Execution {
-        args: String,
-        #[source]
-        source: ExecutionFailure,
     },
     #[error("{operation}: {}", super::diagnostic::download_cause(.source))]
     Download {

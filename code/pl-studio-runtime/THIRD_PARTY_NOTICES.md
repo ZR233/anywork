@@ -1,4 +1,10 @@
-# 第三方预置技能声明
+# 第三方组件声明
+
+## 内置 Git
+
+本机运行时及远端 helper 使用 [git2-rs](https://github.com/rust-lang/git2-rs/tree/git2-0.21.0) 0.21.0 和 libgit2-sys 0.18.8+1.9.7（MIT 或 Apache-2.0），静态链接 [libgit2 1.9.7](https://github.com/libgit2/libgit2/tree/v1.9.7)（GPL-2.0-only，含链接例外，见 [COPYING](../pl-git/licenses/libgit2-COPYING)）。libz-sys 1.1.33（MIT 或 Apache-2.0）提供 [zlib 1.4](https://github.com/madler/zlib/tree/v1.4)（[zlib 许可证](../pl-git/licenses/zlib-LICENSE)）。对应源码包含在 Cargo.lock 指定的 crates.io 源码包中。
+
+## 第三方预置技能
 
 本 crate 的部分预置系统技能由工具读取下列固定上游提交后手动拷贝并整理至
 `assets/skills/<name>/`，直接检入源码库；源码库是 canonical 内容。维护不使用

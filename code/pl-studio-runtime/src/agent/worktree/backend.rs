@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use super::error::{WorktreeCreateFailure, WorktreeError};
 use super::git_path::{
@@ -9,22 +7,15 @@ use super::git_path::{
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use pl_tool::execution::{
-    ExecutionFailure, ExecutionOutput, ExecutionRequest, ExecutorExecutionBackend,
-};
-
-const WORKTREE_GIT_TIMEOUT: Duration = Duration::from_secs(120);
-
+pub use pl_git::Registration as RegisteredWorktree;
+use pl_remote_helper::git::{Action, Response};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeStatus {
     pub head: String,
-    /// The checked-out branch of the directory, or `None` when it is not on any branch.
-    ///
-    /// This is mutable state, not resource identity.
     pub branch: Option<String>,
     pub changed_files: Vec<String>,
-    /// Ignored content belongs to Recovery Safe protection, not the spawn dirty gate.
     pub ignored_files: Vec<String>,
+    pub site_id: String,
 }
 
 pub trait WorktreeBackend: fmt::Debug + Send + Sync {
@@ -75,21 +66,9 @@ pub trait WorktreeBackend: fmt::Debug + Send + Sync {
         repo_root: &'a Path,
         target_path: &'a Path,
         force: bool,
+        expected_head: Option<&'a str>,
+        expected_site: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), WorktreeError>>;
-
-    /// Removes a verified locked checkout only under explicit permanent deletion authority.
-    fn remove_locked<'a>(
-        &'a self,
-        _repo_root: &'a Path,
-        _target_path: &'a Path,
-    ) -> BoxFuture<'a, Result<(), WorktreeError>> {
-        async {
-            Err(WorktreeError::InvalidResource(
-                "worktree backend does not support permanent removal of a locked checkout".into(),
-            ))
-        }
-        .boxed()
-    }
 
     /// Lists the worktrees this repository has registered, as Git itself reports them.
     ///
@@ -98,7 +77,7 @@ pub trait WorktreeBackend: fmt::Debug + Send + Sync {
     fn worktree_list<'a>(
         &'a self,
         repo_root: &'a Path,
-    ) -> BoxFuture<'a, Result<String, WorktreeError>>;
+    ) -> BoxFuture<'a, Result<Vec<RegisteredWorktree>, WorktreeError>>;
 
     /// The Git directory a directory shares with the repository it belongs to.
     ///
@@ -154,41 +133,18 @@ impl ExecutorWorktreeBackend {
                 source: source.into(),
             })
     }
-    async fn run_git_output(
-        &self,
-        cwd: &Path,
-        args: &[String],
-    ) -> Result<ExecutionOutput, WorktreeError> {
-        let cwd = self.path(cwd)?;
-        let request = git_request(
-            cwd.as_str(),
-            args,
-            self.executor.target_info().os == "windows",
-        );
-        let arguments = args.join(" ");
-        ExecutorExecutionBackend::new(self.executor.clone())
-            .run_classified(request)
+    async fn request(&self, path: &Path, action: Action) -> Result<Response, WorktreeError> {
+        self.executor
+            .git(&self.path(path)?, action)
             .await
-            .map_err(|source| WorktreeError::Execution {
-                args: arguments,
-                source,
-            })
+            .map_err(|_| WorktreeError::OutcomeUnknown)?
+            .map_err(WorktreeError::Embedded)
     }
-
-    async fn run_git(&self, cwd: &Path, args: &[String]) -> Result<ExecutionOutput, WorktreeError> {
-        checked_output(args, self.run_git_output(cwd, args).await?)
-    }
-
-    async fn remove_worktree(
-        &self,
-        repo_root: &Path,
-        target_path: &Path,
-        force_flags: &[&str],
-    ) -> Result<(), WorktreeError> {
-        let mut args = vec!["worktree".into(), "remove".into()];
-        args.extend(force_flags.iter().map(|flag| (*flag).to_owned()));
-        args.push(self.path(target_path)?.as_str().into());
-        self.run_git(repo_root, &args).await.map(|_| ())
+    async fn git_path(&self, path: &Path, action: Action) -> Result<String, WorktreeError> {
+        match self.request(path, action).await? {
+            Response::Path(path) => Ok(path),
+            _ => Err(WorktreeError::OutcomeUnknown),
+        }
     }
 }
 
@@ -200,8 +156,19 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         descendant: &'a str,
     ) -> BoxFuture<'a, Result<bool, WorktreeError>> {
         async move {
-            let args = ancestor_args(ancestor, descendant);
-            ancestor_result(&args, self.run_git_output(repo_root, &args).await?)
+            match self
+                .request(
+                    repo_root,
+                    Action::Contains {
+                        ancestor: ancestor.into(),
+                        descendant: descendant.into(),
+                    },
+                )
+                .await?
+            {
+                Response::Contains(value) => Ok(value),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
         }
         .boxed()
     }
@@ -212,9 +179,8 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         common_dir: &'a str,
     ) -> BoxFuture<'a, Result<String, WorktreeError>> {
         async move {
-            let args = vec!["rev-parse".into(), "--absolute-git-dir".into()];
-            let output = self.run_git(path, &args).await?;
-            let admin = checked_admin_dir(&output.stdout, common_dir)?;
+            let raw = self.git_path(path, Action::Admin).await?;
+            let admin = checked_admin_dir(&raw, common_dir)?;
             // Git-confirmed metadata can live outside the checkout. It receives a
             // separate confined file view on the same concrete executor, never a new connection.
             let common =
@@ -280,9 +246,7 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         path: &'a Path,
     ) -> BoxFuture<'a, Result<PathBuf, WorktreeError>> {
         async move {
-            let args = vec!["rev-parse".to_string(), "--show-toplevel".to_string()];
-            let output = self.run_git(path, &args).await?;
-            let root = non_empty_output(&args, &output.stdout)?;
+            let root = self.git_path(path, Action::Root).await?;
             let root = self.path(Path::new(&root))?;
             self.executor
                 .fs()
@@ -353,33 +317,32 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         base_commit: &'a str,
     ) -> BoxFuture<'a, Result<(), WorktreeCreateFailure>> {
         async move {
-            let args = vec![
-                "worktree".to_string(),
-                "add".to_string(),
-                "--detach".to_string(),
-                self.path(target_path)
-                    .map_err(WorktreeCreateFailure::no_side_effects)?
-                    .as_str()
-                    .into(),
-                base_commit.to_string(),
-            ];
-            let output =
-                self.run_git_output(repo_root, &args)
-                    .await
-                    .map_err(|error| match error {
-                        WorktreeError::Execution {
-                            source:
-                                ExecutionFailure::Spawn(pl_remote_helper::SpawnError {
-                                    knowledge: pl_remote_helper::StartKnowledge::NotStarted,
-                                    ..
-                                }),
-                            ..
-                        } => WorktreeCreateFailure::no_side_effects(error),
-                        _ => WorktreeCreateFailure::may_have_created(error),
-                    })?;
-            checked_output(&args, output)
-                .map(|_| ())
-                .map_err(WorktreeCreateFailure::may_have_created)
+            let target = self
+                .path(target_path)
+                .map_err(WorktreeCreateFailure::no_side_effects)?
+                .as_str()
+                .to_owned();
+            match self
+                .request(
+                    repo_root,
+                    Action::Create {
+                        target,
+                        base: base_commit.into(),
+                    },
+                )
+                .await
+            {
+                Ok(Response::Done) => Ok(()),
+                Err(
+                    e @ WorktreeError::Embedded(
+                        pl_git::Failure::Invalid(_) | pl_git::Failure::Unsupported(_),
+                    ),
+                ) => Err(WorktreeCreateFailure::no_side_effects(e)),
+                Err(e) => Err(WorktreeCreateFailure::may_have_created(e)),
+                _ => Err(WorktreeCreateFailure::may_have_created(
+                    WorktreeError::OutcomeUnknown,
+                )),
+            }
         }
         .boxed()
     }
@@ -389,8 +352,10 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         worktree_path: &'a Path,
     ) -> BoxFuture<'a, Result<String, WorktreeError>> {
         async move {
-            let args = head_args();
-            head_result(&args, self.run_git_output(worktree_path, &args).await?)
+            match self.request(worktree_path, Action::Head).await? {
+                Response::Head(head) => head.ok_or(WorktreeError::MissingHead),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
         }
         .boxed()
     }
@@ -400,20 +365,16 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         worktree_path: &'a Path,
     ) -> BoxFuture<'a, Result<WorktreeStatus, WorktreeError>> {
         async move {
-            let head = self.resolve_head(worktree_path).await?;
-            let args = vec![
-                "status".to_string(),
-                "--porcelain=v1".to_string(),
-                "--untracked-files=all".to_string(),
-                "--ignored=matching".to_string(),
-            ];
-            let output = self.run_git(worktree_path, &args).await?;
-            Ok(WorktreeStatus {
-                head,
-                branch: current_branch(&self.run_git(worktree_path, &branch_args()).await?),
-                changed_files: changed_files(&output.stdout),
-                ignored_files: ignored_files(&output.stdout),
-            })
+            match self.request(worktree_path, Action::Status).await? {
+                Response::Status(status, site_id) => Ok(WorktreeStatus {
+                    head: status.head,
+                    branch: status.branch,
+                    changed_files: status.changed_files,
+                    ignored_files: status.ignored_files,
+                    site_id,
+                }),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
         }
         .boxed()
     }
@@ -423,242 +384,46 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         repo_root: &'a Path,
         target_path: &'a Path,
         force: bool,
+        expected_head: Option<&'a str>,
+        expected_site: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), WorktreeError>> {
-        let flags: &[&str] = if force { &["--force"] } else { &[] };
-        self.remove_worktree(repo_root, target_path, flags).boxed()
-    }
-
-    fn remove_locked<'a>(
-        &'a self,
-        repo_root: &'a Path,
-        target_path: &'a Path,
-    ) -> BoxFuture<'a, Result<(), WorktreeError>> {
-        self.remove_worktree(repo_root, target_path, &["--force", "--force"])
-            .boxed()
+        async move {
+            let target = self.path(target_path)?.as_str().to_owned();
+            match self
+                .request(
+                    repo_root,
+                    Action::Remove {
+                        target,
+                        force,
+                        expected_head: expected_head.map(str::to_owned),
+                        expected_site: expected_site.map(str::to_owned),
+                    },
+                )
+                .await?
+            {
+                Response::Done => Ok(()),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
     }
 
     fn worktree_list<'a>(
         &'a self,
         repo_root: &'a Path,
-    ) -> BoxFuture<'a, Result<String, WorktreeError>> {
+    ) -> BoxFuture<'a, Result<Vec<RegisteredWorktree>, WorktreeError>> {
         async move {
-            let args = worktree_list_args();
-            Ok(self.run_git(repo_root, &args).await?.stdout)
+            match self.request(repo_root, Action::List).await? {
+                Response::List(list) => Ok(list),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
         }
         .boxed()
     }
-
     fn git_common_dir<'a>(
         &'a self,
         path: &'a Path,
     ) -> BoxFuture<'a, Result<String, WorktreeError>> {
-        async move {
-            let args = git_common_dir_args();
-            Ok(self.run_git(path, &args).await?.stdout)
-        }
-        .boxed()
-    }
-}
-
-pub(super) fn ancestor_args(ancestor: &str, descendant: &str) -> Vec<String> {
-    vec![
-        "merge-base".into(),
-        "--is-ancestor".into(),
-        ancestor.into(),
-        descendant.into(),
-    ]
-}
-
-pub(super) fn ancestor_result(
-    args: &[String],
-    output: ExecutionOutput,
-) -> Result<bool, WorktreeError> {
-    if output.status == 1 {
-        return Ok(false);
-    }
-    checked_output(args, output).map(|_| true)
-}
-
-fn git_request(cwd: &str, args: &[String], windows: bool) -> ExecutionRequest {
-    let mut full_args = vec![
-        "-c".to_string(),
-        "core.hooksPath=/dev/null".to_string(),
-        "-c".to_string(),
-        format!("safe.directory={cwd}"),
-        "-c".to_string(),
-        "credential.helper=".to_string(),
-    ];
-    if windows {
-        full_args.extend(["-c".to_string(), "core.longpaths=true".to_string()]);
-    }
-    full_args.extend_from_slice(args);
-    ExecutionRequest {
-        program: PathBuf::from("git"),
-        args: full_args,
-        cwd: PathBuf::from(cwd),
-        env: BTreeMap::from([("LC_ALL".into(), "C".into())]),
-        timeout: Some(WORKTREE_GIT_TIMEOUT),
-    }
-}
-
-pub(super) fn checked_output(
-    args: &[String],
-    output: ExecutionOutput,
-) -> Result<ExecutionOutput, WorktreeError> {
-    if output.status == 0 {
-        Ok(output)
-    } else {
-        Err(WorktreeError::GitExited {
-            args: args.join(" "),
-            exit_code: output.status,
-            stderr: output.stderr,
-        })
-    }
-}
-
-pub(super) fn head_args() -> Vec<String> {
-    vec![
-        "rev-parse".into(),
-        "--verify".into(),
-        "--quiet".into(),
-        "HEAD^{commit}".into(),
-    ]
-}
-
-pub(super) fn head_result(
-    args: &[String],
-    output: ExecutionOutput,
-) -> Result<String, WorktreeError> {
-    // --verify --quiet uses 1 for a missing valid commit. Other failures retain their typed Git
-    // cause instead of being mislabeled as an unborn repository.
-    if output.status == 1 {
-        return Err(WorktreeError::MissingHead);
-    }
-    non_empty_output(args, &checked_output(args, output)?.stdout)
-}
-
-pub(super) fn non_empty_output(args: &[String], stdout: &str) -> Result<String, WorktreeError> {
-    let head = stdout.trim();
-    if head.is_empty() {
-        Err(WorktreeError::GitStatusUnknown {
-            args: args.join(" "),
-            stderr: "git command returned an empty value".to_string(),
-        })
-    } else {
-        Ok(head.to_string())
-    }
-}
-
-pub(super) fn changed_files(stdout: &str) -> Vec<String> {
-    status_files(stdout, false)
-}
-
-pub(super) fn ignored_files(stdout: &str) -> Vec<String> {
-    status_files(stdout, true)
-}
-
-fn status_files(stdout: &str, ignored: bool) -> Vec<String> {
-    let mut files = stdout
-        .lines()
-        .filter(|line| line.starts_with("!! ") == ignored)
-        .filter_map(|line| line.get(3..))
-        .map(|path| path.rsplit_once(" -> ").map_or(path, |(_, path)| path))
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    files.sort();
-    files.dedup();
-    files
-}
-
-/// The git arguments that list registered worktrees in porcelain form.
-pub(super) fn worktree_list_args() -> Vec<String> {
-    vec![
-        "worktree".to_string(),
-        "list".to_string(),
-        "--porcelain".to_string(),
-    ]
-}
-
-/// The git arguments that report the Git directory shared with the owning repository.
-pub(super) fn git_common_dir_args() -> Vec<String> {
-    vec!["rev-parse".to_string(), "--git-common-dir".to_string()]
-}
-
-/// The repository's registration identity; mutable HEAD/branch state is irrelevant here.
-pub(crate) struct RegisteredWorktree {
-    pub path: String,
-    pub locked: bool,
-    /// Git reports a worktree whose directory is gone as `prunable`: it is a stale registration, not a
-    /// site that may be reused.
-    pub prunable: bool,
-}
-
-/// Parses the porcelain output of `git worktree list`.
-///
-/// Each block starts with `worktree <path>`, and a branch entry is `branch refs/heads/<name>`; a
-/// detached worktree prints `detached` instead, so it is reported without a branch.
-pub(crate) fn registered_worktrees(stdout: &str) -> Vec<RegisteredWorktree> {
-    let mut worktrees = Vec::new();
-    for block in stdout.split("\n\n") {
-        let mut path = None;
-        let mut prunable = false;
-        let mut locked = false;
-        for line in block.lines() {
-            if let Some(value) = line.strip_prefix("worktree ") {
-                path = Some(value.trim().to_string());
-            } else if line.trim() == "prunable" || line.starts_with("prunable ") {
-                prunable = true;
-            } else if line == "locked" || line.starts_with("locked ") {
-                locked = true;
-            }
-        }
-        if let Some(path) = path {
-            worktrees.push(RegisteredWorktree {
-                path,
-                prunable,
-                locked,
-            });
-        }
-    }
-    worktrees
-}
-
-/// The git arguments that report which branch a directory is on.
-pub(super) fn branch_args() -> Vec<String> {
-    vec![
-        "rev-parse".to_string(),
-        "--abbrev-ref".to_string(),
-        "HEAD".to_string(),
-    ]
-}
-
-/// The branch a directory is on, or `None` when it is not on any branch.
-///
-/// `git rev-parse --abbrev-ref HEAD` answers `HEAD` for a detached checkout.
-pub(super) fn current_branch(output: &ExecutionOutput) -> Option<String> {
-    let branch = output.stdout.trim();
-    if branch.is_empty() || branch == "HEAD" {
-        return None;
-    }
-    Some(branch.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::non_empty_output;
-
-    #[test]
-    fn empty_output_names_the_command_that_returned_it() {
-        let args = vec!["rev-parse".to_string(), "--show-toplevel".to_string()];
-        let error = non_empty_output(&args, "   ").expect_err("empty stdout");
-        let display = error.to_string();
-        let diagnostic = error.safe_diagnostic();
-        assert!(display.contains("rev-parse --show-toplevel"), "{display}");
-        assert!(
-            diagnostic.contains("rev-parse --show-toplevel"),
-            "{diagnostic}"
-        );
-        assert!(!display.contains("rev-parse HEAD"), "{display}");
-        assert!(!diagnostic.contains("rev-parse HEAD"), "{diagnostic}");
+        self.git_path(path, Action::Common).boxed()
     }
 }

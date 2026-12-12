@@ -81,6 +81,26 @@ pub async fn upgrade_bindings(
     db: &impl ConnectionTrait,
     validate_lease: fn(&WorktreeLease) -> Result<()>,
 ) -> Result<()> {
+    let leases = studio_object::Entity::find()
+        .filter(studio_object::Column::ObjectKind.eq(WorktreeLease::OBJECT_KIND))
+        .all(db)
+        .await?;
+    for row in leases {
+        let version = row.schema_version;
+        let row = crate::worktree_lease::normalize_historical_row::<WorktreeLease>(row)?;
+        let lease = decode_object::<WorktreeLease>(row.clone())?;
+        validate_lease(&lease)?;
+        #[cfg(feature = "product-state-migration")]
+        if version != row.schema_version {
+            let mut model = row.into_active_model();
+            model.reset(studio_object::Column::PayloadJson);
+            model.reset(studio_object::Column::PayloadHash);
+            model.reset(studio_object::Column::SchemaVersion);
+            model.update(db).await?;
+        }
+        #[cfg(not(feature = "product-state-migration"))]
+        ensure!(version == row.schema_version, "maintenance required");
+    }
     let rows = studio_object::Entity::find()
         .filter(studio_object::Column::ObjectKind.eq(AgentCloseRecord::OBJECT_KIND))
         .order_by_asc(studio_object::Column::OwnerKind)
@@ -98,7 +118,7 @@ pub async fn upgrade_bindings(
             continue;
         }
         ensure!(
-            matches!(row.schema_version, 1 | 2),
+            matches!(row.schema_version, 1..=3),
             "unknown agent close object version {}",
             row.schema_version
         );
@@ -125,7 +145,9 @@ async fn upgrade_one(
         "agent close {} hash mismatch before binding migration",
         row.owner_id
     );
-    let dto: AgentCloseRecord = if row.schema_version == 1 {
+    let mut value: serde_json::Value = if row.schema_version == 3 {
+        serde_json::from_str(&row.payload_json)?
+    } else if row.schema_version == 1 {
         let old: CloseV1 = serde_json::from_str(&row.payload_json)?;
         if let Some(binding) = &old.worktree {
             ensure!(
@@ -135,7 +157,7 @@ async fn upgrade_one(
             // Retiring these fields grants neither deletion nor rebuild authority.
             let _retired_restore_grant = binding.lease.restore_authorized_at;
         }
-        serde_json::from_value(serde_json::to_value(old)?)?
+        serde_json::to_value(old)?
     } else {
         // Schema 2 already retired branch identity, but still froze projectId at the two
         // ownership positions. Do not recursively rename opaque values or other project facts.
@@ -151,8 +173,34 @@ async fn upgrade_one(
                     .ok_or_else(|| anyhow::anyhow!("invalid close V2 lease"))?,
             )?;
         }
-        serde_json::from_value(old)?
+        old
     };
+    if let Some(lease) = value.pointer_mut("/worktree/lease") {
+        crate::worktree_lease::add_git_phase(lease)?;
+    }
+    let cleanup: AgentWorktreeCleanup = serde_json::from_value(value["worktreeCleanup"].clone())?;
+    if let Some(grant) = value
+        .get_mut("git")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        ensure!(
+            !grant.contains_key("phase"),
+            "conflicting historical removal phase"
+        );
+        let started = grant
+            .remove("removalStarted")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| anyhow::anyhow!("missing legacy removal flag"))?;
+        let phase = if cleanup.is_terminal() {
+            "complete"
+        } else if started {
+            "legacyUnknown"
+        } else {
+            "preflight"
+        };
+        grant.insert("phase".into(), phase.into());
+    }
+    let dto: AgentCloseRecord = serde_json::from_value(value)?;
     let payload = serde_json::to_string(&dto)?;
     row.payload_json = payload.clone();
     row.payload_hash = content_hash(payload.as_bytes());
@@ -164,7 +212,7 @@ async fn upgrade_one(
     active.payload_json = Set(payload.clone());
     active.payload_hash = Set(content_hash(payload.as_bytes()));
     active.schema_version = Set(AgentCloseRecord::SCHEMA_VERSION);
-    // Keep updated_at, revision, force, results, errors, all IDs and removal_started unchanged.
+    // Keep updated_at, revision, force, results, errors, all IDs unchanged.
     active.update(db).await?;
     Ok(())
 }

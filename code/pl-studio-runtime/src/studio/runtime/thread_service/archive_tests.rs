@@ -496,6 +496,7 @@ mod worktree_settlement {
                 handle.path.to_string_lossy().into_owned(),
             )?;
             let mut lease = WorktreeLease {
+                git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
                 revision: 1,
                 state: WorktreeLeaseState::Prepared,
                 owner_kind: if root_owned {

@@ -1,142 +1,33 @@
-//! Anywork binding for the eight independently executable Git tools.
-//!
-//! Repository selection, authorization, cancellation and history mapping stay
-//! here; declarations, argument validation and Git orchestration live in tools.
-
-use std::sync::Arc;
-
+//! Bind Git operations to the execution workspace selected by the host.
+use crate::command::WorkspaceExecutionBinding;
 use any_agent::tool::{ToolOutput, opaque::ToolError};
 use pl_agent_tool::{Tool, ToolDefinition};
-use pl_tool_git::{
-    GitCommand, GitCommandOutput, GitError, GitExecutor, GitNetwork, GitOutput, GitRunner,
-};
-
-use crate::execution::{ExecutionBackend, ExecutionRequest};
-
-mod error;
-mod schema;
-pub use error::GitHostError;
-pub use pl_tool_git::{
-    GIT_TOKEN_ENV, GitCredential, GitCredentialOperation, GitCredentialProvider,
-    GitCredentialRequest, GitPolicy, GitWorkspaceConfig, NoGitCredentialProvider,
-    git_askpass_script,
-};
-pub use schema::*;
+pub use pl_tool_git::GitToolKind;
+use std::sync::Arc;
 
 #[derive(Debug)]
-struct HostGitBackend<B>(Arc<B>);
+pub struct GitTool {
+    kind: GitToolKind,
+    binding: WorkspaceExecutionBinding,
+    definition: ToolDefinition,
+}
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct HostGitExecutionError(#[source] pl_tool_git::BoxError);
+#[error("Git execution outcome unknown. Inspect the workspace before retrying.")]
+struct OutcomeUnknown;
 
-impl<B> GitExecutor for HostGitBackend<B>
-where
-    B: ExecutionBackend,
-    B::Error: Into<pl_tool_git::BoxError>,
-{
-    type Error = HostGitExecutionError;
-
-    async fn run(&self, command: GitCommand) -> Result<GitCommandOutput, Self::Error> {
-        let output = self
-            .0
-            .run(ExecutionRequest {
-                program: command.program,
-                args: command.args,
-                cwd: command.cwd,
-                env: command.env,
-                timeout: command.timeout,
-            })
-            .await
-            .map_err(|source| HostGitExecutionError(source.into()))?;
-        Ok(GitCommandOutput {
-            status: output.status,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    }
-}
-
-#[derive(Debug)]
-enum BoundGit<B, P> {
-    Status(pl_tool_git::status::GitStatus<HostGitBackend<B>>),
-    Diff(pl_tool_git::diff::GitDiff<HostGitBackend<B>>),
-    Branch(pl_tool_git::branch::GitBranch<HostGitBackend<B>>),
-    Fetch(pl_tool_git::fetch::GitFetch<HostGitBackend<B>, P>),
-    Commit(pl_tool_git::commit::GitCommit<HostGitBackend<B>>),
-    Push(pl_tool_git::push::GitPush<HostGitBackend<B>, P>),
-    WorkspaceInfo(pl_tool_git::workspace_info::GitWorkspaceInfo),
-    SyncDefaultBranch(pl_tool_git::sync_default_branch::GitSyncDefaultBranch<HostGitBackend<B>, P>),
-}
-
-/// Static product adaptation; this type contains no Git command planning.
-#[derive(Debug)]
-pub struct GitTool<B, P> {
-    kind: GitToolKind,
-    bound: BoundGit<B, P>,
-}
-
-impl<B, P> GitTool<B, P>
-where
-    B: ExecutionBackend + 'static,
-    B::Error: Into<pl_tool_git::BoxError>,
-    P: GitCredentialProvider + 'static,
-{
+impl GitTool {
     pub fn new(
         kind: GitToolKind,
-        config: GitWorkspaceConfig,
-        backend: Arc<B>,
-        credential_provider: Arc<P>,
+        binding: WorkspaceExecutionBinding,
         definition: ToolDefinition,
     ) -> Self {
-        let runner = GitRunner::new(config.clone(), Arc::new(HostGitBackend(backend)));
-        let bound = match kind {
-            GitToolKind::Status => {
-                BoundGit::Status(pl_tool_git::status::GitStatus::new(runner, definition))
-            }
-            GitToolKind::Diff => {
-                BoundGit::Diff(pl_tool_git::diff::GitDiff::new(runner, definition))
-            }
-            GitToolKind::Branch => {
-                BoundGit::Branch(pl_tool_git::branch::GitBranch::new(runner, definition))
-            }
-            GitToolKind::Fetch => BoundGit::Fetch(pl_tool_git::fetch::GitFetch::new(
-                GitNetwork::new(runner, credential_provider),
-                definition,
-            )),
-            GitToolKind::Commit => {
-                BoundGit::Commit(pl_tool_git::commit::GitCommit::new(runner, definition))
-            }
-            GitToolKind::Push => BoundGit::Push(pl_tool_git::push::GitPush::new(
-                GitNetwork::new(runner, credential_provider),
-                definition,
-            )),
-            GitToolKind::WorkspaceInfo => BoundGit::WorkspaceInfo(
-                pl_tool_git::workspace_info::GitWorkspaceInfo::new(config, definition),
-            ),
-            GitToolKind::SyncDefaultBranch => BoundGit::SyncDefaultBranch(
-                pl_tool_git::sync_default_branch::GitSyncDefaultBranch::new(
-                    GitNetwork::new(runner, credential_provider),
-                    definition,
-                ),
-            ),
-        };
-        Self { kind, bound }
-    }
-
-    async fn invoke(&self, input: String) -> Result<GitOutput, GitError> {
-        match &self.bound {
-            BoundGit::Status(tool) => tool.execute(input, ()).await,
-            BoundGit::Diff(tool) => tool.execute(input, ()).await,
-            BoundGit::Branch(tool) => tool.execute(input, ()).await,
-            BoundGit::Fetch(tool) => tool.execute(input, ()).await,
-            BoundGit::Commit(tool) => tool.execute(input, ()).await,
-            BoundGit::Push(tool) => tool.execute(input, ()).await,
-            BoundGit::WorkspaceInfo(tool) => tool.execute(input, ()).await,
-            BoundGit::SyncDefaultBranch(tool) => tool.execute(input, ()).await,
+        Self {
+            kind,
+            binding,
+            definition,
         }
     }
-
     /// Transfers this statically adapted instance under the host's policy identity.
     pub fn registration(
         self,
@@ -151,28 +42,14 @@ where
     }
 }
 
-impl<B, P> Tool for GitTool<B, P>
-where
-    B: ExecutionBackend + 'static,
-    B::Error: Into<pl_tool_git::BoxError>,
-    P: GitCredentialProvider + 'static,
-{
+impl Tool for GitTool {
     type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
     type Output = ToolOutput;
     type Error = ToolError;
 
     fn definition(&self) -> &ToolDefinition {
-        match &self.bound {
-            BoundGit::Status(tool) => tool.definition(),
-            BoundGit::Diff(tool) => tool.definition(),
-            BoundGit::Branch(tool) => tool.definition(),
-            BoundGit::Fetch(tool) => tool.definition(),
-            BoundGit::Commit(tool) => tool.definition(),
-            BoundGit::Push(tool) => tool.definition(),
-            BoundGit::WorkspaceInfo(tool) => tool.definition(),
-            BoundGit::SyncDefaultBranch(tool) => tool.definition(),
-        }
+        &self.definition
     }
 
     async fn execute(
@@ -184,23 +61,24 @@ where
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
-        match self.invoke(input.to_owned()).await {
-            Ok(output) => dynamic_output(&output),
-            Err(source) => {
-                let observed = source.observed().as_ref().map(dynamic_output).transpose()?;
-                let error = ToolError::new(GitHostError::new(self.kind.name(), source));
-                Err(match observed {
-                    Some(output) => error.with_output(output),
-                    None => error,
-                })
-            }
-        }
+        let request = self.kind.decode(input).map_err(ToolError::new)?;
+        let executor = self.binding.executor();
+        let root = executor.path(self.binding.root()).map_err(ToolError::new)?;
+        let pl_remote_helper::git::Response::Tool(outcome) = executor
+            .git(&root, pl_remote_helper::git::Action::Tool(request))
+            .await
+            .map_err(|_| ToolError::new(OutcomeUnknown))?
+            .map_err(ToolError::new)?
+        else {
+            return Err(ToolError::new(OutcomeUnknown));
+        };
+        Ok(dynamic_output(outcome))
     }
 }
 
-fn dynamic_output(outcome: &GitOutput) -> Result<ToolOutput, ToolError> {
+fn dynamic_output(outcome: serde_json::Value) -> ToolOutput {
     use any_agent::context::ContextContent;
-    let description = outcome.data().to_string();
+    let description = outcome.to_string();
     let preview = pl_output::bounded_text(&description, 12 * 1024, 0);
     let context = if preview.truncated {
         format!(
@@ -210,10 +88,10 @@ fn dynamic_output(outcome: &GitOutput) -> Result<ToolOutput, ToolError> {
     } else {
         preview.text
     };
-    Ok(ToolOutput::from_data(
-        outcome.data().clone(),
+    ToolOutput::from_data(
+        outcome,
         vec![ContextContent::Text {
             text: Arc::from(context),
         }],
-    ))
+    )
 }
