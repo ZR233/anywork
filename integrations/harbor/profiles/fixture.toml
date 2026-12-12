@@ -34,11 +34,7 @@ api = "responses"
 programmaticToolCalling = false
 maxTokensField = "max_output_tokens"
 
-[mode_model_routes."mode.simple"]
-account_id = "fixture"
-model_id = "vendor/harbor-fixture"
-
-[mode_model_routes."mode.task"]
+[mode_model_routes."mode.auto"]
 account_id = "fixture"
 model_id = "vendor/harbor-fixture"
 

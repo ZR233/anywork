@@ -35,7 +35,7 @@ class AnyworkOptions(InstalledAgentOptions):
     direct_base_url: str | None = None
     direct_api_key_env: str | None = None
     direct_api: Literal["chat-completions", "responses"] | None = None
-    mode: str = "mode.simple"
+    mode: str = "mode.auto"
     max_model_steps: int | None = Field(default=None, gt=0)
     no_default_user_skills: bool = True
     extra_skill_dirs: list[Path] = Field(default_factory=list)
