@@ -159,20 +159,28 @@ async fn prepare(
         .to_owned();
     let path = descriptor.path.clone();
     let (file, temporary) = tokio::task::spawn_blocking(move || {
-        let temporary = tempfile::Builder::new()
-            .prefix(".anywork-write-")
-            .tempfile_in(parent)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".anywork-write-");
+        let permissions = match permissions {
+            Some(mode) => Some(mode),
+            None => match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+                Ok(_) => None,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // New workspace files follow the same umask as ordinary creates.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        builder.permissions(std::fs::Permissions::from_mode(0o666));
+                    }
+                    None
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        let temporary = builder.tempfile_in(parent)?;
         if let Some(permissions) = permissions {
             temporary.as_file().set_permissions(permissions)?;
-        } else {
-            match std::fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.is_file() => temporary
-                    .as_file()
-                    .set_permissions(metadata.permissions())?,
-                Ok(_) => (),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error),
-            }
         }
         Ok::<_, io::Error>(temporary.into_parts())
     })

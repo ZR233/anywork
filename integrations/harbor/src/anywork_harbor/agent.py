@@ -185,7 +185,7 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
             self.task_cwd = cwd.stdout.strip()
             if not PurePosixPath(self.task_cwd).is_absolute():
                 raise AnywkSetupError("任务目录不是容器绝对路径")
-            await self.exec_as_agent(environment, shlex.join(["mkdir", str(self.native)]))
+            await self.exec_as_agent(environment, shlex.join(["mkdir", "-m", "700", str(self.native)]))
             if self.options.history_seed_dir:
                 from .history_seed import validate_seed
 
