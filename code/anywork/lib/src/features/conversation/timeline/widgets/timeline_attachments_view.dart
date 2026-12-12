@@ -745,16 +745,18 @@ class _FileListRow extends StatelessWidget {
     final displayError = file.error ?? operationError;
     final hasFileFailure = file.error != null;
 
-    final VoidCallback? revealAction =
-        (!hasLocalTarget && downloadState == null) || busy
+    final VoidCallback? revealAction = busy
         ? null
         : downloadState?.onRevealSaved ??
-              (onReveal != null ? () => onReveal!(file) : null);
-    final VoidCallback? openExternalAction =
-        (!hasLocalTarget && downloadState == null) || busy
+              (hasLocalTarget && onReveal != null
+                  ? () => onReveal!(file)
+                  : null);
+    final VoidCallback? openExternalAction = busy
         ? null
         : downloadState?.onOpenSaved ??
-              (onOpenExternal != null ? () => onOpenExternal!(file) : null);
+              (hasLocalTarget && onOpenExternal != null
+                  ? () => onOpenExternal!(file)
+                  : null);
     final VoidCallback? saveAction = busy
         ? null
         : downloadState != null
