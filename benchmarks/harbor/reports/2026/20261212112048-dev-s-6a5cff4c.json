@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "runId": "6a5cff4c-d50f-49cc-8df8-f40f22e0dbfb",
+  "recordedAt": "2026-12-12T11:20:48Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "terminal-bench/terminal-bench@4.0.0",
+  "planHash": "5d5d403b0149ecc8d624f5cce1cc8a35c55202c3f28476e90dfcf8b24cc3bcca",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/deepseek-flash",
+  "effort": "high",
+  "pricingTableVersion": "2026-12-12",
+  "note": "DeepSeek Flash high · S 禁用子智能体 · 脱敏单任务，完整运行，6/8 项通过，奖励 0",
+  "taskIds": [
+    "terminal-bench/data-anonymization"
+  ],
+  "variants": [
+    {
+      "variant": "S",
+      "agent": "anywork",
+      "version": "6.90.0",
+      "gitCommit": "8e0a3af97af55e38f8da2a68917e8bd051d36732",
+      "mode": "mode.auto",
+      "connectionMode": "direct",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 0,
+      "timeouts": 0,
+      "deliveryRate": 0.0,
+      "validRewardMean": 0.0,
+      "latencyMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "tokens": {
+        "input": 3273234,
+        "cachedInput": 3242752,
+        "cacheWrite": null,
+        "output": 97033,
+        "reasoning": 69646,
+        "total": 3370267,
+        "cacheHitRate": 0.9906874974413684
+      },
+      "costs": {
+        "standardUsd": "0.072520356",
+        "knownStandardUsd": "0.072520356",
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "0.145040712",
+        "knownReferenceUsd": "0.145040712",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 41,
+        "toolCalls": 79,
+        "toolErrorCalls": 2,
+        "toolErrorRate": 0.02531645569620253,
+        "discoverToolsCalls": 2,
+        "discoverListCalls": 1,
+        "discoverDetailsCalls": 1,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 2,
+        "discoverOnlyInferenceRatio": 0.04878048780487805,
+        "discoverCostShare": 0.09280263323583243,
+        "discoverThenRunCodePairs": 2,
+        "runCodeCalls": 38,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "terminal-bench/data-anonymization",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 0,
+          "wallMsMean": 1671408.439,
+          "tokens": {
+            "input": 3273234,
+            "cachedInput": 3242752,
+            "cacheWrite": null,
+            "output": 97033,
+            "reasoning": 69646,
+            "total": 3370267,
+            "cacheHitRate": 0.9906874974413684
+          },
+          "costs": {
+            "standardUsd": "0.072520356",
+            "knownStandardUsd": "0.072520356",
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.145040712",
+            "knownReferenceUsd": "0.145040712",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 41,
+            "toolCalls": 79,
+            "toolErrorCalls": 2,
+            "toolErrorRate": 0.02531645569620253,
+            "discoverToolsCalls": 2,
+            "discoverListCalls": 1,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 2,
+            "discoverOnlyInferenceRatio": 0.04878048780487805,
+            "discoverCostShare": 0.09280263323583243,
+            "discoverThenRunCodePairs": 2,
+            "runCodeCalls": 38,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": []
+}

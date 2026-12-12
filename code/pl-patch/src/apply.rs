@@ -131,6 +131,52 @@ async fn write_text(
         .inspect_err(|_| outcome.mark_inexact())
 }
 
+// A single matching line can help the caller inspect stale context. It never
+// participates in deciding whether or where a patch may be applied.
+fn missing_lines(path: &Path, lines: &[String], expected: &[String]) -> PatchError {
+    let anchor = expected
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, line)| line.trim().len());
+    let location = anchor
+        .and_then(|(offset, line)| {
+            let needle = line.trim();
+            if needle.is_empty() {
+                return None;
+            }
+            let mut hits = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| candidate.trim() == needle);
+            let (index, _) = hits.next()?;
+            hits.next().is_none().then(|| {
+                format!(
+                    "Expected line {} matches file line {}. Inspect that region first.\n",
+                    offset + 1,
+                    index + 1,
+                )
+            })
+        })
+        .unwrap_or_default();
+
+    // Bound the echoed patch even when a generated hunk spans the entire file.
+    let mut excerpt = String::new();
+    for line in expected {
+        let remaining = 512 - excerpt.len();
+        if line.len() >= remaining {
+            excerpt.push_str(&line[..line.floor_char_boundary(remaining)]);
+            excerpt.push_str("…\n");
+            break;
+        }
+        excerpt.push_str(line);
+        excerpt.push('\n');
+    }
+    PatchError::new(format!(
+        "failed to find expected lines in {}:\n{location}{excerpt}{PATCH_RETRY_GUIDANCE}",
+        path.display(),
+    ))
+}
+
 fn apply_chunks(content: &str, path: &Path, chunks: &[UpdateChunk]) -> PatchResult<String> {
     let mut lines: Vec<String> = content.split('\n').map(String::from).collect();
     if lines.last().is_some_and(String::is_empty) {
@@ -163,11 +209,7 @@ fn apply_chunks(content: &str, path: &Path, chunks: &[UpdateChunk]) -> PatchResu
         let Some((start, old_len, new_lines)) =
             find_chunk_replacement(&lines, chunk, cursor, allow_preserved_json_context)
         else {
-            return Err(PatchError::new(format!(
-                "failed to find expected lines in {}:\n{}\n{PATCH_RETRY_GUIDANCE}",
-                path.display(),
-                chunk.old_lines.join("\n")
-            )));
+            return Err(missing_lines(path, &lines, &chunk.old_lines));
         };
         replacements.push((start, old_len, new_lines));
         cursor = start + old_len;
