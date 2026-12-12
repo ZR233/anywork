@@ -256,7 +256,9 @@ impl Checkout {
         drop(head);
         if !force {
             let status = Self(linked).inspect()?;
-            if !status.changed_files.is_empty() || !status.ignored_files.is_empty() {
+            // Normal child close accepts ignored files. Recovery Safe separately
+            // protects them in WorktreeManager before granting removal.
+            if !status.changed_files.is_empty() {
                 return Err(Error::Invalid("dirty worktree"));
             }
         }
