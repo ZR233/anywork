@@ -295,10 +295,10 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn wire_v3_rejects_v2_hello_without_downgrade() {
+    async fn current_wire_rejects_previous_hello_without_downgrade() {
         let local = Executor::local().unwrap();
         let hello = crate::wire::Hello {
-            wire: 2,
+            wire: crate::wire::VERSION - 1,
             build: "old-helper".into(),
             target: local.target_info().clone(),
         };
@@ -316,9 +316,9 @@ mod tests {
         assert!(matches!(
             Executor::remote(client).await,
             Err(ExecutionError::ProtocolMismatch {
-                expected: 3,
-                actual: 2
-            })
+                expected: crate::wire::VERSION,
+                actual
+            }) if actual == crate::wire::VERSION - 1
         ));
         tokio::time::timeout(Duration::from_secs(5), peer)
             .await
