@@ -1,11 +1,19 @@
 import argparse
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from harbor.utils.env import resolve_env_vars
 
-from anywork_harbor.benchmark import atomic_json, digest_object, job_config, run_plan
+from anywork_harbor.benchmark import (
+    atomic_json,
+    digest_object,
+    job_config,
+    resolve_task_sources,
+    run_plan,
+)
 from anywork_harbor.costs import summarize_costs
 from anywork_harbor.errors import ERROR_POLICY
 from anywork_harbor.render_profile import load_profile, render_profile
@@ -18,6 +26,7 @@ def test_profile_fixed_routes_preserve_capabilities_and_cold_hot_share_catalog()
     original = load_profile(ROOT / "profiles/fixture.toml")
     original["models"]["routes"] = {"explorer": {"account_id": "other", "model_id": "other"}}
     fixed = render_profile(original, "B", "fixture", "vendor/harbor-fixture", None)
+    assert set(fixed["mode_model_routes"]) == {"mode.auto"}
     assert all(
         route == {"account_id": "fixture", "model_id": "vendor/harbor-fixture"}
         for route in [*fixed["mode_model_routes"].values(), *fixed["models"]["routes"].values()]
@@ -110,7 +119,7 @@ def test_generated_jobs_keep_error_policy_and_credential_references(
         "model": "vendor/model",
         "skipModelParsing": True,
         "accountId": "fixture",
-        "mode": "mode.simple",
+        "mode": "mode.auto",
         "maxModelSteps": None,
         "effort": None,
         "skills": [],
@@ -205,3 +214,13 @@ async def test_budget_stop_uses_exact_standard_decimal_not_actual(tmp_path, monk
     checkpoint = json.loads((output / "checkpoint.json").read_text())
     assert checkpoint["stopReason"] == "costStopReached"
     assert "next" not in checkpoint["slots"]
+
+
+async def test_resolve_only_selected_package_preserving_suite_index(tmp_path, monkeypatch):
+    selected = SimpleNamespace(name="suite/wanted", get_task_id=lambda: "package-id")
+    cache = AsyncMock(return_value={"package-id": SimpleNamespace(path=tmp_path)})
+    monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", cache)
+    configs = [SimpleNamespace(name="suite/skipped"), selected]
+    sources = await resolve_task_sources(configs, "dev", ["suite/wanted"])
+    cache.assert_awaited_once_with([selected])
+    assert sources == [(1, selected, tmp_path)]

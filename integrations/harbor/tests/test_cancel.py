@@ -90,3 +90,22 @@ async def test_stale_pid_identity_does_not_kill_unrelated_process(tmp_path):
     finally:
         unrelated.terminate()
         await unrelated.wait()
+
+
+async def test_launch_keeps_identity_private_without_changing_task_umask(tmp_path):
+    marker = str(uuid4())
+    process = await asyncio.create_subprocess_exec(
+        "/bin/sh",
+        str(SCRIPTS / "launch.sh"),
+        str(tmp_path),
+        marker,
+        "/bin/sh",
+        "-c",
+        "touch anon.py",
+        cwd=tmp_path,
+        env={**os.environ, "ANYWK_HARBOR_RUN_ID": marker},
+        umask=0o027,
+    )
+    assert await process.wait() == 0
+    assert (tmp_path / "identity.json").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "anon.py").stat().st_mode & 0o777 == 0o640

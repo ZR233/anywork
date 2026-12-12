@@ -410,6 +410,38 @@ async fn unread_eos_readers_keep_admission_and_bulk_drop_restores_capacity() {
 }
 
 #[tokio::test]
+async fn atomic_writes_respect_umask_on_create_and_keep_private_modes_on_replace() {
+    use pl_remote_helper::fs::WriteMode;
+    use std::os::unix::fs::PermissionsExt;
+
+    both(|executor| async move {
+        let directory = tempfile::tempdir().unwrap();
+        let reference = directory.path().join("reference");
+        tokio::fs::write(&reference, b"").await.unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for create in [WriteMode::CreateNew, WriteMode::ReplaceAtomic] {
+            let target = directory.path().join(format!("{create:?}"));
+            let path = executor.path(target.to_str().unwrap()).unwrap();
+            let writer = executor.fs().write(&path, create, Some(0)).await.unwrap();
+            writer.finish().await.unwrap();
+            assert_eq!(mode(&target), mode(&reference));
+            tokio::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+                .await
+                .unwrap();
+            let writer = executor
+                .fs()
+                .write(&path, WriteMode::ReplaceAtomic, Some(0))
+                .await
+                .unwrap();
+            writer.finish().await.unwrap();
+            assert_eq!(mode(&target), 0o600);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn streaming_files_require_finish_and_preserve_the_previous_target_on_failure() {
     both(|executor| async move {
         use pl_remote_helper::fs::WriteMode;

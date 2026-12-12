@@ -18,8 +18,10 @@ identity=$(fields)
 IFS=' ' read -r pgid sid ticks <<EOF
 $identity
 EOF
-umask 077
-printf '{"launcherId":"%s","pid":%s,"pgid":%s,"sid":%s,"startTimeTicks":%s}\n' \
-    "$launcher" "$$" "$pgid" "$sid" "$ticks" > "$private/identity.json.tmp"
+(
+    umask 077
+    printf '{"launcherId":"%s","pid":%s,"pgid":%s,"sid":%s,"startTimeTicks":%s}\n' \
+        "$launcher" "$$" "$pgid" "$sid" "$ticks" > "$private/identity.json.tmp"
+)
 mv "$private/identity.json.tmp" "$private/identity.json"
 exec "$@"

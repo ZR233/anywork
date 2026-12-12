@@ -35,7 +35,7 @@ class AnyworkOptions(InstalledAgentOptions):
     direct_base_url: str | None = None
     direct_api_key_env: str | None = None
     direct_api: Literal["chat-completions", "responses"] | None = None
-    mode: str = "mode.simple"
+    mode: str = "mode.auto"
     max_model_steps: int | None = Field(default=None, gt=0)
     no_default_user_skills: bool = True
     extra_skill_dirs: list[Path] = Field(default_factory=list)
@@ -185,7 +185,7 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
             self.task_cwd = cwd.stdout.strip()
             if not PurePosixPath(self.task_cwd).is_absolute():
                 raise AnywkSetupError("任务目录不是容器绝对路径")
-            await self.exec_as_agent(environment, shlex.join(["mkdir", str(self.native)]))
+            await self.exec_as_agent(environment, shlex.join(["mkdir", "-m", "700", str(self.native)]))
             if self.options.history_seed_dir:
                 from .history_seed import validate_seed
 

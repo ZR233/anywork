@@ -51,11 +51,11 @@ def render_profile(
     if effort is not None:
         route["effort"] = effort
     if variant == "B":
-        # 未列出的系统子角色继承完整 mode.simple 路由；所有已声明角色一并固定。
+        # 未列出的系统子角色继承完整 mode.auto 路由；所有已声明角色一并固定。
         config["models"]["routes"] = {
             key: dict(route) for key in config["models"].get("routes", {})
         }
-        config["mode_model_routes"] = {"mode.simple": dict(route), "mode.task": dict(route)}
+        config["mode_model_routes"] = {"mode.auto": dict(route)}
     elif variant not in ("C", "D"):
         raise ValueError("原生评测组只能是 B/C/D")
     config.setdefault("delegation", {})["mode"] = "profile" if variant == "B" else "automatic"

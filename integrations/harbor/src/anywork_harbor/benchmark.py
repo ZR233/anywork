@@ -17,6 +17,7 @@ from uuid import uuid4
 import tomlkit
 from harbor.agents.agent_auth_resolution import parse_model_name
 from harbor.job import Job
+from harbor.job_plan import JobPlan
 from harbor.models.job.config import DatasetConfig, JobConfig
 from harbor.models.task.task import Task
 from harbor.models.trial.config import TaskConfig
@@ -145,6 +146,19 @@ def binary_identity(binary: Path, build_info: Path | None = None) -> dict:
     return {**info, "binarySha256": digest}
 
 
+async def resolve_task_sources(configs, suite, requested_task_ids):
+    if suite == "smoke":
+        return [(i, config, config.get_local_path()) for i, config in enumerate(configs)]
+    # Retain canonical indices while downloading only the requested packages.
+    selected = [
+        (i, config)
+        for i, config in enumerate(configs)
+        if not requested_task_ids or config.name in requested_task_ids
+    ]
+    downloads = await JobPlan.cache_tasks([config for _, config in selected])
+    return [(i, config, downloads[config.get_task_id()].path) for i, config in selected]
+
+
 async def prepare(args) -> Path:
     suite = args.suite
     variants = args.variants or (["B"] if suite == "smoke" else ["A", "B", "C", "D"])
@@ -248,8 +262,7 @@ async def prepare(args) -> Path:
     requested_task_ids = list(dict.fromkeys(getattr(args, "task_id", []) or []))
     task_selection = "subset" if requested_task_ids else "canonical"
     tasks = []
-    for index, config in enumerate(configs):
-        source = config.get_local_path()
+    for index, config, source in await resolve_task_sources(configs, suite, requested_task_ids):
         task = Task(source)
         if requested_task_ids and task.name not in requested_task_ids:
             continue
@@ -664,7 +677,7 @@ def main(argv=None):
     prep.add_argument("--model", required=True)
     prep.add_argument("--skip-model-parsing", action="store_true")
     prep.add_argument("--effort")
-    prep.add_argument("--mode", default="mode.simple")
+    prep.add_argument("--mode", default="mode.auto")
     prep.add_argument("--max-model-steps", type=int)
     prep.add_argument("--variants", nargs="+", choices=list("ABCD"))
     prep.add_argument("--attempts", type=int)

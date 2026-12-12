@@ -115,6 +115,24 @@ uv run --project integrations/harbor anywk-bench prepare \
 
 可叠加重复 `--task-id <id>` 快速只跑指定任务子集（报告将标记 `taskSelection: "subset"`，不可冒充官方完整成绩）。直连模式与 `--base-config` / `--account` 互斥，且不支持需要多模型候选池的 `C` / `D` 组；`plan.json` 仅保存环境变量名，绝不写入明文密钥。
 
+#### DeepSeek Flash 单任务配对
+
+在环境中配置 `DEEPSEEK_API_KEY` 后，按以下参数冻结数据匿名化任务。Codex 使用 Responses，anywk 使用 DeepSeek 原生路由和 `mode.auto`。统一参考费用采用 [DeepSeek 峰时单价](https://api-docs.deepseek.com/quick_start/pricing)，与实际账单可能不同。
+
+```sh
+uv run --project integrations/harbor anywk-bench prepare \
+  --binary target/release/anywk \
+  --direct --provider deepseek --base-url https://api.deepseek.com/v1 \
+  --api-key-env DEEPSEEK_API_KEY --model openai/deepseek-flash --effort high \
+  --suite dev --task-manifest integrations/harbor/manifests/dev.json \
+  --task-id terminal-bench/data-anonymization --attempts 1 \
+  --variants A B --baseline-version 0.172.0 \
+  --pricing-file benchmarks/harbor/pricing/reference-rates.json \
+  --cost-stop-usd 5 --cost-stop-basis reference --output target/harbor/deepseek-plan
+uv run --project integrations/harbor anywk-bench run \
+  --plan target/harbor/deepseek-plan/plan.json --output target/harbor/deepseek-run
+```
+
 ### 发布历史报告与 GitHub Pages 图表
 
 运行结束后，可执行 `anywk-bench-publish` 从运行目录生成脱敏单次报告 JSON（遵循 `benchmarks/harbor/schema/history-report.v1.schema.json`，包含 Anywork Harness 诊断指标与基于 `benchmarks/harbor/pricing/reference-rates.json` 折算的统一参考费用）：
