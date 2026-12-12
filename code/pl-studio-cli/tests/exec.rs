@@ -2255,7 +2255,7 @@ async fn native_agent_once_fixture(
 ) -> Result<String> {
     let question = "Locate the public entry point";
     let mut task = format!(
-        "{question}\n\nOne-shot investigation, at most {timeout} seconds including setup. Return early with any uncertainty. Do not modify the workspace."
+        "{question}\n\nOne-shot investigation, at most {timeout} seconds including setup. Start with the requested check on known targets. Combine related reads in one pass when possible. Skip preliminary inventory unless needed. Return early with any uncertainty. Do not modify the workspace."
     );
     let mut handoff = pl_tool::collaboration::handoff::AgentHandoff::default();
     handoff.require_findings();
