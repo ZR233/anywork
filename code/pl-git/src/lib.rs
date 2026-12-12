@@ -133,6 +133,24 @@ impl Checkout {
         let mut index = self.0.index()?;
         index.read(true)?;
         let original = index_stamp(&index)?;
+        // add_all accepts unmatched pathspecs. Check the index as well as
+        // the worktree so that staging a tracked deletion remains possible.
+        for pattern in spec {
+            if pattern == "." || pattern == "./" {
+                continue;
+            }
+            let matcher = git2::Pathspec::new([pattern.as_str()])?;
+            let flags = git2::PathspecFlags::FIND_FAILURES | git2::PathspecFlags::FAILURES_ONLY;
+            if matcher.match_index(&index, flags)?.failed_entries().len() != 0
+                && matcher
+                    .match_workdir(&self.0, flags)?
+                    .failed_entries()
+                    .len()
+                    != 0
+            {
+                return Err(Error::Invalid("pathspec did not match any files"));
+            }
+        }
         let mut rejected = None;
         let result = index.add_all(
             spec,

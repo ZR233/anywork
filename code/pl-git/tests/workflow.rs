@@ -243,3 +243,63 @@ fn only_explicit_discard_can_retire_a_checkout_with_a_corrupt_index() {
         "child"
     );
 }
+
+#[test]
+fn unmatched_pathspec_does_not_publish_a_partial_index() {
+    let (dir, git, repo) = setup();
+    write(dir.path(), "valid", "one");
+    assert!(git.add(&["valid".into(), "missing".into()]).is_err());
+    assert!(repo.index().unwrap().is_empty());
+}
+
+#[test]
+fn merge_allows_ignored_runtime_files_without_overwriting_them() {
+    let (dir, mut git, repo) = setup();
+    let path = dir.path();
+    write(path, ".gitignore", ".anywork/\n");
+    git.add(&[".".into()]).unwrap();
+    let base = git.commit("base", false).unwrap();
+    write(path, "incoming", "topic");
+    git.add(&["incoming".into()]).unwrap();
+    let next = git.commit("topic", false).unwrap();
+    repo.reset(
+        repo.find_commit(base).unwrap().as_object(),
+        git2::ResetType::Hard,
+        None,
+    )
+    .unwrap();
+    fs::create_dir(path.join(".anywork")).unwrap();
+    write(path, ".anywork/local", "keep");
+    assert_eq!(
+        git.merge(&next.to_string(), MergeMode::FastForwardOnly, false, None)
+            .unwrap(),
+        MergeOutcome::FastForward(next)
+    );
+    assert_eq!(read(path, ".anywork/local"), "keep");
+}
+
+#[test]
+fn fast_forward_refuses_to_overwrite_ignored_file() {
+    let (dir, mut git, repo) = setup();
+    let path = dir.path();
+    write(path, ".gitignore", "local\n");
+    git.add(&[".".into()]).unwrap();
+    let base = git.commit("base", false).unwrap();
+    write(path, ".gitignore", "");
+    write(path, "local", "incoming");
+    git.add(&[".".into()]).unwrap();
+    let next = git.commit("topic", false).unwrap();
+    repo.reset(
+        repo.find_commit(base).unwrap().as_object(),
+        git2::ResetType::Hard,
+        None,
+    )
+    .unwrap();
+    write(path, "local", "mine");
+    assert!(
+        git.merge(&next.to_string(), MergeMode::FastForwardOnly, false, None)
+            .is_err()
+    );
+    assert_eq!(git.head_id().unwrap(), Some(base));
+    assert_eq!(read(path, "local"), "mine");
+}

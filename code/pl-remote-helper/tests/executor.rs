@@ -1028,3 +1028,33 @@ async fn embedded_git_workflow(executor: Executor) {
         matches!(run(Action::List).await.unwrap().unwrap(),Response::List(list) if list.is_empty())
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_helper_process_runs_git_workflow_with_empty_path() {
+    use std::process::Stdio;
+    let home = tempfile::tempdir().unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pl-remote-helper"))
+        .arg("--serve-connection")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let executor = Executor::remote(tokio::io::join(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+        ))
+        .await
+        .unwrap();
+        embedded_git_workflow(executor.clone()).await;
+        executor.close().await.unwrap();
+        assert!(child.wait().await.unwrap().success());
+    })
+    .await
+    .expect("helper did not complete and exit");
+}

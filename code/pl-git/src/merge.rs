@@ -84,12 +84,11 @@ impl Checkout {
             }
         }
         drop((current, incoming));
-        if self
-            .0
-            .statuses(None)?
-            .iter()
-            .any(|s| s.status() != Status::WT_NEW)
-        {
+        // libgit2's default status also includes ignored runtime directories.
+        // The safe checkout below independently protects path collisions.
+        let mut tracked = git2::StatusOptions::new();
+        tracked.include_untracked(false).include_ignored(false);
+        if !self.0.statuses(Some(&mut tracked))?.is_empty() {
             return Err(Error::Unsupported("merge with tracked changes"));
         }
         if analysis.is_fast_forward() && mode != MergeMode::NoFastForward {
