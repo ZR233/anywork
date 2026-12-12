@@ -4811,5 +4811,10 @@
         "type": "int"
       }
     }
-  }
+  },
+  "remoteCompactionPolicy": "Native remote compaction",
+  "remoteCompactionAuto": "Automatic (default)",
+  "remoteCompactionEnabled": "Enabled",
+  "remoteCompactionDisabled": "Disabled",
+  "remoteCompactionResponsesOnly": "Applies only to Responses models."
 }

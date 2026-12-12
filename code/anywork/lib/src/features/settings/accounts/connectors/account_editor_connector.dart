@@ -482,6 +482,7 @@ class _AccountEditorConnectorState
             },
             onTemplateChanged: _switchTemplate,
             onBillingChanged: owner.changeBilling,
+            onRemoteCompactionPolicyChanged: owner.changeRemoteCompactionPolicy,
             onResetBilling: () => owner.changeBilling(null),
             onSetDefaultOnCreateChanged:
                 native.showSetDefaultOnCreate &&

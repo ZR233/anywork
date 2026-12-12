@@ -1,7 +1,7 @@
 //! Endpoint-owned model discovery, independent of inference/model selection.
 
 /// Version of the Codex model catalog contract decoded by this client.
-const CATALOG_CLIENT_VERSION: &str = "0.170.0";
+const CATALOG_CLIENT_VERSION: &str = "0.177.3";
 pub(crate) use pl_model_wire::discovery::enrich_unknown_model_fallback;
 use pl_model_wire::{adapter::Adapter, catalog_http::CatalogResponse, discovery::models};
 
@@ -156,9 +156,7 @@ impl ModelCatalogQuery {
             versioned
                 .query_pairs_mut()
                 .append_pair("client_version", CATALOG_CLIENT_VERSION);
-            let current_identity = hex::encode(Sha256::digest(format!(
-                "model-catalog-query-v3:{CATALOG_CLIENT_VERSION}:{previous_identity}"
-            )));
+            let current_identity = versioned_identity(CATALOG_CLIENT_VERSION, &previous_identity);
             (versioned, current_identity)
         } else {
             (standard_url.clone(), previous_identity.clone())
@@ -174,6 +172,12 @@ impl ModelCatalogQuery {
             defaults,
             discovery,
         })
+    }
+
+    /// Last versioned catalog snapshot, for offline use until a full refresh.
+    pub fn retired_catalog_identity(&self) -> Option<String> {
+        (self.identity != self.previous_identity)
+            .then(|| versioned_identity("0.170.0", &self.previous_identity))
     }
 
     /// Retired v2 fingerprint, used only to locate the last successful snapshot.
@@ -331,6 +335,12 @@ impl ModelCatalogQuery {
             models,
         })
     }
+}
+
+fn versioned_identity(version: &str, previous_identity: &str) -> String {
+    hex::encode(Sha256::digest(format!(
+        "model-catalog-query-v3:{version}:{previous_identity}"
+    )))
 }
 
 pub(crate) use pl_model_wire::discovery::valid_discovery_transport;

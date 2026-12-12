@@ -282,6 +282,8 @@ pub struct PatchAccountRequest {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub authentication: super::AccountAuthenticationIntent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_compaction_policy: Option<super::RemoteCompactionPolicy>,
     #[serde(default)]
     pub name: AccountTextPatch,
     #[serde(default)]

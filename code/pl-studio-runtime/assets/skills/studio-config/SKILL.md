@@ -28,6 +28,10 @@ A Native account defaults to enabled. Set `enabled = false` in its
 sessions. The account remains editable; credentials, model switches and saved
 routes stay in place. See the [Native account example](references/main-config.md#native-account-enablement).
 
+A Responses account defaults to Auto for native remote compaction. To override
+it, set `remote_compaction_policy` on that Native account, not the runtime or an
+individual model. See [Remote compaction policy](references/main-config.md#remote-compaction-policy).
+
 An account model needs only `base.slug`. Set `base.supports_parallel_tool_calls`
 to override the catalog declaration for parallel tool calls.
 After a successful online catalog refresh, use the account's model switch or
@@ -72,7 +76,7 @@ configuration are different locations:
 
 | Configure | Current file/location | Read next |
 | --- | --- | --- |
-| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 36 | [Main configuration](references/main-config.md) |
+| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 37 | [Main configuration](references/main-config.md) |
 | Desktop diagnostic logging | Studio host process startup environment; no TOML key | [Diagnostic logging](references/main-config.md#desktop-diagnostic-logging) |
 | Noninteractive `anywk exec` | Default Studio home and saved accounts, optional `--no-user-config` direct provider parameters, runtime-only skill options and optional version-4 run export | [CLI execution](references/main-config.md#noninteractive-cli-execution) |
 | ACP definitions | `<studio-home>/acp/<id>.toml`, TOML schema 1 | [Main configuration](references/main-config.md#acp-accounts) |

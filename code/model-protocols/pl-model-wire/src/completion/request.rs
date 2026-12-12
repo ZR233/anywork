@@ -266,6 +266,14 @@ impl CompletionRequest {
             )));
         }
         if !negotiated_attachments
+            && requirements.audio
+            && !capabilities.supports_input_modality(ModelModality::Audio)
+        {
+            return Err(PureError::ConfigError(format!(
+                "model {model} does not support audio input"
+            )));
+        }
+        if !negotiated_attachments
             && requirements.video
             && !capabilities.supports_input_modality(ModelModality::Video)
         {
@@ -350,6 +358,7 @@ struct RequestRequirements {
     text: bool,
     image: bool,
     video: bool,
+    audio: bool,
     file: bool,
 }
 
@@ -407,10 +416,12 @@ impl RequestRequirements {
         media_type: &str,
         attachments: &[super::AttachmentInput],
     ) -> pl_protocol::Result<()> {
-        match modality {
-            AttachmentModality::Image => self.image = true,
-            AttachmentModality::Video => self.video = true,
-            AttachmentModality::File => self.file = true,
+        match modality.model_modality(media_type) {
+            ModelModality::Image => self.image = true,
+            ModelModality::Video => self.video = true,
+            ModelModality::Audio => self.audio = true,
+            ModelModality::File => self.file = true,
+            ModelModality::Text => self.text = true,
         }
         let mut matching = attachments
             .iter()

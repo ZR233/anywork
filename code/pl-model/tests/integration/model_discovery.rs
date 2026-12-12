@@ -1217,7 +1217,7 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
     let models = updated(query.execute(None).await.unwrap());
     let headers = server.finish().await;
     assert!(headers[0].starts_with(
-        "GET /tenant/proxy/models?region=synthetic-secret&client_version=0.170.0 HTTP/1.1\r\n"
+        "GET /tenant/proxy/models?region=synthetic-secret&client_version=0.177.3 HTTP/1.1\r\n"
     ));
     let lower = headers[0].to_ascii_lowercase();
     assert!(lower.contains("authorization: bearer synthetic-token\r\n"));
@@ -1346,6 +1346,8 @@ fn independent_query_identity(
 /// Query 身份绑定厂商协议；旧 v1 定位方法只供显式缓存迁移使用。
 #[tokio::test]
 async fn query_identity_binds_vendor_protocol_and_locates_legacy_v1_only_for_migration() {
+    use sha2::Digest;
+
     let server = Server::json(json!({"data":[{"id":"x","context_window":4096}]})).await;
     let mut config = provider(&server.url, pl_model::protocol::providers::deepseek::ID);
     config.bearer_token = Some("synthetic-token".into());
@@ -1376,6 +1378,12 @@ async fn query_identity_binds_vendor_protocol_and_locates_legacy_v1_only_for_mig
     );
     let query = ModelCatalogQuery::for_account(&config).unwrap();
     assert_eq!(query.previous_identity_for_migration(), expected_v2);
+    assert_eq!(
+        query.retired_catalog_identity(),
+        Some(hex::encode(sha2::Sha256::digest(format!(
+            "model-catalog-query-v3:0.170.0:{expected_v2}"
+        ))))
+    );
     assert_ne!(query.identity(), expected_v2);
     assert_eq!(query.legacy_v1_identity_for_migration(), expected_v1);
     assert_ne!(query.identity(), expected_v1);
@@ -2907,7 +2915,7 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
     // Only discovery was sent: rejected resolution cannot construct a fallback inference request.
     let requests = server.finish().await;
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].starts_with("GET /models?client_version=0.170.0 HTTP/1.1\r\n"));
+    assert!(requests[0].starts_with("GET /models?client_version=0.177.3 HTTP/1.1\r\n"));
 
     let mut current = selected.clone();
     current.set_parameters(Vec::new());
@@ -3373,7 +3381,7 @@ async fn standard_fallback_and_sparse_user_edits_preserve_codex_metadata() {
         .unwrap();
     assert_eq!(updated(result)[0].base.slug, "manual");
     let requests = server.finish().await;
-    assert!(requests[0].starts_with("GET /models?client_version=0.170.0 "));
+    assert!(requests[0].starts_with("GET /models?client_version=0.177.3 "));
     assert!(requests[1].starts_with("GET /models "));
     let remote = Server::json(json!({"models":[{
         "slug":"manual","display_name":"Remote name","context_window":272000,"max_context_window":872000,
@@ -3407,6 +3415,53 @@ async fn standard_fallback_and_sparse_user_edits_preserve_codex_metadata() {
     assert_eq!(
         serde_json::to_value(&account).unwrap()["catalog"],
         desired["catalog"]
+    );
+}
+
+#[tokio::test]
+async fn codex_audio_declaration_preserves_catalog_and_usable_inputs() {
+    let models = discover(
+        json!({"models":[
+            {"slug":"gpt-6.3-astra","context_window":272000,"input_modalities":["text","image","audio"],
+             "supported_reasoning_levels":[{"effort":"medium"},{"effort":"persistent"}],
+             "default_reasoning_level":"medium"},
+            {"slug":"gpt-6.2-sol"}
+        ]}),
+        pl_model::protocol::providers::openai::ID,
+    )
+    .await;
+    assert_eq!(models.len(), 2);
+    let mut account = provider(
+        "http://127.0.0.1:1",
+        pl_model::protocol::providers::openai::ID,
+    );
+    accept_observation(&mut account, models, 1);
+    let astra = account
+        .selectable_catalog(Some(ModelType::Text))
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.model.base.slug == "gpt-6.3-astra")
+        .unwrap()
+        .model;
+    assert_eq!(
+        astra.base.fields["input_modalities"],
+        json!(["text", "image", "audio"])
+    );
+    assert_eq!(astra.supported_efforts(), ["medium", "persistent"]);
+    let capabilities = &astra.extra.capabilities;
+    assert!(capabilities.supports_input_modality(ModelModality::Text));
+    assert!(capabilities.supports_input_modality(ModelModality::Image));
+    let audio = capabilities.input_capability(ModelModality::Audio).unwrap();
+    assert_eq!(audio.sources, [pl_model::model::ModelInputSource::Local]);
+    assert_eq!(
+        audio.limits.media_types,
+        [
+            "audio/mpeg",
+            "audio/wav",
+            "audio/mp4",
+            "audio/ogg",
+            "audio/webm"
+        ]
     );
 }
 

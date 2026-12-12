@@ -20,14 +20,15 @@ mod tests {
         let config = crate::config::StudioConfig::default_config()?;
         let encoded = main_from_config(&config)?.encode()?;
         let original: toml::Table = toml::from_str(&encoded)?;
-        assert_eq!(original[VERSION_KEY].as_integer(), Some(36));
+        let current = i64::from(crate::config::STUDIO_CONFIG_SCHEMA_VERSION);
+        assert_eq!(original[VERSION_KEY].as_integer(), Some(current));
         assert_eq!(
             decode_main(Path::new("current.toml"), &encoded)?.into_config(|| {
                 crate::config::system_profile_ids(crate::config::test_builtin_agents().as_ref())
             })?,
             config
         );
-        for version in [0, 17, 18, 33, 34, 35, -1, 37] {
+        for version in [0, 17, 18, 33, 34, 35, 36, -1, current + 1] {
             let mut table = original.clone();
             table.insert(VERSION_KEY.into(), version.into());
             assert!(
@@ -38,7 +39,7 @@ mod tests {
         let mut table = original.clone();
         table.remove(VERSION_KEY);
         assert!(decode_main(Path::new("missing.toml"), &toml::to_string(&table)?).is_err());
-        table.insert(VERSION_KEY.into(), "36.0.0".into());
+        table.insert(VERSION_KEY.into(), format!("{current}.0.0").into());
         assert!(decode_main(Path::new("semver.toml"), &toml::to_string(&table)?).is_err());
         let mut table = original;
         table.insert("unknown_current_field".into(), true.into());

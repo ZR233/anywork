@@ -1,7 +1,7 @@
 import 'package:anywork_client/accounts.dart' hide AccountAuthenticationMethod;
 import 'package:anywork_client/accounts.dart'
     as account_domain
-    show AccountAuthenticationMethod;
+    show AccountAuthenticationMethod, RemoteCompactionPolicy;
 import 'package:anywork_client/model_directory.dart' show AccountModelView;
 
 import '../state/account_presentations.dart';
@@ -22,6 +22,8 @@ final class NativeAccountDraft {
     this.loginId,
     this.apiEndpoint,
     this.mustEnterApiKey = false,
+    this.remoteCompactionPolicy = account_domain.RemoteCompactionPolicy.auto,
+    this.hasResponsesModels = false,
   });
   final String name;
   final String endpoint;
@@ -34,6 +36,8 @@ final class NativeAccountDraft {
   final String? loginId;
   final String? apiEndpoint;
   final bool mustEnterApiKey;
+  final account_domain.RemoteCompactionPolicy remoteCompactionPolicy;
+  final bool hasResponsesModels;
 
   factory NativeAccountDraft.fromDetails(
     NativeAccountDetails details,
@@ -45,6 +49,8 @@ final class NativeAccountDraft {
     protocol: details.protocol,
     templateId: details.templateId,
     authentication: details.authentication,
+    remoteCompactionPolicy: details.remoteCompactionPolicy,
+    hasResponsesModels: details.hasResponsesModels,
     apiEndpoint:
         details.authentication ==
             account_domain.AccountAuthenticationMethod.apiKey
@@ -79,6 +85,8 @@ final class NativeAccountDraft {
         templateId: templateId,
         rows: rows,
         billing: billing,
+        remoteCompactionPolicy: remoteCompactionPolicy,
+        hasResponsesModels: hasResponsesModels,
         authentication: authentication,
         loginId: loginId,
         mustEnterApiKey:
@@ -112,6 +120,8 @@ final class NativeAccountDraft {
     templateId: templateId,
     rows: rows,
     billing: billing,
+    remoteCompactionPolicy: remoteCompactionPolicy,
+    hasResponsesModels: hasResponsesModels,
     authentication: value,
     loginId: loginId,
     mustEnterApiKey: mustEnterApiKey || authentication != value,
@@ -134,6 +144,8 @@ final class NativeAccountDraft {
         loginId: loginId,
         apiEndpoint: apiEndpoint,
         mustEnterApiKey: mustEnterApiKey,
+        remoteCompactionPolicy: remoteCompactionPolicy,
+        hasResponsesModels: hasResponsesModels,
       );
   NativeAccountDraft withBilling(BillingPolicy? value) => NativeAccountDraft(
     name: name,
@@ -147,6 +159,26 @@ final class NativeAccountDraft {
     loginId: loginId,
     apiEndpoint: apiEndpoint,
     mustEnterApiKey: mustEnterApiKey,
+    remoteCompactionPolicy: remoteCompactionPolicy,
+    hasResponsesModels: hasResponsesModels,
+  );
+
+  NativeAccountDraft withRemoteCompactionPolicy(
+    account_domain.RemoteCompactionPolicy value,
+  ) => NativeAccountDraft(
+    name: name,
+    endpoint: endpoint,
+    credential: credential,
+    protocol: protocol,
+    templateId: templateId,
+    rows: rows,
+    billing: billing,
+    authentication: authentication,
+    loginId: loginId,
+    apiEndpoint: apiEndpoint,
+    mustEnterApiKey: mustEnterApiKey,
+    remoteCompactionPolicy: value,
+    hasResponsesModels: hasResponsesModels,
   );
 
   bool sameFields(NativeAccountDraft other) =>
@@ -161,7 +193,8 @@ final class NativeAccountDraft {
       authentication == other.authentication &&
       loginId == other.loginId &&
       apiEndpoint == other.apiEndpoint &&
-      mustEnterApiKey == other.mustEnterApiKey;
+      mustEnterApiKey == other.mustEnterApiKey &&
+      remoteCompactionPolicy == other.remoteCompactionPolicy;
 
   bool sameModels(NativeAccountDraft other) =>
       rows.length == other.rows.length &&
@@ -215,6 +248,7 @@ final class NativeAccountDraft {
         ? const AccountSecretCommand.preserve()
         : AccountSecretCommand.replace(credential.trim()),
     initialBillingPolicy: billing,
+    remoteCompactionPolicy: remoteCompactionPolicy,
     customModels: commands,
     modelConnectionModes: [
       for (final row in rows)
@@ -261,6 +295,10 @@ final class NativeAccountDraft {
     customModels: sameModels(baseline)
         ? const AccountModelsPatch.keep()
         : AccountModelsPatch.set(commands),
+    remoteCompactionPolicy:
+        remoteCompactionPolicy == baseline.remoteCompactionPolicy
+        ? null
+        : remoteCompactionPolicy,
   );
 
   String get _requiredLoginId =>

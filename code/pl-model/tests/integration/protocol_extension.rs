@@ -265,7 +265,7 @@ async fn a_registered_derivative_owns_its_catalog_and_request_policy() {
             request.push(socket.read_u8().await.unwrap());
             assert!(request.len() < 4096);
         }
-        assert!(request.starts_with(b"GET /v1/models?client_version=0.170.0 HTTP/1.1\r\n"));
+        assert!(request.starts_with(b"GET /v1/models?client_version=0.177.3 HTTP/1.1\r\n"));
         let body = r#"{"fixtureSlug":"fixture-model"}"#;
         socket.write_all(format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()

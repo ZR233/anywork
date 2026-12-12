@@ -232,6 +232,9 @@ abstract final class AccountTemplatePreviewFixtures {
         credentialRequired: id != 'openai-compatible',
         isOpenAiTemplate: id == 'openai',
         protocolLabel: protocol(id),
+        // This scenario carries a bundled Responses model. The compatible
+        // preview below uses a synthetic Chat Completions manual model.
+        showRemoteCompactionPolicy: id == 'openai',
         geminiConnection: geminiConnection(id),
         canSave: true,
         canAddModel: true,

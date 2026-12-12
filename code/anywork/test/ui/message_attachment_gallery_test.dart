@@ -66,6 +66,66 @@ Finder _paintedImages(Finder parent) => find.descendant(
 );
 
 void main() {
+  testWidgets('audio uses the same local picker as other attachments', (
+    tester,
+  ) async {
+    const inputs = [
+      ModelInputCapabilityView(
+        modality: ModelModalityView.image,
+        sources: [ModelInputSourceView.local],
+      ),
+      ModelInputCapabilityView(
+        modality: ModelModalityView.audio,
+        sources: [ModelInputSourceView.local],
+        mediaTypes: ['audio/mpeg', 'audio/wav'],
+      ),
+    ];
+    final picked = <ModelInputCapabilityView>[];
+    await tester.pumpWidget(
+      acpTestApp(
+        AttachmentMenu(
+          enabled: true,
+          localCapabilities: inputs,
+          remoteCapabilities: const [],
+          onPickLocal: (values) async => picked.addAll(values),
+          onAddUrl: () async {},
+        ),
+      ),
+    );
+    await tester.tap(find.byIcon(Icons.attach_file));
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNWidgets(2));
+    await tester.tap(find.byKey(StudioDriverKeys.attachmentLocal));
+    await tester.pumpAndSettle();
+    expect(picked, inputs);
+  });
+
+  testWidgets('audio draft keeps its name and remove action', (tester) async {
+    String? removed;
+    await tester.pumpWidget(
+      acpTestApp(
+        AttachmentReferenceRail(
+          attachments: const [
+            AttachmentRef(
+              id: 'clip',
+              filename: 'voice.wav',
+              mediaType: 'audio/wav',
+              modality: AttachmentModalityView.file,
+              byteSize: 1024,
+              source: AttachmentSource.localFile('/voice.wav'),
+            ),
+          ],
+          enabled: true,
+          onRemove: (id) => removed = id,
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.graphic_eq), findsOneWidget);
+    expect(find.text('voice.wav'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    expect(removed, 'clip');
+  });
+
   testWidgets(
     'composer displays image-only squares and opens the gallery at the clicked image',
     (tester) async {

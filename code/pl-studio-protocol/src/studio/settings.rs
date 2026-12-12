@@ -4,6 +4,7 @@ use super::AcpAccountSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::BillingPolicy;
+pub use pl_model::config::RemoteCompactionPolicy;
 
 /// Secret-free canonical configuration snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -68,6 +69,10 @@ pub struct StudioSettings {
 pub struct StudioAccountSettings {
     pub enabled: bool,
     pub authentication: crate::AccountAuthenticationMethod,
+    /// Account-local choice for native Responses compaction; never inferred by the UI.
+    #[serde(default)]
+    pub remote_compaction_policy: RemoteCompactionPolicy,
+    pub has_responses_models: bool,
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
     /// 生效计费类别；订阅不证明订阅有效或额度充足。
     #[serde(default)]

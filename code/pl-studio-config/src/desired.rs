@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pl_model::completion::OpenAiCompactionMode;
 use pl_model::config::{
     AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig, ReasoningEffort,
 };
@@ -242,8 +241,6 @@ pub struct RuntimeConfig {
     pub tool_capabilities: ToolCapabilityConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_skills: Vec<String>,
-    #[serde(default, skip_serializing_if = "OpenAiCompactionMode::is_default")]
-    pub openai_compaction_mode: OpenAiCompactionMode,
 }
 
 impl RuntimeConfig {
@@ -251,7 +248,6 @@ impl RuntimeConfig {
         self.permission_mode.is_default()
             && self.tool_capabilities.is_default()
             && self.active_skills.is_empty()
-            && self.openai_compaction_mode.is_default()
     }
 
     /// 本版本产品策略固定完全访问：Studio GUI 不再暴露权限模式选择，执行路径恒用 `full-access`。

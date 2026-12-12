@@ -1359,6 +1359,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeRemoteCompactionPolicy
+  dco_decode_box_autoadd_bridge_remote_compaction_policy(dynamic raw);
+
+  @protected
   BridgeResourceContentRef dco_decode_box_autoadd_bridge_resource_content_ref(
     dynamic raw,
   );
@@ -3535,6 +3539,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeReleaseState dco_decode_bridge_release_state(dynamic raw);
 
   @protected
+  BridgeRemoteCompactionPolicy dco_decode_bridge_remote_compaction_policy(
+    dynamic raw,
+  );
+
+  @protected
   BridgeRenameThreadCommandReply dco_decode_bridge_rename_thread_command_reply(
     dynamic raw,
   );
@@ -5457,6 +5466,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeRemoteCompactionPolicy?
+  dco_decode_opt_box_autoadd_bridge_remote_compaction_policy(dynamic raw);
+
+  @protected
   BridgeResourceContentRef?
   dco_decode_opt_box_autoadd_bridge_resource_content_ref(dynamic raw);
 
@@ -7266,6 +7279,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeRefreshingResource sse_decode_box_autoadd_bridge_refreshing_resource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeRemoteCompactionPolicy
+  sse_decode_box_autoadd_bridge_remote_compaction_policy(
     SseDeserializer deserializer,
   );
 
@@ -10108,6 +10127,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeRemoteCompactionPolicy sse_decode_bridge_remote_compaction_policy(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeRenameThreadCommandReply sse_decode_bridge_rename_thread_command_reply(
     SseDeserializer deserializer,
   );
@@ -12494,6 +12518,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeRemoteCompactionPolicy?
+  sse_decode_opt_box_autoadd_bridge_remote_compaction_policy(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeResourceContentRef?
   sse_decode_opt_box_autoadd_bridge_resource_content_ref(
     SseDeserializer deserializer,
@@ -14595,6 +14625,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_refreshing_resource(
     BridgeRefreshingResource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_remote_compaction_policy(
+    BridgeRemoteCompactionPolicy self,
     SseSerializer serializer,
   );
 
@@ -17995,6 +18031,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_remote_compaction_policy(
+    BridgeRemoteCompactionPolicy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_rename_thread_command_reply(
     BridgeRenameThreadCommandReply self,
     SseSerializer serializer,
@@ -20791,6 +20833,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_ready_update(
     BridgeReadyUpdate? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_remote_compaction_policy(
+    BridgeRemoteCompactionPolicy? self,
     SseSerializer serializer,
   );
 

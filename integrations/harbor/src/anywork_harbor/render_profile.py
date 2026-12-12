@@ -16,8 +16,8 @@ def load_profile(path: Path) -> dict:
 
 
 def validate_profile(config: dict) -> None:
-    if type(config.get("schema_version")) is not int or config["schema_version"] != 36:
-        raise ValueError("评测仅接受当前原生配置 schema_version=36")
+    if type(config.get("schema_version")) is not int or config["schema_version"] != 37:
+        raise ValueError("评测仅接受当前原生配置 schema_version=37")
     accounts = config["models"]["accounts"]
     if not accounts:
         raise ValueError("必须提供原生账号")

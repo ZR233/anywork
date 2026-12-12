@@ -584,6 +584,9 @@ class FrbStudioTransport
                   models: models.map(_manualModelInput).toList(),
                 ),
             },
+            remoteCompactionPolicy: command.remoteCompactionPolicy == null
+                ? null
+                : _remoteCompactionPolicyToFrb(command.remoteCompactionPolicy!),
           ),
         ),
       ),
@@ -1942,6 +1945,9 @@ class FrbStudioTransport
               accountId: command.identity.accountId,
               authentication: _accountAuthenticationIntentToFrb(
                 command.authentication,
+              ),
+              remoteCompactionPolicy: _remoteCompactionPolicyToFrb(
+                command.remoteCompactionPolicy,
               ),
               templateId: command.templateId,
               protocol: command.protocol,

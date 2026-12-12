@@ -53,6 +53,7 @@ fn supports(wire: MediaWireFormat, representation: MediaRepresentation) -> bool 
         | MediaWireFormat::ChatVideoUrl
         | MediaWireFormat::ChatFileUrl => representation != MediaRepresentation::ProviderFile,
         MediaWireFormat::ResponsesInputImage | MediaWireFormat::ResponsesInputFile => true,
+        MediaWireFormat::ResponsesInputAudio => representation == MediaRepresentation::DataUrl,
         _ => false,
     }
 }
@@ -85,6 +86,9 @@ pub fn format_part(
                 part["detail"] = "auto".into();
             }
             part
+        }
+        (Some(ResponsesInputAudio), Inline(data)) if !tool => {
+            json!({"type":"input_audio", "audio_url":data_url(data)})
         }
         (Some(ResponsesInputFile), Inline(data)) => {
             let fallback = match input.media_type.as_str() {
