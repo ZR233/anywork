@@ -290,6 +290,7 @@ pub enum MediaWireFormat {
     ChatFileUrl,
     ResponsesInputImage,
     ResponsesInputFile,
+    ResponsesInputAudio,
     GeminiInlineImage,
     GeminiInlineFile,
 }
@@ -301,6 +302,7 @@ impl MediaWireFormat {
                 ModelModality::Image
             }
             Self::ChatVideoUrl => ModelModality::Video,
+            Self::ResponsesInputAudio => ModelModality::Audio,
             Self::ChatFileUrl | Self::ResponsesInputFile | Self::GeminiInlineFile => {
                 ModelModality::File
             }
@@ -310,7 +312,9 @@ impl MediaWireFormat {
     fn protocol(self) -> WireApi {
         match self {
             Self::ChatImageUrl | Self::ChatVideoUrl | Self::ChatFileUrl => WireApi::ChatCompletions,
-            Self::ResponsesInputImage | Self::ResponsesInputFile => WireApi::Responses,
+            Self::ResponsesInputImage | Self::ResponsesInputFile | Self::ResponsesInputAudio => {
+                WireApi::Responses
+            }
             Self::GeminiInlineImage | Self::GeminiInlineFile => WireApi::GeminiGenerateContent,
         }
     }

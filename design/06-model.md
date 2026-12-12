@@ -272,9 +272,11 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 | `extra` | 可选的项目扩展。包括 `pricing`、`max_output_tokens`、`default_temperature`、传输和请求绑定 `binding`、本地可实际编码的媒体和工具能力 `capabilities`、非标准推理档位编码 `effort_wire`、参数名称 `effort_label` 及其他参数 `parameters`。 |
 | `observation` | 在线缓存中记录哪些字段由服务端声明、获取顺序及独立的参数默认值。用户配置只保存声明的 `base`、`extra` 和账号上的独立覆盖。 |
 
-默认向每个 OpenAI 兼容账号的模型列表端点发送 `GET /models?client_version=0.170.0`。服务端以 400 或 422 拒绝扩展查询时，在同一时限内重试标准 `GET /models`。已配置的模型调用独立于同步结果。同一账号的手填字段优先，其次是在线明确声明的字段和内置值。成功观察整体替换在线成员，保留手填和内置成员。同步失败继续使用上次成功缓存；首次失败仍可用本地声明。HTTP 304 复用同一查询的缓存，目录格式升级后重新获取 ETag。
+默认向每个 OpenAI 兼容账号的模型列表端点发送 `GET /models?client_version=0.177.3`。服务端以 400 或 422 拒绝扩展查询时，在同一时限内重试标准 `GET /models`。已配置的模型调用独立于同步结果。同一账号的手填字段优先，其次是在线明确声明的字段和内置值。成功观察整体替换在线成员，保留手填和内置成员。同步失败继续使用上次成功缓存；首次失败仍可用本地声明。HTTP 304 复用同一查询的缓存，目录格式升级后重新获取 ETag。
 
 MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基础元数据，不声明推理、输入限制或费率。内置定义与官方标准费率按账号绑定的区域提供，接入地址与该区域一致时费率生效。M Plan 默认保留标准估算，超额策略和用量未经确认时实际费用保持未知；官网标为旧款的模型可作为在线成员保留，并不因此成为内置或推荐项。聊天使用 `max_completion_tokens`，同一轮工具回传时重放该轮的 `reasoning_content` 与工具调用。其官方缓存自动命中，`prompt_tokens` 已含 `prompt_tokens_details.cached_tokens`，命中部分单独按缓存读取价格计算。
+
+Responses 在线目录声明音频输入时，客户端支持本地 MP3、WAV、M4A、Ogg 和纯音频 WebM。音频沿用文件附件存储，通过 MIME 类型区分音频和文档。首次发送和历史重放均使用 `input_audio`，其中 `audio_url` 为包含 MIME 类型与 Base64 数据的 data URL，不传远程地址。
 
 模型基础提示词可由同账号的手填模型定义或内置目录提供。账号应用在线目录时忽略 `model_messages.instructions_template`，实时查询和已保存的在线目录缓存遵循同一规则。基础提示词的选用顺序见 [20.6 提示词配置](./20-config.md#206-提示词配置)。
 

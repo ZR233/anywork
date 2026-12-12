@@ -66,6 +66,69 @@ Finder _paintedImages(Finder parent) => find.descendant(
 );
 
 void main() {
+  testWidgets('audio picker follows the local model capability', (
+    tester,
+  ) async {
+    const audio = ModelInputCapabilityView(
+      modality: ModelModalityView.audio,
+      sources: [ModelInputSourceView.local],
+      mediaTypes: ['audio/mpeg', 'audio/wav'],
+    );
+    const image = ModelInputCapabilityView(
+      modality: ModelModalityView.image,
+      sources: [ModelInputSourceView.local],
+    );
+    final picked = <ModelInputCapabilityView>[];
+    for (final supported in [true, false]) {
+      await tester.pumpWidget(
+        acpTestApp(
+          AttachmentMenu(
+            enabled: true,
+            localCapabilities: [image, if (supported) audio],
+            remoteCapabilities: const [],
+            onPickLocal: (inputs) async => picked.addAll(inputs),
+            onAddUrl: () async {},
+          ),
+        ),
+      );
+      await tester.tap(find.byIcon(Icons.attach_file));
+      await tester.pumpAndSettle();
+      final entry = find.byIcon(Icons.graphic_eq);
+      expect(entry, supported ? findsOneWidget : findsNothing);
+      if (supported) {
+        await tester.tap(entry);
+        await tester.pumpAndSettle();
+        expect(picked, [audio]);
+      }
+    }
+  });
+
+  testWidgets('audio draft keeps its name and remove action', (tester) async {
+    String? removed;
+    await tester.pumpWidget(
+      acpTestApp(
+        AttachmentReferenceRail(
+          attachments: const [
+            AttachmentRef(
+              id: 'clip',
+              filename: 'voice.wav',
+              mediaType: 'audio/wav',
+              modality: AttachmentModalityView.file,
+              byteSize: 1024,
+              source: AttachmentSource.localFile('/voice.wav'),
+            ),
+          ],
+          enabled: true,
+          onRemove: (id) => removed = id,
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.graphic_eq), findsOneWidget);
+    expect(find.text('voice.wav'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    expect(removed, 'clip');
+  });
+
   testWidgets(
     'composer displays image-only squares and opens the gallery at the clicked image',
     (tester) async {

@@ -516,6 +516,34 @@ pub fn apply_capabilities(
             .find(|c| c.modality == ModelModality::File)
             .cloned();
         let mut inputs = input_capabilities(modalities);
+        if !explicit_binding
+            && !supplied_media_profile
+            && model.extra.binding.transport.protocol == crate::protocol::WireApi::Responses
+            && let Some(audio) = inputs
+                .iter_mut()
+                .find(|c| c.modality == ModelModality::Audio)
+        {
+            audio.sources = vec![ModelInputSource::Local];
+            audio.limits.media_types = [
+                "audio/mpeg",
+                "audio/wav",
+                "audio/mp4",
+                "audio/ogg",
+                "audio/webm",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            let media = &mut model.extra.binding.request.media;
+            if !media.iter().any(|p| p.modality == ModelModality::Audio) {
+                media.push(ModelMediaInputProfile {
+                    modality: ModelModality::Audio,
+                    wire: MediaWireFormat::ResponsesInputAudio,
+                    first_send: vec![MediaRepresentation::DataUrl],
+                    replay: vec![MediaRepresentation::DataUrl],
+                });
+            }
+        }
         if !supplied_media_profile
             && let Some(file) = file
             && inputs.iter().any(|c| c.modality == ModelModality::Text)

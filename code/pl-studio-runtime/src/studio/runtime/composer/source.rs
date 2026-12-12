@@ -652,9 +652,22 @@ fn avi_and_matroska_are_distinct_from_riff_audio_and_webm() {
         assert_eq!(modality, StudioAttachmentModality::Video);
         assert_eq!(mime, expected);
     }
-    assert_ne!(
-        sniff("audio.wav", b"RIFF\x00\x00\x00\x00WAVE").0,
-        StudioAttachmentModality::Video
+    assert_eq!(
+        sniff("audio.wav", b"RIFF\x00\x00\x00\x00WAVE").1,
+        "audio/wav"
+    );
+    assert_eq!(sniff("voice.MP3", b"ID3\x04").1, "audio/mpeg");
+    assert_eq!(sniff("voice.mp3", &[0xff, 0xfb, 0x90]).1, "audio/mpeg");
+    assert_eq!(sniff("voice.mp3", b"hello").1, "text/plain");
+    assert_eq!(sniff("voice.m4a", b"0000ftypM4A ").1, "audio/mp4");
+    assert_eq!(sniff("voice.ogg", b"OggS...OpusHead").1, "audio/ogg");
+    assert_eq!(
+        sniff("voice.webm", b"\x1a\x45\xdf\xa3webm...A_OPUS").1,
+        "audio/webm"
+    );
+    assert_eq!(
+        sniff("movie.webm", b"\x1a\x45\xdf\xa3webm...V_VP9...A_OPUS").1,
+        "video/webm"
     );
 }
 
@@ -764,7 +777,27 @@ fn sniff(
     if let Some((format, media)) = image_type {
         return (Image, media, Some(format));
     }
+    if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WAVE") {
+        return (File, "audio/wav", None);
+    }
+    // ID3 tags can also prefix other formats. For untagged MP3 require a
+    // Layer III frame sync, valid MPEG version, bitrate and sample rate.
+    if (prefix.starts_with(b"ID3") && name.to_ascii_lowercase().ends_with(".mp3"))
+        || matches!(prefix, [0xff, b, c, ..] if b & 0xe6 == 0xe2 && b & 0x18 != 0x08
+            && c & 0xf0 != 0xf0 && c & 0x0c != 0x0c)
+    {
+        return (File, "audio/mpeg", None);
+    }
+    if prefix.starts_with(b"OggS")
+        && (prefix.windows(8).any(|w| w == b"OpusHead")
+            || prefix.windows(7).any(|w| w == b"\x01vorbis"))
+    {
+        return (File, "audio/ogg", None);
+    }
     if prefix.get(4..8) == Some(b"ftyp") {
+        if prefix.get(8..12) == Some(b"M4A ") || name.to_ascii_lowercase().ends_with(".m4a") {
+            return (File, "audio/mp4", None);
+        }
         let mime = if name.to_ascii_lowercase().ends_with(".mov") {
             "video/quicktime"
         } else {
@@ -776,6 +809,15 @@ fn sniff(
         return (Video, "video/x-msvideo", None);
     }
     if prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        // WebM shares its container with video. Require an audio codec and
+        // avoid treating a clip with a video track as an audio attachment.
+        if prefix.windows(4).any(|w| w == b"webm")
+            && (prefix.windows(6).any(|w| w == b"A_OPUS")
+                || prefix.windows(8).any(|w| w == b"A_VORBIS"))
+            && !prefix.windows(2).any(|w| w == b"V_")
+        {
+            return (File, "audio/webm", None);
+        }
         // EBML marks both WebM and Matroska. The usual one-byte-sized EBML
         // DocType identifies Matroska without mistaking WebM for MKV.
         let mime = if prefix

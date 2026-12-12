@@ -781,6 +781,9 @@ class _FileListRow extends StatelessWidget {
       file.filename,
       failed: hasFileFailure,
     );
+    final fileIcon = file.attachment?.mediaType.startsWith('audio/') == true
+        ? Icons.graphic_eq
+        : timelineFileIcon(file.filename);
     final byteSize = file.attachment?.byteSize ?? file.deferredSize;
     final String? inlineMeta;
     final Color metaColor;
@@ -824,9 +827,7 @@ class _FileListRow extends StatelessWidget {
                         ),
                         alignment: Alignment.center,
                         child: Icon(
-                          hasFileFailure
-                              ? Icons.error_outline
-                              : timelineFileIcon(file.filename),
+                          hasFileFailure ? Icons.error_outline : fileIcon,
                           size: 18,
                           color: badge.foreground,
                         ),

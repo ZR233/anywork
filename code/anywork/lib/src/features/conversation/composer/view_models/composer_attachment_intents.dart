@@ -121,7 +121,17 @@ final class ComposerAttachmentIntents {
     bool Function() isCurrent,
   ) async {
     if (!_enabled || !isCurrent()) return;
-    final paths = await pickPaths(extensions: const []);
+    final extensions = <String>[];
+    if (capabilities.length == 1 &&
+        capabilities.single.modality == ModelModalityView.audio) {
+      final types = capabilities.single.mediaTypes;
+      if (types.contains('audio/mpeg')) extensions.add('mp3');
+      if (types.contains('audio/wav')) extensions.add('wav');
+      if (types.contains('audio/mp4')) extensions.add('m4a');
+      if (types.contains('audio/ogg')) extensions.add('ogg');
+      if (types.contains('audio/webm')) extensions.add('webm');
+    }
+    final paths = await pickPaths(extensions: extensions);
     if (!_enabled || !isCurrent() || paths.isEmpty) return;
     await _local(paths);
   }
