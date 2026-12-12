@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{history, studio::StudioRuntime};
 
+mod desktop;
+pub use desktop::{DesktopAction, DesktopFileRequest, DesktopFileResult};
+
 pub struct DisplayDownloadRequest {
     pub thread_id: String,
     pub item_id: String,
@@ -272,6 +275,15 @@ impl StudioRuntime {
     }
 
     fn display_file_binding(&self, thread_id: &str) -> Result<DisplayFileBinding> {
+        let binding = self.workspace_file_binding(thread_id)?;
+        ensure!(
+            !binding.files.executor().is_local(),
+            "Original SSH workspace is unavailable"
+        );
+        Ok(binding)
+    }
+
+    fn workspace_file_binding(&self, thread_id: &str) -> Result<DisplayFileBinding> {
         if let Some((session, agent)) = self
             .agent_facility
             .directory_state
@@ -296,15 +308,18 @@ impl StudioRuntime {
                 !tools.closed.is_cancelled(),
                 "Original SSH workspace is unavailable"
             );
-            let remote = tools
-                .binding
-                .remote
-                .as_ref()
-                .context("Original SSH workspace is unavailable")?;
+            self.ensure_acp_display_read_access(thread_id)?;
+            let files = tools.binding.execution.files();
+            let closed = tools.closed.clone();
             return Ok(DisplayFileBinding {
-                files: remote
-                    .files()
-                    .with_workspace(tools.binding.workspace.clone()),
+                full_root: tools
+                    .binding
+                    .workspace
+                    .workspace()
+                    .boundary()
+                    .allows_host_paths(),
+                active: std::sync::Arc::new(move || !closed.is_cancelled()),
+                files: files.with_workspace(tools.binding.workspace.clone()),
                 cancel: tools.closed.clone(),
                 _usage: None,
             });
@@ -322,11 +337,44 @@ impl StudioRuntime {
             .workspace_usage
             .upgrade()
             .context("Original workspace lease expired")?;
-        let remote = binding
-            .remote
-            .context("Original SSH workspace is unavailable")?;
+        if binding.workspace_unavailable && binding.ssh_profile.is_some() {
+            return Err(crate::StudioError::new(
+                crate::StudioErrorCode::Unavailable,
+                "SSH workspace unavailable. Check Settings → SSH and reopen the document.",
+                true,
+            )
+            .into());
+        }
+        ensure!(
+            !binding.workspace_unavailable && binding.workspace_authorization.is_active(),
+            "Workspace unavailable"
+        );
+        let files = if let Some(remote) = &binding.remote {
+            remote.files()
+        } else {
+            ensure!(binding.ssh_profile.is_none(), "SSH disconnected");
+            ExecutorWorkspaceFileBackend::new(
+                self.thread_factory.local_executor(),
+                binding
+                    .workspace
+                    .root()
+                    .to_str()
+                    .context("Invalid workspace root")?,
+            )?
+        };
+        let cancelled = binding.lifetime.cancellation.clone();
+        let workspace = binding.workspace_authorization.clone();
+        let authority = binding.authorization.clone();
+        let lease = binding.workspace_usage.clone();
         Ok(DisplayFileBinding {
-            files: remote.files().with_workspace(binding.workspace),
+            full_root: binding.workspace.workspace().boundary().allows_host_paths(),
+            active: std::sync::Arc::new(move || {
+                !cancelled.is_cancelled()
+                    && authority.is_active()
+                    && workspace.is_active()
+                    && lease.upgrade().is_some()
+            }),
+            files: files.with_workspace(binding.workspace),
             cancel: binding.lifetime.cancellation.clone(),
             _usage: Some(usage),
         })
@@ -347,6 +395,8 @@ fn deferred_target(
 }
 
 struct DisplayFileBinding {
+    active: pl_remote_mount::Authority,
+    full_root: bool,
     files: ExecutorWorkspaceFileBackend,
     cancel: CancellationToken,
     _usage: Option<crate::studio::worktree::worktree_lease::WorkspaceUsageLease>,

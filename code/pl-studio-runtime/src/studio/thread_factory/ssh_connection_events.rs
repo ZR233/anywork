@@ -100,7 +100,7 @@ pub(super) async fn run_ssh_connection_observer(
                                 "scope": "ssh",
                                 "target": ssh_alias,
                                 "recoverable": true,
-                                "reasonKind": "sshConnectionFailed",
+                                "reasonKind": if code == "sshDisconnected" { "sshDisconnected" } else { "sshConnectionFailed" },
                                 "code": code,
                                 "reason": message,
                             });
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(conn_env.data["scope"], "ssh");
         assert_eq!(conn_env.data["target"], "dev-box");
         assert_eq!(conn_env.data["state"], "disconnected");
-        assert_eq!(conn_env.data["reasonKind"], "sshConnectionFailed");
+        assert_eq!(conn_env.data["reasonKind"], "sshDisconnected");
         assert_eq!(conn_env.data["code"], "sshDisconnected");
         assert_eq!(conn_env.data["reason"], "broken pipe");
 

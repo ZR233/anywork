@@ -2425,7 +2425,7 @@ pub fn gui_script() -> Vec<Step> {
                     item_id: "file-display-item",
                     call_id: "file-display-call",
                     name: "run_code",
-                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("local result = tools.show_files(args); assert(#result.files == 3); for _, file in ipairs(result.files) do assert(file.status == 'ready') end; return result", &json!({"caption": "设计说明、界面素材与项目配置",
+                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("local result = tools.show_files(args); assert(#result.files == 3); assert(result.files[1].status == 'ready' and result.files[2].status == 'ready'); local config = result.files[3]; assert(config.filename == 'Cargo.toml' and (config.status == 'ready' or config.status == 'deferred')); return result", &json!({"caption": "设计说明、界面素材与项目配置",
                         "files": [
                             {"kind": "workspace", "path": "design/09-tool-runtime.md"},
                             {"kind": "workspace", "path": "code/anywork/assets/branding/anywork-startup-cat.png"},
@@ -2444,7 +2444,7 @@ pub fn gui_script() -> Vec<Step> {
                 step: 8,
             },
             reply: Reply::Sse(responses_text(
-                "文件展示请求已处理。可以点击 Markdown 阅读正文，或打开文件菜单保存原件。",
+                "文件展示请求已处理。打开[工具运行时设计](design/09-tool-runtime.md)查看关联章节，或使用文件菜单保存原件。\n\n![项目图标](code/anywork/assets/branding/anywork-startup-cat.png)",
                 "file-display-answer",
                 "fixture-model",
             )),

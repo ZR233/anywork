@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 
 const _fileDialogs = MethodChannel('io.github.zr233.anywork/file_dialogs');
 
@@ -82,4 +83,15 @@ Future<String?> pickLocalExecutablePath() async {
   );
   if (paths == null || paths.isEmpty) return null;
   return paths.first;
+}
+
+/// Only a verified desktop volume returned by the local runtime may be opened.
+Future<void> openMountedDirectory(String path) async {
+  if (!p.isAbsolute(path) ||
+      !await launchUrl(
+        Uri.directory(path, windows: Platform.isWindows),
+        mode: LaunchMode.externalApplication,
+      )) {
+    throw StateError('Failed to open network drive');
+  }
 }

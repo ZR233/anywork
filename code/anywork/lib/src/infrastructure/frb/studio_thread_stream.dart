@@ -687,14 +687,7 @@ Object _studioFailure(Object error) {
   return switch (error) {
     // 已是领域错误：保持身份与堆栈，不二次包装。
     final StudioFailure failure => failure,
-    final frb.BridgeError bridge => StudioFailure(
-      code: studioFailureCodeFromBridge(bridge.code),
-      message: bridge.message,
-      retryable: bridge.retryable,
-      correlationId: bridge.correlationId,
-      detailsJson: bridge.detailsJson,
-      reason: _failureReasonFromDetails(bridge.detailsJson),
-    ),
+    final frb.BridgeError bridge => studioFailureFromBridge(bridge),
     _ => StudioFailure(
       code: StudioFailureCode.internal,
       message: error.toString(),
@@ -702,20 +695,6 @@ Object _studioFailure(Object error) {
       correlationId: newStudioCorrelationId(),
     ),
   };
-}
-
-/// Typed reason 只从结构化详情里的 `reason` 标签读取，不解析提示文本。
-StudioFailureReason? _failureReasonFromDetails(String? detailsJson) {
-  if (detailsJson == null) return null;
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(detailsJson);
-  } on FormatException {
-    return null;
-  }
-  if (decoded is! Map) return null;
-  final label = decoded['reason'];
-  return label is String ? StudioFailureReason.fromLabel(label) : null;
 }
 
 frb.BridgeInteractionResolution _interactionResolutionFromDomain(

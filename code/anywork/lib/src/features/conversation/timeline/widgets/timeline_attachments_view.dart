@@ -745,14 +745,18 @@ class _FileListRow extends StatelessWidget {
     final displayError = file.error ?? operationError;
     final hasFileFailure = file.error != null;
 
-    final VoidCallback? revealAction = !hasLocalTarget || busy
+    final VoidCallback? revealAction = busy
         ? null
         : downloadState?.onRevealSaved ??
-              (onReveal != null ? () => onReveal!(file) : null);
-    final VoidCallback? openExternalAction = !hasLocalTarget || busy
+              (hasLocalTarget && onReveal != null
+                  ? () => onReveal!(file)
+                  : null);
+    final VoidCallback? openExternalAction = busy
         ? null
         : downloadState?.onOpenSaved ??
-              (onOpenExternal != null ? () => onOpenExternal!(file) : null);
+              (hasLocalTarget && onOpenExternal != null
+                  ? () => onOpenExternal!(file)
+                  : null);
     final VoidCallback? saveAction = busy
         ? null
         : downloadState != null
@@ -1001,7 +1005,7 @@ class _FileListRow extends StatelessWidget {
         ],
       );
     }
-    if (download != null && !hasLocalTarget) {
+    if (download != null && !hasLocalTarget && openExternalAction == null) {
       return action(
         l10n.timelineFileDownload,
         Icons.download_outlined,
@@ -1024,6 +1028,8 @@ class _FileListRow extends StatelessWidget {
                       colors.primary)
                 : null,
           ),
+        if (download?.onCopy case final copy?)
+          action(l10n.openIndependentCopy, Icons.file_copy_outlined, copy),
         if (openExternalAction != null)
           action(
             l10n.timelineFileOpenExternal,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/app_graph.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../presentation/providers/client_provider.dart';
@@ -26,11 +27,41 @@ class _SshTabState extends ConsumerState<SshTab> {
   final Map<String, SshServerOperation> _operations = {};
   final Map<String, String> _serverErrors = {};
   String? _error;
+  bool? _mount;
+  bool _saving = false;
+  Future<void> _changeMount(bool value) async {
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final files = ref.read(appGraphProvider).desktopFiles!;
+      await files.setEnabled(value);
+      if (mounted) setState(() => _mount = value);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     unawaited(_reload());
+    final files = ref.read(appGraphProvider).desktopFiles;
+    if (files != null) {
+      unawaited(
+        files.enabled().then<void>(
+          (value) {
+            if (mounted) setState(() => _mount = value);
+          },
+          onError: (Object e) {
+            if (mounted) setState(() => _error = e.toString());
+          },
+        ),
+      );
+    }
   }
 
   Future<void> _reload() async {
@@ -60,6 +91,12 @@ class _SshTabState extends ConsumerState<SshTab> {
         ),
       ),
       children: [
+        if (_mount case final value?)
+          SwitchListTile(
+            title: Text(context.l10n.networkDriveEnabled),
+            value: value,
+            onChanged: _saving ? null : _changeMount,
+          ),
         const SizedBox(height: 16),
         if (_error case final error?) ...[
           SettingsInlineError(message: error),

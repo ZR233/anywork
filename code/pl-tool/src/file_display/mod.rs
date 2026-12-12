@@ -52,8 +52,13 @@ pub enum FileDisplayResult {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FileDisplayOrigin {
-    Local { path: String },
-    Remote,
+    Local {
+        path: String,
+    },
+    Remote {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+    },
     Archive,
 }
 

@@ -87,6 +87,21 @@ configuration are different locations:
 | Custom work modes | `<studio-home>/modes/<id>.json`, JSON editing document | [Profiles and work modes](references/agents-and-modes.md) |
 | SSH connections, project instructions, skill files | Standard user/project locations, independent of Studio home | [Other configuration and storage](references/other-config.md) |
 
+## Read-only SSH network drives
+
+In <studio-home>/config.toml (schema 37), set the optional boolean in the
+existing runtime table. The default is true. To disable mounts, use
+
+~~~toml
+[runtime]
+remote_mount_enabled = false
+~~~
+
+Save and reload settings, or toggle network drives in SSH settings. Disabling
+retires active mounts. Enabling is lazy. Check the workspace menu of an active
+SSH session. A missing Rclone or driver still allows ordinary downloads and
+local copies. Do not install drivers or change system settings automatically.
+
 ## Edit and verify
 
 Planning may include minimal, reversible project tooling setup needed for

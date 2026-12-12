@@ -43,6 +43,7 @@ members = [
     "code/tools/transfer",
     "code/tools/support/media",
     "code/pl-remote-helper",
+    "code/pl-remote-mount",
     "code/pl-acp-install",
     "code/pl-studio-connectors",
     "code/pl-studio-config",
@@ -206,6 +207,7 @@ pl-tool-bots = { path = "code/tools/bots" }
 pl-tool-plan = { path = "code/tools/plan" }
 pl-tool-transfer = { path = "code/tools/transfer" }
 pl-tool-media-support = { path = "code/tools/support/media" }
+pl-remote-mount = { path = "code/pl-remote-mount" }
 pl-remote-helper = { path = "code/pl-remote-helper" }
 pl-acp-install = { path = "code/pl-acp-install" }
 pl-studio-connectors = { path = "code/pl-studio-connectors" }

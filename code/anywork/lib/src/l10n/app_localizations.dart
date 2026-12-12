@@ -101,6 +101,78 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @networkDrive.
+  ///
+  /// In en, this message translates to:
+  /// **'Network drive'**
+  String get networkDrive;
+
+  /// No description provided for @mountNetworkDrive.
+  ///
+  /// In en, this message translates to:
+  /// **'Map read-only network drive'**
+  String get mountNetworkDrive;
+
+  /// No description provided for @unmountNetworkDrive.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect network drive'**
+  String get unmountNetworkDrive;
+
+  /// No description provided for @copyNetworkPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy local path'**
+  String get copyNetworkPath;
+
+  /// No description provided for @networkDriveEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow read-only drives for SSH workspaces'**
+  String get networkDriveEnabled;
+
+  /// No description provided for @openExternalDocument.
+  ///
+  /// In en, this message translates to:
+  /// **'Open with default app'**
+  String get openExternalDocument;
+
+  /// No description provided for @openIndependentCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Open a local copy'**
+  String get openIndependentCopy;
+
+  /// No description provided for @openedIndependentCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Opened a local copy. Changes won\'t sync to the remote file.'**
+  String get openedIndependentCopy;
+
+  /// No description provided for @driveUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Mount failed. Check Rclone and WinFsp or FUSE.'**
+  String get driveUnsupported;
+
+  /// No description provided for @openNetworkFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in file manager'**
+  String get openNetworkFolder;
+
+  /// No description provided for @workspaceLinkFailure.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open workspace file'**
+  String get workspaceLinkFailure;
+
+  /// No description provided for @workspaceUnavailableImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load image'**
+  String get workspaceUnavailableImage;
+
   /// No description provided for @composerSpeed.
   ///
   /// In en, this message translates to:

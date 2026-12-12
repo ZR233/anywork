@@ -326,6 +326,8 @@ jobs:
 
       - name: Build GUI bundle and release tool
         run: cargo xtask build-gui --without-anywk
+      - name: Verify and stage optional network drive binary
+        run: python3 .github/scripts/stage_rclone.py dist/anywork-release
 
       - name: Archive runtime bundle and identify release tool
         id: checkpoint
@@ -645,6 +647,8 @@ jobs:
 
       - name: Build GUI with same-run prebuilt helpers
         run: bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo xtask build-gui --without-anywk
+      - name: Verify and stage optional network drive binary
+        run: python3 .github/scripts/stage_rclone.py dist/anywork-release
       - name: Identify full bundle and prebuilt tool immediately
         id: checkpoint
         run: bash .github/scripts/studio-linux-handoff.sh checkpoint

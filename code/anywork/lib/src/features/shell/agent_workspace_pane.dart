@@ -218,25 +218,9 @@ class AgentWorkspacePane extends ConsumerWidget {
             )
           : null,
       topBanner: needsOpen ? _OpenThreadBanner(threadId: threadId) : null,
-      readingBuilder: (_, sidebar) => FileReadingScope(
-        onOpen: (request) {
-          if (!request.isActive()) return;
-          sidebar.openFile(
-            ConversationWorkspaceFile(
-              identity: request.identity,
-              filename: request.filename,
-              isCurrent: _retainFile(ref, threadId),
-              builder: (isActive) => FileReadingPanel(
-                request: FileReadingRequest(
-                  identity: request.identity,
-                  filename: request.filename,
-                  readBytes: request.readBytes,
-                  isActive: isActive,
-                ),
-              ),
-            ),
-          );
-        },
+      readingBuilder: (_, sidebar) => FileReadingScope.workspace(
+        sidebar: sidebar,
+        retain: () => _retainFile(ref, threadId),
         child: PlanHistoryScope(
           openItemId: sidebar.openPlanHistoryItemId,
           onOpen: (history) {

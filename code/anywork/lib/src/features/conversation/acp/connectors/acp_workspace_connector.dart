@@ -74,22 +74,8 @@ class AcpWorkspaceConnector extends ConsumerWidget {
       child: ConversationWorkspace(
         threadId: threadId,
         hasCurrentSidebarProjection: hasCurrentSidebarProjection,
-        readingBuilder: (_, sidebar) => FileReadingScope(
-          onOpen: (request) => sidebar.openFile(
-            ConversationWorkspaceFile(
-              identity: request.identity,
-              filename: request.filename,
-              isCurrent: request.isActive,
-              builder: (isActive) => FileReadingPanel(
-                request: FileReadingRequest(
-                  identity: request.identity,
-                  filename: request.filename,
-                  readBytes: request.readBytes,
-                  isActive: isActive,
-                ),
-              ),
-            ),
-          ),
+        readingBuilder: (_, sidebar) => FileReadingScope.workspace(
+          sidebar: sidebar,
           child: AcpTimelineConnector(threadId: threadId),
         ),
         workflowPanel: hasWorkflow

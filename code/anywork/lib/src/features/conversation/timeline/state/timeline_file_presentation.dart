@@ -14,6 +14,7 @@ final class TimelineFileEntry {
     this.resource,
     this.origin = TimelineFileOrigin.archive,
     this.localPath,
+    this.remoteDocument,
     this.error,
     this.deferredSize,
     this.networkImageUrl,
@@ -30,6 +31,7 @@ final class TimelineFileEntry {
   final ResourceContentRef? resource;
   final TimelineFileOrigin origin;
   final String? localPath;
+  final String? remoteDocument;
   final String? error;
   final int? deferredSize;
   final String? networkImageUrl;
@@ -98,6 +100,9 @@ final class TimelineFilesPresentation {
       origin: kind,
       resource: resource,
       localPath: path,
+      remoteDocument: kind == TimelineFileOrigin.remote
+          ? chatText(origin['document'])
+          : null,
       attachment: ThreadAttachmentView(
         id: resource.resourceId,
         modality: chatEnum(

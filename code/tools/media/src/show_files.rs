@@ -42,8 +42,13 @@ pub enum Modality {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Origin {
-    Local { path: String },
-    Remote,
+    Local {
+        path: String,
+    },
+    Remote {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+    },
     Archive,
 }
 
@@ -72,6 +77,8 @@ pub struct Output<R, D> {
 
 pub struct FileStat {
     pub is_file: bool,
+    /// Verified project-relative locator, when available. Never a local system path.
+    pub workspace_path: Option<String>,
 }
 
 /// A host-frozen, per-call capability. Each operation enforces the same grant.
@@ -182,6 +189,7 @@ impl<S: FileSource, H: MediaHost<Reference = S::Reference>> ShowFiles<S, H> {
                 "display source is not a regular file",
             ));
         }
+        let name = filename(path);
         let origin = match context
             .source
             .local_file_path(path)
@@ -189,10 +197,13 @@ impl<S: FileSource, H: MediaHost<Reference = S::Reference>> ShowFiles<S, H> {
             .map_err(DisplayError::caused)?
         {
             Some(path) => Origin::Local { path },
-            None => Origin::Remote,
+            None => Origin::Remote {
+                document: stat
+                    .workspace_path
+                    .filter(|_| matches!(extension(&name).as_str(), "md" | "markdown")),
+            },
         };
-        let name = filename(path);
-        if matches!(origin, Origin::Remote) && !can_preview(&name) {
+        if matches!(origin, Origin::Remote { .. }) && !can_preview(&name) {
             let target = context
                 .source
                 .defer_file(path)

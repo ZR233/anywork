@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `is_terminal`, `start`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DownloadResource`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `close`, `eq`, `request_close`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `close`, `eq`, `request_close`
 
 Future<BridgeFileDownload> startFileDownload({
   required String threadId,
@@ -24,6 +24,20 @@ Future<BridgeFileDownload> startFileDownload({
   destination: destination,
 );
 
+Future<BridgeDesktopFile> desktopFile({
+  required BridgeDesktopRequest request,
+}) => RustLib.instance.api.crateApiStudioHandlersFileDownloadDesktopFile(
+  request: request,
+);
+
+Future<bool> desktopMountEnabled() => RustLib.instance.api
+    .crateApiStudioHandlersFileDownloadDesktopMountEnabled();
+
+Future<void> setDesktopMountEnabled({required bool enabled}) => RustLib
+    .instance
+    .api
+    .crateApiStudioHandlersFileDownloadSetDesktopMountEnabled(enabled: enabled);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeFileDownload>>
 abstract class BridgeFileDownload implements RustOpaqueInterface {
   Future<void> close();
@@ -31,6 +45,104 @@ abstract class BridgeFileDownload implements RustOpaqueInterface {
   Future<BridgeFileDownloadStatus> nextStatus({required BigInt afterRevision});
 
   Future<void> setPaused({required bool paused});
+}
+
+/// Same-machine operations only. The HTTP adapter never receives local paths.
+enum BridgeDesktopAction {
+  status,
+  mount,
+  unmount,
+  text,
+  image,
+  open,
+  copy,
+  reveal,
+}
+
+class BridgeDesktopFile {
+  final String connection;
+  final String source;
+  final String? path;
+  final Uint8List bytes;
+  final String? copyReason;
+  final bool remote;
+  final bool enabled;
+
+  const BridgeDesktopFile({
+    required this.connection,
+    required this.source,
+    this.path,
+    required this.bytes,
+    this.copyReason,
+    required this.remote,
+    required this.enabled,
+  });
+
+  @override
+  int get hashCode =>
+      connection.hashCode ^
+      source.hashCode ^
+      path.hashCode ^
+      bytes.hashCode ^
+      copyReason.hashCode ^
+      remote.hashCode ^
+      enabled.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeDesktopFile &&
+          runtimeType == other.runtimeType &&
+          connection == other.connection &&
+          source == other.source &&
+          path == other.path &&
+          bytes == other.bytes &&
+          copyReason == other.copyReason &&
+          remote == other.remote &&
+          enabled == other.enabled;
+}
+
+class BridgeDesktopRequest {
+  final String threadId;
+  final BridgeDesktopAction action;
+  final String path;
+  final String? document;
+  final String? connection;
+  final String? itemId;
+  final int? index;
+
+  const BridgeDesktopRequest({
+    required this.threadId,
+    required this.action,
+    required this.path,
+    this.document,
+    this.connection,
+    this.itemId,
+    this.index,
+  });
+
+  @override
+  int get hashCode =>
+      threadId.hashCode ^
+      action.hashCode ^
+      path.hashCode ^
+      document.hashCode ^
+      connection.hashCode ^
+      itemId.hashCode ^
+      index.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeDesktopRequest &&
+          runtimeType == other.runtimeType &&
+          threadId == other.threadId &&
+          action == other.action &&
+          path == other.path &&
+          document == other.document &&
+          connection == other.connection &&
+          itemId == other.itemId &&
+          index == other.index;
 }
 
 enum BridgeFileDownloadPhase { downloading, paused, saved, stopped, failed }

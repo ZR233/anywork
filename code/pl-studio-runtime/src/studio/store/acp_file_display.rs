@@ -187,7 +187,7 @@ mod tests {
                     resource: resource.clone(),
                     filename: "chart.png".into(),
                     modality: AttachmentModality::Image,
-                    origin: FileDisplayOrigin::Remote,
+                    origin: FileDisplayOrigin::Remote { document: None },
                 },
                 FileDisplayResult::Failed {
                     filename: "missing.txt".into(),
