@@ -227,7 +227,10 @@ async fn tool_description_examples_execute_verbatim() {
         .skip(1)
         .map(|tail| tail.split_once("\n```").expect("closed Lua example").0)
         .collect();
-    let expected = [["ls -la"], [r"grep -nE 'fn\s+update\(' src/main.rs"]];
+    let expected = [
+        ["ls -la"],
+        ["python3 - <<'PY' || exit $?\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY"],
+    ];
     assert_eq!(blocks.len(), expected.len());
     for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
         let host = CommandMock::default();
@@ -243,6 +246,23 @@ async fn tool_description_examples_execute_verbatim() {
             json!({"status":"exited","code":0,"signal":null})
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn raw_command_example_stops_on_failed_prerequisite() {
+    let host = CommandMock::default();
+    let source = super::RAW_ARGUMENT_EXAMPLE.replacen("python3 -", "false", 1);
+    let result = run_raw(&source, host.clone()).await;
+    assert_eq!(result.error, None);
+    let command = host.0.lock().unwrap()[0].clone();
+    let output = std::process::Command::new("sh")
+        .args(["-c", &format!("{command}\necho should-not-run")])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
 }
 
 #[tokio::test]
@@ -271,6 +291,11 @@ fn leading_arg_marker_without_raw_mode_is_rejected_by_directive_parser() {
 #[tokio::test]
 async fn malformed_literal_compiles_before_any_dispatch_and_raw_retry_is_explicit() {
     for (legacy, command, guidance) in [
+        (
+            "local r = proc.wait(tools.exec{command='echo x'}); print(r.stdout[-500:])",
+            "echo x",
+            "string.sub",
+        ),
         (
             r#"tools.exec{command="side effect"}; return tools.exec{command="grep update\("}"#,
             r"grep update\(",

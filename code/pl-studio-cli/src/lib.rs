@@ -40,6 +40,7 @@ pub const SHUTDOWN_BUDGET_MS: u32 = 30_000;
 pub enum CancellationSignal {
     Interrupt,
     Terminate,
+    Budget(pl_studio_runtime::RunBudgetExceeded),
 }
 
 impl CancellationSignal {
@@ -47,6 +48,7 @@ impl CancellationSignal {
         match self {
             Self::Interrupt => 130,
             Self::Terminate => 143,
+            Self::Budget(_) => 4,
         }
     }
 }
@@ -176,6 +178,10 @@ impl ExecutionReport {
     }
 
     fn observed_outcome(&self) -> Option<ExecutionOutcome> {
+        if matches!(self.signal, Some(CancellationSignal::Budget(_))) && self.observation.is_none()
+        {
+            return Some(ExecutionOutcome::BudgetExceeded);
+        }
         if self.waiting_for_interaction() {
             return Some(ExecutionOutcome::BlockedOnInput);
         }
@@ -210,6 +216,20 @@ impl ExecutionReport {
     }
 
     fn native_execution_error(&self) -> Option<ExecutionErrorV5> {
+        if let Some(CancellationSignal::Budget(reason)) = self.signal
+            && self.observation.is_none()
+        {
+            return Some(ExecutionErrorV5 {
+                stage: if self.submission.is_some() {
+                    ExecutionErrorStage::Turn
+                } else {
+                    ExecutionErrorStage::Startup
+                },
+                code: "runBudgetExceeded".to_string(),
+                message: reason.to_string(),
+                turn_failure: None,
+            });
+        }
         if let Some(error) = &self.error {
             return Some(match error {
                 ExecutionError::Input(err) => ExecutionErrorV5 {
@@ -283,7 +303,32 @@ async fn execute_observed(
     observer: std::sync::Arc<dyn Fn(pl_studio_runtime::StudioStartupStage) + Send + Sync>,
 ) -> ExecutionReport {
     let run_start = Instant::now();
-    let mut signal = std::pin::pin!(signal);
+    let budget = if request.max_inferences.is_some()
+        || request.max_output_tokens.is_some()
+        || request.time_limit.is_some()
+    {
+        let deadline = request
+            .time_limit
+            .map(|seconds| run_start + std::time::Duration::from_secs(u64::from(seconds.get())));
+        let mut budget = pl_studio_runtime::RunBudget::new(request.max_inferences, deadline);
+        if let Some(tokens) = request.max_output_tokens {
+            budget = budget.with_max_output_tokens(tokens);
+        }
+        request.runtime = request.runtime.with_run_budget(budget.clone());
+        Some(budget)
+    } else {
+        None
+    };
+    let mut signal = std::pin::pin!(async {
+        let Some(budget) = budget.as_ref() else {
+            return signal.await;
+        };
+        tokio::select! {
+            biased;
+            caught = signal => caught,
+            reason = budget.exhausted() => CancellationSignal::Budget(reason),
+        }
+    });
     let mut report = ExecutionReport {
         submission: None,
         observation: None,
@@ -450,9 +495,10 @@ async fn execute_observed(
             }
         };
         tokio::select! { biased;
-            result = task => match result {
-                Ok(observation) => report.observation = Some(observation),
-                Err(error) => report.error = Some(ExecutionError::Runtime(error)),
+            result = task => match (budget.as_ref().and_then(pl_studio_runtime::RunBudget::exceeded),result) {
+                (Some(reason), _) => report.signal = Some(CancellationSignal::Budget(reason)),
+                (None, Ok(observation)) => report.observation = Some(observation),
+                (None, Err(error)) => report.error = Some(ExecutionError::Runtime(error)),
             },
             caught = signal.as_mut() => report.signal = Some(caught),
             _ = export_cancelled => {}
@@ -762,6 +808,9 @@ mod tests {
                 mode: pl_studio_runtime::mode::ThreadModeId::auto(),
                 prompt: "must not run".into(),
                 max_model_steps: None,
+                max_inferences: None,
+                max_output_tokens: None,
+                time_limit: None,
                 export: None,
             };
             let report = tokio::time::timeout(

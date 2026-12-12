@@ -55,12 +55,9 @@ pub(crate) fn preview_workflow(
     let mut message = "请选择下一阶段；自然语言条件由操作者判断".to_string();
     for (index, target) in targets.enumerate() {
         let state = machine.state();
-        let run = state.current_run.as_ref().expect("preview has a run");
         let result = machine.apply_transition(
             TransitionInput {
-                expected_run_id: run.run_id.clone(),
-                expected_revision: state.revision,
-                expected_state_id: run.current_state_id.clone(),
+                revision: state.revision,
                 target_state_id: target.clone(),
                 force: false,
                 completion: CompletionInput {

@@ -37,6 +37,9 @@ class AnyworkOptions(InstalledAgentOptions):
     direct_api: Literal["chat-completions", "responses"] | None = None
     mode: str = "mode.auto"
     max_model_steps: int | None = Field(default=None, gt=0)
+    no_subagents: bool = False
+    max_inferences: int | None = Field(default=None, gt=0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
     no_default_user_skills: bool = True
     extra_skill_dirs: list[Path] = Field(default_factory=list)
     history_seed_dir: Path | None = None
@@ -260,6 +263,12 @@ class AnyworkInstalledAgent(BaseInstalledAgent):
             argv.extend(["--reasoning-effort", self.options.reasoning_effort])
         if self.options.max_model_steps is not None:
             argv.extend(["--max-model-steps", str(self.options.max_model_steps)])
+        if self.options.no_subagents:
+            argv.append("--no-subagents")
+        if self.options.max_inferences is not None:
+            argv.extend(["--max-inferences", str(self.options.max_inferences)])
+        if self.options.max_output_tokens is not None:
+            argv.extend(["--max-output-tokens", str(self.options.max_output_tokens)])
         if self.options.no_default_user_skills:
             argv.append("--no-default-user-skills")
         for directory in self.skill_dirs:

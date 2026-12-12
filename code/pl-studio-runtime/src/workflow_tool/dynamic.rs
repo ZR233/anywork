@@ -32,6 +32,35 @@ enum WorkflowPayloadError {
     GraphMismatch,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{source}. {hint}")]
+struct InvalidWorkflowArguments {
+    source: ToolError,
+    hint: &'static str,
+}
+
+impl TransitionInput {
+    pub(crate) fn decode(input: &JsonToolInput<'_>) -> Result<Self, ToolError> {
+        input.decode().map_err(|source| {
+            ToolError::new(InvalidWorkflowArguments {
+                source,
+                hint: "Use {revision, targetStateId, completion: {reason, summary}}. Copy revision from the current workflow snapshot. Provide non-empty reason and summary strings. Optional completion.evidence is a list of strings and force is a boolean.",
+            })
+        })
+    }
+}
+
+impl RestartInput {
+    pub(crate) fn decode(input: &JsonToolInput<'_>) -> Result<Self, ToolError> {
+        input.decode().map_err(|source| {
+            ToolError::new(InvalidWorkflowArguments {
+                source,
+                hint: "Use {revision, reason} with the current workflow revision and a non-empty reason string.",
+            })
+        })
+    }
+}
+
 /// Encodes a product state without exposing its structure to core.
 ///
 /// # Errors
@@ -105,7 +134,7 @@ impl WorkflowOperationKind {
                 super::TOOL_WORKFLOW_TRANSITION,
                 const {
                     pl_agent_tool::checked_tool_description(
-                        "Advance the workflow along an allowed transition.\n\nSet expectedRunId, expectedRevision and expectedStateId from the current workflow snapshot, and targetStateId from the selected outgoing edge. Supply completion={reason=..., summary=..., evidence={...}} with the guard justification and completed result. Call this tool alone. Use force=true only for an intentional override.",
+                        "Advance the workflow along an allowed transition.\n\nCall alone with revision from the current snapshot, targetStateId from allowedTransitions and completion={reason=..., summary=...}. Explain the guard and outcome. Optional completion.evidence is a list of strings. Use force=true only for an intentional override.",
                     )
                 },
                 input_schema_for::<TransitionInput>(),
@@ -115,7 +144,7 @@ impl WorkflowOperationKind {
                 super::TOOL_WORKFLOW_RESTART,
                 const {
                     pl_agent_tool::checked_tool_description(
-                        "Archive the current workflow run and begin a new one.\n\nCall this tool alone.",
+                        "Archive the current workflow run and begin a new one.\n\nCall alone with the current snapshot revision and a non-empty reason.",
                     )
                 },
                 input_schema_for::<RestartInput>(),
@@ -205,7 +234,7 @@ impl Tool for ThreadWorkflowTool {
             WorkflowOperationKind::Transition => json_output(
                 &machine
                     .apply_transition(
-                        input.decode()?,
+                        TransitionInput::decode(&input)?,
                         &identity,
                         hash,
                         crate::studio::unix_seconds(),
@@ -215,7 +244,7 @@ impl Tool for ThreadWorkflowTool {
             WorkflowOperationKind::Restart => json_output(
                 &machine
                     .apply_restart(
-                        input.decode()?,
+                        RestartInput::decode(&input)?,
                         &identity,
                         hash,
                         crate::studio::unix_seconds(),

@@ -57,6 +57,9 @@ def test_direct_options_validation_and_argv_building(tmp_path):
         direct_api_key_env="MY_BENCH_KEY",
         direct_api="responses",
         reasoning_effort="high",
+        no_subagents=True,
+        max_inferences=60,
+        max_output_tokens=90000,
     )
     agent.private = Path("/tmp/anywk-harbor/test-id")
     agent.native = Path("/logs/agent/native")
@@ -64,6 +67,9 @@ def test_direct_options_validation_and_argv_building(tmp_path):
     agent.skill_dirs = []
     argv = agent.command_argv()
     assert "--no-user-config" in argv
+    assert "--no-subagents" in argv
+    assert argv[argv.index("--max-inferences") + 1] == "60"
+    assert argv[argv.index("--max-output-tokens") + 1] == "90000"
     assert "--account" not in argv
     assert ["--provider", "openai-compatible"] == argv[argv.index("--provider") : argv.index("--provider") + 2]
     assert ["--base-url", "https://api.example.com/v1"] == argv[
@@ -117,6 +123,9 @@ def test_direct_job_config_supports_codex_and_anywork_without_leaking_secret(
 
     anywork_cfg = job_config(plan, {"variant": "B", "taskId": "task-1"}, tmp_path, "job-b")
     assert secret not in anywork_cfg.model_dump_json()
+    solo = job_config(plan, {"variant": "S", "taskId": "task-1"}, tmp_path, "job-s")
+    assert not anywork_cfg.agents[0].kwargs["no_subagents"]
+    assert solo.agents[0].kwargs == {**anywork_cfg.agents[0].kwargs, "no_subagents": True}
     assert anywork_cfg.agents[0].kwargs["direct"] is True
     assert anywork_cfg.agents[0].kwargs["direct_api_key_env"] == "CUSTOM_MODEL_KEY"
     assert "config_path" not in anywork_cfg.agents[0].kwargs

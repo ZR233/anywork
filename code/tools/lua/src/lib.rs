@@ -245,24 +245,21 @@ For a shell process, pass the PID from tools.exec to proc.wait:
 return proc.wait(tools.exec{{command="ls -la"}})
 ```
 
-For text with escaping or multiple lines, pass it as a named raw argument:
+For scripts, multiline commands or escapes, put the entire shell command in args.cmd. Embedded ]] ends a Lua [[...]] string early. Keep shell redirection and heredocs inside the raw block. Gate dependent steps with && or || exit $? in POSIX shells. A later success can mask a failed edit.
 ```lua
---! args=raw
-return proc.wait(tools.exec{{command=args.cmd}})
---! arg cmd
-grep -nE 'fn\s+update\(' src/main.rs
+{RAW_ARGUMENT_EXAMPLE}
 ```
 
 Named raw arguments: enable with --! args=raw in the leading directives. After the Lua code, place --! arg NAME on its own line at column 1, followed by raw text. Access the text as args.NAME without Lua quoting or escaping. Names must be distinct ASCII Lua identifiers, not keywords; do not add trailing spaces. A separator consumes the preceding line break; add a blank line if that argument must end with a newline. The last argument extends to EOF. In argument text, add one backslash before a literal --! arg separator line (or before its existing leading backslashes). Arguments are strings; use json.encode/decode for dynamic JSON.
 
 The host provides tools, proc, json and mcp without require. Use mcp.call(name, json_text) for external MCP bindings, with json.encode for dynamic inputs and json.decode to read a non-nil result.
 Use authorized tools for file and shell operations; the Lua VM has no io or os library. tools.exec returns a PID. With proc.wait and proc.ps, check status first: code is available on normal exit and signal when a terminating signal was observed. Absent optional fields are Lua nil; explicit JSON null (such as from json.decode or external tools) is the truthy userdata json.null, so check v == nil or v == json.null instead of relying only on `if not v` when JSON null is possible. A proc.wait observation timeout returns timedOut=true and does not stop the process.
-For parallel commands: local results = parallel({{function() return proc.wait(tools.exec{{command="cat a.txt"}}) end, function() return proc.wait(tools.exec{{command="cat b.txt"}}) end}}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
+For parallel commands: local results = parallel({{function() return proc.wait(tools.exec{{command="cat a.txt"}}) end, function() return proc.wait(tools.exec{{command="cat b.txt"}}) end}}). Use results[1].stdout and results[2].stdout in the original order. Select the last 500 bytes with string.sub(r.stdout, -500) on ASCII output. Lua has no Python slice syntax. Use print or return for selected output. pcall can catch errors and expose observed output.
 For stdin, start the process with tools.exec{{command=..., interactive=true}}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
 Use proc.ps() or tools.list_commands{{}} to find commands opened by this agent, including their pid, original command, resolved cwd, interactive flag, and status. Both accept filters pid, domain, and activeOnly. proc.ps returns an array unless pid is supplied, then it returns one command.
 Pass the returned pid to proc.wait(pid,{{domain?,timeoutMs?}}?), proc.kill(pid,{{domain?}}?), proc.read(pid,fd,{{domain?,cursor?,limit?,encoding?}}?), proc.write(pid,0,data,{{domain?}}?), or proc.close(pid,0,{{domain?}}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
 Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
-Use top-level {task_tool} to read retained original results by task ID. No periodic model wakeups are scheduled by default. Optional leading directives: --! wake_ms=300000 (explicit periodic wakeups; -1 disables), --! timeout_ms=600000 (execution deadline), --! max_output_bytes=32768."#
+A run_code receipt identifies a program. Never pass its task ID to proc.wait. Reuse the task_completed result or read missing output with top-level {task_tool}. No periodic model wakeups are scheduled by default. Optional leading directives: --! wake_ms=300000 (explicit periodic wakeups; -1 disables), --! timeout_ms=600000 (execution deadline), --! max_output_bytes=32768."#
     )
 }
 

@@ -13,6 +13,15 @@ use crate::workflow_tool::{
     WorkflowSessionState, WorkflowStateKind,
 };
 
+/// The revision identifies one snapshot across transitions, restarts and mode changes.
+/// Never reuse a revision, including at the integer limit.
+pub(super) fn next_revision(state: &WorkflowSessionState) -> Result<u64, PureError> {
+    state
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| PureError::ConfigError("workflow revision exhausted".into()))
+}
+
 /// Archives an incompatible run when an idle root Thread changes Mode.
 ///
 /// This operation deliberately does not create the new Mode's initial run. The next root Turn
@@ -41,7 +50,7 @@ pub fn archive_workflow_for_mode_change(
             "Thread Mode changed while idle",
             now,
         )?;
-        state.revision = state.revision.saturating_add(1);
+        state.revision = next_revision(&state)?;
     }
     validate_session_state_size(&state)?;
     Ok(Some(state))

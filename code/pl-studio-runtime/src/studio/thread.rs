@@ -324,13 +324,11 @@ mod tests {
         };
         let step = |machine: &mut WorkflowMachine, from: &str, to: &str, idx: usize| {
             let state = machine.state();
-            let run = state.current_run.as_ref().unwrap();
+            assert_eq!(state.current_run.as_ref().unwrap().current_state_id, from);
             let res = machine
                 .apply_transition(
                     TransitionInput {
-                        expected_run_id: run.run_id.clone(),
-                        expected_revision: state.revision,
-                        expected_state_id: from.into(),
+                        revision: state.revision,
                         target_state_id: to.into(),
                         force: false,
                         completion: CompletionInput {

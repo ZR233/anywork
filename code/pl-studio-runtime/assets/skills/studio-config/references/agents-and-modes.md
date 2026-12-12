@@ -4,15 +4,17 @@ Profiles select child Agent behavior and backend. Work modes define the root
 Thread's workflow. They are separate file types, not interchangeable role settings.
 
 Built-in root roles own user communication, architecture, delegation and the final
-delivery decision. Concrete engineering work, including small changes, is delegated.
-Native and ACP roots share these semantics; backend-specific instructions only adapt
+delivery decision. Handle simple changes directly. Delegate independent work when
+the expected benefit justifies preparation, coordination and verification.
+Native and ACP roots share these semantics. Backend-specific instructions only adapt
 the tool, channel and runtime contracts. Implementers default to quick scoped static
 or compile checks and necessary critical-logic black-box tests. Once the whole change
-is stable, an independent reviewer performs change-related tests and, where feasible
-and useful, hands-on checks. This does not disable CI or override explicit user requests.
+is stable, verify the affected behavior, using independent review when warranted.
+Reuse applicable checks and supplement gaps with hands-on evidence where useful.
+This does not disable CI or override explicit user requests.
 
 In automatic delegation, roles do not prescribe model tiers. Use the current catalog
-and `subagent-workflow`; simple exploration should compare suitable lightweight models,
+and `subagent-workflow` as needed. Compare suitable lightweight models for exploration,
 with concrete reasons for a more expensive model or higher effort. Existing child
 routes remain frozen. These defaults do not require a new configuration key.
 

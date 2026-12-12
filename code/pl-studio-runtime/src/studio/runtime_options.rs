@@ -62,6 +62,9 @@ pub struct StudioRuntimeOptions {
     pub host_mcp_source: HostMcpSource,
     /// How this startup treats the product-owned builtin resource directory.
     pub builtin_resources: BuiltinResourcePolicy,
+    /// Host policy for this invocation only. Applies to all delegation paths.
+    pub disable_subagents: bool,
+    pub run_budget: Option<crate::RunBudget>,
     /// Optional host-selected SSH configuration; explicit handles also reach OpenSSH via `-F`.
     pub ssh_config: Option<crate::SshConfigFile>,
     /// Optional bounded run export handle attached before runtime assembly.
@@ -79,6 +82,8 @@ impl StudioRuntimeOptions {
             helper_source: RemoteHelperSource::External,
             host_mcp_source: HostMcpSource::External,
             builtin_resources: BuiltinResourcePolicy::default(),
+            disable_subagents: false,
+            run_budget: None,
             ssh_config: None,
             run_export: None,
         }
@@ -115,6 +120,12 @@ impl StudioRuntimeOptions {
         self
     }
 
+    /// Apply one shared budget to all native requests in this host invocation.
+    pub fn with_run_budget(mut self, budget: crate::RunBudget) -> Self {
+        self.run_budget = Some(budget);
+        self
+    }
+
     /// Attaches a host-owned run exporter for trace, usage, and shutdown result export.
     pub fn with_run_export(
         mut self,
@@ -135,6 +146,8 @@ pub(super) struct ResolvedRuntimeOptions {
     pub helper_source: RemoteHelperSource,
     pub host_mcp_source: HostMcpSource,
     pub builtin_resources: BuiltinResourcePolicy,
+    pub disable_subagents: bool,
+    pub run_budget: Option<crate::RunBudget>,
     pub ssh_config: Option<crate::SshConfigFile>,
     pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
 }
@@ -158,6 +171,8 @@ impl StudioRuntimeOptions {
             helper_source: self.helper_source,
             host_mcp_source: self.host_mcp_source,
             builtin_resources: self.builtin_resources,
+            disable_subagents: self.disable_subagents,
+            run_budget: self.run_budget,
             ssh_config: self.ssh_config,
             run_export: self.run_export,
         })

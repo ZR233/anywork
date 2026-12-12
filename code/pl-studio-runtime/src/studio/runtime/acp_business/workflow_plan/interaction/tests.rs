@@ -300,12 +300,7 @@ async fn owner_in_planning(dir: &Path) -> Result<Arc<AcpWorkflowPlanOwner>> {
     let planning = owner
         .workflow_transition(
             crate::workflow_tool::machine::TransitionInput {
-                expected_run_id: workflow["runId"]
-                    .as_str()
-                    .context("workflow run ID")?
-                    .into(),
-                expected_revision: workflow["revision"].as_u64().context("workflow revision")?,
-                expected_state_id: "triage".into(),
+                revision: workflow["revision"].as_u64().context("workflow revision")?,
                 target_state_id: "planning".into(),
                 force: true,
                 completion: crate::workflow_tool::machine::CompletionInput {

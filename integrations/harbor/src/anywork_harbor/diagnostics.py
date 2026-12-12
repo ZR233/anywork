@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal, localcontext
 from pathlib import Path
 
@@ -123,27 +123,174 @@ def _sum_present_ints(values: list[int | None]) -> int | None:
     return sum(present) if present else None
 
 
+def _core_attempt(call_id: str) -> str | None:
+    """Decode pl_model_wire::scoped_call_id, whose lengths count UTF-8 bytes."""
+    if not call_id.startswith("model-call:"):
+        return None
+    size, _, body = call_id.removeprefix("model-call:").encode().partition(b":")
+    if not size.isdigit() or len(size) > len(str(len(body))):
+        return None
+    end = int(size)
+    if not end or body[end : end + 1] != b":":
+        return None
+    provider_size, delimiter, provider_id = body[end + 1 :].partition(b":")
+    if delimiter and str(len(provider_id)).encode() == provider_size:
+        return body[:end].decode()
+    return None
+
+
+def inference_links(events: list[dict]) -> dict[tuple[str, str], str]:
+    """Associate History attempts with their final billed generation, independent of flush order."""
+    latest = {}
+    for event in events:
+        if event["type"] != "inferenceFinished":
+            continue
+        bill = event["data"]["billing"]
+        attempt = bill.get("attempt")
+        if attempt:
+            key = event["threadId"], attempt["coreAttemptId"]
+            if key not in latest or latest[key][0] < attempt["generation"]:
+                latest[key] = (attempt["generation"], bill["inferenceId"])
+    return {key: value for key, (_, value) in latest.items()}
+
+
+def completion_inference(event: dict, payload: dict, links: dict) -> str | None:
+    header = event["data"]["header"]["event"]
+    attempt = header.get("attemptId")
+    if event["data"]["atom"]["entityKind"] == "inference":
+        attempt = payload.get("data", {}).get("inferenceId")
+    if not attempt and header.get("callId"):
+        attempt = _core_attempt(header["callId"])
+    return links.get((event["threadId"], attempt), attempt)
+
+
+def _priced_usage(usage: dict, model: str | None, pricing: PricingTable | None) -> dict:
+    reference = None
+    if pricing:
+        reference = pricing.estimate_tokens_usd(
+            model,
+            input_tokens=usage.get("inputTokens"),
+            output_tokens=usage.get("outputTokens"),
+            cached_input_tokens=usage.get("cacheReadTokens"),
+            cache_write_tokens=usage.get("cacheWriteTokens"),
+        )
+    return {"usage": usage, "referenceUsd": reference}
+
+
+def _usage_summary(inferences: list[dict]) -> dict:
+    def total(field):
+        return _sum_optional_ints([inf["usage"].get(field) for inf in inferences])
+
+    input_tokens = total("inputTokens")
+    cached = total("cacheReadTokens")
+    output = total("outputTokens")
+    tokens = total("totalTokens")
+    if tokens is None and input_tokens is not None and output is not None:
+        tokens = input_tokens + output
+    known = [inf["referenceUsd"] for inf in inferences if inf["referenceUsd"] is not None]
+    known_cost = decimal_text(sum_decimal(known)) if known else None
+    return {
+        "tokens": {
+            "input": input_tokens,
+            "cachedInput": cached,
+            "cacheWrite": total("cacheWriteTokens"),
+            "output": output,
+            "reasoning": total("reasoningTokens"),
+            "total": tokens,
+            "cacheHitRate": _ratio(cached, input_tokens)
+            if input_tokens and cached is not None
+            else None,
+        },
+        "referenceCostUsd": known_cost if len(known) == len(inferences) else None,
+        "knownReferenceCostUsd": known_cost,
+    }
+
+
+def _call_totals(counts: Counter) -> dict:
+    return {
+        key: counts[key]
+        for key in (
+            "modelToolCalls",
+            "nestedToolCalls",
+            "unattributedToolCalls",
+            "backgroundHandoffs",
+            "succeededCalls",
+            "failedCalls",
+            "deniedCalls",
+            "cancelledCalls",
+            "interruptedCalls",
+            "execCalls",
+            "repeatedExecCommands",
+            "explicitWaitCalls",
+            "agentOnceCalls",
+        )
+    }
+
+
+def _discovery_metrics(root: list[dict]) -> dict:
+    # 根线程（主代理）推理级分析：discover-only 请求比例、费用占比、discover -> run_code 往返
+    root_main_infs = [inf for inf in root if not inf["auxiliary"]]
+    discover_only_infs = [
+        inf
+        for inf in root_main_infs
+        if inf["tools"] and all(name == "discover_tools" for name in inf["tools"])
+    ]
+    discover_only_count = len(discover_only_infs)
+    discover_only_ratio = _ratio(discover_only_count, len(root_main_infs))
+
+    # 费用占比优先使用同笔推理的原生 Standard USD；缺失时回退参考单价估算 USD（口径保持同批一致）
+    discover_cost_share: float | None = None
+    if root_main_infs:
+        for metric in ("standardUsd", "referenceUsd"):
+            if all(inf[metric] is not None for inf in root_main_infs):
+                total_root_cost = sum_decimal(inf[metric] for inf in root_main_infs)
+                disc_cost = sum_decimal(inf[metric] for inf in discover_only_infs)
+                discover_cost_share = _ratio(disc_cost, total_root_cost)
+                break
+
+    discover_then_run_code = 0
+    tool_bearing_root = [inf for inf in root_main_infs if inf["tools"]]
+    for previous, current in itertools.pairwise(tool_bearing_root):
+        if "discover_tools" in previous["tools"] and "run_code" in current["tools"]:
+            discover_then_run_code += 1
+
+    return {
+        "discoverOnlyInferences": discover_only_count,
+        "discoverOnlyInferenceRatio": discover_only_ratio,
+        "discoverCostShare": discover_cost_share,
+        "discoverThenRunCodePairs": discover_then_run_code,
+    }
+
+
 def extract_native_metrics(
     artifacts: RunArtifacts,
     pricing: PricingTable | None = None,
 ) -> dict:
     """从已校验的原生 Run Export 提取 Token、参考费用与 Harness 诊断指标。"""
-    root_thread_id = (artifacts.result or {}).get("rootThreadId")
-    if root_thread_id is None:
-        for event in artifacts.events:
-            if event["type"] == "agentRegistered" and event["data"].get("parentThreadId") is None:
-                root_thread_id = event["data"]["threadId"]
-                break
+    root_thread_id = None
+    call_starts = {}
 
     prefix_gen: dict[str, int] = defaultdict(int)
+    links = inference_links(artifacts.events)
     inferences: dict[tuple[str, str], dict] = {}
-    root_inference_order: list[tuple[str, str]] = []
+    members = {}
+    thread_inferences = defaultdict(list)
     compaction_events = 0
 
     for event in artifacts.events:
         etype = event["type"]
         thread_id = event.get("threadId")
-        if etype == "inferenceFinished" and thread_id:
+        if etype == "agentRegistered":
+            members[thread_id] = event["data"]
+            if event["data"]["parentThreadId"] is None:
+                root_thread_id = thread_id
+        elif etype == "executionLifecycle":
+            # Nested tools may lack atom.startedAt but still have a tool_called fact.
+            for fact in event["data"]["facts"]:
+                tool = fact["head"].get("tool")
+                if fact["eventKind"] == "tool_called" and tool:
+                    call_starts[thread_id, tool["callId"]] = fact["occurredAt"]
+        elif etype == "inferenceFinished" and thread_id:
             data = event["data"]
             bill = data["billing"]
             inference_id = bill["inferenceId"]
@@ -155,42 +302,27 @@ def extract_native_metrics(
             usage = (bill.get("accounting") or {}).get("usage") or {}
             costs = (bill.get("accounting") or {}).get("costs") or {}
             std_usd = assessment_usd(costs.get("standard"))
-            ref_usd = (
-                pricing.estimate_tokens_usd(
-                    bill.get("modelId"),
-                    input_tokens=usage.get("inputTokens"),
-                    output_tokens=usage.get("outputTokens"),
-                    cached_input_tokens=usage.get("cacheReadTokens"),
-                    cache_write_tokens=usage.get("cacheWriteTokens"),
-                )
-                if pricing
-                else None
-            )
-            key = (thread_id, inference_id)
-            if key not in inferences:
-                inferences[key] = {
-                    "threadId": thread_id,
-                    "inferenceId": inference_id,
-                    "generation": prefix_gen[thread_id],
-                    "auxiliary": bool(data.get("auxiliary")),
-                    "purpose": bill.get("purpose"),
-                    "modelId": bill.get("modelId"),
-                    "usage": usage,
-                    "standardUsd": std_usd,
-                    "referenceUsd": ref_usd,
-                    "tools": [],
-                }
-                if thread_id == root_thread_id:
-                    root_inference_order.append(key)
-        elif etype == "executionLifecycle":
-            kind = (event.get("data") or {}).get("kind")
-            if kind == "compaction":
-                compaction_events += 1
+            # RunArtifacts already rejects duplicate bills within one thread.
+            inference = {
+                "generation": bill.get("promptGeneration") or prefix_gen[thread_id],
+                "auxiliary": data["auxiliary"],
+                **_priced_usage(usage, bill.get("modelId"), pricing),
+                "standardUsd": std_usd,
+                "responseMs": (bill.get("timing") or {}).get("responseMillis"),
+                "tools": [],
+            }
+            inferences[thread_id, inference_id] = inference
+            thread_inferences[thread_id].append(inference)
 
     # 扫描 tool completion，按 (threadId, attemptId) 归属到对应推理并核对同前缀代次重复 discover_tools
     seen_discover: set[tuple[str, int, str, str]] = set()
-    tool_calls = 0
-    tool_error_calls = 0
+    calls = set()
+    handoffs = set()
+    counts = defaultdict(Counter)
+    commands = defaultdict(set)
+    wait_times = defaultdict(list)
+    once_times = defaultdict(list)
+    exec_times = defaultdict(list)
     discover_calls = 0
     discover_list_calls = 0
     discover_details_calls = 0
@@ -207,25 +339,63 @@ def extract_native_metrics(
         payload = original.payload
         if payload.get("type") != "tool":
             continue
-        thread_id = event.get("threadId") or ""
-        attempt_id = (event.get("source") or {}).get("attemptId") or (
-            event["data"]["header"]["event"].get("attemptId")
-        )
-        invocation = (payload.get("data") or {}).get("invocation") or {}
-        tool_name = (
-            invocation.get("name")
-            or event["data"]["header"]["event"].get("toolName")
-            or ""
-        )
-        state = (payload.get("data") or {}).get("state") or {}
-        state_kind = state.get("kind")
-        tool_calls += 1
-        if state_kind is not None and state_kind != "succeeded":
-            tool_error_calls += 1
-
-        inf = inferences.get((thread_id, attempt_id)) if attempt_id else None
-        if inf is not None:
-            inf["tools"].append(tool_name)
+        thread_id = event["threadId"]
+        atom = event["data"]["atom"]
+        tool = atom.get("tool")
+        if not tool:
+            continue
+        call_id, tool_name = tool["callId"], tool["name"]
+        key = thread_id, call_id
+        thread_counts = counts[thread_id]
+        state = (payload.get("data", {}).get("state") or {}).get("kind")
+        if state == "backgroundStarted":
+            if key not in handoffs:
+                handoffs.add(key)
+                thread_counts["backgroundHandoffs"] += 1
+            continue
+        if key in calls or state not in {
+            "succeeded",
+            "failed",
+            "cancelled",
+            "denied",
+            "interrupted",
+        }:
+            continue
+        calls.add(key)
+        thread_counts[state + "Calls"] += 1
+        if atom.get("wait") or tool_name == "agent_once":
+            once = tool_name == "agent_once"
+            thread_counts["agentOnceCalls" if once else "explicitWaitCalls"] += 1
+            start = call_starts.get(key, atom.get("startedAt"))
+            finish = atom.get("finishedAt")
+            durations = once_times if once else wait_times
+            durations[thread_id].append(
+                finish - start
+                if start is not None and finish is not None and finish >= start
+                else None
+            )
+        if tool_name == "exec":
+            thread_counts["execCalls"] += 1
+            exec_times[thread_id].append(payload.get("durationMs"))
+            command = payload.get("command")
+            if isinstance(command, str) and command:
+                # Count identical command text only; never expose command content or assume
+                # the files it reads are unchanged.
+                digest = hashlib.sha256(command.encode()).digest()
+                if digest in commands[thread_id]:
+                    thread_counts["repeatedExecCommands"] += 1
+                commands[thread_id].add(digest)
+        inf = None
+        if call_id.startswith("nested:"):
+            thread_counts["nestedToolCalls"] += 1
+        else:
+            inference_id = completion_inference(event, payload, links)
+            inf = inferences.get((thread_id, inference_id))
+            if inf is not None:
+                thread_counts["modelToolCalls"] += 1
+                inf["tools"].append(tool_name)
+            else:
+                thread_counts["unattributedToolCalls"] += 1
 
         if tool_name == "discover_tools":
             discover_calls += 1
@@ -234,7 +404,9 @@ def extract_native_metrics(
                 discover_list_calls += 1
             elif op == "details":
                 discover_details_calls += 1
-            generation = inf["generation"] if inf is not None else prefix_gen[thread_id]
+            if inf is None or state != "succeeded":
+                continue
+            generation = inf["generation"]
             fingerprint = (
                 thread_id,
                 generation,
@@ -248,76 +420,38 @@ def extract_native_metrics(
         elif tool_name == "run_code":
             run_code_calls += 1
 
-    # 根线程（主代理）推理级分析：discover-only 请求比例、费用占比、discover -> run_code 往返
-    root_main_infs = [
-        inferences[key] for key in root_inference_order if not inferences[key]["auxiliary"]
-    ]
-    discover_only_infs = [
-        inf
-        for inf in root_main_infs
-        if inf["tools"] and all(name == "discover_tools" for name in inf["tools"])
-    ]
-    discover_only_count = len(discover_only_infs)
-    discover_only_ratio = _ratio(discover_only_count, len(root_main_infs))
-
-    # 费用占比优先使用同笔推理的原生 Standard USD；缺失时回退参考单价估算 USD（口径保持同批一致）
-    discover_cost_share: float | None = None
-    if root_main_infs:
-        if all(inf["standardUsd"] is not None for inf in root_main_infs):
-            total_root_cost = sum_decimal(inf["standardUsd"] for inf in root_main_infs)
-            disc_cost = sum_decimal(inf["standardUsd"] for inf in discover_only_infs)
-            discover_cost_share = _ratio(disc_cost, total_root_cost)
-        elif all(inf["referenceUsd"] is not None for inf in root_main_infs):
-            total_root_cost = sum_decimal(inf["referenceUsd"] for inf in root_main_infs)
-            disc_cost = sum_decimal(inf["referenceUsd"] for inf in discover_only_infs)
-            discover_cost_share = _ratio(disc_cost, total_root_cost)
-
-    discover_then_run_code = 0
-    tool_bearing_root = [inf for inf in root_main_infs if inf["tools"]]
-    for previous, current in itertools.pairwise(tool_bearing_root):
-        if "discover_tools" in previous["tools"] and "run_code" in current["tools"]:
-            discover_then_run_code += 1
-
-    # Token 与参考费用汇总（全树去重：inferences 字典本身已按 (threadId, inferenceId) 去重）
     all_infs = list(inferences.values())
-    input_tokens = _sum_optional_ints([inf["usage"].get("inputTokens") for inf in all_infs])
-    cached_tokens = _sum_optional_ints([inf["usage"].get("cacheReadTokens") for inf in all_infs])
-    cache_write_tokens = _sum_optional_ints(
-        [inf["usage"].get("cacheWriteTokens") for inf in all_infs]
-    )
-    output_tokens = _sum_optional_ints([inf["usage"].get("outputTokens") for inf in all_infs])
-    reasoning_tokens = _sum_optional_ints([inf["usage"].get("reasoningTokens") for inf in all_infs])
-    total_tokens = _sum_optional_ints([inf["usage"].get("totalTokens") for inf in all_infs])
-    if total_tokens is None and input_tokens is not None and output_tokens is not None:
-        total_tokens = input_tokens + output_tokens
-
-    cache_hit_rate = (
-        _ratio(cached_tokens, input_tokens)
-        if cached_tokens is not None and input_tokens is not None and input_tokens > 0
-        else None
-    )
-
-    ref_values = [inf["referenceUsd"] for inf in all_infs]
-    known_ref = [v for v in ref_values if v is not None]
-    reference_usd = (
-        decimal_text(sum_decimal(known_ref))
-        if all_infs and len(known_ref) == len(all_infs)
-        else None
-    )
-    known_reference_usd = decimal_text(sum_decimal(known_ref)) if known_ref else None
-
+    totals = Counter()
+    threads = []
+    exec_frequencies = Counter()
+    for thread, member in members.items():
+        totals.update(counts[thread])
+        exec_frequencies.update(commands[thread])
+        records = thread_inferences[thread]
+        threads.append(
+            {
+                "threadId": thread,
+                "role": member.get("role"),
+                "parentThreadId": member.get("parentThreadId"),
+                "inferences": len(records),
+                **_usage_summary(records),
+                **_call_totals(counts[thread]),
+                # Summed durations can overlap. Never infer parent wait from a silent interval.
+                "sumExplicitWaitMs": _sum_optional_ints(wait_times[thread]),
+                "sumAgentOnceMs": _sum_optional_ints(once_times[thread]),
+                "sumExecMs": _sum_optional_ints(exec_times[thread]),
+                "sumModelResponseMs": _sum_optional_ints([r["responseMs"] for r in records]),
+            }
+        )
+    tool_calls = len(calls)
+    tool_error_calls = totals["failedCalls"]
     return {
-        "tokens": {
-            "input": input_tokens,
-            "cachedInput": cached_tokens,
-            "cacheWrite": cache_write_tokens,
-            "output": output_tokens,
-            "reasoning": reasoning_tokens,
-            "total": total_tokens,
-            "cacheHitRate": cache_hit_rate,
+        **_usage_summary(all_infs),
+        "collaboration": {
+            **_call_totals(totals),
+            "commandsAcrossThreads": sum(n > 1 for n in exec_frequencies.values()),
+            "threads": threads,
         },
-        "referenceCostUsd": reference_usd,
-        "knownReferenceCostUsd": known_reference_usd,
         "diagnostics": {
             "inferences": len(all_infs),
             "toolCalls": tool_calls,
@@ -327,10 +461,7 @@ def extract_native_metrics(
             "discoverListCalls": discover_list_calls,
             "discoverDetailsCalls": discover_details_calls,
             "redundantDiscoverCalls": redundant_discover_calls,
-            "discoverOnlyInferences": discover_only_count,
-            "discoverOnlyInferenceRatio": discover_only_ratio,
-            "discoverCostShare": discover_cost_share,
-            "discoverThenRunCodePairs": discover_then_run_code,
+            **_discovery_metrics(thread_inferences[root_thread_id]),
             "runCodeCalls": run_code_calls,
             "compactionCount": compaction_events,
         },
@@ -344,82 +475,18 @@ def extract_baseline_metrics(
     pricing: PricingTable | None = None,
 ) -> dict:
     """从 Harbor 基线（如 Codex）的 AgentContext 与 ATIF trajectory.json 提取对齐指标。"""
-    tokens = empty_tokens()
     diagnostics = empty_diagnostics()
-    ref_usd: str | None = None
-    known_ref_usd: str | None = None
-
+    charges = []
     if context is not None:
-        model_usage = context.model_usage or {}
-        if model_usage:
-            inputs: list[int | None] = []
-            cached: list[int | None] = []
-            outputs: list[int | None] = []
-            ref_parts: list[str | None] = []
-            for model_name, usage in model_usage.items():
-                in_tok = getattr(usage, "n_input_tokens", None)
-                ca_tok = getattr(usage, "n_cache_tokens", None)
-                out_tok = getattr(usage, "n_output_tokens", None)
-                inputs.append(in_tok)
-                cached.append(ca_tok)
-                outputs.append(out_tok)
-                ref_parts.append(
-                    pricing.estimate_tokens_usd(
-                        model_name or default_model,
-                        input_tokens=in_tok,
-                        output_tokens=out_tok,
-                        cached_input_tokens=ca_tok,
-                    )
-                    if pricing
-                    else None
-                )
-            total_in = _sum_optional_ints(inputs)
-            total_cached = _sum_optional_ints(cached)
-            total_out = _sum_optional_ints(outputs)
-            tokens.update(
-                input=total_in,
-                cachedInput=total_cached,
-                output=total_out,
-                total=(total_in + total_out) if (total_in is not None and total_out is not None) else None,
-                cacheHitRate=(
-                    _ratio(total_cached, total_in)
-                    if total_cached is not None and total_in is not None and total_in > 0
-                    else None
-                ),
-            )
-            known = [v for v in ref_parts if v is not None]
-            known_ref_usd = decimal_text(sum_decimal(known)) if known else None
-            if ref_parts and len(known) == len(ref_parts):
-                ref_usd = known_ref_usd
-        else:
-            in_tok = getattr(context, "n_input_tokens", None)
-            ca_tok = getattr(context, "n_cache_tokens", None)
-            out_tok = getattr(context, "n_output_tokens", None)
-            if in_tok is not None or out_tok is not None:
-                tokens.update(
-                    input=in_tok,
-                    cachedInput=ca_tok,
-                    output=out_tok,
-                    total=(in_tok + out_tok) if (in_tok is not None and out_tok is not None) else None,
-                    cacheHitRate=(
-                        _ratio(ca_tok, in_tok)
-                        if ca_tok is not None and in_tok is not None and in_tok > 0
-                        else None
-                    ),
-                )
-                est = (
-                    pricing.estimate_tokens_usd(
-                        default_model,
-                        input_tokens=in_tok,
-                        output_tokens=out_tok,
-                        cached_input_tokens=ca_tok,
-                    )
-                    if pricing
-                    else None
-                )
-                ref_usd = est
-                known_ref_usd = est
-
+        usage_by_model = context.model_usage or {default_model: context}
+        for model_name, counters in usage_by_model.items():
+            usage = {
+                "inputTokens": getattr(counters, "n_input_tokens", None),
+                "cacheReadTokens": getattr(counters, "n_cache_tokens", None),
+                "outputTokens": getattr(counters, "n_output_tokens", None),
+            }
+            charges.append(_priced_usage(usage, model_name or default_model, pricing))
+    metrics = _usage_summary(charges)
     trajectory_path = agent_dir / "trajectory.json"
     if trajectory_path.is_file():
         try:
@@ -427,17 +494,16 @@ def extract_baseline_metrics(
             steps = trajectory.get("steps") or []
             agent_steps = [s for s in steps if isinstance(s, dict) and s.get("source") == "agent"]
             tool_count = sum(len(s.get("tool_calls") or []) for s in agent_steps)
-            diagnostics["inferences"] = len(agent_steps)
+            diagnostics["inferences"] = sum(step.get("llm_call_count", 1) for step in agent_steps)
             diagnostics["toolCalls"] = tool_count
+            extra = (trajectory.get("final_metrics") or {}).get("extra") or {}
+            reasoning = extra.get("reasoning_output_tokens")
+            if type(reasoning) is int and reasoning >= 0:
+                metrics["tokens"]["reasoning"] = reasoning
         except (OSError, ValueError, TypeError):
             pass
 
-    return {
-        "tokens": tokens,
-        "referenceCostUsd": ref_usd,
-        "knownReferenceCostUsd": known_ref_usd,
-        "diagnostics": diagnostics,
-    }
+    return {**metrics, "diagnostics": diagnostics}
 
 
 def aggregate_tokens(records: list[dict]) -> dict:
@@ -471,7 +537,8 @@ def aggregate_diagnostics(records: list[dict]) -> dict:
     items = [r.get("diagnostics") or empty_diagnostics() for r in records]
     inferences = _sum_present_ints([d.get("inferences") for d in items])
     tool_calls = _sum_present_ints([d.get("toolCalls") for d in items])
-    tool_errors = _sum_present_ints([d.get("toolErrorCalls") for d in items])
+    # Baseline trajectories without terminal status cannot contribute zero errors.
+    tool_errors = _sum_optional_ints([d.get("toolErrorCalls") for d in items])
     discover_calls = _sum_present_ints([d.get("discoverToolsCalls") for d in items])
     discover_list = _sum_present_ints([d.get("discoverListCalls") for d in items])
     discover_details = _sum_present_ints([d.get("discoverDetailsCalls") for d in items])
@@ -481,9 +548,7 @@ def aggregate_diagnostics(records: list[dict]) -> dict:
     run_code = _sum_present_ints([d.get("runCodeCalls") for d in items])
     compactions = _sum_present_ints([d.get("compactionCount") for d in items])
 
-    cost_shares = [
-        d["discoverCostShare"] for d in items if d.get("discoverCostShare") is not None
-    ]
+    cost_shares = [d["discoverCostShare"] for d in items if d.get("discoverCostShare") is not None]
     ratio_values = [
         d["discoverOnlyInferenceRatio"]
         for d in items

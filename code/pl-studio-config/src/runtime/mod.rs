@@ -40,6 +40,8 @@ pub struct ConfigRuntime {
     settings_observer: Arc<Mutex<Vec<Arc<dyn SettingsCommitObserver>>>>,
     /// 配置 owner 持有的 canonical Agent Profiles 资源；命令路径扫描，查询只读缓存。
     profiles: AgentProfilesResource,
+    disable_subagents: bool,
+    run_budget: Option<pl_model::runtime::RunBudget>,
     acp: super::AcpDefinitionsResource,
     /// 配置 owner 持有的按环境作用域组织的单文件 MCP 配置目录资源。
     mcp_catalog: McpCatalogResource,
@@ -304,6 +306,22 @@ pub use pl_studio_config::ConfigRuntimeError;
 type ConfigRuntimeResult<T> = std::result::Result<T, ConfigRuntimeError>;
 
 impl ConfigRuntime {
+    /// Apply the invocation's delegation policy before distributing runtime handles.
+    pub fn with_subagents_disabled(mut self, disabled: bool) -> Self {
+        self.disable_subagents = disabled;
+        self
+    }
+
+    pub fn subagents_disabled(&self) -> bool {
+        self.disable_subagents
+    }
+
+    /// Keep execution limits out of the persisted settings and model route identity.
+    pub fn with_run_budget(mut self, budget: Option<pl_model::runtime::RunBudget>) -> Self {
+        self.run_budget = budget;
+        self
+    }
+
     /// Binds each new provider request to the current account/model admission state.
     /// Existing in-flight requests retain their frozen route; only new requests are rejected.
     pub fn bind_model_route(
@@ -313,16 +331,18 @@ impl ConfigRuntime {
         let state = self.state.clone();
         let account_id = route.account_id.clone();
         let model_id = route.model.base.slug.clone();
-        Ok(
-            pl_model::runtime::from_route(route)?.with_request_admission(Arc::new(move || {
-                let state = state.read().map_err(|_| config_runtime_poisoned())?;
-                state
-                    .snapshot
-                    .config
-                    .models
-                    .validate_model_selection(&account_id, &model_id)
-            })),
-        )
+        let mut runtime = pl_model::runtime::from_route(route)?;
+        if let Some(budget) = &self.run_budget {
+            runtime = runtime.with_run_budget(budget.clone());
+        }
+        Ok(runtime.with_request_admission(Arc::new(move || {
+            let state = state.read().map_err(|_| config_runtime_poisoned())?;
+            state
+                .snapshot
+                .config
+                .models
+                .validate_model_selection(&account_id, &model_id)
+        })))
     }
 
     /// 本 owner 使用的内置 Agent 目录端口；保留 ID 与系统 Profile 判定共用同一份事实。
@@ -452,6 +472,8 @@ impl ConfigRuntime {
                 observations,
             })),
             profiles,
+            disable_subagents: false,
+            run_budget: None,
             acp,
             mcp_catalog,
             modes,

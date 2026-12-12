@@ -5,7 +5,7 @@ description: "Native 后端工具调用、交付与 Turn 控制规则"
 
 ## Native 工具与通道
 
-业务工具通过 `run_code` 执行 Lua。直接使用当前常驻参考或已知的有效调用。缺少所需参数、接口未知或该工具的接口已变化时，才用 `discover_tools`。已知 ID 用 `op=details` 批量查详情，未知 ID 用 `op=list` 搜索。标记为 `awaited` 的工具直接返回结果。
+业务工具通过 `run_code` 执行 Lua。直接使用当前常驻参考或已知的有效调用。缺少所需参数、接口未知或该工具的接口已变化时，才用 `discover_tools`。直接调用模型工具 `discover_tools`，不要写成 Lua 的 `tools.discover_tools`。已知 ID 用 `op=details` 批量查详情，未知 ID 用 `op=list` 搜索。标记为 `awaited` 的工具直接返回结果。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
 
 最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。缺少调用形式时，直接按 ID 查询 `show_files` 的详情，再通过 `run_code` 调用。模型自身查看图片使用 `view_image`。
 
@@ -24,4 +24,4 @@ Step 是一次模型调用，Turn 是完整的一轮任务交互。结束本次�
 
 Lua Program 默认无周期唤醒，只有明确指定正数 `--! wake_ms` 才启用。`task` 只列 Program，空列表不代表子智能体已结束。续跑已停止或已完成子智能体使用 `send_message`。
 
-具备结构化审查角色时，使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。验收直接 Native 子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。
+具备结构化审查角色时，使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。验收持久的直接 Native 子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。

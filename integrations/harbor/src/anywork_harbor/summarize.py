@@ -22,6 +22,8 @@ from .diagnostics import (
 )
 from .pricing import PricingTable
 
+COMPARISONS = (("A", "B"), ("B", "C"), ("C", "D"), ("S", "B"), ("A", "S"))
+
 
 def _duration(value):
     if value is None or value.started_at is None or value.finished_at is None:
@@ -216,6 +218,7 @@ def _read_trial(
         "costs": costs,
         "tokens": extracted["tokens"],
         "diagnostics": extracted["diagnostics"],
+        "collaboration": extracted.get("collaboration"),
         # 外部基线的单费用不证明 standard/actual 类别，只保留原始诊断，不重定价。
         "baselineReportedCostUsd": str(context.cost_usd)
         if baseline and context and context.cost_usd is not None
@@ -250,7 +253,13 @@ def _read_trial(
         "timedOut": any("Timeout" in error for error in errors),
         "trialResultPath": str(path),
     }
-    if slot.get("variant") == "B":
+    if slot.get("variant") == "S":
+        members = (result["collaboration"] or {}).get("threads", [])
+        if len(members) != 1 or members[0]["parentThreadId"] is not None:
+            result["rewardValid"] = False
+            result["invalidReason"].append("soloThreadCountMismatch")
+            result["artifactValidation"] = "failed"
+    if slot.get("variant") in ("B", "S"):
         is_direct = plan.get("connectionMode") == "direct"
         mismatches = [
             model
@@ -407,7 +416,7 @@ def summarize(source: Path, output: Path):
     output.mkdir(parents=True, exist_ok=False)
     comparisons = [
         paired_bootstrap(records, left, right, plan["passThreshold"])
-        for left, right in (("A", "B"), ("B", "C"), ("C", "D"))
+        for left, right in COMPARISONS
         if left in plan["variants"] and right in plan["variants"]
     ]
     grouped = {

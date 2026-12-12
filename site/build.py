@@ -205,7 +205,7 @@ def _validate_history_report(report: object, source: Path) -> dict:
         v_missing = REQUIRED_VARIANT_KEYS - set(variant.keys())
         if v_missing:
             raise ValueError(f"Variant missing keys {sorted(v_missing)} in {source}")
-        if variant["variant"] not in ("A", "B", "C", "D"):
+        if variant["variant"] not in ("A", "B", "C", "D", "S"):
             raise ValueError(f"Invalid variant '{variant['variant']}' in {source}")
         if variant["connectionMode"] not in ("direct", "profile", "baseline"):
             raise ValueError(f"Invalid connectionMode '{variant['connectionMode']}' in {source}")

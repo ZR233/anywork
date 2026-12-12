@@ -1,5 +1,7 @@
 //! Product-owned relationship checks and descendant shutdown over generic Thread handles.
 
+mod fork;
+
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
 use crate::session::{AcpHostExt, AgentRuntime};
@@ -55,13 +57,15 @@ impl StudioAgentHost {
     }
 
     pub(crate) fn spawn_enabled(&self) -> Result<bool, ControlError> {
+        let owner = self.owner()?;
+        let state = owner.0.state();
         Ok(self.identity.parent_agent_id.is_none()
-            && self
-                .owner()?
-                .0
-                .state()
-                .published_workspace_factory()
-                .is_some())
+            && state.published_workspace_factory().is_some()
+            && !state
+                .host
+                .agent_services
+                .as_ref()
+                .is_some_and(|s| s.config.subagents_disabled()))
     }
 
     pub(crate) fn validate_instance(&self) -> Result<(), ControlError> {
@@ -709,18 +713,36 @@ impl StudioAgentHost {
         })
     }
 
-    async fn spawn_owned(
+    pub(super) async fn spawn_owned(
         &self,
         owner: SessionRuntime,
         context: AgentCallContext,
         request: AgentSpawn,
         _parent_operation: tokio::sync::OwnedMutexGuard<()>,
+        direct: Option<Arc<super::host_agent_tools::once::DirectReport>>,
     ) -> Result<AgentSpawnResult, ControlError> {
         let caller = self.caller(&context)?;
+        if owner
+            .0
+            .state()
+            .host
+            .agent_services
+            .as_ref()
+            .is_some_and(|s| s.config.subagents_disabled())
+        {
+            return Err(ControlError::service(std::io::Error::other(
+                "subagents disabled by host",
+            )));
+        }
         owner
             .ensure_agent_admission_open(&caller)
             .map_err(ControlError::service)?;
         Self::ensure_archive_execution_admission(&owner, &caller).await?;
+        let mut request = request;
+        request
+            .handoff
+            .append_to(&mut request.message)
+            .map_err(ControlError::service)?;
         let delegation = self.selection;
         let factory = owner
             .child_factory(&context)
@@ -730,6 +752,21 @@ impl StudioAgentHost {
             .profiles
             .iter()
             .find(|profile| profile.definition.definition_id == request.profile_id);
+        if request.handoff.forks_context()
+            && !(matches!(self.resources, AgentHostResources::Native(_))
+                && declared.is_some_and(|profile| {
+                    matches!(profile.binding, crate::AgentBinding::Native(_))
+                        && matches!(
+                            profile.workspace_mode,
+                            crate::AgentWorkspaceMode::Directory
+                                | crate::AgentWorkspaceMode::Unrestricted
+                        )
+                }))
+        {
+            return Err(ControlError::service(ThreadAssemblyError::ContextFork(
+                "requires a native parent and a native shared-directory child",
+            )));
+        }
         if matches!(self.resources, AgentHostResources::Acp(_))
             && (request.review_target_agent_id.is_some()
                 || request.review_feedback.is_some()
@@ -891,11 +928,35 @@ impl StudioAgentHost {
             )
             .await);
         }
+        if let Some(direct) = direct {
+            let resources = owner.native_thread_identity_and_resources(&id, &child);
+            match resources {
+                Ok((_, resources)) => {
+                    if resources.direct_report.set(direct).is_err() {
+                        return Err(cleanup_spawn_failure(
+                            &owner,
+                            &id,
+                            ThreadAssemblyError::Identity(
+                                "child already has a result recipient".into(),
+                            ),
+                        )
+                        .await);
+                    }
+                }
+                Err(error) => return Err(cleanup_spawn_failure(&owner, &id, error).await),
+            }
+        }
         let mut receipt =
             match self.native_spawn_receipt(&owner, &id, &child, request.profile_id, delegation) {
                 Ok(receipt) => receipt,
                 Err(error) => return Err(cleanup_spawn_failure(&owner, &id, error).await),
             };
+        if request.handoff.forks_context()
+            && let Err(error) =
+                fork::prepend(&owner, &caller, &id, &child, &receipt, &mut request.message)
+        {
+            return Err(cleanup_spawn_failure(&owner, &id, error).await);
+        }
         if let Some(check) = &review_check
             && let Err(error) = check.confirm().await
         {
@@ -1017,16 +1078,20 @@ impl AgentControlHost for StudioAgentHost {
                     async move {
                         // Keep preparation/cleanup state on the heap before the existing
                         // operation owner moves this worker through JoinSet/Tokio admission.
-                        Ok(
-                            Box::pin(host.spawn_owned(owner, context, request, parent_operation))
-                                .await,
-                        )
+                        Ok(Box::pin(host.spawn_owned(
+                            owner,
+                            context,
+                            request,
+                            parent_operation,
+                            None,
+                        ))
+                        .await)
                     },
                 )
                 .await
                 .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?
         } else {
-            Box::pin(self.spawn_owned(owner, context, request, parent_operation)).await
+            Box::pin(self.spawn_owned(owner, context, request, parent_operation, None)).await
         }
     }
 
@@ -1067,6 +1132,11 @@ impl AgentControlHost for StudioAgentHost {
                 .product
                 .authorize(caller, &message.target)
                 .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+        }
+        if owner.direct_report_child(&message.target).is_some() {
+            return Err(ControlError::service(std::io::Error::other(
+                "one-shot explorers cannot accept follow-up messages",
+            )));
         }
         let acp_target = services.as_ref().is_some_and(|services| {
             services
@@ -1791,6 +1861,7 @@ pub(crate) mod archive_tests {
             cancellation: Default::default(),
         };
         let request = AgentSpawn {
+            handoff: Default::default(),
             profile_id: "fixture".into(),
             acp_config: Vec::new(),
             model_selection: None,
@@ -1803,7 +1874,7 @@ pub(crate) mod archive_tests {
         };
         let permit = owner.agent_operation(&root).await;
         host(&owner, &root)
-            .spawn_owned(owner, context, request, permit)
+            .spawn_owned(owner, context, request, permit, None)
             .await
     }
 
@@ -1833,6 +1904,7 @@ pub(crate) mod archive_tests {
             cancellation: Default::default(),
         };
         let request = AgentSpawn {
+            handoff: Default::default(),
             profile_id: "acp-profile".into(),
             acp_config: Vec::new(),
             model_selection: None,
@@ -1845,7 +1917,7 @@ pub(crate) mod archive_tests {
         };
         let permit = owner.agent_operation("root").await;
         let error = host(&owner, "root")
-            .spawn_owned(owner.clone(), context, request, permit)
+            .spawn_owned(owner.clone(), context, request, permit, None)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1921,6 +1993,7 @@ pub(crate) mod archive_tests {
             cancellation: Default::default(),
         };
         let request = AgentSpawn {
+            handoff: Default::default(),
             profile_id: "fixture".into(),
             model_selection: None,
             task_summary: "archive publication race".to_owned().try_into().unwrap(),
@@ -1933,7 +2006,7 @@ pub(crate) mod archive_tests {
         };
         let host = host(&owner, "root");
         let parent_operation = owner.agent_operation("root").await;
-        let spawn = host.spawn_owned(owner.clone(), context, request, parent_operation);
+        let spawn = host.spawn_owned(owner.clone(), context, request, parent_operation, None);
         tokio::pin!(spawn);
         assert!(futures::poll!(&mut spawn).is_pending());
         let child_id = id.lock().unwrap().clone().unwrap();

@@ -130,6 +130,14 @@ pub struct InputIdentity {
 }
 
 impl InputIdentity {
+    /// Match a retained admission to its current user record. Compaction may remove that
+    /// record or rewrite its body, so this establishes identity only, not content.
+    pub fn owns_context_record(&self, record: &ContextRecord) -> bool {
+        matches!(&self.state, InputState::Consumed { turn_id, .. } if Some(turn_id) == record.turn_id.as_ref())
+            && record.source == ContextSource::User
+            && immediate_context_record_id(&self.id) == record.id
+    }
+
     /// Projects one terminal input into its bounded owner receipt.
     /// Saving Current may preserve this window; no permanent input identity index is required.
     pub fn from_record(record: &InputRecord) -> Self {

@@ -8,6 +8,7 @@
     "anywork:B": { label: "Anywork B", color: "#514039", badge: "is-anywork-b" },
     "anywork:C": { label: "Anywork C", color: "#9a6b38", badge: "is-anywork-c" },
     "anywork:D": { label: "Anywork D", color: "#3e755a", badge: "is-anywork-d" },
+    "anywork:S": { label: "Anywork S · 单智能体", color: "#765189", badge: "is-anywork-s" },
     "codex:A": { label: "Codex", color: "#49748b", badge: "is-codex" },
   };
 

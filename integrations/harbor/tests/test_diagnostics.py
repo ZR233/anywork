@@ -1,0 +1,139 @@
+import json
+from copy import deepcopy
+
+from anywork_harbor.artifacts import CompletionOriginal, read_and_validate_run_artifacts
+from anywork_harbor.diagnostics import (
+    aggregate_diagnostics,
+    extract_baseline_metrics,
+    extract_native_metrics,
+)
+from anywork_harbor.pricing import PricingTable
+from anywork_harbor.trajectory import convert_run_to_atif
+
+
+def test_tool_handoffs_nested_calls_and_retries_are_distinct(archive):
+    artifacts = read_and_validate_run_artifacts(archive)
+    root = "thread-root"
+    bill = next(
+        e for e in artifacts.events if e["type"] == "inferenceFinished" and e["threadId"] == root
+    )
+    bill["data"]["auxiliary"] = False
+    billing = bill["data"]["billing"]
+    billing["modelId"] = "deepseek-flash"
+    billing["inferenceId"] = "sub-attempt:5:子:a:1"
+    billing["attempt"] = {"coreAttemptId": "子:a", "generation": 1, "outcome": "succeeded"}
+    # An earlier failed generation arrives last. It must retain its cost but receive no tools.
+    retry = deepcopy(bill)
+    retry["data"]["billing"]["inferenceId"] = "sub-attempt:5:子:a:0"
+    retry["data"]["billing"]["attempt"].update(generation=0, outcome="failed")
+    costs = retry["data"]["billing"]["accounting"]["costs"]
+    costs["standard"]["value"]["amount"]["amount"] = "0.015"
+    # Keep the registered child and its bill. Supply the same call ID in both threads.
+    artifacts.events[:] = [e for e in artifacts.events if e["type"] != "completion"]
+    artifacts.events.append(retry)
+    artifacts.originals.clear()
+
+    def tool(call_id, name, state, thread=root, **fields):
+        seq = len(artifacts.events) + 1
+        payload = {"type": "tool", "data": {"state": {"kind": state}}, **fields}
+        atom = {"entityKind": "toolCall", "tool": {"callId": call_id, "name": name}}
+        header = {"attemptId": None, "callId": call_id}
+        artifacts.events.append(
+            {
+                "eventSeq": seq,
+                "threadId": thread,
+                "type": "completion",
+                "data": {"atom": atom, "header": {"event": header}},
+            }
+        )
+        artifacts.originals[seq] = CompletionOriginal(payload, {})
+
+    tool("model-call:5:子:a:3:x:y", "discover_tools", "succeeded", arguments='{"op":"list"}')
+    tool("nested:one", "exec", "failed", command="private command")
+    tool("nested:two", "exec", "cancelled", command="private command")
+    tool("nested:one", "exec", "succeeded", thread="thread-child-1", command="private command")
+    tool("model-call:5:子:a:4:test", "run_code", "backgroundStarted", thread="thread-child-1")
+    tool("model-call:5:子:a:4:test", "run_code", "succeeded", thread="thread-child-1")
+    # A nested one-shot call has start time only in the execution lifecycle.
+    tool("nested:audit", "agent_once", "succeeded")
+    artifacts.events[-1]["data"]["atom"]["finishedAt"] = 3200
+    artifacts.events.append(
+        {
+            "type": "executionLifecycle",
+            "threadId": root,
+            "data": {
+                "facts": [
+                    {
+                        "eventKind": "tool_called",
+                        "head": {"tool": {"callId": "nested:audit"}},
+                        "occurredAt": 1100,
+                    }
+                ]
+            },
+        }
+    )
+    result = extract_native_metrics(artifacts, pricing=PricingTable.from_file())
+    diagnostic = result["diagnostics"]
+    assert diagnostic["toolCalls"] == 6
+    assert diagnostic["toolErrorCalls"] == 1
+    assert diagnostic["toolErrorRate"] == 1 / 6
+    assert diagnostic["runCodeCalls"] == 1
+    assert diagnostic["discoverOnlyInferences"] == 1
+    assert diagnostic["discoverCostShare"] == 0.25
+    tree = result["collaboration"]
+    assert tree["backgroundHandoffs"] == tree["cancelledCalls"] == 1
+    assert tree["modelToolCalls"] == 1
+    assert tree["nestedToolCalls"] == 4
+    assert tree["unattributedToolCalls"] == 1
+    assert tree["repeatedExecCommands"] == 1
+    assert tree["commandsAcrossThreads"] == 1
+    assert "private command" not in json.dumps(tree)
+    parent, child = tree["threads"]
+    assert parent["referenceCostUsd"] == "0.00012"
+    assert parent["tokens"]["output"] == 50
+    assert parent["sumAgentOnceMs"] == 2100
+    assert child["role"] == "executor"
+    assert child["referenceCostUsd"] is None
+    assert child["sumExplicitWaitMs"] is None
+
+
+def test_atif_attaches_anonymous_tool_and_text_to_its_billed_attempt(archive):
+    artifacts = read_and_validate_run_artifacts(archive)
+    for event in artifacts.events:
+        if event["threadId"] != "thread-root":
+            continue
+        if event["type"] == "inferenceFinished":
+            bill = event["data"]["billing"]
+            bill["attempt"] = {"coreAttemptId": "inference-root", "generation": 0}
+            bill["inferenceId"] = "sub-attempt:14:inference-root:0"
+        if event["type"] == "completion" and event["data"]["atom"]["tool"]:
+            header = event["data"]["header"]["event"]
+            call = "model-call:14:inference-root:4:test"
+            header.update(attemptId=None, callId=call)
+            event["data"]["atom"]["tool"]["callId"] = call
+    member = next(
+        e
+        for e in artifacts.events
+        if e["type"] == "agentRegistered" and e["threadId"] == "thread-child-1"
+    )
+    member["data"]["spawnToolCallId"] = call
+    trajectory = convert_run_to_atif(artifacts)
+    assert len(trajectory.steps) == 1
+    step = trajectory.steps[0]
+    assert step.message and step.tool_calls and step.llm_call_count == 1
+    assert step.extra["nativeInferenceId"] == "sub-attempt:14:inference-root:0"
+
+
+def test_mixed_error_rate_remains_unknown_when_baseline_has_no_terminal_states(tmp_path):
+    trajectory = {
+        "steps": [{"source": "agent", "llm_call_count": 2, "tool_calls": [{}]}],
+        "final_metrics": {"extra": {"reasoning_output_tokens": 10}},
+    }
+    (tmp_path / "trajectory.json").write_text(json.dumps(trajectory))
+    baseline = extract_baseline_metrics(tmp_path, None)
+    assert baseline["tokens"]["reasoning"] == 10
+    assert baseline["diagnostics"]["inferences"] == 2
+    native = {"diagnostics": {"toolCalls": 1, "toolErrorCalls": 1}}
+    metrics = aggregate_diagnostics([baseline, native])
+    assert metrics["toolCalls"] == 2
+    assert metrics["toolErrorRate"] is None

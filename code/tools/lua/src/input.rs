@@ -13,7 +13,10 @@ const ARG_PREFIX: &str = "--! arg ";
 pub(crate) const RAW_ARGUMENT_EXAMPLE: &str = r#"--! args=raw
 return proc.wait(tools.exec{command=args.cmd})
 --! arg cmd
-grep -nE 'fn\s+update\(' src/main.rs"#;
+python3 - <<'PY' || exit $?
+rows = [[1, 2]]
+print(rows[0][-1:])
+PY"#;
 
 #[pl_agent_tool::tool_args]
 #[derive(Clone)]

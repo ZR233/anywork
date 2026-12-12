@@ -78,7 +78,7 @@ async fn responses_handler(
 ) -> impl IntoResponse {
     let body_json: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let wf = extract_workflow_projection(&body_json);
-    let (step, run_id, rev, current_state) = {
+    let (step, run_id, rev) = {
         let mut guard = state.lock().unwrap();
         let step = guard.calls;
         guard.calls += 1;
@@ -94,12 +94,7 @@ async fn responses_handler(
             .as_ref()
             .and_then(|v| v["revision"].as_u64())
             .unwrap_or(0);
-        let cur = wf
-            .as_ref()
-            .and_then(|v| v["currentState"]["id"].as_str())
-            .unwrap_or("")
-            .to_string();
-        (step, run_id, rev, cur)
+        (step, run_id, rev)
     };
 
     let events = match step {
@@ -117,9 +112,7 @@ async fn responses_handler(
                     call_id: "call-wf-1",
                     name: "workflow_transition",
                     arguments: json!({
-                        "expectedRunId": run_id,
-                        "expectedRevision": rev,
-                        "expectedStateId": current_state,
+                        "revision": rev,
                         "targetStateId": "planning",
                         "completion": {
                             "reason": "complex task needs planning",
@@ -166,9 +159,7 @@ async fn responses_handler(
                 call_id: "call-wf-2",
                 name: "workflow_transition",
                 arguments: json!({
-                    "expectedRunId": run_id,
-                    "expectedRevision": rev,
-                    "expectedStateId": current_state,
+                    "revision": rev,
                     "targetStateId": "working",
                     "completion": {
                         "reason": "plan ready after restart",

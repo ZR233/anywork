@@ -269,7 +269,7 @@
         "tasks"
       ],
       "properties": {
-        "variant": { "enum": ["A", "B", "C", "D"] },
+        "variant": { "enum": ["A", "B", "C", "D", "S"] },
         "agent": { "type": "string", "minLength": 1 },
         "version": { "type": ["string", "null"] },
         "gitCommit": { "type": ["string", "null"] },
@@ -306,8 +306,8 @@
         "stableConclusionAllowed"
       ],
       "properties": {
-        "left": { "enum": ["A", "B", "C", "D"] },
-        "right": { "enum": ["A", "B", "C", "D"] },
+        "left": { "enum": ["A", "B", "C", "D", "S"] },
+        "right": { "enum": ["A", "B", "C", "D", "S"] },
         "nTasks": { "type": "integer", "minimum": 0 },
         "missingPairs": { "type": "integer", "minimum": 0 },
         "meanRewardDifference": { "type": ["number", "null"] },
