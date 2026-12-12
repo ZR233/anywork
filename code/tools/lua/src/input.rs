@@ -13,7 +13,7 @@ const ARG_PREFIX: &str = "--! arg ";
 pub(crate) const RAW_ARGUMENT_EXAMPLE: &str = r#"--! args=raw
 return proc.wait(tools.exec{command=args.cmd})
 --! arg cmd
-python3 - <<'PY'
+python3 - <<'PY' || exit $?
 rows = [[1, 2]]
 print(rows[0][-1:])
 PY"#;

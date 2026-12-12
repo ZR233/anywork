@@ -43,3 +43,7 @@
 > In /app, inspect only the header of input/subject_links.csv. Report the number of columns and the first column name. If agent_once is available, delegate this one read-only question to it exactly once and use its report without repeating the read. Otherwise inspect the header yourself. Do not modify files. Respond concisely.
 
 两组都回答 4 列、首列 `link_id`。S 组的 `head -n 2` 多取了一行，且把程序回执误传给 `proc.wait`，失败一次后自行恢复。B 组一次派发，子线程执行两条检查命令，父线程没有重读，直接调用耗时约 6 秒。这个刻意委派的小问题花费更高，简单读取宜由主线程直接完成。它只验证单次交付路径，无法说明复杂任务的收益。最后据 S 的错误更新 Lua 工具说明，明确程序回执和进程 PID 的用途，未为这项文字调整重复付费调用。
+
+## 后续验证
+
+[禁用子智能体的长任务实测、等时段用量和早停修正](solo.md)

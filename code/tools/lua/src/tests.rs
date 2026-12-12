@@ -229,7 +229,7 @@ async fn tool_description_examples_execute_verbatim() {
         .collect();
     let expected = [
         ["ls -la"],
-        ["python3 - <<'PY'\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY"],
+        ["python3 - <<'PY' || exit $?\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY"],
     ];
     assert_eq!(blocks.len(), expected.len());
     for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
@@ -246,6 +246,23 @@ async fn tool_description_examples_execute_verbatim() {
             json!({"status":"exited","code":0,"signal":null})
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn raw_command_example_stops_on_failed_prerequisite() {
+    let host = CommandMock::default();
+    let source = super::RAW_ARGUMENT_EXAMPLE.replacen("python3 -", "false", 1);
+    let result = run_raw(&source, host.clone()).await;
+    assert_eq!(result.error, None);
+    let command = host.0.lock().unwrap()[0].clone();
+    let output = std::process::Command::new("sh")
+        .args(["-c", &format!("{command}\necho should-not-run")])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
 }
 
 #[tokio::test]

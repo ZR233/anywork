@@ -245,7 +245,7 @@ For a shell process, pass the PID from tools.exec to proc.wait:
 return proc.wait(tools.exec{{command="ls -la"}})
 ```
 
-For scripts, multiline commands or escapes, put the entire shell command in args.cmd. Embedded ]] ends a Lua [[...]] string early. Keep shell redirection and heredocs inside the raw block.
+For scripts, multiline commands or escapes, put the entire shell command in args.cmd. Embedded ]] ends a Lua [[...]] string early. Keep shell redirection and heredocs inside the raw block. Gate dependent steps with && or || exit $? in POSIX shells. A later success can mask a failed edit.
 ```lua
 {RAW_ARGUMENT_EXAMPLE}
 ```
