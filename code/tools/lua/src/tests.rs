@@ -227,7 +227,10 @@ async fn tool_description_examples_execute_verbatim() {
         .skip(1)
         .map(|tail| tail.split_once("\n```").expect("closed Lua example").0)
         .collect();
-    let expected = [["ls -la"], [r"grep -nE 'fn\s+update\(' src/main.rs"]];
+    let expected = [
+        ["ls -la"],
+        ["python3 - <<'PY'\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY"],
+    ];
     assert_eq!(blocks.len(), expected.len());
     for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
         let host = CommandMock::default();
@@ -271,6 +274,11 @@ fn leading_arg_marker_without_raw_mode_is_rejected_by_directive_parser() {
 #[tokio::test]
 async fn malformed_literal_compiles_before_any_dispatch_and_raw_retry_is_explicit() {
     for (legacy, command, guidance) in [
+        (
+            "local r = proc.wait(tools.exec{command='echo x'}); print(r.stdout[-500:])",
+            "echo x",
+            "string.sub",
+        ),
         (
             r#"tools.exec{command="side effect"}; return tools.exec{command="grep update\("}"#,
             r"grep update\(",

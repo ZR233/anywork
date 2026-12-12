@@ -804,10 +804,7 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
     name: 'workflow_restart',
     contract: 'builtin.workflow_restart@1',
-    arguments: {
-      'revision': 4,
-      'reason': '发现遗漏的错误显示场景',
-    },
+    arguments: {'revision': 4, 'reason': '发现遗漏的错误显示场景'},
     toolData: ToolDataArtifactPresent({
       'accepted': true,
       'code': 'restarted',
