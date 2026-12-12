@@ -38,6 +38,7 @@ AppGraph createProductionAppGraph({
       progressScope: progress,
     ),
     acpBusinessPort: FrbAcpBusinessPort(ensureReady: runtime.ensureReady),
+    desktopFiles: FrbDesktopFiles(runtime.ensureReady),
     fileDownloads: (threadId) =>
         ({required itemId, required index, required destination}) =>
             FrbTimelineFileDownload.start(

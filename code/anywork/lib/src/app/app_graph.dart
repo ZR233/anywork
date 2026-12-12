@@ -19,6 +19,8 @@ import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
 
+import 'package:anywork_client/desktop_files.dart';
+
 import '../domain/timeline_file_download.dart';
 import '../platform/error_log.dart';
 import '../presentation/view_models/timeline_session_owner.dart';
@@ -45,6 +47,7 @@ class AppGraph {
     AcpPort? acpPort,
     AcpBusinessPort? acpBusinessPort,
     this.fileDownloads,
+    this.desktopFiles,
     StudioStartupHost? startupHost,
   }) : startupHost = startupHost ?? ImmediateStudioStartupHost() {
     this.costLedger =
@@ -121,6 +124,7 @@ class AppGraph {
   late final ClientScope uiResources;
   late final CostLedgerPort? costLedger;
   final StudioStartupHost startupHost;
+  final DesktopFiles? desktopFiles;
   final TimelineFileDownloadStart Function(String threadId)? fileDownloads;
   ValueListenable<StudioStartupPhase> get startupProgress =>
       startupHost.progress;

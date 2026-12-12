@@ -22,6 +22,7 @@ import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_attachments_view.dart';
 import '../widgets/timeline_image_view.dart';
 import 'file_reading_panel.dart';
+import 'timeline_file_download.dart';
 import '../widgets/timeline_resource_reader.dart';
 import 'timeline_location_connector.dart';
 
@@ -448,6 +449,8 @@ class _TimelineAttachmentsConnectorState
     if (widget.item.type == 'text' && widget.item.authorId == 'user') {
       return _userAttachments(context, current, active);
     }
+    final workspace = TimelineFileDownloadScope.maybeOf(context)?.links;
+    final scope = FileReadingScope.maybeOf(context);
     final gallery = TimelineAttachmentsView(
       key: ValueKey(_generation),
       attachments: _attachments,
@@ -479,9 +482,9 @@ class _TimelineAttachmentsConnectorState
         filename: file.filename,
         isActive: current,
       ),
-      onOpen: FileReadingScope.maybeOf(context) == null
+      onOpen: scope == null
           ? null
-          : (file) {
+          : (file) async {
               final read = widget.readAttachment;
               final attachment = file.attachment;
               if (attachment == null ||
@@ -491,7 +494,15 @@ class _TimelineAttachmentsConnectorState
               }
               // The panel borrows the original attachment authority, not the
               // widget mount (virtualization may remove this row while reading).
-              FileReadingScope.maybeOf(context)!.onOpen(
+              final document = file.remoteDocument ?? file.localPath;
+              final links = document == null || workspace == null
+                  ? null
+                  : await workspace.forSnapshot(
+                      document,
+                      remote: file.remoteDocument != null,
+                    );
+              if (!current()) return;
+              scope.onOpen(
                 FileReadingRequest(
                   identity: (
                     widget.resources.threadId,
@@ -500,6 +511,7 @@ class _TimelineAttachmentsConnectorState
                   ),
                   filename: file.filename,
                   readBytes: () => read!(attachment.id),
+                  links: links,
                   resource: file.resource,
                   resourceReader: reader,
                   isActive: active,

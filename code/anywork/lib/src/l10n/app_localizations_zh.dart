@@ -13,6 +13,42 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get networkDrive => '网络盘';
+
+  @override
+  String get mountNetworkDrive => '映射只读网络盘';
+
+  @override
+  String get unmountNetworkDrive => '断开网络盘';
+
+  @override
+  String get copyNetworkPath => '复制本机路径';
+
+  @override
+  String get networkDriveEnabled => '允许映射 SSH 工作区为只读网络盘';
+
+  @override
+  String get openExternalDocument => '使用默认应用打开';
+
+  @override
+  String get openIndependentCopy => '以本地副本打开';
+
+  @override
+  String get openedIndependentCopy => '已打开本地副本，修改不会同步到远端';
+
+  @override
+  String get driveUnsupported => '无法挂载。请检查 Rclone 和 WinFsp 或 FUSE。';
+
+  @override
+  String get openNetworkFolder => '在文件管理器中打开';
+
+  @override
+  String get workspaceLinkFailure => '无法打开工作区文件';
+
+  @override
+  String get workspaceUnavailableImage => '无法加载图片';
+
+  @override
   String get composerSpeed => '速度';
 
   @override

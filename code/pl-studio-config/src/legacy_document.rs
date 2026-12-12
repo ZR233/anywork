@@ -75,6 +75,7 @@ pub fn migrate_legacy_main(legacy: MainWire<AccountConfig>) -> Result<MainDocume
         web_search: legacy.web_search,
         deepseek_web_search: legacy.deepseek_web_search,
         runtime: CurrentRuntimeConfig {
+            remote_mount_enabled: None,
             permission_mode: legacy.runtime.permission_mode,
             tool_capabilities: legacy.runtime.tool_capabilities,
             active_skills: legacy.runtime.active_skills,

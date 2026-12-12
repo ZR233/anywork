@@ -14,9 +14,11 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/conversation.dart';
+import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/chat_fixtures.dart';
@@ -27,6 +29,8 @@ import '../support/test_statistics_feed.dart';
 const _document = '# Read after row unmount';
 
 class _AttachmentTransport extends RecordingDemoTransport {
+  _AttachmentTransport(this.remote);
+  final bool remote;
   final reads = <(String, String)>[];
   final bytes = Completer<Uint8List>();
 
@@ -100,7 +104,9 @@ class _AttachmentTransport extends RecordingDemoTransport {
                     'bytes': utf8.encode(_document).length,
                     'mediaType': 'text/markdown',
                   },
-                  'origin': {'kind': 'archive'},
+                  'origin': remote
+                      ? {'kind': 'remote', 'document': 'docs/notes.md'}
+                      : {'kind': 'archive'},
                 },
               ],
             }),
@@ -114,7 +120,157 @@ class _AttachmentTransport extends RecordingDemoTransport {
   }
 }
 
+class _DocumentFiles implements DesktopFiles {
+  _DocumentFiles({this.image});
+  final Uint8List? image;
+  bool offline = false;
+  final reads = <(String, DesktopAction, String, DesktopSource?)>[];
+
+  @override
+  Future<DesktopFile> access(
+    String threadId,
+    DesktopAction action, {
+    String path = '',
+    DesktopSource? base,
+    FileReceipt? receipt,
+  }) async {
+    reads.add((threadId, action, path, base));
+    if (offline) throw StateError('SSH disconnected');
+    return DesktopFile(
+      source: '/project/docs/guide.md',
+      connection: 'original',
+      bytes: action == DesktopAction.image
+          ? image!
+          : Uint8List.fromList(utf8.encode('text')),
+      enabled: true,
+      remote: true,
+    );
+  }
+
+  @override
+  Future<bool> enabled() async => true;
+  @override
+  Future<void> setEnabled(bool enabled) => throw UnimplementedError();
+}
+
 void main() {
+  testWidgets('failed inline image retries after reconnect', (tester) async {
+    const path = 'assets/branding/anywork-startup-cat.png';
+    final bytes = await tester.runAsync(() => rootBundle.load(path));
+    final files = _DocumentFiles(image: bytes!.buffer.asUint8List())
+      ..offline = true;
+    final links = WorkspaceLinks(files, 'thread', () => true);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(body: links.image(path)),
+      ),
+    );
+    await tester.pump();
+    files.offline = false;
+    await tester.tap(find.byIcon(Icons.broken_image_outlined));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
+    expect(
+      files.reads,
+      List.filled(2, ('thread', DesktopAction.image, path, null)),
+    );
+  });
+  testWidgets(
+    'project images stay inline and open the full image without another read',
+    (tester) async {
+      const path = 'assets/branding/anywork-startup-cat.png';
+      final bytes = await tester.runAsync(() => rootBundle.load(path));
+      final files = _DocumentFiles(image: bytes!.buffer.asUint8List());
+      final links = WorkspaceLinks(files, 'thread', () => true);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(body: Center(child: links.image(path))),
+        ),
+      );
+      await tester.pump();
+      final thumbnail = find.byType(Image);
+      await tester.runAsync(
+        () => precacheImage(
+          tester.widget<Image>(thumbnail).image,
+          tester.element(thumbnail),
+        ),
+      );
+      await tester.pump();
+      expect(tester.getSize(thumbnail).height, greaterThan(0));
+      expect(tester.getSize(find.byType(Image)).height, lessThanOrEqualTo(240));
+      await tester.tap(find.byType(Image));
+      await tester.pumpAndSettle();
+      expect(find.text('anywork-startup-cat.png'), findsOneWidget);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(files.reads, [('thread', DesktopAction.image, path, null)]);
+      await tester.tap(find.byKey(StudioDriverKeys.timelineImageClose));
+      await tester.pumpAndSettle();
+      expect(find.byType(InteractiveViewer), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'nested Markdown reads retain the original connection and document while active',
+    (tester) async {
+      final files = _DocumentFiles();
+      var active = true;
+      final chat = WorkspaceLinks(files, 'thread', () => active);
+      late FileReadingRequest request;
+      const key = ValueKey('link-host');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileReadingScope(
+            onOpen: (value) => request = value,
+            child: const SizedBox(key: key),
+          ),
+        ),
+      );
+      final context = tester.element(find.byKey(key));
+      await chat.open(context, 'docs/guide.md');
+      final document = request.links!;
+      await document.open(context, 'next%20part.md');
+      active = false;
+      await document.open(context, 'stale.md');
+      expect(files.reads, [
+        ('thread', DesktopAction.text, 'docs/guide.md', null),
+        (
+          'thread',
+          DesktopAction.text,
+          'next part.md',
+          (connection: 'original', document: '/project/docs/guide.md'),
+        ),
+      ]);
+    },
+  );
+
+  test('workspace links preserve target path semantics and reject foreign authorities', () {
+    expect(workspaceLinkPath('images/a%20b+c.png#preview'), 'images/a b+c.png');
+    expect(workspaceLinkPath('图片/工作猫.png'), '图片/工作猫.png');
+    expect(workspaceLinkPath('章节/说明%20文档.md'), '章节/说明 文档.md');
+    expect(workspaceLinkPath('章节/%E8%AF%B4明.md'), '章节/说明.md');
+    expect(workspaceLinkPath('docs/../a%2520b.txt'), 'docs/../a%20b.txt');
+    expect(workspaceLinkPath('file:///home/a.md'), '/home/a.md');
+    for (final value in [
+      '#heading',
+      '//host/file',
+      'file://server/share',
+      'https://example.org',
+      'javascript:alert(1)',
+      'data:text/plain,abc',
+      'a%00.png',
+      'a%2fb.txt',
+      'a%5cb.txt',
+      '%ZZ',
+      '图片/%FF.jpg',
+      '图%2F片.png',
+    ]) {
+      expect(workspaceLinkPath(value), isNull, reason: value);
+    }
+  });
   for (final revokeDuringRead in [false, true]) {
     testWidgets(
       revokeDuringRead
@@ -123,11 +279,16 @@ void main() {
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1200, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        final transport = _AttachmentTransport();
+        final transport = _AttachmentTransport(!revokeDuringRead);
+        final desktop = _DocumentFiles();
         final graph = testAppGraph(
           statisticsFeed: const TestStatisticsFeedPort(),
           transport: transport,
           clientId: 'file-reading-workspace',
+          desktopFiles: desktop,
+          fileDownloads: (_) =>
+              ({required itemId, required index, required destination}) =>
+                  throw UnimplementedError(),
         );
         await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
         await pumpClientFuture(
@@ -208,6 +369,18 @@ void main() {
         await tester.tap(find.text('notes.md'));
         await tester.pump();
         await tester.pump();
+        final request = tester
+            .widget<FileReadingPanel>(find.byType(FileReadingPanel))
+            .request;
+        if (revokeDuringRead) {
+          expect(request.links, isNull);
+          expect(desktop.reads, isEmpty);
+        } else {
+          expect(request.links?.base, (
+            connection: 'original',
+            document: 'docs/notes.md',
+          ));
+        }
         expect(find.textContaining('ancestor'), findsNothing);
         expect(transport.reads, [('thread-main', 'notes')]);
         final panel = tester.state(find.byType(FileReadingPanel));
@@ -277,6 +450,31 @@ void main() {
           await tester.pump();
           expect(find.byType(FileReadingPanel), findsNothing);
           expect(tester.element(timelineFinder), same(timeline));
+
+          // Cross the production sidebar boundary, including the nested reader.
+          final files = _DocumentFiles();
+          final links = WorkspaceLinks(files, threadId, () => true);
+          await links.open(tester.element(timelineFinder), 'docs/guide.md');
+          await tester.pump();
+          await tester.pump();
+          final markdown = tester.widget<StudioMarkdown>(document);
+          expect(markdown.isSafeLink!('next%20part.md'), isTrue);
+          markdown.onLink!('next%20part.md');
+          await tester.pump();
+          await tester.pump();
+          expect(files.reads.last, (
+            threadId,
+            DesktopAction.text,
+            'next part.md',
+            (connection: 'original', document: '/project/docs/guide.md'),
+          ));
+          expect(
+            tester
+                .widget<FileReadingPanel>(find.byType(FileReadingPanel))
+                .request
+                .filename,
+            'next part.md',
+          );
         }
         expect(tester.takeException(), isNull);
         // Retiring the real Thread lease revokes the retained production reader.

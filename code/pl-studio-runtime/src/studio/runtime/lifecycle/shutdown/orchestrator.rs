@@ -428,6 +428,7 @@ impl StudioRuntime {
     /// 纯观察 scope 协作取消；其余后台任务保留原取消方式。此步不做任何可能无界阻塞的
     /// 服务 join，保证所有独立资源先收到取消。
     pub(in crate::studio::runtime::lifecycle) async fn broadcast_cancel(&self) {
+        self.remote_mounts.close();
         self.observations.request_close();
         self.thread_observations.close_deliveries();
         self.account_usage.request_close();
@@ -597,6 +598,17 @@ impl StudioRuntime {
             }
             if budget.expired() {
                 return StageOutcome::not_started(stage_order::SSH, "ssh");
+            }
+            self.remote_mounts.close();
+            if budget
+                .wait(
+                    Some(std::time::Duration::from_secs(2)),
+                    self.remote_mounts.drained(),
+                )
+                .await
+                .is_none()
+            {
+                tracing::warn!("Desktop mount cleanup still pending");
             }
             let job = self.start_ssh_stop().await;
             join_service_outcome(budget.clone(), stage_order::SSH, "ssh", job, None).await

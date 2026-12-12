@@ -46,7 +46,10 @@ mod discovery_fixture;
 #[cfg(test)]
 pub(in crate::studio) use discovery_fixture::configuration as test_native_configuration;
 mod file_display;
-pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
+pub use file_display::{
+    DesktopAction, DesktopFileRequest, DesktopFileResult, DisplayDownloadOutcome,
+    DisplayDownloadRequest,
+};
 pub(crate) mod latest_observation;
 mod lifecycle;
 pub(in crate::studio) mod lsp;
@@ -211,6 +214,7 @@ pub struct StudioRuntime {
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
     draft_start: session_draft::RunningStarts,
+    remote_mounts: pl_remote_mount::Mounts,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
     service_stops: lifecycle::shutdown::ServiceStopSlots,

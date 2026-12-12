@@ -1094,6 +1094,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_delete_thread_command_reply(dynamic raw);
 
   @protected
+  BridgeDesktopRequest dco_decode_box_autoadd_bridge_desktop_request(
+    dynamic raw,
+  );
+
+  @protected
   BridgeDisabledUpdaterState
   dco_decode_box_autoadd_bridge_disabled_updater_state(dynamic raw);
 
@@ -3025,6 +3030,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeDeleteThreadCommandReply dco_decode_bridge_delete_thread_command_reply(
     dynamic raw,
   );
+
+  @protected
+  BridgeDesktopAction dco_decode_bridge_desktop_action(dynamic raw);
+
+  @protected
+  BridgeDesktopFile dco_decode_bridge_desktop_file(dynamic raw);
+
+  @protected
+  BridgeDesktopRequest dco_decode_bridge_desktop_request(dynamic raw);
 
   @protected
   BridgeDisabledUpdaterState dco_decode_bridge_disabled_updater_state(
@@ -6940,6 +6954,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeDesktopRequest sse_decode_box_autoadd_bridge_desktop_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeDisabledUpdaterState
   sse_decode_box_autoadd_bridge_disabled_updater_state(
     SseDeserializer deserializer,
@@ -9453,6 +9472,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeDeleteThreadCommandReply sse_decode_bridge_delete_thread_command_reply(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeDesktopAction sse_decode_bridge_desktop_action(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeDesktopFile sse_decode_bridge_desktop_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeDesktopRequest sse_decode_bridge_desktop_request(
     SseDeserializer deserializer,
   );
 
@@ -14245,6 +14279,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_desktop_request(
+    BridgeDesktopRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_disabled_updater_state(
     BridgeDisabledUpdaterState self,
     SseSerializer serializer,
@@ -17205,6 +17245,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_delete_thread_command_reply(
     BridgeDeleteThreadCommandReply self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_desktop_action(
+    BridgeDesktopAction self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_desktop_file(
+    BridgeDesktopFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_desktop_request(
+    BridgeDesktopRequest self,
     SseSerializer serializer,
   );
 

@@ -77,6 +77,11 @@ impl<B: WorkspaceFileBackend + 'static, A: ArchivedFileLookup> domain::FileSourc
             .map_err(ToolError::new)?;
         Ok(domain::FileStat {
             is_file: stat.is_file,
+            workspace_path: (!stat.path.is_empty()
+                && !stat.path.starts_with('/')
+                && !stat.path.contains(['\\', ':'])
+                && !stat.path.split('/').any(|component| component == ".."))
+            .then_some(stat.path),
         })
     }
 
@@ -119,7 +124,7 @@ impl<B: WorkspaceFileBackend + 'static, A: ArchivedFileLookup> domain::FileSourc
                 },
                 origin: match origin {
                     FileDisplayOrigin::Local { path } => domain::Origin::Local { path },
-                    FileDisplayOrigin::Remote => domain::Origin::Remote,
+                    FileDisplayOrigin::Remote { document } => domain::Origin::Remote { document },
                     FileDisplayOrigin::Archive => domain::Origin::Archive,
                 },
             }),
@@ -185,7 +190,7 @@ pub async fn execute_show_files<
                 },
                 origin: match file.origin {
                     domain::Origin::Local { path } => FileDisplayOrigin::Local { path },
-                    domain::Origin::Remote => FileDisplayOrigin::Remote,
+                    domain::Origin::Remote { document } => FileDisplayOrigin::Remote { document },
                     domain::Origin::Archive => FileDisplayOrigin::Archive,
                 },
             },

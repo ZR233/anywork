@@ -312,6 +312,10 @@ jobs:
         env:
           ANYWORK_CONTAINER_TMPFS: '1'
         run: bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked --workspace
+      - name: Verify Rclone through the remote helper over stdio
+        run: |
+          python3 .github/scripts/stage_rclone.py target/mount-fixture
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" env ANYWORK_TEST_RCLONE="$PWD/target/mount-fixture/data/rclone/rclone" cargo test --locked -p pl-remote-mount --lib real_rclone_lists_and_seeks_without_driver -- --ignored
       - name: Verify real PackageKit updates across supported distributions
         run: |
           executable=$(bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-update --lib --no-run --message-format=json |

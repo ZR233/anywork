@@ -307,6 +307,7 @@ impl StudioRuntime {
             composer_staging,
             draft_start,
             ssh_manager,
+            remote_mounts: Default::default(),
             service_stops: Default::default(),
             thread_lifecycle_task: Default::default(),
             lifecycle_lock,

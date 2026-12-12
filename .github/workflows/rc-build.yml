@@ -157,6 +157,8 @@ jobs:
 
       - name: Build GUI bundle and release tool
         run: cargo xtask build-gui --without-anywk
+      - name: Verify and stage optional network drive binary
+        run: python3 .github/scripts/stage_rclone.py dist/anywork-release
 
       - name: Archive runtime bundle and identify release tool
         id: checkpoint

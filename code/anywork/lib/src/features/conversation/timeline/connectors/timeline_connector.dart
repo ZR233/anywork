@@ -24,6 +24,7 @@ import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
 import '../widgets/plan_summary_card.dart';
 import 'timeline_media_connector.dart';
+import 'file_reading_panel.dart';
 import 'timeline_file_download.dart';
 import 'timeline_read_demand_viewport.dart';
 import 'completion_run_connector.dart';
@@ -239,6 +240,18 @@ class _TimelineConnectorBodyState
         generation: view.generation,
         readBytes: ref.read(anyworkClientProvider).readAttachmentBytes,
         onLink: _openLink,
+        links: switch (ref.read(appGraphProvider).desktopFiles) {
+          final files? => WorkspaceLinks(
+            files,
+            threadId,
+            () =>
+                identical(owner.lease(threadId), lease) &&
+                lease.canRead &&
+                lease.generation == view.generation,
+          ),
+          null => null,
+        },
+        context: context,
       );
     }
     final rows = _rows!;
@@ -306,8 +319,8 @@ class _TimelineConnectorBodyState
         },
         attachmentBuilder: rows.attachments,
         onLink: rows.openLink,
-        isSafeLink: _isSafeLink,
-        remoteImageBuilder: _remoteImage,
+        isSafeLink: rows.safeLink,
+        remoteImageBuilder: rows.image,
         planSummary: plan == null
             ? null
             : Padding(
@@ -326,7 +339,11 @@ class _TimelineConnectorBodyState
     final start = _startFileDownload;
     return start == null
         ? timeline
-        : TimelineFileDownloadScope(start: start, child: timeline);
+        : TimelineFileDownloadScope(
+            start: start,
+            links: rows.links,
+            child: timeline,
+          );
   }
 }
 
@@ -371,6 +388,8 @@ final class _TimelineRows {
     required this.generation,
     required this.readBytes,
     required this.onLink,
+    required this.context,
+    required this.links,
   });
 
   final TimelineSessionOwner owner;
@@ -378,6 +397,11 @@ final class _TimelineRows {
   final int generation;
   final Future<Uint8List> Function(String, String) readBytes;
   final ValueChanged<String> onLink;
+  final BuildContext context;
+  final WorkspaceLinks? links;
+  bool safeLink(String raw) => _isSafeLink(raw) || links?.accepts(raw) == true;
+  Widget image(BuildContext context, String url) =>
+      links?.image(url) ?? _remoteImage(context, url);
 
   Widget inputStatus(String inputId) =>
       _PendingTimelineInput(threadId: lease.threadId, inputId: inputId);
@@ -406,7 +430,12 @@ final class _TimelineRows {
   }
 
   void openLink(String raw) {
-    if (isActive()) onLink(raw);
+    if (!isActive() || !context.mounted) return;
+    if (links?.accepts(raw) == true) {
+      unawaited(links!.open(context, raw));
+    } else {
+      onLink(raw);
+    }
   }
 
   int monotonicMicros() => owner.monotonicMicros;
@@ -426,8 +455,13 @@ final class _TimelineRows {
     onContentLayout: recordLayout,
   );
 
-  Widget markdown(String id, String text) =>
-      _timelineMarkdown(id, text, openLink);
+  Widget markdown(String id, String text) => StudioMarkdown(
+    id: id,
+    text: text,
+    onLink: openLink,
+    isSafeLink: safeLink,
+    imageBuilder: image,
+  );
 
   Widget attachments(ChatItemPresentation item) => TimelineAttachmentsConnector(
     key: ValueKey(item.id),

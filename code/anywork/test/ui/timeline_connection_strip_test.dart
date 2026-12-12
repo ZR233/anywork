@@ -243,7 +243,9 @@ void main() {
 
       expect(find.text('SSH 连接已断开'), findsOneWidget);
       expect(find.text('· SSH 隧道连接断开'), findsNothing);
-      expect(find.text('自动重连中'), findsOneWidget);
+      expect(find.text('自动重连中'), findsNothing);
+      expect(find.byType(TimelineActivityIndicator), findsNothing);
+      expect(find.text('设置 → SSH → 重新连接'), findsOneWidget);
       expect(find.text('SSH 连接已恢复'), findsOneWidget);
       expect(find.text('4.2 秒'), findsOneWidget);
     },

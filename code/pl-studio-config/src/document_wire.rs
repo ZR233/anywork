@@ -175,6 +175,8 @@ pub struct LegacyRuntimeConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CurrentRuntimeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_mount_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub permission_mode: PermissionMode,
     #[serde(default, skip_serializing_if = "is_default")]

@@ -8,8 +8,11 @@ impl FileSource for Remote {
     type Deferred = String;
     type Error = io::Error;
 
-    async fn stat(&self, _: &str) -> Result<FileStat, io::Error> {
-        Ok(FileStat { is_file: true })
+    async fn stat(&self, path: &str) -> Result<FileStat, io::Error> {
+        Ok(FileStat {
+            is_file: true,
+            workspace_path: Some(format!("docs/{path}")),
+        })
     }
     async fn local_file_path(&self, _: &str) -> Result<Option<String>, io::Error> {
         Ok(None)
@@ -76,6 +79,11 @@ async fn remote_nonpreviews_never_read_bodies_and_markdown_retains_originals() {
             if filename == name && target == &format!("frozen:{name}"))
         );
     }
+    assert!(matches!(
+        &output.files[4],
+        FileResult::Ready(File { origin: Origin::Remote { document: Some(path) }, filename, .. })
+            if path == &format!("docs/{filename}")
+    ));
     assert!(
         output.files[4..]
             .iter()

@@ -84,6 +84,8 @@ jobs:
           printf 'version=%s\n' "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
       - name: Build native GUI bundle and release tool
         run: cargo xtask build-gui --without-anywk
+      - name: Verify and stage optional network drive binary
+        run: python3 .github/scripts/stage_rclone.py dist/anywork-release
       - name: Archive runtime bundle and release tool
         id: checkpoint
         run: bash .github/scripts/studio-macos-handoff.sh checkpoint

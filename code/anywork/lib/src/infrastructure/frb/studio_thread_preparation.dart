@@ -16,16 +16,7 @@ NewThreadStartEvent _newThreadStartEventFromFrb(
         ),
       ),
     ),
-    failed: (error) => NewThreadStartFailed(
-      StudioFailure(
-        code: studioFailureCodeFromBridge(error.code),
-        message: error.message,
-        retryable: error.retryable,
-        correlationId: error.correlationId,
-        detailsJson: error.detailsJson,
-        reason: _failureReasonFromDetails(error.detailsJson),
-      ),
-    ),
+    failed: (error) => NewThreadStartFailed(studioFailureFromBridge(error)),
   );
 }
 

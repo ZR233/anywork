@@ -95,6 +95,7 @@ impl show_files::FileSource for DisplaySource {
         }
         Ok(show_files::FileStat {
             is_file: path != "directory",
+            workspace_path: None,
         })
     }
 

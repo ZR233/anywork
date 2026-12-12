@@ -15,6 +15,9 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:anywork_client/desktop_files.dart';
+
+import '../../platform/local_file_dialogs.dart';
 import '../../app/app_graph.dart';
 import '../../app/routing/app_route.dart';
 import '../../presentation/providers/client_provider.dart';

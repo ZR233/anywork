@@ -1,0 +1,28 @@
+[package]
+name = "pl-remote-mount"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dav-server = { version = "0.12.0", default-features = false }
+anyhow = { workspace = true }
+axum = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+pl-remote-helper = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+
+tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+reqwest = { workspace = true }

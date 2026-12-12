@@ -49,6 +49,7 @@ pl-agent-tool = { workspace = true, features = ["typed", "macros"] }
 pl-tool-plan = { workspace = true }
 pl-tool-transfer = { workspace = true }
 criterion = { workspace = true, optional = true }
+pl-remote-mount = { workspace = true }
 pl-remote-helper = { workspace = true }
 pl-acp = { workspace = true }
 pl-studio-mcp = { workspace = true }
