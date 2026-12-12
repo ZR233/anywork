@@ -66,41 +66,38 @@ Finder _paintedImages(Finder parent) => find.descendant(
 );
 
 void main() {
-  testWidgets('audio picker follows the local model capability', (
+  testWidgets('audio uses the same local picker as other attachments', (
     tester,
   ) async {
-    const audio = ModelInputCapabilityView(
-      modality: ModelModalityView.audio,
-      sources: [ModelInputSourceView.local],
-      mediaTypes: ['audio/mpeg', 'audio/wav'],
-    );
-    const image = ModelInputCapabilityView(
-      modality: ModelModalityView.image,
-      sources: [ModelInputSourceView.local],
-    );
+    const inputs = [
+      ModelInputCapabilityView(
+        modality: ModelModalityView.image,
+        sources: [ModelInputSourceView.local],
+      ),
+      ModelInputCapabilityView(
+        modality: ModelModalityView.audio,
+        sources: [ModelInputSourceView.local],
+        mediaTypes: ['audio/mpeg', 'audio/wav'],
+      ),
+    ];
     final picked = <ModelInputCapabilityView>[];
-    for (final supported in [true, false]) {
-      await tester.pumpWidget(
-        acpTestApp(
-          AttachmentMenu(
-            enabled: true,
-            localCapabilities: [image, if (supported) audio],
-            remoteCapabilities: const [],
-            onPickLocal: (inputs) async => picked.addAll(inputs),
-            onAddUrl: () async {},
-          ),
+    await tester.pumpWidget(
+      acpTestApp(
+        AttachmentMenu(
+          enabled: true,
+          localCapabilities: inputs,
+          remoteCapabilities: const [],
+          onPickLocal: (values) async => picked.addAll(values),
+          onAddUrl: () async {},
         ),
-      );
-      await tester.tap(find.byIcon(Icons.attach_file));
-      await tester.pumpAndSettle();
-      final entry = find.byIcon(Icons.graphic_eq);
-      expect(entry, supported ? findsOneWidget : findsNothing);
-      if (supported) {
-        await tester.tap(entry);
-        await tester.pumpAndSettle();
-        expect(picked, [audio]);
-      }
-    }
+      ),
+    );
+    await tester.tap(find.byIcon(Icons.attach_file));
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNWidgets(2));
+    await tester.tap(find.byKey(StudioDriverKeys.attachmentLocal));
+    await tester.pumpAndSettle();
+    expect(picked, inputs);
   });
 
   testWidgets('audio draft keeps its name and remove action', (tester) async {

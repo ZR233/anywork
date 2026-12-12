@@ -5,7 +5,6 @@ import 'package:anywork_client/studio_client.dart'
         AttachmentRef,
         AttachmentModalityView,
         ModelInputCapabilityView,
-        ModelModalityView,
         SavedDraftAttachmentSource;
 import 'package:material_ui/material_ui.dart';
 
@@ -34,9 +33,6 @@ class AttachmentMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final audio = localCapabilities
-        .where((input) => input.modality == ModelModalityView.audio)
-        .toList();
     return StudioMenuButton.icon(
       key: StudioDriverKeys.attachmentEntry,
       enabled: enabled,
@@ -55,15 +51,6 @@ class AttachmentMenu extends StatelessWidget {
             title: Text(context.l10n.composerAttachmentPickLocal),
           ),
         ),
-        if (audio.isNotEmpty)
-          MenuItemButton(
-            overflowAxis: Axis.vertical,
-            onPressed: enabled ? () => unawaited(onPickLocal(audio)) : null,
-            child: ListTile(
-              leading: const Icon(Icons.graphic_eq),
-              title: Text(context.l10n.modalityAudio),
-            ),
-          ),
         MenuItemButton(
           key: StudioDriverKeys.attachmentUrl,
           overflowAxis: Axis.vertical,

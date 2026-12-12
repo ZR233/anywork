@@ -662,11 +662,19 @@ fn avi_and_matroska_are_distinct_from_riff_audio_and_webm() {
     assert_eq!(sniff("voice.m4a", b"0000ftypM4A ").1, "audio/mp4");
     assert_eq!(sniff("voice.ogg", b"OggS...OpusHead").1, "audio/ogg");
     assert_eq!(
-        sniff("voice.webm", b"\x1a\x45\xdf\xa3webm...A_OPUS").1,
+        sniff(
+            "voice.webm",
+            b"\x1a\x45\xdf\xa3webm...A_OPUS\x1f\x43\xb6\x75\x86\x85V_VP9"
+        )
+        .1,
         "audio/webm"
     );
     assert_eq!(
-        sniff("movie.webm", b"\x1a\x45\xdf\xa3webm...V_VP9...A_OPUS").1,
+        sniff(
+            "movie.webm",
+            b"\x1a\x45\xdf\xa3webm...\x86\x85V_VP9...A_OPUS"
+        )
+        .1,
         "video/webm"
     );
 }
@@ -809,12 +817,18 @@ fn sniff(
         return (Video, "video/x-msvideo", None);
     }
     if prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        // WebM shares its container with video. Require an audio codec and
-        // avoid treating a clip with a video track as an audio attachment.
-        if prefix.windows(4).any(|w| w == b"webm")
-            && (prefix.windows(6).any(|w| w == b"A_OPUS")
-                || prefix.windows(8).any(|w| w == b"A_VORBIS"))
-            && !prefix.windows(2).any(|w| w == b"V_")
+        // Only inspect track metadata before the first Cluster. Compressed
+        // frames can contain arbitrary byte sequences, including codec names.
+        let header = prefix
+            .windows(4)
+            .position(|w| w == b"\x1f\x43\xb6\x75")
+            .map_or(prefix, |end| &prefix[..end]);
+        if header.windows(4).any(|w| w == b"webm")
+            && (header.windows(6).any(|w| w == b"A_OPUS")
+                || header.windows(8).any(|w| w == b"A_VORBIS"))
+            && !header
+                .windows(4)
+                .any(|w| matches!(w, [0x86, _, b'V', b'_']))
         {
             return (File, "audio/webm", None);
         }
