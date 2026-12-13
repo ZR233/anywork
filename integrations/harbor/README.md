@@ -115,11 +115,13 @@ uv run --project integrations/harbor anywk-bench prepare \
 
 可叠加重复 `--task-id <id>` 快速只跑指定任务子集（报告将标记 `taskSelection: "subset"`，不可冒充官方完整成绩）。直连模式与 `--base-config` / `--account` 互斥，且不支持需要多模型候选池的 `C` / `D` 组；`plan.json` 仅保存环境变量名，绝不写入明文密钥。
 
-#### Axum 多模块 Rust 任务的 Codex 与 Anywk 配对
+#### Tokio 多模块 Rust 任务的 Codex 与 Anywk 配对
 
-[查看本次配对报告与运行条件](../../benchmarks/harbor/experiments/20261213-axum-ab/README.md)
+[Tokio 选题和配对结果](../../benchmarks/harbor/experiments/20261213-tokio-ab/README.md) · [此前的 Axum 对照](../../benchmarks/harbor/experiments/20261213-axum-ab/README.md) · [Axum 能力提示实验](../../benchmarks/harbor/experiments/20261213-capability-notices/README.md)
 
-在环境中配置 `DEEPSEEK_API_KEY`，冻结 Harbor 官方 `swebench_multilingual@1.0` 中的 `tokio-rs__axum-1730`。A、B 组使用相同的任务副本、资源、推理强度和 1800 秒时限。Codex 使用 Responses，anywk 使用 DeepSeek 原生路由和 `mode.auto`。统一参考费用采用 [DeepSeek 峰时单价](https://api-docs.deepseek.com/quick_start/pricing)，与实际账单可能不同。
+该题要求解决跨模块的 Rust 类型约束问题。SWE-bench 公开的 12 份完整多语言评测中，Tokio-4384 有 0 份通过，Axum-1730 有 4 份通过。Harbor 单独修订过该题的验证脚本。项目锁定修订后的提交，切换前在独立容器运行原始代码和官方参考解，分别得到 0 和 1。本次两组均通过，历史通过数只用于筛选。
+
+在环境中配置 `DEEPSEEK_API_KEY`，冻结 Harbor 官方 `swebench_multilingual@1.0` 中的 `tokio-rs__tokio-4384`。A、B 组使用相同的任务副本、资源、推理强度和 1800 秒时限。Codex 使用 Responses，anywk 使用 DeepSeek 原生路由和 `mode.auto`。统一参考费用采用 [DeepSeek 峰时单价](https://api-docs.deepseek.com/quick_start/pricing)，与实际账单可能不同。
 
 ```sh
 uv run --project integrations/harbor anywk-bench prepare \
@@ -127,7 +129,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --direct --provider deepseek --base-url https://api.deepseek.com/v1 \
   --api-key-env DEEPSEEK_API_KEY --model openai/deepseek-flash --effort high \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
-  --task-id tokio-rs__axum-1730 --attempts 1 \
+  --task-id tokio-rs__tokio-4384 --attempts 1 \
   --variants A B --baseline-version 0.172.0 \
   --pricing-file benchmarks/harbor/pricing/reference-rates.json \
   --cost-stop-usd 5 --cost-stop-basis reference --output target/harbor/deepseek-plan
@@ -154,7 +156,7 @@ S 组与 B 组共用固定模型、任务、工具和二进制。S 额外向宿�
 ```sh
 uv run --project integrations/harbor anywk-bench-publish \
   --input target/harbor/deepseek-run \
-  --note "Axum 多模块 Rust 单题 · DeepSeek Flash high · Codex 与 Anywk 各一次"
+  --note "Tokio 多模块 Rust 单题 · DeepSeek Flash high · Codex 与 Anywk 各一次"
 ```
 
 默认输出到 `benchmarks/harbor/reports/<YYYY>/<timestamp>-<suite>-<variants>-<id>.json`（一运行一文件，无合并冲突，自动拒绝包含本机路径或凭据的字段）。提交该文件到 `main` 后，GitHub Pages 工作流会自动运行 `python3 site/build.py --out target/pages` 聚合并更新 `/benchmarks/` 可视化页面。
@@ -163,7 +165,7 @@ uv run --project integrations/harbor anywk-bench-publish \
 
 原生输入要求 `schema_version=36`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。B 将两种 mode 和已有角色路由统一到同一账号/模型/effort，并检查实际全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
 
-`dev` 通过 [开发清单](manifests/dev.json) 从 `swebench_multilingual@1.0` 选择 Axum 单题，默认每组一次、智能体超时 1800 秒。按清单校验任务 ID 和数据集 Git 提交，注册表结果变化时拒绝继续。`--attempts` 可覆盖重复次数。历史报告保留原数据集标识，看板按数据集和完整测例集合分开展示，默认选中最新测例。
+`dev` 通过 [开发清单](manifests/dev.json) 从 `swebench_multilingual@1.0` 选择 Tokio 单题，默认每组一次、智能体超时 1800 秒。按清单校验任务 ID 和数据集 Git 提交，注册表结果变化时拒绝继续。`--attempts` 可覆盖重复次数。历史报告保留原数据集标识，看板按数据集和完整测例集合分开展示，默认选中最新测例。
 
 完整基准继续使用 `terminal-bench/terminal-bench@4.0.0`，通过 `--suite full --task-manifest integrations/harbor/manifests/full.json` 选择，默认每任务五次，保留官方任务资源和超时；不得将修改过的任务或开发子集称为官方完整成绩。完整基准需自行提供能长时运行的 Linux Docker 宿主，不安排 GitHub 工作流、定时任务或自动付费执行。
 

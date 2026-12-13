@@ -242,21 +242,21 @@ def test_dev_deadline_overrides_only_the_execution_notice(tmp_path, source):
     assert "28800 seconds" not in task.read_text()
 
 
-def axum_task(commit):
+def tokio_task(commit):
     return TaskConfig(
-        path=Path("datasets/swebench_multilingual/tokio-rs__axum-1730"),
+        path=Path("datasets/swebench_multilingual/tokio-rs__tokio-4384"),
         git_url="https://github.com/laude-institute/harbor-datasets.git",
         git_commit_id=commit,
     )
 
 
-async def test_dev_selects_pinned_axum_git_task_and_supports_task_id(tmp_path, monkeypatch):
+async def test_dev_selects_pinned_tokio_git_task_and_supports_task_id(tmp_path, monkeypatch):
     manifest = json.loads((ROOT / "manifests/dev.json").read_text())
-    task = axum_task("61366953049fd63a7dff54f67193bf39f5d1cde6")
+    task = tokio_task("19fb29e2b4d1e24615f620541b1a91461c00f5c5")
 
     async def resolve(dataset):
         assert (dataset.name, dataset.version) == ("swebench_multilingual", "1.0")
-        assert dataset.task_names == ["tokio-rs__axum-1730"]
+        assert dataset.task_names == ["tokio-rs__tokio-4384"]
         return [task]
 
     monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
@@ -264,7 +264,7 @@ async def test_dev_selects_pinned_axum_git_task_and_supports_task_id(tmp_path, m
     monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", cache)
     configs = await dataset_tasks(manifest)
     assert task.name is None
-    assert await resolve_task_sources(configs, "dev", ["tokio-rs__axum-1730"]) == [
+    assert await resolve_task_sources(configs, "dev", ["tokio-rs__tokio-4384"]) == [
         (0, task, tmp_path)
     ]
     cache.assert_awaited_once_with([task])
@@ -273,9 +273,9 @@ async def test_dev_selects_pinned_axum_git_task_and_supports_task_id(tmp_path, m
 @pytest.mark.parametrize("failure", ["commit", "empty", "duplicate", "wrong-task"])
 async def test_dev_rejects_registry_drift(monkeypatch, failure):
     manifest = json.loads((ROOT / "manifests/dev.json").read_text())
-    task = axum_task(manifest["gitCommit"])
+    task = tokio_task(manifest["gitCommit"])
     results = {
-        "commit": [axum_task("a" * 40)],
+        "commit": [tokio_task("a" * 40)],
         "empty": [],
         "duplicate": [task, task],
         "wrong-task": [TaskConfig(name="different/task")],

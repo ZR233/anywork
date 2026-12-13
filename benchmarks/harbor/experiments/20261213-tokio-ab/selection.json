@@ -1,0 +1,240 @@
+{
+  "source": "https://github.com/SWE-bench/experiments/tree/40f164d5b8f1d249bf95a6df8b74b577fd8e519d/evaluation/multilingual",
+  "dataset": "swebench_multilingual@1.0",
+  "perInstanceFile": "per_instance_details.json",
+  "completeSubmissions": [
+    "20260213_mini-v2.0.0a0_claude-4-5-haiku",
+    "20260213_mini-v2.0.0a0_claude-4-5-opus",
+    "20260213_mini-v2.0.0a0_claude-4-5-sonnet",
+    "20260213_mini-v2.0.0a0_claude-4-6-opus",
+    "20260213_mini-v2.0.0a0_deepseek-3-2",
+    "20260213_mini-v2.0.0a0_gemini-3-flash",
+    "20260213_mini-v2.0.0a0_gemini-3-pro",
+    "20260213_mini-v2.0.0a0_glm-5",
+    "20260213_mini-v2.0.0a0_gpt-5-2-high",
+    "20260213_mini-v2.0.0a0_gpt-5-mini",
+    "20260213_mini-v2.0.0a0_kimi-k2-5",
+    "20260220_mini-v2.0.0_gpt-5-2-codex"
+  ],
+  "excludedPartialSubmissions": {
+    "20260216_mini-v2.0.0a0_minimax-2-5": 297,
+    "20260902_mini-v2.4.6_gemini-3-5-flash": 264
+  },
+  "tasks": [
+    {
+      "id": "uutils__coreutils-6377",
+      "resolved": 0,
+      "medianApiCalls": 63.0
+    },
+    {
+      "id": "tokio-rs__tokio-4384",
+      "resolved": 0,
+      "medianApiCalls": 54.5
+    },
+    {
+      "id": "uutils__coreutils-6575",
+      "resolved": 0,
+      "medianApiCalls": 51.5
+    },
+    {
+      "id": "astral-sh__ruff-15394",
+      "resolved": 0,
+      "medianApiCalls": 35.5
+    },
+    {
+      "id": "astral-sh__ruff-15309",
+      "resolved": 1,
+      "medianApiCalls": 60.5
+    },
+    {
+      "id": "uutils__coreutils-6690",
+      "resolved": 1,
+      "medianApiCalls": 35.0
+    },
+    {
+      "id": "sharkdp__bat-3108",
+      "resolved": 3,
+      "medianApiCalls": 43.0
+    },
+    {
+      "id": "tokio-rs__axum-1730",
+      "resolved": 4,
+      "medianApiCalls": 83.5
+    },
+    {
+      "id": "tokio-rs__axum-2096",
+      "resolved": 4,
+      "medianApiCalls": 54.5
+    },
+    {
+      "id": "sharkdp__bat-2835",
+      "resolved": 6,
+      "medianApiCalls": 49.5
+    },
+    {
+      "id": "astral-sh__ruff-15356",
+      "resolved": 6,
+      "medianApiCalls": 48.0
+    },
+    {
+      "id": "sharkdp__bat-2650",
+      "resolved": 6,
+      "medianApiCalls": 33.5
+    },
+    {
+      "id": "sharkdp__bat-2201",
+      "resolved": 7,
+      "medianApiCalls": 43.0
+    },
+    {
+      "id": "sharkdp__bat-2260",
+      "resolved": 7,
+      "medianApiCalls": 34.0
+    },
+    {
+      "id": "sharkdp__bat-1892",
+      "resolved": 9,
+      "medianApiCalls": 77.0
+    },
+    {
+      "id": "burntsushi__ripgrep-2209",
+      "resolved": 9,
+      "medianApiCalls": 65.0
+    },
+    {
+      "id": "tokio-rs__axum-734",
+      "resolved": 9,
+      "medianApiCalls": 53.5
+    },
+    {
+      "id": "nushell__nushell-13831",
+      "resolved": 9,
+      "medianApiCalls": 27.0
+    },
+    {
+      "id": "burntsushi__ripgrep-2576",
+      "resolved": 10,
+      "medianApiCalls": 69.5
+    },
+    {
+      "id": "tokio-rs__tokio-6551",
+      "resolved": 10,
+      "medianApiCalls": 59.0
+    },
+    {
+      "id": "astral-sh__ruff-15626",
+      "resolved": 10,
+      "medianApiCalls": 39.0
+    },
+    {
+      "id": "tokio-rs__tokio-6724",
+      "resolved": 10,
+      "medianApiCalls": 30.5
+    },
+    {
+      "id": "uutils__coreutils-6682",
+      "resolved": 10,
+      "medianApiCalls": 30.0
+    },
+    {
+      "id": "tokio-rs__axum-1934",
+      "resolved": 11,
+      "medianApiCalls": 57.5
+    },
+    {
+      "id": "tokio-rs__axum-1119",
+      "resolved": 11,
+      "medianApiCalls": 51.0
+    },
+    {
+      "id": "astral-sh__ruff-15330",
+      "resolved": 11,
+      "medianApiCalls": 48.0
+    },
+    {
+      "id": "nushell__nushell-13605",
+      "resolved": 11,
+      "medianApiCalls": 43.0
+    },
+    {
+      "id": "astral-sh__ruff-15543",
+      "resolved": 11,
+      "medianApiCalls": 37.5
+    },
+    {
+      "id": "tokio-rs__tokio-6752",
+      "resolved": 11,
+      "medianApiCalls": 36.5
+    },
+    {
+      "id": "tokio-rs__tokio-6838",
+      "resolved": 11,
+      "medianApiCalls": 25.5
+    },
+    {
+      "id": "nushell__nushell-12901",
+      "resolved": 12,
+      "medianApiCalls": 55.5
+    },
+    {
+      "id": "sharkdp__bat-562",
+      "resolved": 12,
+      "medianApiCalls": 45.5
+    },
+    {
+      "id": "tokio-rs__tokio-4867",
+      "resolved": 12,
+      "medianApiCalls": 41.5
+    },
+    {
+      "id": "tokio-rs__tokio-6603",
+      "resolved": 12,
+      "medianApiCalls": 39.0
+    },
+    {
+      "id": "nushell__nushell-12950",
+      "resolved": 12,
+      "medianApiCalls": 37.5
+    },
+    {
+      "id": "tokio-rs__axum-691",
+      "resolved": 12,
+      "medianApiCalls": 36.5
+    },
+    {
+      "id": "sharkdp__bat-2393",
+      "resolved": 12,
+      "medianApiCalls": 35.5
+    },
+    {
+      "id": "tokio-rs__tokio-7139",
+      "resolved": 12,
+      "medianApiCalls": 34.5
+    },
+    {
+      "id": "nushell__nushell-13246",
+      "resolved": 12,
+      "medianApiCalls": 34.5
+    },
+    {
+      "id": "uutils__coreutils-6731",
+      "resolved": 12,
+      "medianApiCalls": 30.0
+    },
+    {
+      "id": "tokio-rs__axum-682",
+      "resolved": 12,
+      "medianApiCalls": 23.0
+    },
+    {
+      "id": "astral-sh__ruff-15443",
+      "resolved": 12,
+      "medianApiCalls": 18.5
+    },
+    {
+      "id": "tokio-rs__tokio-4898",
+      "resolved": 12,
+      "medianApiCalls": 15.0
+    }
+  ]
+}
