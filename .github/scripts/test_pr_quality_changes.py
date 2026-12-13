@@ -17,6 +17,7 @@ from pr_quality_changes import (  # noqa: E402
     OUTPUT_FLAGS,
     classify_path,
     parse_name_status,
+    plan_for_event,
     plan_from_paths,
     write_github_output,
     verified_report_update,
@@ -24,6 +25,21 @@ from pr_quality_changes import (  # noqa: E402
 
 
 class PlanFromPathsTest(unittest.TestCase):
+    def test_report_only_event_skips_policy_tests_but_keeps_page_validation(self):
+        report = "benchmarks/harbor/reports/2026/run.json"
+        for event in ("pull_request", "push", "merge_group"):
+            plan = plan_for_event(
+                [report, "benchmarks/harbor/experiments/ab/data.json"],
+                event_name=event, base="", head="", repository="", ref="", event_path="",
+            )
+            self.assertEqual(plan["plan"], "report-update")
+            self.assertEqual(plan["pages_preview"], event == "pull_request")
+        mixed = plan_for_event(
+            [report, ".github/workflows/pr-quality.yml"], event_name="pull_request",
+            base="", head="", repository="", ref="", event_path="",
+        )
+        self.assertEqual(mixed["plan"], "full")
+
     def test_report_update_requires_a_successful_same_base_gate_and_only_report_paths(self):
         base, before, after = "a" * 40, "b" * 40, "c" * 40
         event = {"action": "synchronize", "number": 42, "before": before,

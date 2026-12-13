@@ -491,6 +491,13 @@ def write_github_output(plan: dict[str, object], stream) -> None:
     stream.write(f"release_only={'true' if plan['release_only'] else 'false'}\n")
 
 
+def only_benchmark_reports(paths: list[str]) -> bool:
+    return bool(paths) and all(re.fullmatch(
+        r"benchmarks/harbor/(reports/[0-9]{4}/[^/]+[.]json|experiments/[^/]+/[^/]+[.](md|json))",
+        path,
+    ) for path in paths)
+
+
 def verified_report_update(
     event_path: str, repository: str, base: str, git_dir: str | None,
 ) -> list[str] | None:
@@ -507,10 +514,7 @@ def verified_report_update(
             cwd=git_dir, check=True, timeout=15,
         )
         delta = changed_paths(before, after, git_dir=git_dir)
-        if not delta or not all(re.fullmatch(
-            r"benchmarks/harbor/(reports/[^/]+/[^/]+[.]json|experiments/[^/]+/[^/]+[.](md|json))",
-            path,
-        ) for path in delta):
+        if not only_benchmark_reports(delta):
             return None
         # Workflow runs for fork PRs may have an empty pull_requests array.
         # The run title records the PR number and the tested base independently.
@@ -538,6 +542,12 @@ def plan_for_event(
     paths: list[str], *, event_name: str, base: str, head: str, repository: str,
     ref: str, event_path: str, git_dir: str | None = None,
 ) -> dict[str, object]:
+    if only_benchmark_reports(paths):
+        return {
+            **plan_from_paths(paths, event_name=event_name),
+            "plan": "report-update",
+            "reason": "only benchmark reports changed",
+        }
     if event_name == "pull_request" and paths and event_path:
         delta = verified_report_update(event_path, repository, base, git_dir)
         if delta:
