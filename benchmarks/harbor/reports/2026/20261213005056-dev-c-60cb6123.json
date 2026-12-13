@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "runId": "60cb6123-8cc4-4516-a825-92db1fbe59c0",
+  "recordedAt": "2026-12-13T00:50:56Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "terminal-bench/terminal-bench@4.0.0",
+  "planHash": "94db8c779091cc936f66dfd7eae55c11e305b5df4c0c4d5084c210bdb3050fe5",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "gpt-6.3-astra",
+  "effort": "medium",
+  "pricingTableVersion": "2026-12-12",
+  "note": "GPT-6.3 Astra medium · C 自动委派冷启动 · OpenAI 13 个候选与 DeepSeek Flash high。主线程独立执行，脚本循环导致超时。",
+  "taskIds": [
+    "terminal-bench/data-anonymization"
+  ],
+  "variants": [
+    {
+      "variant": "C",
+      "agent": "anywork",
+      "version": "6.92.0",
+      "gitCommit": "1ef6d0e0d21879ec94f6524880375dab9187bb7c",
+      "mode": "mode.auto",
+      "connectionMode": "profile",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 0,
+      "timeouts": 1,
+      "deliveryRate": 0.0,
+      "validRewardMean": 0.0,
+      "latencyMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "tokens": {
+        "input": 125225,
+        "cachedInput": 0,
+        "cacheWrite": 0,
+        "output": 3967,
+        "reasoning": 114,
+        "total": 129192,
+        "cacheHitRate": 0.0
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": null,
+        "knownReferenceUsd": null,
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 8,
+        "toolCalls": 14,
+        "toolErrorCalls": 1,
+        "toolErrorRate": 0.07142857142857142,
+        "discoverToolsCalls": 1,
+        "discoverListCalls": 0,
+        "discoverDetailsCalls": 1,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 1,
+        "discoverOnlyInferenceRatio": 0.125,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": 1,
+        "runCodeCalls": 7,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "terminal-bench/data-anonymization",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 1,
+          "wallMsMean": 1801205.189,
+          "tokens": {
+            "input": 125225,
+            "cachedInput": 0,
+            "cacheWrite": 0,
+            "output": 3967,
+            "reasoning": 114,
+            "total": 129192,
+            "cacheHitRate": 0.0
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": null,
+            "knownReferenceUsd": null,
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 8,
+            "toolCalls": 14,
+            "toolErrorCalls": 1,
+            "toolErrorRate": 0.07142857142857142,
+            "discoverToolsCalls": 1,
+            "discoverListCalls": 0,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 1,
+            "discoverOnlyInferenceRatio": 0.125,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": 1,
+            "runCodeCalls": 7,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": []
+}
