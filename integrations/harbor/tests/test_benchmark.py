@@ -1,5 +1,6 @@
 import argparse
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,6 +15,7 @@ from anywork_harbor.benchmark import (
     dataset_tasks,
     digest_object,
     job_config,
+    main,
     resolve_task_sources,
     run_plan,
 )
@@ -229,56 +231,69 @@ async def test_resolve_only_selected_package_preserving_suite_index(tmp_path, mo
     assert sources == [(1, selected, tmp_path)]
 
 
-@pytest.mark.parametrize("source", ["You have 28800 seconds to complete this task.", ""])
-def test_dev_deadline_overrides_only_the_execution_notice(tmp_path, source):
-    from anywork_harbor.benchmark import freeze_dev_deadline
-
-    task = tmp_path / "instruction.md"
-    task.write_text(f"Preserve 28800 rows.\n{source}")
-    freeze_dev_deadline(tmp_path)
-    freeze_dev_deadline(tmp_path)
-    assert task.read_text().count("You have 1800 seconds to complete this task.") == 1
-    assert "Preserve 28800 rows." in task.read_text()
-    assert "28800 seconds" not in task.read_text()
+POSTHOG = "snorkel-ai/posthog-feat-personhog-writer-add"
+POSTHOG_REF = "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa"
 
 
-def tokio_task(commit):
-    return TaskConfig(
-        path=Path("datasets/swebench_multilingual/tokio-rs__tokio-4384"),
-        git_url="https://github.com/laude-institute/harbor-datasets.git",
-        git_commit_id=commit,
+def test_dev_preserves_package_prompt_and_limits_for_both_agents(tmp_path, monkeypatch):
+    package = TaskConfig(name=POSTHOG, ref=POSTHOG_REF)
+    source = tmp_path / "source"
+    shutil.copytree(ROOT / "fixtures/tasks/file-task", source)
+    (source / "task.toml").write_text(
+        f'[task]\nname = "{POSTHOG}"\n[agent]\ntimeout_sec = 7200\n[verifier]\ntimeout_sec = 1800\n'
     )
-
-
-async def test_dev_selects_pinned_tokio_git_task_and_supports_task_id(tmp_path, monkeypatch):
-    manifest = json.loads((ROOT / "manifests/dev.json").read_text())
-    task = tokio_task("19fb29e2b4d1e24615f620541b1a91461c00f5c5")
+    prompt = "Keep the official task unchanged.\n"
+    (source / "instruction.md").write_text(prompt)
 
     async def resolve(dataset):
-        assert (dataset.name, dataset.version) == ("swebench_multilingual", "1.0")
-        assert dataset.task_names == ["tokio-rs__tokio-4384"]
-        return [task]
+        assert (dataset.name, dataset.version) == (
+            "snorkel-ai/senior-swe-bench-v2026.06", "v2026.06.2"
+        )
+        assert dataset.task_names == [POSTHOG]
+        return [package]
 
     monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
-    cache = AsyncMock(return_value={task.get_task_id(): SimpleNamespace(path=tmp_path)})
+    cache = AsyncMock(return_value={package.get_task_id(): SimpleNamespace(path=source)})
     monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", cache)
-    configs = await dataset_tasks(manifest)
-    assert task.name is None
-    assert await resolve_task_sources(configs, "dev", ["tokio-rs__tokio-4384"]) == [
-        (0, task, tmp_path)
-    ]
-    cache.assert_awaited_once_with([task])
+    binary = tmp_path / "anywk"
+    binary.write_text("#!/bin/sh\necho anywk 1.0.0\n")
+    binary.chmod(0o700)
+    output = tmp_path / "plan"
+    main([
+        "prepare", "--suite", "dev", "--task-manifest", str(ROOT / "manifests/dev.json"),
+        "--task-id", POSTHOG, "--binary", str(binary), "--direct", "--provider", "deepseek",
+        "--model", "openai/deepseek-flash", "--baseline-version", "0.172.0",
+        "--cost-stop-usd", "1", "--output", str(output),
+    ])
+    cache.assert_awaited_once_with([package])
+    plan = json.loads((output / "plan.json").read_text())
+    task, = plan["tasks"]
+    assert task["id"] == POSTHOG and task["source"]["ref"] == POSTHOG_REF
+    assert (Path(task["path"]) / "instruction.md").read_text() == prompt
+    environment = Path(task["path"]) / "environment"
+    assert "rustup component add rust-analyzer rust-src" in (environment / "Dockerfile").read_text()
+    assert 'linkedProjects = ["rust/Cargo.toml"]' in (environment / "ra.toml").read_text()
+    assert not (source / "environment/ra.toml").exists()
+    assert task["agentTimeoutSec"] == task["taskConfig"]["agent"]["timeout_sec"] == 7200
+    assert task["taskConfig"]["verifier"]["timeout_sec"] == 1800
+    assert plan["rewardKeyExplicit"] and plan["rewardKey"] == "reward"
+    assert [slot["variant"] for slot in plan["slots"]] == ["A", "B"]
+    for slot in plan["slots"]:
+        config = job_config(plan, slot, tmp_path, "test")
+        agent, = config.agents
+        assert agent.override_timeout_sec is None
+        assert agent.kwargs["reasoning_effort"] == "low"
 
 
-@pytest.mark.parametrize("failure", ["commit", "empty", "duplicate", "wrong-task"])
+@pytest.mark.parametrize("failure", ["digest", "empty", "duplicate", "wrong-task"])
 async def test_dev_rejects_registry_drift(monkeypatch, failure):
     manifest = json.loads((ROOT / "manifests/dev.json").read_text())
-    task = tokio_task(manifest["gitCommit"])
+    task = TaskConfig(name=POSTHOG, ref=POSTHOG_REF)
     results = {
-        "commit": [tokio_task("a" * 40)],
+        "digest": [TaskConfig(name=POSTHOG, ref="sha256:" + "a" * 64)],
         "empty": [],
         "duplicate": [task, task],
-        "wrong-task": [TaskConfig(name="different/task")],
+        "wrong-task": [TaskConfig(name="different/task", ref=POSTHOG_REF)],
     }
     monkeypatch.setattr(DatasetConfig, "get_task_configs", AsyncMock(return_value=results[failure]))
     with pytest.raises(ValueError, match="开发基准"):

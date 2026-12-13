@@ -12,6 +12,7 @@ import time
 import urllib.request
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import tomlkit
@@ -30,8 +31,7 @@ from .pricing import PricingTable
 from .render_profile import load_profile, render_profile
 
 HARBOR_COMMIT = "06d0e86a8cfbac213548e0caec533afc5d81ff31"
-DATASETS = {"dev": "swebench_multilingual@1.0", "full": "terminal-bench/terminal-bench@4.0.0"}
-DEV_TIMEOUT_SECONDS = 1800
+DATASETS = {"dev": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2", "full": "terminal-bench/terminal-bench@4.0.0"}
 
 
 def atomic_json(path: Path, value: dict):
@@ -46,6 +46,23 @@ def atomic_json(path: Path, value: dict):
 
 def digest_object(value):
     return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode())
+
+
+def install_dev_navigation(directory: Path):
+    """The pinned PostHog package has its Cargo workspace below the Git root."""
+    environment = directory / "environment"
+    (environment / "ra.toml").write_text(
+        'schema_version = 1\nid = "ra"\ncommand = "rust-analyzer"\n'
+        'extensions = ["rs"]\nlanguage_ids = ["rust"]\n'
+        '[initialization_options]\nlinkedProjects = ["rust/Cargo.toml"]\n'
+        'checkOnSave = false\ncargo.buildScripts.enable = false\nprocMacro.enable = false\n'
+    )
+    with (environment / "Dockerfile").open("a") as dockerfile:
+        dockerfile.write(
+            "\nRUN rustup component add rust-analyzer rust-src"
+            " && echo '/.anywork/' >> /repo/posthog/.git/info/exclude\n"
+            "COPY ra.toml /repo/posthog/.anywork/lsp/ra.toml\n"
+        )
 
 
 def freeze_images(directory: Path) -> list[dict]:
@@ -146,19 +163,8 @@ def binary_identity(binary: Path, build_info: Path | None = None) -> dict:
     return {**info, "binarySha256": digest}
 
 
-def freeze_dev_deadline(directory: Path) -> None:
-    """Apply the actual developer-suite deadline to the shared, frozen task copy."""
-    path = directory / "instruction.md"
-    text = path.read_text()
-    notice = f"You have {DEV_TIMEOUT_SECONDS} seconds to complete this task."
-    text, count = re.subn(r"You have [0-9]+ seconds to complete this task\.", notice, text)
-    if not count:
-        text = f"{text.rstrip()}\n\n{notice}\n"
-    path.write_text(text)
-
-
 async def dataset_tasks(manifest: dict) -> list[TaskConfig]:
-    """Resolve the suite before local filtering. Git tasks have a path, not a package name."""
+    """Resolve the pinned package versions before applying any local subset."""
     suite = manifest["suite"]
     expected = DATASETS[suite]
     if manifest.get("dataset") != expected:
@@ -171,23 +177,17 @@ async def dataset_tasks(manifest: dict) -> list[TaskConfig]:
         configs = await DatasetConfig(name=name, version=version).get_task_configs()
         return sorted(configs, key=lambda config: str(config.get_task_id()))
 
-    if (
-        not isinstance(selection, list)
-        or not selection
-        or not all(isinstance(task, str) and task for task in selection)
-        or len(set(selection)) != len(selection)
-        or not re.fullmatch(r"[0-9a-f]{40}", manifest.get("gitCommit", ""))
+    if not isinstance(selection, dict) or not selection or not all(
+        name and isinstance(ref, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", ref)
+        for name, ref in selection.items()
     ):
-        raise ValueError("开发基准必须列出唯一任务 ID 并固定 Git 提交")
+        raise ValueError("开发基准必须固定任务全名与包摘要")
     configs = await DatasetConfig(
-        name=name, version=version, task_names=selection
+        name=name, version=version, task_names=list(selection)
     ).get_task_configs()
-    by_name = {config.get_task_id().get_name(): config for config in configs}
-    if len(configs) != len(selection) or set(by_name) != set(selection):
-        raise ValueError("开发基准解析结果与固定任务清单不一致")
-    if any(config.git_commit_id != manifest["gitCommit"] for config in configs):
-        raise ValueError("开发基准任务的 Git 提交已改变")
-    return [by_name[task_id] for task_id in selection]
+    if len(configs) != len(selection) or {c.name: c.ref for c in configs} != selection:
+        raise ValueError("开发基准解析到的任务或包摘要与清单不一致")
+    return sorted(configs, key=lambda config: config.name)
 
 
 async def resolve_task_sources(configs, suite, requested_task_ids):
@@ -205,7 +205,7 @@ async def resolve_task_sources(configs, suite, requested_task_ids):
 
 async def prepare(args) -> Path:
     suite = args.suite
-    variants = args.variants or (["B"] if suite == "smoke" else ["A", "B", "C", "D"])
+    variants = args.variants or {"smoke": ["B"], "dev": ["A", "B"], "full": ["A", "B", "C", "D"]}[suite]
     needs_anywork = any(variant != "A" for variant in variants)
     direct_requested = bool(
         getattr(args, "direct", False)
@@ -282,6 +282,7 @@ async def prepare(args) -> Path:
     pricing_path_str = str(pricing_file.resolve()) if pricing_file is not None else None
 
     manifest = read_json(args.task_manifest)
+    effort = args.effort or manifest.get("effort")
     reward_keys = manifest.get("rewardKeys", [])
     if len(reward_keys) > 1 and args.reward_key is None:
         raise ValueError("多个奖励键时必须显式选择 --reward-key")
@@ -306,12 +307,12 @@ async def prepare(args) -> Path:
         destination = output / "tasks" / f"{index:04}"
         before = tree_hashes(source)
         shutil.copytree(source, destination)
-        if suite == "dev":
-            freeze_dev_deadline(destination)
         if suite == "smoke":
             if args.fixture_binary is None:
                 raise ValueError("离线 smoke 必须提供 --fixture-binary")
             shutil.copy2(args.fixture_binary, destination / "environment/pl-provider-fixture")
+        if suite == "dev":
+            install_dev_navigation(destination)
         image_inputs = freeze_images(destination)
         frozen_files = tree_hashes(destination)
         task_config = Task(destination).config.model_dump(mode="json")
@@ -325,7 +326,7 @@ async def prepare(args) -> Path:
                 "contentHash": digest_object(frozen_files),
                 "taskConfig": task_config,
                 "images": image_inputs,
-                "agentTimeoutSec": DEV_TIMEOUT_SECONDS if suite == "dev" else task.config.agent.timeout_sec,
+                "agentTimeoutSec": task.config.agent.timeout_sec,
             }
         )
     if requested_task_ids:
@@ -360,7 +361,7 @@ async def prepare(args) -> Path:
     if connection_mode == "profile" and base is not None:
         for variant in variants:
             if variant != "A":
-                profile = render_profile(base, "B" if variant == "S" else variant, args.account, native_model, args.effort)
+                profile = render_profile(base, "B" if variant == "S" else variant, args.account, native_model, effort)
                 profile_path = output / f"profile-{variant}.toml"
                 profile_path.write_text(tomlkit.dumps(profile))
                 profiles[variant] = {
@@ -419,7 +420,7 @@ async def prepare(args) -> Path:
         "directApiKeyEnv": getattr(args, "api_key_env", None),
         "directApi": getattr(args, "api", None),
         "codexAuthFile": str(codex_auth_file) if codex_auth_file is not None else None,
-        "effort": args.effort,
+        "effort": effort,
         "mode": args.mode,
         "maxModelSteps": args.max_model_steps,
         "maxInferences": args.max_inferences,
@@ -433,7 +434,7 @@ async def prepare(args) -> Path:
         "attempts": attempts,
         "slots": slots,
         "rewardKey": args.reward_key or (reward_keys[0] if len(reward_keys) == 1 else "reward"),
-        "rewardKeyExplicit": args.reward_key is not None,
+        "rewardKeyExplicit": args.reward_key is not None or len(reward_keys) == 1,
         "passThreshold": args.pass_threshold,
         "costStopUsd": decimal_text(decimal_value(str(args.cost_stop_usd))),
         "costStopBasis": getattr(args, "cost_stop_basis", "standard"),
@@ -551,8 +552,10 @@ def job_config(plan, slot, output: Path, job_name: str) -> JobConfig:
             "env": env,
             "kwargs": kwargs,
         }
-    if plan["suite"] == "dev":
-        agent["override_timeout_sec"] = DEV_TIMEOUT_SECONDS
+    if plan["suite"] == "dev" and plan.get("directBaseUrl"):
+        host = urlsplit(plan["directBaseUrl"]).hostname
+        if host:
+            agent["extra_allowed_hosts"] = [host]
     return JobConfig.model_validate(
         {
             "job_name": job_name,

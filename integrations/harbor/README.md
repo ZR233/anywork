@@ -98,7 +98,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --direct --provider openai-compatible --base-url https://api.openai.com/v1 \
   --api-key-env OPENAI_API_KEY --api responses \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
-  --model openai/gpt-5.4 --effort high \
+  --model openai/gpt-5.4 --effort low \
   --variants A B --baseline-version 0.172.0 \
   --cost-stop-usd 20 --cost-stop-basis reference \
   --output target/harbor/direct-plan
@@ -106,7 +106,7 @@ uv run --project integrations/harbor anywk-bench prepare \
 # 2. 仅测 Codex 新/旧版本趋势（不要求提供 Anywork 二进制；支持复用 ~/.codex/auth.json）
 uv run --project integrations/harbor anywk-bench prepare \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
-  --model openai/gpt-5.4 --effort high \
+  --model openai/gpt-5.4 --effort low \
   --variants A --baseline-version 0.172.0 \
   --codex-auth-file ~/.codex/auth.json \
   --cost-stop-usd 20 --cost-stop-basis reference \
@@ -115,21 +115,19 @@ uv run --project integrations/harbor anywk-bench prepare \
 
 可叠加重复 `--task-id <id>` 快速只跑指定任务子集（报告将标记 `taskSelection: "subset"`，不可冒充官方完整成绩）。直连模式与 `--base-config` / `--account` 互斥，且不支持需要多模型候选池的 `C` / `D` 组；`plan.json` 仅保存环境变量名，绝不写入明文密钥。
 
-#### Tokio 多模块 Rust 任务的 Codex 与 Anywk 配对
+#### PostHog Rust 服务的 Codex 与 Anywk 配对
 
-[Tokio 选题和配对结果](../../benchmarks/harbor/experiments/20261213-tokio-ab/README.md) · [此前的 Axum 对照](../../benchmarks/harbor/experiments/20261213-axum-ab/README.md) · [Axum 能力提示实验](../../benchmarks/harbor/experiments/20261213-capability-notices/README.md)
+[Senior SWE-Bench v2026.06.2](https://hub.harborframework.com/datasets/snorkel-ai/senior-swe-bench-v2026.06/v2026.06.2) 要求新增 Kafka 消费服务，处理乱序、重放、坏记录和数据库背压，并接入现有工作区与开发工具。官方题包使用 4 核、8 GiB 内存、20 GiB 存储。构建与验题分别限时 1800 秒，解题限时 7200 秒。两组共用 Rust 工具链、rust-analyzer 与 rust-src。项目配置指向嵌套的 `rust/Cargo.toml`，不改题面，配置文件不进入答题补丁。
 
-该题要求解决跨模块的 Rust 类型约束问题。SWE-bench 公开的 12 份完整多语言评测中，Tokio-4384 有 0 份通过，Axum-1730 有 4 份通过。Harbor 单独修订过该题的验证脚本。项目锁定修订后的提交，切换前在独立容器运行原始代码和官方参考解，分别得到 0 和 1。本次两组均通过，历史通过数只用于筛选。
-
-在环境中配置 `DEEPSEEK_API_KEY`，冻结 Harbor 官方 `swebench_multilingual@1.0` 中的 `tokio-rs__tokio-4384`。A、B 组使用相同的任务副本、资源、推理强度和 1800 秒时限。Codex 使用 Responses，anywk 使用 DeepSeek 原生路由和 `mode.auto`。统一参考费用采用 [DeepSeek 峰时单价](https://api-docs.deepseek.com/quick_start/pricing)，与实际账单可能不同。
+配置解题用的 `DEEPSEEK_API_KEY`。验题还需独立配置 Senior SWE-Bench 支持的裁判凭据（默认 Anthropic，可用官方 `SSB_OVERRIDE_*` 切换）。只给验证器的变量不通过 `--env-name` 传给解题模型。运行需要支持 Harbor 分阶段网络策略的 Linux Docker 环境。
 
 ```sh
 uv run --project integrations/harbor anywk-bench prepare \
   --binary target/release/anywk \
   --direct --provider deepseek --base-url https://api.deepseek.com/v1 \
-  --api-key-env DEEPSEEK_API_KEY --model openai/deepseek-flash --effort high \
+  --api-key-env DEEPSEEK_API_KEY --model openai/deepseek-flash --effort low \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
-  --task-id tokio-rs__tokio-4384 --attempts 1 \
+  --reward-key reward --attempts 1 \
   --variants A B --baseline-version 0.172.0 \
   --pricing-file benchmarks/harbor/pricing/reference-rates.json \
   --cost-stop-usd 5 --cost-stop-basis reference --output target/harbor/deepseek-plan
@@ -139,13 +137,13 @@ uv run --project integrations/harbor anywk-bench-summary \
   --input target/harbor/deepseek-run --output target/harbor/deepseek-summary
 ```
 
-比较时给两组配置相同的 Rust 工具链和依赖。预取 Cargo 依赖后，解题阶段只开放模型服务，验证阶段再恢复验证器所需网络。官方题面包含上游链接，联网下载现成补丁的运行不可用于对比。原版任务镜像并不保证带有 rust-analyzer。若提供额外组件、网络隔离或预构建镜像，请在报告注明实测环境。`prepare` 负责冻结任务输入，执行阶段的网络策略由运行环境提供。
+报告以官方 `reward` 为主指标，区分编译检查、行为验证和裁判分项。验证器未给出有效奖励时不作为零分。
 
 ### 子智能体对照
 
 S 组与 B 组共用固定模型、任务、工具和二进制。S 额外向宿主传入 `--no-subagents`，回放时要求仅有一个根线程。在上面命令中将 `--variants A B --baseline-version 0.172.0` 改为 `--variants S B` 即可跳过 Codex。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对同一计划的所有原生组生效。二者均约束后续请求。
 
-开发集统一在冻结任务副本中声明实际的 1800 秒执行时限。对照历史成绩时需同时核对任务摘要、原始时间提示和运行预算。手动提前终止的探索实验应单独列出，不计入完整轮次的交付率。
+开发集按题包的官方时限执行。手动提前终止的探索实验单独记录。
 
 原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。按调用线程分别计算 `agent_once` 时长，`sumAgentOnceMs` 为逐次累加，`activeAgentOnceMs` 为至少一次调用进行中的总时长，`parallelAgentOnceMs` 为同时至少两次调用进行中的总时长。三者都包含派发与回收，不能等同于父线程等待时间或模型同时生成的时间。未调用、缺失时间或时间逆序时保留空值。
 
@@ -156,7 +154,7 @@ S 组与 B 组共用固定模型、任务、工具和二进制。S 额外向宿�
 ```sh
 uv run --project integrations/harbor anywk-bench-publish \
   --input target/harbor/deepseek-run \
-  --note "Tokio 多模块 Rust 单题 · DeepSeek Flash high · Codex 与 Anywk 各一次"
+  --note "PostHog Rust 服务 · DeepSeek Flash low · Codex 与 Anywk 各一次"
 ```
 
 默认输出到 `benchmarks/harbor/reports/<YYYY>/<timestamp>-<suite>-<variants>-<id>.json`（一运行一文件，无合并冲突，自动拒绝包含本机路径或凭据的字段）。提交该文件到 `main` 后，GitHub Pages 工作流会自动运行 `python3 site/build.py --out target/pages` 聚合并更新 `/benchmarks/` 可视化页面。
@@ -165,7 +163,7 @@ uv run --project integrations/harbor anywk-bench-publish \
 
 原生输入要求 `schema_version=36`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。B 将两种 mode 和已有角色路由统一到同一账号/模型/effort，并检查实际全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
 
-`dev` 通过 [开发清单](manifests/dev.json) 从 `swebench_multilingual@1.0` 选择 Tokio 单题，默认每组一次、智能体超时 1800 秒。按清单校验任务 ID 和数据集 Git 提交，注册表结果变化时拒绝继续。`--attempts` 可覆盖重复次数。历史报告保留原数据集标识，看板按数据集和完整测例集合分开展示，默认选中最新测例。
+`dev` 通过[开发清单](manifests/dev.json)固定 Senior SWE-Bench 版本和 PostHog 任务的 SHA-256。默认 A/B 各一次，推理强度 `low`。需要显式指定时使用 `--task-id snorkel-ai/posthog-feat-personhog-writer-add`。
 
 完整基准继续使用 `terminal-bench/terminal-bench@4.0.0`，通过 `--suite full --task-manifest integrations/harbor/manifests/full.json` 选择，默认每任务五次，保留官方任务资源和超时；不得将修改过的任务或开发子集称为官方完整成绩。完整基准需自行提供能长时运行的 Linux Docker 宿主，不安排 GitHub 工作流、定时任务或自动付费执行。
 
