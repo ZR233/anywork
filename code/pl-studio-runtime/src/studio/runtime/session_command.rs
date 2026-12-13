@@ -11,8 +11,8 @@ use anyhow::Result;
 
 use super::SessionReadOwner;
 use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
+use crate::session::ThreadAssemblyError;
 use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord};
-use crate::thread_assembler::ThreadAssemblyError;
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 
 /// Holds the existing admission, staging and storage owners shared by GUI and Bot.
@@ -27,9 +27,7 @@ pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) thread_factory:
         crate::studio::thread_factory::StudioThreadFactory,
     pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,
-    pub(in crate::studio::runtime) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
     pub(in crate::studio::runtime) composer_staging: super::composer::AttachmentStaging,
-    pub(in crate::studio::runtime) lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SessionCommandOwner {
@@ -45,8 +43,7 @@ impl SessionCommandOwner {
         &self,
         thread_id: &str,
     ) -> Result<crate::session::SessionRuntime, ThreadAssemblyError> {
-        self.session_of(thread_id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(thread_id.to_owned()))
+        self.reads.require_session(thread_id)
     }
 
     pub(in crate::studio::runtime) fn check_thread_read_access(
@@ -114,7 +111,7 @@ impl SessionCommandOwner {
         &self,
         interaction_id: &str,
     ) -> Result<Option<InteractionRequest>> {
-        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
+        let (thread_id, _) = crate::session::decode_interaction_key(interaction_id)?;
         self.session_of(thread_id)
             .map(|session| {
                 session
@@ -219,7 +216,7 @@ impl SessionCommandOwner {
                     }],
                 },
                 // Wake an active/parked main Turn, while a paused main session consumes on next turn.
-                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
+                crate::session::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
             )
             .await?;
         // Answering an interaction is not a child settlement: its own Turn stays alive and its
@@ -231,11 +228,11 @@ impl SessionCommandOwner {
 
 impl pl_studio_session::interaction_command::NativeInteractionEffects for SessionCommandOwner {
     fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
-        &self.lifecycle_lock
+        self.domain.lifecycle_lock()
     }
 
     async fn activate_owner(&self, interaction_id: &str) -> Result<()> {
-        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
+        let (thread_id, _) = crate::session::decode_interaction_key(interaction_id)?;
         Box::pin(self.ensure_thread_owner(thread_id)).await?;
         Ok(())
     }
@@ -294,8 +291,8 @@ impl pl_studio_session::interaction_command::NativeInteractionEffects for Sessio
 /// Every rejection a caller can provoke becomes a 4xx-worthy typed reason instead of a redacted
 /// internal failure: a missing owner, a stale record, a wrong kind and a child Plan record are
 /// distinct, actionable outcomes.
-fn interaction_error(error: crate::thread_assembler::StudioInteractionError) -> anyhow::Error {
-    use crate::thread_assembler::StudioInteractionError as Source;
+fn interaction_error(error: crate::session::StudioInteractionError) -> anyhow::Error {
+    use crate::session::StudioInteractionError as Source;
     use crate::{StudioError, StudioErrorCode, StudioErrorReason};
     match error {
         Source::Identity => anyhow::Error::new(

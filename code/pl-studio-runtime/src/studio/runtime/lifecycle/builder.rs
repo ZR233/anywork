@@ -9,8 +9,8 @@ use pl_tool::mcp::McpConnector;
 use super::super::StudioRuntime;
 use super::super::lsp::LspStateRuntime;
 use super::super::{
-    AccountUsageRuntime, ShutdownProgressBus, SkillCatalogRuntime, StudioAgentFacility,
-    StudioExternalRuntimes, StudioUpdateRuntime,
+    AccountServices, AccountUsageRuntime, AppLifecycle, CatalogServices, ShutdownProgressBus,
+    SkillCatalogRuntime, StudioUpdateRuntime, ToolServices, WorkspaceServices,
 };
 
 /// Owners and sources required to assemble one [`StudioRuntime`].
@@ -138,38 +138,6 @@ impl StudioRuntime {
             thread_modes.clone(),
         )
         .with_statistics(statistics.clone());
-        let service_config = config_runtime.clone();
-        let service_store = store.clone();
-        let service_events = directory_state.clone();
-        let service_factory = thread_factory.clone();
-        sessions.push_assignment(crate::thread_assembler::SessionAssignment::services(
-            service_config,
-            service_store,
-            service_events,
-            service_factory,
-            statistics.clone(),
-            recovery.clone(),
-            acp_business.clone(),
-        ))?;
-        let thread_observations =
-            crate::studio::session_runtime::native_delivery::ThreadObservations::new(
-                crate::studio::session_runtime::native_delivery::ObservationServices {
-                    config: config_runtime.clone(),
-                    store: store.clone(),
-                    events: directory_state.clone(),
-                    sessions: sessions.downgrade(),
-                    writer: persistence.clone(),
-                    recovery: recovery.clone(),
-                    statistics: statistics.clone(),
-                    run_export: run_export.clone(),
-                },
-            );
-        let rejected_tools =
-            super::super::rejected_tools::RejectedToolOwners::new(sessions.downgrade());
-        thread_observations.install()?;
-        let observations = std::sync::Arc::new(
-            super::super::observation_lifecycle::RuntimeObservationOwner::new(),
-        );
         let workspace_recovery = std::sync::Arc::new(super::WorkspaceRecovery {
             store: store.clone(),
             worktrees: worktrees.clone(),
@@ -178,21 +146,35 @@ impl StudioRuntime {
             recovery: recovery.clone(),
             ssh_manager: ssh_manager.clone(),
         });
-        // Scheduling and explicit activation share the same workspace Recovery publisher.
-        sessions.push_assignment(
-            crate::thread_assembler::SessionAssignment::workspace_recovery(
-                workspace_recovery.scheduled_publisher(),
-            ),
-        )?;
-        let lifecycle_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        sessions.push_assignment(thread_factory.session_assignment(
+            statistics.clone(),
+            acp_business.clone(),
+            workspace_recovery.scheduled_publisher(),
+        ))?;
+        let thread_observations = crate::session::native_delivery::ThreadObservations::new(
+            crate::session::native_delivery::ObservationServices {
+                config: config_runtime.clone(),
+                store: store.clone(),
+                events: directory_state.clone(),
+                sessions: sessions.downgrade(),
+                writer: persistence.clone(),
+                recovery: recovery.clone(),
+                statistics: statistics.clone(),
+                run_export: run_export.clone(),
+            },
+        );
+        let rejected_tools =
+            super::super::rejected_tools::RejectedToolOwners::new(sessions.downgrade());
+        thread_observations.install()?;
+        let observations = std::sync::Arc::new(
+            super::super::observation_lifecycle::RuntimeObservationOwner::new(),
+        );
         let runtime_state = StudioRuntimeState::new();
         let shutdown_latch = super::shutdown::ShutdownLatch::default();
         let composer_staging = super::super::composer::AttachmentStaging::default();
-        let draft_start = super::super::session_draft::RunningStarts::default();
         let drafts = pl_studio_session::session_draft::SessionDraftService::new(
             store.product().clone(),
             (*directory_state).clone(),
-            draft_start.clone(),
             composer_staging.clone(),
         );
         let session_service = std::sync::Arc::new(pl_studio_session::SessionService::new(
@@ -237,15 +219,13 @@ impl StudioRuntime {
         });
         let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
             owner_epoch: owner_epoch.clone(),
-            domain: session_service.clone(),
+            domain: session_service,
             reads: session_reads.clone(),
             directory: directory_state.clone(),
             store: store.clone(),
             thread_factory: thread_factory.clone(),
             acp_business,
-            shutdown_latch: shutdown_latch.clone(),
-            composer_staging: composer_staging.clone(),
-            lifecycle_lock: lifecycle_lock.clone(),
+            composer_staging,
         });
         #[cfg(feature = "bot")]
         let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
@@ -266,58 +246,62 @@ impl StudioRuntime {
             ),
         );
         let runtime = Self {
-            owner_epoch,
-            startup_recovery: None,
-            observations,
+            lifecycle: AppLifecycle {
+                persistence: std::sync::Arc::new(tokio::sync::Mutex::new(Some(persistence))),
+                run_export,
+                startup_recovery: None,
+                observations,
+                instance_lock: RuntimeLockOwner::new(None),
+                shutdown_progress: ShutdownProgressBus::new(),
+                runtime_state,
+                recovery,
+                recovery_task: Default::default(),
+                service_stops: Default::default(),
+                thread_lifecycle_task: Default::default(),
+                shutdown_run: Default::default(),
+                early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+            accounts: AccountServices {
+                owner_epoch,
+                config_runtime: config_runtime.clone(),
+                account_usage,
+                acp_accounts,
+                chatgpt_auth: super::super::chatgpt_auth::ChatGptAuthRuntime::new(),
+                acp_install,
+                acp_detection,
+            },
+            catalog: CatalogServices {
+                model_catalog_tasks: Default::default(),
+                builtin_resources: builtin,
+                builtin_agents,
+                skills,
+                thread_modes,
+            },
+            tools: ToolServices {
+                lsp,
+                lsp_state,
+                tool_refresh: Default::default(),
+                rejected_tools,
+            },
+            workspaces: WorkspaceServices {
+                storage: store.product().clone(),
+                worktrees,
+                directory_state: directory_state.clone(),
+                workspace_recovery,
+                activation: Default::default(),
+                remote_mounts: Default::default(),
+                ssh_manager,
+            },
             thread_observations,
-            model_catalog_tasks: Default::default(),
-            tool_refresh: Default::default(),
-            rejected_tools,
-            session_service,
-            thread_factory,
-            instance_lock: RuntimeLockOwner::new(None),
             store,
             #[cfg(feature = "bot")]
             bots,
-            shutdown_progress: ShutdownProgressBus::new(),
             config_runtime,
-            builtin_resources: builtin,
-            builtin_agents,
-            external_runtimes: StudioExternalRuntimes { lsp, lsp_state },
-            agent_facility: StudioAgentFacility {
-                worktrees,
-                persistence: std::sync::Arc::new(tokio::sync::Mutex::new(Some(persistence))),
-                directory_state: directory_state.clone(),
-                run_export,
-            },
-            runtime_state,
-            recovery,
-            workspace_recovery,
-            recovery_task: Default::default(),
-            skills,
-            thread_modes,
-            account_usage,
-            acp_accounts,
-            chatgpt_auth: super::super::chatgpt_auth::ChatGptAuthRuntime::new(),
-            acp_install,
-            acp_detection,
             statistics,
             updater,
-            activation: Default::default(),
-            composer_staging,
-            draft_start,
-            ssh_manager,
-            remote_mounts: Default::default(),
-            service_stops: Default::default(),
-            thread_lifecycle_task: Default::default(),
-            lifecycle_lock,
-            shutdown_latch,
-            shutdown_run: Default::default(),
-            early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
             #[cfg(feature = "bot")]
             connector_turn_backend,
-            session_reads,
             session_commands,
         };
         #[cfg(feature = "bot")]
@@ -332,6 +316,7 @@ impl StudioRuntime {
         // eagerly started ACP processes behind. Installation and the first canonical
         // observation still share the Settings command boundary.
         runtime
+            .accounts
             .acp_accounts
             .install_settings_observer(&runtime.config_runtime)?;
         Ok(runtime)

@@ -89,7 +89,7 @@ impl StudioRuntime {
             Ok(next)
         })?;
         if !enabled {
-            self.remote_mounts.stop_all()
+            self.workspaces.remote_mounts.stop_all()
         }
         Ok(())
     }
@@ -98,11 +98,12 @@ impl StudioRuntime {
         use DesktopAction::*;
         let id = &request.thread_id;
         let member = self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_member(id)?
             .context("Session unavailable")?;
-        self.recovery
+        self.lifecycle
+            .recovery
             .ensure_member_read_access(id, &member.session.workspace_id)?;
         let binding = self.workspace_file_binding(id)?;
         let files = &binding.files;
@@ -130,9 +131,9 @@ impl StudioRuntime {
         };
         if matches!(request.action, Status | Unmount) {
             if request.action == Unmount {
-                self.remote_mounts.unmount(executor, &root)
+                self.workspaces.remote_mounts.unmount(executor, &root)
             }
-            result.path = self.remote_mounts.mounted(executor, &root);
+            result.path = self.workspaces.remote_mounts.mounted(executor, &root);
             return Ok(result);
         }
         let canonical_root = executor.fs().canonicalize(&root).await?;
@@ -143,7 +144,8 @@ impl StudioRuntime {
                 remote && enabled && binding.full_root,
                 "Network drive unavailable for this workspace"
             );
-            self.remote_mounts
+            self.workspaces
+                .remote_mounts
                 .mount(executor.clone(), canonical_root, id.clone(), active, retry)
                 .await
         };
@@ -204,7 +206,8 @@ impl StudioRuntime {
                 (binding.active)() && !executor.is_closed(),
                 "Workspace expired"
             );
-            self.recovery
+            self.lifecycle
+                .recovery
                 .ensure_member_read_access(id, &member.session.workspace_id)?;
             Ok(())
         };

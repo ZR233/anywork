@@ -25,7 +25,7 @@ impl StudioRuntime {
         workspace_id: &str,
         title: &str,
     ) -> Result<ThreadRecord> {
-        let lifecycle = self.thread_lifecycle_admission().await?;
+        let lifecycle = self.sessions().thread_lifecycle_admission().await?;
         let thread_id = thread_id.into();
         let mut admission = crate::Thread::placeholder(&thread_id);
         admission.workspace_id = workspace_id.into();
@@ -50,14 +50,15 @@ impl StudioRuntime {
         }
         self.ensure_project_thread_admission_open(workspace_id)?;
         let project = self
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
             .into_iter()
             .find(|project| project.id == workspace_id)
             .context("selected Project not found")?;
-        self.thread_factory
+        self.session_commands
+            .thread_factory
             .verify_project_workspace(&project)
             .await?;
         let workspace_path = local_thread_workspace(&project, &thread_id, None, None).await?;
@@ -78,16 +79,16 @@ impl StudioRuntime {
         session.delegation_preference = delegation.preference;
         delta.session_upserts = vec![session.clone()];
         let enrolled_root_id = agent.thread_id.clone();
-        if let Some(exporter) = &self.agent_facility.run_export {
+        if let Some(exporter) = &self.lifecycle.run_export {
             exporter.enroll_root(&enrolled_root_id);
         }
         if let Err(error) = self
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_directory(delta)
             .await
         {
-            if let Some(exporter) = &self.agent_facility.run_export {
+            if let Some(exporter) = &self.lifecycle.run_export {
                 exporter
                     .unenroll_or_abort_root(&enrolled_root_id, "create_thread_directory_failed");
             }
@@ -100,7 +101,7 @@ impl StudioRuntime {
         );
         drop(lifecycle);
         if let Err(error) = self.ensure_thread_owner(&thread.id).await {
-            if let Some(exporter) = &self.agent_facility.run_export {
+            if let Some(exporter) = &self.lifecycle.run_export {
                 exporter
                     .unenroll_or_abort_root(&enrolled_root_id, "create_thread_activation_failed");
             }
@@ -143,7 +144,7 @@ impl StudioRuntime {
         let title_prompt = request.input.text.clone();
         let started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", stage = "admission_lock", "starting");
-        let _lifecycle_guard = self.thread_lifecycle_admission().await?;
+        let _lifecycle_guard = self.sessions().thread_lifecycle_admission().await?;
         tracing::debug!(target: "thread_preparation", stage = "admission_lock", elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         report(ThreadPreparationStage::CheckingProject, None, None);
         let ready_started = std::time::Instant::now();
@@ -164,7 +165,8 @@ impl StudioRuntime {
         };
         let route = selector.resolve(&config.config)?;
         crate::studio::delegation::validate_credential(&route)?;
-        self.thread_modes
+        self.catalog
+            .thread_modes
             .snapshot()
             .mode(&request.mode)
             .ok_or_else(|| {
@@ -172,7 +174,7 @@ impl StudioRuntime {
             })?;
 
         // 校验走内存目录 owner：open_project 的落库是异步跟随的。
-        let projects = self.agent_facility.directory_state.project_snapshot().await;
+        let projects = self.workspaces.directory_state.project_snapshot().await;
         let project = projects
             .iter()
             .find(|project| project.id == request.workspace_id)
@@ -186,12 +188,17 @@ impl StudioRuntime {
         self.ensure_project_thread_admission_open(&request.workspace_id)?;
         let project_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", stage = "project", "starting");
-        self.thread_factory
+        self.session_commands
+            .thread_factory
             .verify_project_workspace(&project)
             .await?;
         tracing::debug!(target: "thread_preparation", stage = "project", elapsed_ms = project_started.elapsed().as_millis() as u64, "completed");
         anyhow::ensure!(
-            self.thread_modes.snapshot().mode(&request.mode).is_some(),
+            self.catalog
+                .thread_modes
+                .snapshot()
+                .mode(&request.mode)
+                .is_some(),
             "selected Thread Mode `{}` is unavailable",
             request.mode
         );
@@ -250,22 +257,25 @@ impl StudioRuntime {
         delta.session_upserts = vec![session];
         // Stage before publication: a directory observer may concurrently
         // activate this identity, and must use this exact request route.
-        self.thread_factory
+        self.session_commands
+            .thread_factory
             .stage_initial_route(&thread.id, selector);
-        if let Some(exporter) = &self.agent_facility.run_export {
+        if let Some(exporter) = &self.lifecycle.run_export {
             exporter.enroll_root(&thread.id);
         }
         // Directory commit persists the session summary before publishing it in memory.
         if let Err(error) = self
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_directory(delta)
             .await
         {
-            if let Some(exporter) = &self.agent_facility.run_export {
+            if let Some(exporter) = &self.lifecycle.run_export {
                 exporter.unenroll_or_abort_root(&thread.id, "start_thread_directory_failed");
             }
-            self.thread_factory.clear_initial_route(&thread.id);
+            self.session_commands
+                .thread_factory
+                .clear_initial_route(&thread.id);
             self.clear_creating_session_worktree(&session_lease);
             let error = match self
                 .preserve_session_worktree(
@@ -304,7 +314,9 @@ impl StudioRuntime {
             .sessions()
             .submit_native_draft_input(prompt, &draft_start)
             .await;
-        self.thread_factory.clear_initial_route(&thread.id);
+        self.session_commands
+            .thread_factory
+            .clear_initial_route(&thread.id);
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", elapsed_ms = submission_started.elapsed().as_millis() as u64, success = submission.is_ok(), total_elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         let submission = match submission {
             Ok(submission) => submission,
@@ -372,7 +384,7 @@ impl StudioRuntime {
             None,
         );
         if let Err(error) = draft.check_cancelled() {
-            if self.agent_facility.worktrees.get(thread_id).is_none() {
+            if self.workspaces.worktrees.get(thread_id).is_none() {
                 draft
                     .update_preparation(DraftStart::release_unprepared_if_frozen)
                     .await?;
@@ -398,24 +410,24 @@ impl StudioRuntime {
             project.kind != crate::WorkspaceKind::Standalone,
             "standalone sessions only support local workspaces"
         );
-        if let Some(lease) = self.agent_facility.worktrees.get(thread_id) {
+        if let Some(lease) = self.workspaces.worktrees.get(thread_id) {
             crate::studio::worktree::workspace_preparation::validate_root_session_lease(
                 &lease, project, thread_id,
             )?;
             anyhow::ensure!(
-                self.agent_facility.worktrees.is_durable(&lease)
+                self.workspaces.worktrees.is_durable(&lease)
                     && saved_path.as_ref().is_none_or(|saved| saved == &lease.path),
                 "the frozen worktree binding is no longer available"
             );
-            self.agent_facility.worktrees.mark_creating(thread_id);
+            self.workspaces.worktrees.mark_creating(thread_id);
             return Ok((lease.path.clone(), Some(lease)));
         }
         anyhow::ensure!(saved_path.is_none(), "the frozen worktree lease is missing");
-        self.agent_facility.worktrees.mark_creating(thread_id);
+        self.workspaces.worktrees.mark_creating(thread_id);
         match crate::studio::worktree::workspace_preparation::create_root_session_worktree(
             &self.store,
-            &self.agent_facility.worktrees,
-            &self.ssh_manager,
+            &self.workspaces.worktrees,
+            &self.workspaces.ssh_manager,
             project,
             thread_id,
             report,
@@ -429,7 +441,7 @@ impl StudioRuntime {
                     Some("the session worktree could not be created"),
                 )
                 .await;
-                if self.agent_facility.worktrees.get(thread_id).is_none() {
+                if self.workspaces.worktrees.get(thread_id).is_none() {
                     let draft = draft.clone();
                     if let Err(release) =
                         tokio::task::spawn_blocking(move || draft.release_unprepared_if_frozen())
@@ -454,10 +466,10 @@ impl StudioRuntime {
     ) -> Result<RenameThreadCommandReply> {
         Self::validate_operation_id(&operation_id)?;
         let title = manual_title(&title)?;
-        let _lifecycle_guard = self.lifecycle_lock.lock().await;
+        let _lifecycle_guard = self.sessions().lifecycle_lock().lock().await;
         self.sessions().require_prompt_runtime_ready()?;
         let (mut session, agent) = self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(&thread_id)
             .context("session is not registered in the directory")?;
@@ -468,7 +480,7 @@ impl StudioRuntime {
         if session.archived {
             bail!("archived Threads cannot be renamed");
         }
-        let events = &self.agent_facility.directory_state;
+        let events = &self.workspaces.directory_state;
         let (committed, changed) = if matches!(agent.backend, crate::AgentBackend::Acp { .. }) {
             events.rename_acp_root_title(&thread_id, title).await?
         } else {
@@ -512,15 +524,12 @@ impl StudioRuntime {
     ) -> Result<()> {
         let _lifecycle_guard = tokio::select! {
             _ = cancellation.cancelled() => return Ok(()),
-            guard = self.lifecycle_lock.lock() => guard,
+            guard = self.sessions().lifecycle_lock().lock() => guard,
         };
         if cancellation.is_cancelled() {
             return Ok(());
         }
-        let Some((mut session, agent)) = self
-            .agent_facility
-            .directory_state
-            .directory_facts(thread_id)
+        let Some((mut session, agent)) = self.workspaces.directory_state.directory_facts(thread_id)
         else {
             return Ok(());
         };
@@ -534,7 +543,7 @@ impl StudioRuntime {
         let baseline = session.clone();
         session.title = title.to_string();
         session.updated_at = crate::studio::unix_seconds();
-        self.agent_facility
+        self.workspaces
             .directory_state
             .commit_session_update(baseline, session)
             .await?;
@@ -547,7 +556,7 @@ impl StudioRuntime {
         thread_id: String,
     ) -> Result<Option<ArchiveThreadCommandReply>> {
         Self::validate_operation_id(&operation_id)?;
-        let sessions = self.session_service.clone();
+        let sessions = self.session_commands.domain.clone();
         let host = self.archive_host();
         self.run_thread_lifecycle_operation(async move {
             sessions
@@ -565,9 +574,9 @@ impl StudioRuntime {
 
     /// Restores an archived root and its descendants without executing historical work.
     pub async fn restore_thread(&self, thread_id: String) -> Result<crate::SessionDirectoryRow> {
-        let _guard = self.lifecycle_lock.lock().await;
+        let _guard = self.sessions().lifecycle_lock().lock().await;
         let root = self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_member(&thread_id)?
             .or(self.store.directory_member(&thread_id)?)
@@ -576,7 +585,7 @@ impl StudioRuntime {
             root.parent_thread_id.is_none(),
             "only root Threads can be restored"
         );
-        let projects = self.agent_facility.directory_state.project_snapshot().await;
+        let projects = self.workspaces.directory_state.project_snapshot().await;
         anyhow::ensure!(
             projects
                 .iter()
@@ -595,12 +604,12 @@ impl StudioRuntime {
         let baseline = restored_session.clone();
         restored_session.archived = false;
         restored_session.updated_at = crate::studio::unix_seconds();
-        self.agent_facility
+        self.workspaces
             .directory_state
             .commit_session_update(baseline, restored_session)
             .await?;
         let restored = self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_member(&thread_id)?
             .context("committed restored root is missing")?;
@@ -624,7 +633,7 @@ impl StudioRuntime {
             return Ok(());
         };
         let retained = self
-            .agent_facility
+            .workspaces
             .worktrees
             .preserve_failed_session_binding(&lease)
             .await?;
@@ -642,7 +651,8 @@ impl StudioRuntime {
         thread_id: &str,
         reason: Option<&str>,
     ) {
-        self.workspace_recovery
+        self.workspaces
+            .workspace_recovery
             .settle_session_worktree_failure(thread_id, reason)
             .await;
     }
@@ -653,14 +663,15 @@ impl StudioRuntime {
         lease: &Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
     ) {
         if let Some(lease) = lease {
-            self.agent_facility
+            self.workspaces
                 .worktrees
                 .clear_creating(&lease.owner_thread_id);
         }
     }
 
     pub(super) async fn retire_archived_thread_tree(&self, thread_ids: &[String]) -> Result<()> {
-        self.session_service
+        self.session_commands
+            .domain
             .retire_archived_thread_tree(thread_ids, &self.archive_host())
             .await
     }
@@ -670,7 +681,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn thread_is_busy(&self, thread_id: &str) -> Result<bool> {
         if let Some(owner) = self.session_of(thread_id)
             && self
-                .agent_facility
+                .workspaces
                 .directory_state
                 .directory_member(thread_id)?
                 .is_some_and(|member| !member.is_native())

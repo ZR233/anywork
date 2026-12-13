@@ -23,12 +23,10 @@ impl StudioRuntime {
             .await
             .map_err(|error| {
                 if matches!(
-                    error.downcast_ref::<crate::thread_assembler::ThreadAssemblyError>(),
-                    Some(
-                        crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                            backend: crate::AgentBackendKind::Acp,
-                        }
-                    )
+                    error.downcast_ref::<crate::session::ThreadAssemblyError>(),
+                    Some(crate::session::ThreadAssemblyError::UnsupportedBackend {
+                        backend: crate::AgentBackendKind::Acp,
+                    })
                 ) {
                     crate::StudioError::invalid_argument(
                         "Native agent info does not support ACP sessions",
@@ -85,7 +83,7 @@ impl StudioRuntime {
                 .map(|server| server.id)
                 .collect();
             info.active_lsp_servers = self
-                .external_runtimes
+                .tools
                 .lsp_state
                 .read_thread(thread_id)
                 .servers

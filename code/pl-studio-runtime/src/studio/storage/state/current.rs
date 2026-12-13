@@ -160,7 +160,7 @@ mod tests {
         assert!(!directory.join("migration-backups").exists());
 
         writer
-            .close(epoch, crate::thread_assembler::ClosePurpose::Delete)
+            .close(epoch, crate::session::ClosePurpose::Delete)
             .await?;
         assert!(writer.is_joined());
         let joined = coordinator
@@ -223,7 +223,7 @@ mod tests {
         // Clean up even on the old implementation, which accepts and acknowledges both writers.
         for (store, epoch, _) in &accepted {
             store
-                .close_current(*epoch, crate::thread_assembler::ClosePurpose::Preserve)
+                .close_current(*epoch, crate::session::ClosePurpose::Preserve)
                 .await?;
         }
         assert_eq!(
@@ -249,7 +249,7 @@ mod tests {
             .await?;
         next.flush_current(epoch).await?;
         assert_eq!(next.load_current().await?.unwrap().thread_id, next_id);
-        next.close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        next.close_current(epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         Ok(())
     }
@@ -279,7 +279,7 @@ mod tests {
         );
         assert!(
             store
-                .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+                .close_current(epoch, crate::session::ClosePurpose::Preserve)
                 .await
                 .is_err(),
             "an unbound writer joins but cannot invent final data"
@@ -327,7 +327,7 @@ mod tests {
             "current does not advance history pressure or watermarks"
         );
         store
-            .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+            .close_current(epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         assert!(first.is_joined());
         assert_eq!(store.load_current().await?.unwrap().snapshot_revision, 7);
@@ -341,7 +341,7 @@ mod tests {
         ));
         next.close_current(
             next.current_save_state()?.runtime_epoch.unwrap(),
-            crate::thread_assembler::ClosePurpose::Preserve,
+            crate::session::ClosePurpose::Preserve,
         )
         .await?;
         Ok(())
@@ -358,7 +358,7 @@ mod tests {
             .await?;
         first.flush_current(r1).await?;
         first
-            .close_current(r1, crate::thread_assembler::ClosePurpose::Preserve)
+            .close_current(r1, crate::session::ClosePurpose::Preserve)
             .await?;
 
         // The saved file still names R1, but the coordinator slot was released after a real join.
@@ -375,7 +375,7 @@ mod tests {
             r2
         );
         second
-            .close_current(r2, crate::thread_assembler::ClosePurpose::Preserve)
+            .close_current(r2, crate::session::ClosePurpose::Preserve)
             .await?;
         Ok(())
     }
@@ -407,7 +407,7 @@ mod tests {
         assert!(store.flush_current(r1).await.is_err());
         assert_eq!(store.flush_current(r2).await?.runtime_epoch, r2);
         store
-            .close_current(r2, crate::thread_assembler::ClosePurpose::Preserve)
+            .close_current(r2, crate::session::ClosePurpose::Preserve)
             .await?;
         Ok(())
     }
@@ -457,7 +457,7 @@ mod tests {
             "release before join cannot surrender physical ownership"
         );
         writer
-            .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+            .close(epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         assert!(writer.is_joined());
         assert!(
@@ -493,7 +493,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        next.close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        next.close(epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         coordinator.release_current_writer("foreign-owner", &next);
         Ok(())
@@ -534,7 +534,7 @@ mod tests {
         let epoch = RuntimeEpoch::new();
         assert!(
             writer
-                .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+                .close(epoch, crate::session::ClosePurpose::Preserve)
                 .await
                 .is_err(),
             "unbound close cannot invent a final state"

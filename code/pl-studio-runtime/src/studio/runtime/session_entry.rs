@@ -4,19 +4,18 @@
 //! `None`，不因此激活成员。
 use super::StudioRuntime;
 use crate::session::SessionRuntime;
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 
 impl StudioRuntime {
     pub(super) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
-        self.session_reads.session_of(thread_id)
+        self.session_commands.reads.session_of(thread_id)
     }
 
     pub(super) fn require_session(
         &self,
         thread_id: &str,
     ) -> Result<SessionRuntime, ThreadAssemblyError> {
-        self.session_of(thread_id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(thread_id.to_owned()))
+        self.session_commands.reads.require_session(thread_id)
     }
 
     /// 归档/删除要封住的是目录里的会话代次，不是一个全局成员表。
@@ -25,15 +24,6 @@ impl StudioRuntime {
         &self,
         roots: &[String],
     ) -> Result<SessionRuntime, ThreadAssemblyError> {
-        self.session_service.session_for_roots(roots)
+        self.session_commands.domain.session_for_roots(roots)
     }
-}
-
-/// 目录已有身份时只返回已物化代次。目录没有这一行时，才看尚未写入目录的在途准备。
-pub(super) fn locate_session(
-    sessions: &crate::session::SessionTable,
-    directory: &crate::studio::StudioDirectoryState,
-    thread_id: &str,
-) -> Option<SessionRuntime> {
-    sessions.resident_for_thread(directory, thread_id)
 }

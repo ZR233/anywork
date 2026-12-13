@@ -18,7 +18,10 @@ impl StudioRuntime {
         anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
         anyhow::ensure!(!self.thread_is_busy(thread_id).await?, "Thread is busy");
         let thread = self.ensure_thread_owner(thread_id).await?;
-        let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
+        let (gate, cancellation) = self
+            .session_commands
+            .thread_factory
+            .tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),

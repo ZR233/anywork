@@ -137,39 +137,73 @@ pub(super) struct ToolRefresh {
     task: background_task::BackgroundTaskSlot,
     stopping: tokio_util::sync::CancellationToken,
     #[cfg(test)]
-    scans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    probe: std::sync::Arc<RefreshProbe>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RefreshProbe {
+    scans: std::sync::atomic::AtomicUsize,
+    prepared: std::sync::atomic::AtomicUsize,
+    prepared_pause: crate::studio::io_pause::IoPause,
+    scanned: tokio::sync::Notify,
+}
+
+/// The refresh worker must not keep its own JoinHandle, the application lifecycle,
+/// or the strong session table alive. Resolve resident members through a read lease.
+struct RefreshWorker {
+    reads: std::sync::Arc<super::SessionReadOwner>,
+    factory: crate::studio::thread_factory::StudioThreadFactory,
+    directory: crate::studio::StudioDirectoryState,
+    ssh: std::sync::Arc<pl_tool::remote::SshManager>,
+    skills: super::SkillCatalogRuntime,
+    modes: crate::mode::ThreadModeManager,
+    recovery: crate::studio::StudioRecoveryRegistry,
+    #[cfg(feature = "bot")]
+    bots: pl_studio_connectors::manager::ConnectorManager,
     #[cfg(test)]
-    prepared: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    #[cfg(test)]
-    prepared_pause: std::sync::Arc<crate::studio::io_pause::IoPause>,
-    #[cfg(test)]
-    scanned: std::sync::Arc<tokio::sync::Notify>,
+    probe: std::sync::Arc<RefreshProbe>,
 }
 
 impl StudioRuntime {
+    fn refresh_worker(&self) -> RefreshWorker {
+        RefreshWorker {
+            reads: self.session_commands.reads.clone(),
+            factory: self.session_commands.thread_factory.clone(),
+            directory: self.session_commands.directory.clone(),
+            ssh: self.workspaces.ssh_manager.clone(),
+            skills: self.catalog.skills.clone(),
+            modes: self.catalog.thread_modes.clone(),
+            recovery: self.lifecycle.recovery.clone(),
+            #[cfg(feature = "bot")]
+            bots: self.bots.clone(),
+            #[cfg(test)]
+            probe: self.tools.tool_refresh.probe.clone(),
+        }
+    }
     pub(super) async fn start_tool_refresh(&self) {
-        let mut slot = self.tool_refresh.task.lock().await;
-        if self.tool_refresh.stopping.is_cancelled()
+        let mut slot = self.tools.tool_refresh.task.lock().await;
+        if self.tools.tool_refresh.stopping.is_cancelled()
             || slot.as_ref().is_some_and(|task| !task.is_finished())
         {
             return;
         }
-        let stopping = self.tool_refresh.stopping.clone();
+        let stopping = self.tools.tool_refresh.stopping.clone();
         let Ok(native) = self.config_runtime.subscribe_native_tools() else {
             return;
         };
-        let runtime = self.clone();
+        let worker = std::sync::Arc::new(self.refresh_worker());
         *slot = Some(BackgroundTask::new(tokio::spawn(async move {
             let mut workers: BTreeMap<String, AgentHost> = BTreeMap::new();
             let mut tasks = tokio::task::JoinSet::new();
             #[cfg(test)]
-            runtime.tool_refresh.scanned.notify_one();
+            worker.probe.scanned.notify_one();
             loop {
                 tokio::select! {
                     () = stopping.cancelled() => break,
-                    admissions = runtime.thread_factory.next_native_tool_admissions() => {
+                    admissions = worker.factory.next_native_tool_admissions() => {
                         for id in admissions {
-                            let Some(session) = runtime.session_of(&id) else {
+                            let Some(session) = worker.reads.session_of(&id) else {
                                 continue;
                             };
                             let Some(thread) = session.thread(&id) else {
@@ -179,13 +213,13 @@ impl StudioRuntime {
                                 continue;
                             }
                             #[cfg(test)]
-                            runtime.tool_refresh.scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            worker.probe.scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             workers.insert(id.clone(), thread.clone());
-                            let runtime = runtime.clone();
+                            let worker = worker.clone();
                             let stopping = stopping.clone();
                             let native = native.clone();
                             tasks.spawn(async move {
-                                runtime.run_tool_refresh_worker(&id, &thread, &session, &stopping, native).await;
+                                worker.run_tool_refresh_worker(&id, &thread, &session, &stopping, native).await;
                                 (id, thread)
                             });
                         }
@@ -211,7 +245,9 @@ impl StudioRuntime {
             }
         })));
     }
+}
 
+impl RefreshWorker {
     async fn run_tool_refresh_worker(
         &self,
         id: &str,
@@ -220,7 +256,7 @@ impl StudioRuntime {
         stopping: &tokio_util::sync::CancellationToken,
         native: watch::Receiver<u64>,
     ) {
-        let Some(binding) = self.thread_factory.binding_snapshot(id) else {
+        let Some(binding) = self.factory.binding_snapshot(id) else {
             return;
         };
         let lifetime = binding.lifetime.clone();
@@ -230,8 +266,7 @@ impl StudioRuntime {
             .extensions
             .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
         let mut membership = (!child).then(|| {
-            self.agent_facility
-                .directory_state
+            self.directory
                 .subscribe_child_membership(session.id().as_str())
         });
         let mut membership_reads = membership.as_mut().map(|signal| signal.receiver().clone());
@@ -242,7 +277,7 @@ impl StudioRuntime {
             None => crate::McpScope::Host,
         };
         let executor = match &project.ssh_alias {
-            Some(alias) => Some(self.ssh_manager.subscribe_executor(alias).await),
+            Some(alias) => Some(self.ssh.subscribe_executor(alias).await),
             None => None,
         };
         #[cfg(feature = "bot")]
@@ -256,7 +291,7 @@ impl StudioRuntime {
         let mut subscriptions = SourceSubscriptions {
             native,
             models: [None, None],
-            profiles: (!child).then(|| self.config_runtime.subscribe_agent_profiles()),
+            profiles: (!child).then(|| self.reads.config.subscribe_agent_profiles()),
             executor,
             retry: lifetime.refresh_updates.subscribe(),
             mcp_authority: None,
@@ -279,16 +314,15 @@ impl StudioRuntime {
 
         while !stopping.is_cancelled() && !lifetime.cancellation.is_cancelled() {
             if subscriptions.mcp_authority.is_none() {
-                subscriptions.mcp_authority =
-                    self.config_runtime.subscribe_mcp_authority(&mcp_scope);
+                subscriptions.mcp_authority = self.reads.config.subscribe_mcp_authority(&mcp_scope);
             }
             if subscriptions.catalog.mcp.is_none() {
-                subscriptions.catalog.mcp = self.thread_factory.subscribe_thread_mcp_catalog(id);
+                subscriptions.catalog.mcp = self.factory.subscribe_thread_mcp_catalog(id);
             }
             let snapshot = thread.snapshot_shared();
             if lsp_bundle_revision != Some(snapshot.runtime_bundle.revision) {
                 subscriptions.catalog.lsp = self
-                    .thread_factory
+                    .factory
                     .binding_snapshot(id)
                     .and_then(|binding| binding.lsp_lease)
                     .filter(|lease| !lease.is_closed())
@@ -317,7 +351,8 @@ impl StudioRuntime {
                 for (index, key) in keys.iter().enumerate() {
                     if key != &model_keys[index] {
                         subscriptions.models[index] = key.clone().and_then(|key| {
-                            self.config_runtime
+                            self.reads
+                                .config
                                 .subscribe_native_model(key, index == 0)
                                 .ok()
                         });
@@ -365,7 +400,7 @@ impl StudioRuntime {
             let active_ssh = project
                 .ssh_alias
                 .as_ref()
-                .and_then(|_| self.thread_factory.binding_snapshot(id))
+                .and_then(|_| self.factory.binding_snapshot(id))
                 .filter(|binding| {
                     !binding.workspace_unavailable && !binding.lifetime.target_invalidated()
                 })
@@ -406,12 +441,13 @@ impl StudioRuntime {
         latest: &SourceSubscriptions,
     ) {
         let Some(resources_scope) = self
+            .reads
             .session_of(id)
             .and_then(|session| session.native_resources(thread).ok())
         else {
             return;
         };
-        let Ok((gate, cancellation)) = self.thread_factory.tool_operation(id) else {
+        let Ok((gate, cancellation)) = self.factory.tool_operation(id) else {
             return;
         };
         let _installation = tokio::select! {
@@ -432,7 +468,7 @@ impl StudioRuntime {
         let snapshot = thread.snapshot_shared();
         if snapshot.tool_cleanup.pending > 0
             && self
-                .thread_factory
+                .factory
                 .binding_snapshot(id)
                 .is_none_or(|binding| binding.authorization.is_active())
         {
@@ -457,7 +493,7 @@ impl StudioRuntime {
         // Reading live bot configuration again could assemble a newer grant under this revision.
         let bot_tools_enabled = sources.bot_tools.is_some_and(|(_, enabled)| enabled);
         #[cfg(test)]
-        self.tool_refresh
+        self.probe
             .prepared
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::debug!(target: "thread_preparation", thread_id = %id, stage = "catalog_refresh", "starting");
@@ -466,13 +502,13 @@ impl StudioRuntime {
             let desired = sources.clone();
             let latest_revision = latest.clone();
             let preparation = async {
-                let session = self.require_session(id)?;
+                let session = self.reads.require_session(id)?;
                 let configuration = NativeModelConfiguration::resolve(
-                    &self.config_runtime,
+                    &self.reads.config,
                     &snapshot,
-                    self.store.location_resolver(id),
-                    &self.thread_modes,
-                    self.thread_factory.instructions().clone(),
+                    self.reads.store.location_resolver(id),
+                    &self.modes,
+                    self.factory.instructions().clone(),
                 )?;
                 let attempt_id = uuid::Uuid::new_v4();
                 let identity = format!("{}:{attempt_id}", configuration.desired()).into();
@@ -481,8 +517,8 @@ impl StudioRuntime {
                         NativeBundleOwner {
                             id,
                             session: &session,
-                            factory: &self.thread_factory,
-                            config: &self.config_runtime,
+                            factory: &self.factory,
+                            config: &self.reads.config,
                             thread,
                             snapshot: &snapshot,
                             bot_tools_enabled: Some(bot_tools_enabled),
@@ -509,7 +545,7 @@ impl StudioRuntime {
         };
         #[cfg(test)]
         if result.is_ok() {
-            self.tool_refresh.prepared_pause.reach(id).await;
+            self.probe.prepared_pause.reach(id).await;
         }
         // The installed leases remain available while Core defers the swap.
         let transfer = match result {
@@ -543,7 +579,7 @@ impl StudioRuntime {
             return;
         }
         if result.is_ok() {
-            self.thread_factory.notify_lsp_binding_changed();
+            self.factory.notify_lsp_binding_changed();
             tracing::debug!(target: "thread_preparation", thread_id = id, stage = "catalog_install", "completed");
         }
         // Cache an attempt against its resulting bundle, or its base on failure.
@@ -567,7 +603,7 @@ impl StudioRuntime {
         self.publish_tool_refresh_result(id, thread, result.as_ref().err());
     }
 
-    pub(in crate::studio::runtime) fn publish_tool_refresh_result(
+    fn publish_tool_refresh_result(
         &self,
         id: &str,
         thread: &AgentHost,
@@ -586,7 +622,8 @@ impl StudioRuntime {
             message: format!("Tool catalog refresh failed: {error:#}"),
         });
         self.recovery.update_if_current(&issue_id, issue, || {
-            self.session_of(id)
+            self.reads
+                .session_of(id)
                 .and_then(|session| session.thread(id))
                 .is_some_and(|current| {
                     current.same_instance(thread)
@@ -594,14 +631,18 @@ impl StudioRuntime {
                 })
         });
     }
+}
 
+impl StudioRuntime {
     pub(super) async fn stop_tool_refresh(&self) -> anyhow::Result<()> {
-        self.tool_refresh.stopping.cancel();
-        self.thread_factory.stop_all_tool_operations();
-        background_task::finish(&self.tool_refresh.task)
+        self.tools.tool_refresh.stopping.cancel();
+        self.session_commands
+            .thread_factory
+            .stop_all_tool_operations();
+        background_task::finish(&self.tools.tool_refresh.task)
             .await
             .map_err(anyhow::Error::new)?;
-        self.rejected_tools.retry(None).await
+        self.tools.rejected_tools.retry(None).await
     }
 }
 

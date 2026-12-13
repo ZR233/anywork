@@ -583,9 +583,9 @@ sys.stderr.flush()
                 let control = control.clone();
                 Box::pin(async move { control.reclaim(operation).await })
             });
-            runtime.acp_detection = AcpLocalDetectionRuntime::with_services(
+            runtime.accounts.acp_detection = AcpLocalDetectionRuntime::with_services(
                 runtime.store.product().paths().clone(),
-                runtime.acp_detection.inner.source.clone(),
+                runtime.accounts.acp_detection.inner.source.clone(),
                 services,
             );
             Ok(Self {
@@ -620,6 +620,7 @@ sys.stderr.flush()
 
         fn operation(&self) -> Arc<Operation> {
             self.runtime
+                .accounts
                 .acp_detection
                 .inner
                 .lock()
@@ -702,7 +703,13 @@ sys.stderr.flush()
             })
             .await
             .expect("root and descendant must both close their inherited notification socket");
-            let probe_root = self.runtime.acp_detection.inner.paths.acp_probe_root();
+            let probe_root = self
+                .runtime
+                .accounts
+                .acp_detection
+                .inner
+                .paths
+                .acp_probe_root();
             for call in self.calls() {
                 assert!(
                     call.cwd.starts_with(&probe_root),
@@ -726,7 +733,15 @@ sys.stderr.flush()
             if let Some(pause) = self.cleanup.pause.lock().unwrap().as_ref() {
                 pause.cancel();
             }
-            if let Some(operation) = self.runtime.acp_detection.inner.lock().operation.clone() {
+            if let Some(operation) = self
+                .runtime
+                .accounts
+                .acp_detection
+                .inner
+                .lock()
+                .operation
+                .clone()
+            {
                 operation.cancel.cancel();
             }
         }
@@ -963,7 +978,7 @@ sys.stderr.flush()
         assert!(
             timeout(
                 Duration::from_millis(20),
-                fixture.runtime.acp_detection.close()
+                fixture.runtime.accounts.acp_detection.close()
             )
             .await
             .is_err()
@@ -974,7 +989,7 @@ sys.stderr.flush()
         assert!(resources.directory.as_ref().unwrap().is_dir());
         drop(resources);
         pause.cancel();
-        fixture.runtime.acp_detection.close().await?;
+        fixture.runtime.accounts.acp_detection.close().await?;
         fixture.finish().await;
         Ok(())
     }
@@ -986,7 +1001,7 @@ sys.stderr.flush()
         std::fs::create_dir(&directory)?;
         let handle = tokio::spawn(std::future::pending::<()>());
         handle.abort();
-        let detection = &fixture.runtime.acp_detection;
+        let detection = &fixture.runtime.accounts.acp_detection;
         let slot = AcpTaskSlot::default();
         slot.install(handle);
         let operation = Arc::new(Operation {

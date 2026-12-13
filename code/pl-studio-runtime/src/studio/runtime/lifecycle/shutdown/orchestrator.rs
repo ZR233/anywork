@@ -42,7 +42,7 @@ impl StudioRuntime {
     /// 只读取现有事实，不改变任何 owner；锁竞争或 owner 缺失时返回 `"未知"`，不阻塞、
     /// 绝不用零掩盖未知。
     pub fn persistence_diagnostics(&self) -> (Option<String>, Option<u64>) {
-        match self.agent_facility.persistence.try_lock() {
+        match self.lifecycle.persistence.try_lock() {
             Ok(slot) => match slot.as_ref() {
                 Some(repository) => (
                     Some("write-behind-writer".to_string()),
@@ -59,6 +59,7 @@ impl StudioRuntime {
         &self,
     ) -> Result<StudioShutdownReport> {
         let report = self
+            .lifecycle
             .shutdown_run
             .start_or_join(self, ShutdownBudget::unbounded(), Vec::new(), true)
             .join()
@@ -90,14 +91,15 @@ impl StudioRuntime {
         // 同步封闭 runtime 准入闩：先于任何 await 与锁等待，退出期间拒绝迟到安装与新 mutation。
         self.seal_shutdown_admission();
         let requested = Duration::from_millis(u64::from(remaining_ms));
-        let deadline = self.shutdown_run.fixed_deadline(requested);
+        let deadline = self.lifecycle.shutdown_run.fixed_deadline(requested);
         let budget = ShutdownBudget::at_deadline(deadline);
-        if let Some(exporter) = &self.agent_facility.run_export {
+        if let Some(exporter) = &self.lifecycle.run_export {
             exporter.arm_shutdown_deadline(Some(deadline));
         }
-        let attempt = self
-            .shutdown_run
-            .start_or_join(self, budget, external_issues, false);
+        let attempt =
+            self.lifecycle
+                .shutdown_run
+                .start_or_join(self, budget, external_issues, false);
         match attempt.join_until(deadline.into()).await {
             Some(Ok(report)) => (*report).clone(),
             Some(Err(_)) => StudioShutdownReport::panicked(),
@@ -128,25 +130,26 @@ impl StudioRuntime {
     pub async fn fence_exit_admission(&self) -> Vec<StudioShutdownIssue> {
         self.seal_shutdown_admission();
         let mut issues = Vec::new();
-        let snapshot = self.runtime_state.snapshot();
+        let snapshot = self.lifecycle.runtime_state.snapshot();
         // 只对可关闭状态推进为 `ShuttingDown`；未安装 / 初始化中 / 已进入关闭或终态既不触发
         // 初始化，也不重复推进状态。
         if matches!(
             snapshot.state.kind(),
             StudioRuntimeStateKind::Ready | StudioRuntimeStateKind::Failed
-        ) && let Err(error) = self
-            .runtime_state
-            .apply(StudioRuntimeCommand::BeginShutdown {
-                expected_revision: snapshot.revision,
-                at: unix_seconds(),
-            })
+        ) && let Err(error) =
+            self.lifecycle
+                .runtime_state
+                .apply(StudioRuntimeCommand::BeginShutdown {
+                    expected_revision: snapshot.revision,
+                    at: unix_seconds(),
+                })
         {
             issues.push(shutdown_issue_from_error(
                 "beginShutdown",
                 &anyhow::Error::from(error),
             ));
         }
-        if let Err(error) = self.shutdown_run.request_stop(self).await {
+        if let Err(error) = self.lifecycle.shutdown_run.request_stop(self).await {
             issues.push(shutdown_issue_from_error(
                 "requestStop",
                 &anyhow::Error::from(error),
@@ -165,7 +168,7 @@ impl StudioRuntime {
                     "Studio runtime early exit fence reported a failure"
                 );
             }
-            let mut slot = match self.early_exit_issues.lock() {
+            let mut slot = match self.lifecycle.early_exit_issues.lock() {
                 Ok(slot) => slot,
                 Err(poisoned) => poisoned.into_inner(),
             };
@@ -176,7 +179,7 @@ impl StudioRuntime {
 
     /// 取走早期退出封闭观测到的诊断，交由同一编排播种（只取一次，重试不重复播种）。
     fn take_early_exit_issues(&self) -> Vec<StudioShutdownIssue> {
-        let mut slot = match self.early_exit_issues.lock() {
+        let mut slot = match self.lifecycle.early_exit_issues.lock() {
             Ok(slot) => slot,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -195,14 +198,14 @@ impl StudioRuntime {
 
         // Seal and signal before observing diagnostic-only state or awaiting
         // any Session, database or optional cleanup.
-        let initial = self.runtime_state.snapshot();
+        let initial = self.lifecycle.runtime_state.snapshot();
         if !matches!(
             initial.state.kind(),
             StudioRuntimeStateKind::Uninitialized | StudioRuntimeStateKind::Stopped
         ) {
             self.seal_shutdown_admission();
             match budget
-                .wait(None, self.shutdown_run.request_stop(self))
+                .wait(None, self.lifecycle.shutdown_run.request_stop(self))
                 .await
             {
                 Some(Ok(())) => {}
@@ -253,7 +256,7 @@ impl StudioRuntime {
         // 单向终止闩：先于任何阶段武装，拒绝迟到安装；快照不可用时也照样封闭，绝不因只读观测
         // 失败而漏掉独立取消（准入封闭与取消不依赖 runtime 快照）。
         self.seal_shutdown_admission();
-        if let Some(exporter) = &self.agent_facility.run_export {
+        if let Some(exporter) = &self.lifecycle.run_export {
             exporter.arm_shutdown_deadline(budget.deadline());
         }
 
@@ -278,7 +281,8 @@ impl StudioRuntime {
                     StudioRuntimeStateKind::Ready | StudioRuntimeStateKind::Failed
                 ) =>
             {
-                self.runtime_state
+                self.lifecycle
+                    .runtime_state
                     .apply(StudioRuntimeCommand::BeginShutdown {
                         expected_revision: current.revision,
                         at: unix_seconds(),
@@ -287,8 +291,9 @@ impl StudioRuntime {
             }
             Some(_) => Ok(()),
             None => {
-                let revision = self.runtime_state.snapshot().revision;
-                self.runtime_state
+                let revision = self.lifecycle.runtime_state.snapshot().revision;
+                self.lifecycle
+                    .runtime_state
                     .apply(StudioRuntimeCommand::BeginShutdown {
                         expected_revision: revision,
                         at: unix_seconds(),
@@ -370,7 +375,7 @@ impl StudioRuntime {
     }
 
     async fn persistence_facts(&self) -> Result<PersistenceFacts> {
-        let repository = self.agent_facility.persistence.lock().await.clone();
+        let repository = self.lifecycle.persistence.lock().await.clone();
         let (writer_pending, save_watermark, owner_id) = match repository {
             Some(repository) => (
                 repository.pending_commit_count(),
@@ -428,30 +433,25 @@ impl StudioRuntime {
     /// 纯观察 scope 协作取消；其余后台任务保留原取消方式。此步不做任何可能无界阻塞的
     /// 服务 join，保证所有独立资源先收到取消。
     pub(in crate::studio::runtime::lifecycle) async fn broadcast_cancel(&self) {
-        self.remote_mounts.close();
-        self.observations.request_close();
+        self.workspaces.remote_mounts.close();
+        self.lifecycle.observations.request_close();
         self.thread_observations.close_deliveries();
-        self.account_usage.request_close();
+        self.accounts.account_usage.request_close();
         // A member's terminal save can be blocked by SQLite while Dart is joining its readers.
         // Start the original MCP owner's retained stop now; the Session close still joins the
         // same completion and only then removes its scope. No writer/transport is released here.
-        self.thread_factory.request_member_mcp_shutdown();
+        self.session_commands
+            .thread_factory
+            .request_member_mcp_shutdown();
         use crate::studio::runtime::background_task;
-        background_task::signal(&self.recovery_task).await;
+        background_task::signal(&self.lifecycle.recovery_task).await;
         self.title_tasks.signal_cancel().await;
-        // ACP 认证操作只接收取消信号：真正的 protocol/进程收束与终态由该 owner 自己的
-        // supervisor 完成，随后在独立阶段有界 join，避免提前释放仍存活的进程。
-        self.acp_accounts.signal_cancel();
-        self.chatgpt_auth.signal_cancel();
-        // 官方 server 准备同样只接收取消信号：下载库、校验/解压阻塞任务与发布提交的收束与终态
-        // 由该 owner 自己的 supervisor 完成，随后在独立阶段有界 join。
-        self.acp_install.signal_cancel();
-        self.acp_detection.signal_cancel();
+        self.accounts.signal_cancel();
         // 全局关停还必须取消独立后台工具，不能只中断当前 Turn，或等保存/观察者 join 后才发信号。
         // 这里只发信号，不 join、也不 close——真正的收束仍由后续唯一 `agentFramework` 阶段完成，
         // 因此不会重复 close，也绝不提前释放 writer 或实例锁。先前已封闭准入，取消只是加速在途
         // 执行的退出，满足「先封闭准入并广播取消（含 Turn）再 join」。
-        for (_, handle) in self.session_service.table().observed_threads() {
+        for (_, handle) in self.session_commands.domain.table().observed_threads() {
             handle.request_shutdown();
         }
     }
@@ -461,7 +461,7 @@ impl StudioRuntime {
         budget: ShutdownBudget,
         pending_before: Option<usize>,
     ) -> StageReport {
-        let progress = self.shutdown_progress.clone();
+        let progress = self.lifecycle.shutdown_progress.clone();
 
         // 取消已在 `execute_shutdown` 中先于任何 join 广播完毕。这里的进度事件只表达"以下独立
         // 阶段都已并发在途"，不是串行契约：全部独立阶段在同一时刻发起、共享同一首次绝对期限的
@@ -537,7 +537,7 @@ impl StudioRuntime {
         .shared();
 
         let observation = run_observer_stage(
-            self.observations.clone(),
+            self.lifecycle.observations.clone(),
             budget.clone(),
             stage_order::LSP_STATE,
         )
@@ -574,7 +574,7 @@ impl StudioRuntime {
             stage_order::ACP_AUTH,
             "acpAuth",
             None,
-            |runtime| async move { runtime.acp_accounts.cancel_and_join().await },
+            |runtime| async move { runtime.accounts.acp_accounts.cancel_and_join().await },
         )
         .shared();
 
@@ -584,7 +584,7 @@ impl StudioRuntime {
             stage_order::ACP_LOCAL_DETECTION,
             "acpLocalDetection",
             None,
-            |runtime| async move { runtime.acp_detection.close().await },
+            |runtime| async move { runtime.accounts.acp_detection.close().await },
         )
         .shared();
 
@@ -599,11 +599,11 @@ impl StudioRuntime {
             if budget.expired() {
                 return StageOutcome::not_started(stage_order::SSH, "ssh");
             }
-            self.remote_mounts.close();
+            self.workspaces.remote_mounts.close();
             if budget
                 .wait(
                     Some(std::time::Duration::from_secs(2)),
-                    self.remote_mounts.drained(),
+                    self.workspaces.remote_mounts.drained(),
                 )
                 .await
                 .is_none()
@@ -636,8 +636,8 @@ impl StudioRuntime {
             if budget.expired() {
                 return StageOutcome::not_started(stage_order::EXECUTOR, "executor");
             }
-            let job = ensure_service_stop(&self.service_stops.executor, {
-                let executor = self.thread_factory.local_executor();
+            let job = ensure_service_stop(&self.lifecycle.service_stops.executor, {
+                let executor = self.session_commands.thread_factory.local_executor();
                 move || {
                     ServiceStopJob::spawn(async move {
                         executor.close().await.map_err(anyhow::Error::from)
@@ -661,7 +661,7 @@ impl StudioRuntime {
                 stage_order::LSP_STOPPED,
                 "lspStopped",
                 None,
-                |runtime| async move { runtime.external_runtimes.lsp_state.stopped().await },
+                |runtime| async move { runtime.tools.lsp_state.stopped().await },
             )
             .await
         };
@@ -694,7 +694,7 @@ impl StudioRuntime {
             stage_order::ACCOUNT_USAGE,
             "accountUsage",
             None,
-            |runtime| async move { runtime.account_usage.close().await },
+            |runtime| async move { runtime.accounts.account_usage.close().await },
         ));
         independent.push(self.stage_branch(
             budget.clone(),
@@ -708,14 +708,14 @@ impl StudioRuntime {
             stage_order::CHATGPT_AUTH,
             "chatgptAuth",
             None,
-            |runtime| async move { runtime.chatgpt_auth.close().await },
+            |runtime| async move { runtime.accounts.chatgpt_auth.close().await },
         ));
         independent.push(self.stage_branch(
             budget.clone(),
             stage_order::ACP_INSTALL,
             "acpInstall",
             None,
-            |runtime| async move { runtime.acp_install.cancel_and_join().await },
+            |runtime| async move { runtime.accounts.acp_install.cancel_and_join().await },
         ));
         #[cfg(feature = "bot")]
         independent.push(self.stage_branch(
@@ -883,7 +883,7 @@ impl StudioRuntime {
         };
 
         let capture = async {
-            let exporter = self.agent_facility.run_export.as_ref()?;
+            let exporter = self.lifecycle.run_export.as_ref()?;
             let session = session.clone().await;
             let run_id = exporter.run_id();
             let ledger = self.statistics.calls();
@@ -1010,16 +1010,16 @@ impl StudioRuntime {
     }
 
     pub(in crate::studio::runtime::lifecycle) async fn start_lsp_stop(&self) -> ServiceStopJob {
-        let lsp = self.external_runtimes.lsp.clone();
-        ensure_service_stop(&self.service_stops.lsp, || {
+        let lsp = self.tools.lsp.clone();
+        ensure_service_stop(&self.lifecycle.service_stops.lsp, || {
             ServiceStopJob::spawn(async move { lsp.shutdown().await.map_err(anyhow::Error::from) })
         })
         .await
     }
 
     pub(in crate::studio::runtime::lifecycle) async fn start_ssh_stop(&self) -> ServiceStopJob {
-        let ssh = self.ssh_manager.clone();
-        ensure_service_stop(&self.service_stops.ssh, || {
+        let ssh = self.workspaces.ssh_manager.clone();
+        ensure_service_stop(&self.lifecycle.service_stops.ssh, || {
             ServiceStopJob::spawn(async move { ssh.shutdown().await.map_err(anyhow::Error::from) })
         })
         .await
@@ -1037,7 +1037,7 @@ impl StudioRuntime {
         // owns a database. The retained writer slot and the terminal write
         // stage give the product database its own release condition.
         let writer_retained = self
-            .agent_facility
+            .lifecycle
             .persistence
             .try_lock()
             .map(|slot| slot.is_some())
@@ -1049,7 +1049,8 @@ impl StudioRuntime {
         let calls_can_close =
             collector.calls_reclaimed && collector.external_store_users.is_empty();
         if !collector.budget.expired() && (can_close || calls_can_close) {
-            self.shutdown_progress
+            self.lifecycle
+                .shutdown_progress
                 .emit(crate::StudioShutdownProgress::ClosingStores);
         }
         let product = async {
@@ -1119,19 +1120,21 @@ impl StudioRuntime {
                 })
                 .all(crate::ResourceCloseReport::is_released);
         if can_release_instance {
-            if let Err(error) = self
-                .runtime_state
-                .apply(StudioRuntimeCommand::FinishShutdown {
-                    expected_revision: self.runtime_state.snapshot().revision,
-                    at: unix_seconds(),
-                })
+            if let Err(error) =
+                self.lifecycle
+                    .runtime_state
+                    .apply(StudioRuntimeCommand::FinishShutdown {
+                        expected_revision: self.lifecycle.runtime_state.snapshot().revision,
+                        at: unix_seconds(),
+                    })
             {
                 // FinishShutdown 失败不可吞：退回 Degraded，不发布 Stopped、不释放锁。
                 let stage_elapsed_ms = collector.elapsed_ms();
                 collector.record_error("finishShutdown", stage_elapsed_ms, &error.into());
             } else {
-                self.instance_lock.release();
-                self.shutdown_progress
+                self.lifecycle.instance_lock.release();
+                self.lifecycle
+                    .shutdown_progress
                     .emit(crate::StudioShutdownProgress::Stopped(Default::default()));
                 return;
             }
@@ -1144,9 +1147,10 @@ impl StudioRuntime {
             .map(|issue| format!("{}: {}", issue.stage, issue.code))
             .unwrap_or_else(|| "shutdown did not reach a clean state".to_string());
         if let Err(error) = self
+            .lifecycle
             .runtime_state
             .apply(StudioRuntimeCommand::FailShutdown {
-                expected_revision: self.runtime_state.snapshot().revision,
+                expected_revision: self.lifecycle.runtime_state.snapshot().revision,
                 at: unix_seconds(),
                 error: crate::StateError {
                     code: "studioShutdownDegraded".to_string(),

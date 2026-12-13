@@ -44,7 +44,7 @@ pub(super) fn program_display_id(call_id: &str) -> String {
 impl StudioRuntime {
     fn ensure_acp_display_read_access(&self, thread_id: &str) -> Result<()> {
         let member = match self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_member(thread_id)?
         {
@@ -56,7 +56,8 @@ impl StudioRuntime {
             matches!(member.agent.backend, crate::AgentBackend::Acp { .. }),
             "Session is not an ACP thread"
         );
-        self.recovery
+        self.lifecycle
+            .recovery
             .ensure_member_read_access(thread_id, &member.session.workspace_id)?;
         Ok(())
     }
@@ -284,16 +285,14 @@ impl StudioRuntime {
     }
 
     fn workspace_file_binding(&self, thread_id: &str) -> Result<DisplayFileBinding> {
-        if let Some((session, agent)) = self
-            .agent_facility
-            .directory_state
-            .directory_facts(thread_id)
+        if let Some((session, agent)) = self.workspaces.directory_state.directory_facts(thread_id)
             && matches!(agent.backend, crate::AgentBackend::Acp { .. })
         {
             let session_id = crate::SessionId::new(session.session_id)
                 .map_err(|_| anyhow::anyhow!("Original SSH workspace is unavailable"))?;
             let owner = self
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .get(&session_id)
                 .context("Original SSH workspace is unavailable")?;
@@ -325,6 +324,7 @@ impl StudioRuntime {
             });
         }
         let binding = self
+            .session_commands
             .thread_factory
             .binding_snapshot(thread_id)
             .context("Original SSH workspace is unavailable")?;
@@ -354,7 +354,7 @@ impl StudioRuntime {
         } else {
             ensure!(binding.ssh_profile.is_none(), "SSH disconnected");
             ExecutorWorkspaceFileBackend::new(
-                self.thread_factory.local_executor(),
+                self.session_commands.thread_factory.local_executor(),
                 binding
                     .workspace
                     .root()

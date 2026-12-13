@@ -9,8 +9,8 @@
 
 use anyhow::{Context, Result, bail};
 
+use crate::session::ArchiveScopeSeal;
 use crate::session::SessionRuntime;
-use crate::thread_assembler::ArchiveScopeSeal;
 
 use super::super::StudioRuntime;
 use super::super::thread_title::ThreadTitleCancellationCause;
@@ -32,7 +32,8 @@ impl TreeSettlementPipeline {
         ids.sort();
         ids.dedup();
         let pins = runtime
-            .session_service
+            .session_commands
+            .domain
             .residency()
             .pin_many(ids.iter().cloned());
         Self { _pins: pins, ids }
@@ -64,7 +65,7 @@ impl TreeSettlementPipeline {
             for (session, scope) in scopes {
                 session.drain_archive_preparations(scope).await?;
             }
-            Ok::<(), crate::thread_assembler::ThreadAssemblyError>(())
+            Ok::<(), crate::session::ThreadAssemblyError>(())
         })
         .await
         .context(timeout_context)??;

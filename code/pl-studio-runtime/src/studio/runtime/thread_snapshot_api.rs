@@ -22,7 +22,7 @@ impl StudioRuntime {
     /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `AgentHost`
     /// state (pure RAM) or cold `Thread` directory + `HistoryReader` metadata.
     pub async fn thread_snapshot(&self, thread_id: &str) -> Result<crate::ThreadSnapshot> {
-        self.session_reads.thread_snapshot(thread_id).await
+        self.session_commands.reads.thread_snapshot(thread_id).await
     }
 
     /// Reads the thread's frozen workflow graph on demand (live, saved cold `current.json`, or
@@ -31,14 +31,11 @@ impl StudioRuntime {
         &self,
         thread_id: &str,
     ) -> Result<Option<crate::workflow_tool::WorkflowRuntimeGraphSnapshot>> {
-        if let Some((session, agent)) = self
-            .agent_facility
-            .directory_state
-            .directory_facts(thread_id)
+        if let Some((session, agent)) = self.workspaces.directory_state.directory_facts(thread_id)
             && matches!(agent.backend, crate::AgentBackend::Acp { .. })
         {
             if let Ok(session_id) = crate::SessionId::new(session.session_id.clone())
-                && let Some(owner) = self.session_service.table().get(&session_id)
+                && let Some(owner) = self.session_commands.domain.table().get(&session_id)
                 && let Some(acp) = owner.resident_acp(thread_id)?
             {
                 return Ok(acp.workflow_snapshot().and_then(|s| s.graph));
@@ -52,7 +49,7 @@ impl StudioRuntime {
                 .session_resources_dir_for(&session.workspace_id, thread_id)?;
             return super::acp_business::AcpWorkflowPlanOwner::read_cold_graph(
                 &resources_dir,
-                &self.thread_modes,
+                &self.catalog.thread_modes,
             )
             .await;
         }
@@ -70,7 +67,7 @@ impl StudioRuntime {
                             .flatten()
                     })
             });
-        let modes = self.thread_modes.snapshot();
+        let modes = self.catalog.thread_modes.snapshot();
         if let Some(saved) = live_mode {
             let deleted = modes.mode(&saved.definition.id).is_none();
             return Ok(

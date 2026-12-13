@@ -52,7 +52,7 @@ enum OpenAttempt {
     Resident(Box<AcpSessionOpen>),
     AwaitPreparation(AcpSessionCompletion),
     Retire {
-        owner: crate::thread_assembler::SessionRuntime,
+        owner: crate::session::SessionRuntime,
         thread_id: String,
         resources: Arc<AcpResources>,
     },
@@ -88,11 +88,11 @@ impl StudioRuntime {
         let workspace_id = content
             .workspace_id
             .context("draft has no selected project")?;
-        let admission = self.thread_lifecycle_admission().await?;
+        let admission = self.sessions().thread_lifecycle_admission().await?;
         self.sessions().require_prompt_runtime_ready()?;
         self.ensure_project_thread_admission_open(&workspace_id)?;
         let project = self
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -108,14 +108,17 @@ impl StudioRuntime {
             .config_runtime
             .resolve_acp_definition(&account_id, expected_connection_revision)?;
         let cached_configuration = self
+            .accounts
             .acp_accounts
             .configuration_observation(&account_id, expected_connection_revision)
             .await?;
-        self.thread_modes
+        self.catalog
+            .thread_modes
             .snapshot()
             .mode(&content.mode)
             .context("requested Thread Mode is unavailable")?;
-        self.thread_factory
+        self.session_commands
+            .thread_factory
             .verify_project_workspace(&project)
             .await?;
         let defaults = self.config_runtime.read()?.config.delegation;
@@ -171,16 +174,17 @@ impl StudioRuntime {
             root.prepare_manifest(self.store.product(), &session_record)
                 .await?;
             let owner = self
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .materialize(&root.identity.session_id)?;
             let business = AcpBusinessOwner::new(
-                self.thread_factory.clone(),
+                self.session_commands.thread_factory.clone(),
                 self.config_runtime.clone(),
                 self.store.clone(),
-                self.agent_facility.directory_state.clone(),
-                self.acp_accounts.clone(),
-                self.thread_modes.clone(),
+                self.workspaces.directory_state.clone(),
+                self.accounts.acp_accounts.clone(),
+                self.catalog.thread_modes.clone(),
             )
             .with_statistics(self.statistics.clone());
             let (configuration, configured) = tokio::sync::oneshot::channel();
@@ -250,7 +254,7 @@ impl StudioRuntime {
             Ok(result) => result,
             Err(error) => {
                 if self
-                    .agent_facility
+                    .workspaces
                     .directory_state
                     .directory_facts(thread_id.as_str())
                     .is_some()
@@ -271,7 +275,7 @@ impl StudioRuntime {
         let resources = self.business_resources(&target)?;
         let result = async {
             let (_, agent) = self
-                .agent_facility
+                .workspaces
                 .directory_state
                 .directory_facts(&target.thread_id)
                 .context("published ACP draft is missing its association")?;
@@ -372,7 +376,7 @@ impl StudioRuntime {
         &self,
         target: &AcpSessionTarget,
     ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
-        self.session_reads.business_resources(target)
+        self.session_commands.reads.business_resources(target)
     }
 
     async fn acp_child_publication(
@@ -381,7 +385,7 @@ impl StudioRuntime {
         resources: &AcpResources,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, AcpBusinessFailure> {
         let (_, member) = self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(&target.thread_id)
             .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
@@ -419,7 +423,7 @@ impl StudioRuntime {
                 .await
                 .map(projection::run);
         };
-        let events = self.agent_facility.directory_state.clone();
+        let events = self.workspaces.directory_state.clone();
         // The lifecycle worker owns first-input admission and its fallback label
         // even if the caller stops waiting.
         self.run_thread_lifecycle_operation(async move {
@@ -541,7 +545,7 @@ impl StudioRuntime {
             .get()
             .ok_or_else(|| projection::preparation("ACP workflow owner is unavailable"))?;
         let normalized = mode_id.legacy_builtin_replacement().unwrap_or(mode_id);
-        let catalog = self.thread_modes.snapshot();
+        let catalog = self.catalog.thread_modes.snapshot();
         let registered = catalog
             .mode(&normalized)
             .ok_or_else(|| projection::failure(sdk::Error::InvalidOption))?;
@@ -576,7 +580,7 @@ impl StudioRuntime {
         request: ListSessionsRequest,
     ) -> Result<ListSessionsResponse, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
-        let events = &self.agent_facility.directory_state;
+        let events = &self.workspaces.directory_state;
         let source = events
             .directory_facts(&target.thread_id)
             .and_then(|(_, agent)| {
@@ -621,12 +625,16 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
     ) -> Result<AcpBusinessSnapshot, AcpBusinessFailure> {
-        self.session_reads.acp_session_snapshot(target).await
+        self.session_commands
+            .reads
+            .acp_session_snapshot(target)
+            .await
     }
     pub async fn close_acp_session(&self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
         let id = crate::SessionId::new(target.session_id)?;
         let owner = self
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&id)
             .context("ACP Session owner is missing")?;
@@ -663,7 +671,7 @@ impl StudioRuntime {
         } else {
             (None, owner.close(&target.thread_id).await.err())
         };
-        if let Some(lease) = self.agent_facility.worktrees.get(&target.thread_id)
+        if let Some(lease) = self.workspaces.worktrees.get(&target.thread_id)
             && lease.state == crate::studio::worktree::worktree_lease::WorktreeLeaseState::Preserved
         {
             self.publish_worktree_recovery(Some("ACP worktree retained after close"), &lease)
@@ -722,9 +730,9 @@ fn resolve_business_resources(
         .acp_resources(&target.thread_id, &target.agent_id, target.instance)
         .map_err(|error| {
             projection::failure(match error {
-                crate::thread_assembler::ThreadAssemblyError::Preparing(_) => sdk::Error::NotReady,
-                crate::thread_assembler::ThreadAssemblyError::Closed => sdk::Error::Closed,
-                crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend { .. } => {
+                crate::session::ThreadAssemblyError::Preparing(_) => sdk::Error::NotReady,
+                crate::session::ThreadAssemblyError::Closed => sdk::Error::Closed,
+                crate::session::ThreadAssemblyError::UnsupportedBackend { .. } => {
                     sdk::Error::Unsupported
                 }
                 _ => sdk::Error::Stale,
@@ -796,10 +804,7 @@ impl SessionCommandOwner {
         if recovering && request.thread_id.is_none() {
             return Err(projection::preparation("ACP recovery requires a product member").into());
         }
-        ensure!(
-            !self.shutdown_latch.is_committed(),
-            "Studio is shutting down"
-        );
+        ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
         let project = self
             .store
             .product()
@@ -809,7 +814,7 @@ impl SessionCommandOwner {
         // A new private root must register before project archive freezes its scope.
         // Reopening an existing member is ordered by that member's own admission gate.
         let _new_root_admission = if request.thread_id.is_none() {
-            Some(self.thread_lifecycle_admission().await?)
+            Some(self.domain.thread_lifecycle_admission().await?)
         } else {
             None
         };
@@ -835,14 +840,12 @@ impl SessionCommandOwner {
                 .map_err(|error| match error {
                     // SessionTable rejects a Closing generation before acquiring
                     // any member permit. Retain this as a typed admission result.
-                    crate::thread_assembler::ThreadAssemblyError::Closed if recovering => {
-                        crate::thread_assembler::ThreadAssemblyError::AcpClose(
-                            crate::StudioError::new(
-                                crate::StudioErrorCode::Busy,
-                                "ACP Session admission is closing",
-                                true,
-                            ),
-                        )
+                    crate::session::ThreadAssemblyError::Closed if recovering => {
+                        crate::session::ThreadAssemblyError::AcpClose(crate::StudioError::new(
+                            crate::StudioErrorCode::Busy,
+                            "ACP Session admission is closing",
+                            true,
+                        ))
                     }
                     error => error,
                 })?;
@@ -853,7 +856,7 @@ impl SessionCommandOwner {
             }
             _member_admission = Some(tokio::select! {
                 biased;
-                () = self.shutdown_latch.committed() => return Err(projection::failure(sdk::Error::Closed).into()),
+                () = self.domain.closing() => return Err(projection::failure(sdk::Error::Closed).into()),
                 permit = async {
                     if recovering {
                         owner.acp_recovery_operation(&agent.thread_id).await
@@ -1001,10 +1004,7 @@ impl SessionCommandOwner {
             |agent| agent.role.clone(),
         );
         let title = previous.as_ref().and_then(|agent| agent.title.clone());
-        ensure!(
-            !self.shutdown_latch.is_committed(),
-            "Studio is shutting down"
-        );
+        ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
         self.ensure_project_thread_admission_open(&project.id)?;
         let pending = self.acp_business.begin_open(MemberOpen {
             owner,
@@ -1173,23 +1173,15 @@ impl SessionCommandOwner {
     }
 }
 
-impl SessionReadOwner {
+impl pl_studio_session::session_service::FirstInputEvidence for crate::session::SessionRuntime {
     /// Reads the receipt of an already accepted first input from the resident member; a member
     /// that is not resident answers `None` without materializing it.
-    pub(in crate::studio::runtime) fn read_acp_first_input_receipt(
+    fn acp_receipt(
         &self,
         identity: &crate::AgentThreadIdentity,
         operation_id: &str,
     ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
-        let Some(owner) = self
-            .domain
-            .weak_table()
-            .upgrade()
-            .and_then(|sessions| sessions.get(&identity.session_id))
-        else {
-            return Ok(None);
-        };
-        let Some(resources) = owner.resident_acp(identity.thread_id.as_str())? else {
+        let Some(resources) = self.resident_acp(identity.thread_id.as_str())? else {
             return Ok(None);
         };
         let Some((_, receipt)) = composer::composer_receipt(&resources, operation_id) else {
@@ -1206,6 +1198,17 @@ impl SessionReadOwner {
         )))
     }
 
+    fn native_cursor(&self, id: &str, operation: &str) -> Option<u64> {
+        self.observed_thread(id)?
+            .snapshot()
+            .inputs
+            .iter()
+            .find(|input| input.input.id == operation)
+            .map(|input| input.accepted_sequence)
+    }
+}
+
+impl SessionReadOwner {
     /// Resolves the current incarnation of an accepted member. Every read resolves again by
     /// target, so a replaced, sealed or closing owner is reported instead of read.
     pub(in crate::studio::runtime) fn business_resources(
@@ -1383,7 +1386,7 @@ async fn observe_resident(
 async fn recover_resident(
     session: &SessionDirectoryRecord,
     agent: &AgentDirectoryRecord,
-    owner: crate::thread_assembler::SessionRuntime,
+    owner: crate::session::SessionRuntime,
     acp: Arc<AcpResources>,
     headless: bool,
 ) -> Result<OpenAttempt> {

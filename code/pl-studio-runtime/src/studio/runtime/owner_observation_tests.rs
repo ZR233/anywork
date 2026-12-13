@@ -58,7 +58,7 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
     assert_eq!(
         update.value.state,
         super::settings_api::read_settings_config_state(
-            &runtime.acp_accounts,
+            &runtime.accounts.acp_accounts,
             &owner.read()?,
             &**runtime.builtin_agents(),
         )?
@@ -150,7 +150,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
             role: crate::config::ROOT_AGENT_ROUTE_KEY,
         });
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(root_delta)
         .await?;
@@ -172,7 +172,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
 
     let child_id: String = "interaction-child".into();
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(DirectoryDelta::register_child_agent(
             crate::studio::store::directory::RegisteredChildAgent {
@@ -214,7 +214,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         .insert("approval".into(), permission_record()?);
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .update_child_interactions(&child_id, &pending)?
     );
@@ -262,7 +262,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     resolved.permissions.clear();
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .update_child_interactions(&child_id, &resolved)?
     );
@@ -277,7 +277,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     pending_again.commit_sequence = 3;
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .update_child_interactions(&child_id, &pending_again)?
     );
@@ -289,7 +289,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     assert_eq!(republished.state.value().context("pending again")?.len(), 2);
 
     let barrier = Arc::new(Barrier::new(3));
-    let bus = runtime.agent_facility.directory_state.clone();
+    let bus = runtime.workspaces.directory_state.clone();
     let newer_child = child_id.clone();
     let mut newer = resolved.clone();
     newer.commit_sequence = 4;
@@ -298,7 +298,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         newer_barrier.wait().await;
         bus.update_child_interactions(&newer_child, &newer)
     });
-    let bus = runtime.agent_facility.directory_state.clone();
+    let bus = runtime.workspaces.directory_state.clone();
     let stale_child = child_id.clone();
     let stale = resolved.clone();
     let stale_barrier = barrier.clone();
@@ -310,7 +310,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     assert!(newer_task.await??);
     assert!(!stale_task.await??);
     let current = runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .read_child_interactions_state(&root_id);
     assert!(
@@ -331,7 +331,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     removable.commit_sequence = 5;
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .update_child_interactions(&child_id, &removable)?
     );
@@ -342,7 +342,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         .value;
     // 成员级移除与重新注册经观察侧目录 delta 表达（归档在目录中是会话级终态）。
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .apply_thread_delta(Vec::new(), vec![child_id.clone()])
         .await?;
@@ -375,7 +375,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         crate::studio::records::row_projection(&session, &agent)
     };
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .apply_thread_delta(vec![child_row], Vec::new())
         .await?;
@@ -383,7 +383,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     before_root_archive.commit_sequence = 6;
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .update_child_interactions(&child_id, &before_root_archive)?
     );
@@ -393,7 +393,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         .context("child interactions update")?
         .value;
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(DirectoryDelta::archive_sessions(vec![root_id.clone()]))
         .await?;
@@ -411,7 +411,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     );
     assert!(root_archived.state.revision() > restored.state.revision());
     let retained = runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .read_child_interactions_state(&root_id);
     assert_eq!(retained.state.revision(), root_archived.state.revision());

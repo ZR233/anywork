@@ -41,7 +41,7 @@ use crate::{
         AcpHostToolSlot, BackendKind, BuiltinRoleKey, InstructionCapabilities, InstructionCatalog,
         append_instruction,
     },
-    thread_assembler::{SessionRuntime, StudioAgentHost},
+    session::{SessionRuntime, StudioAgentHost},
 };
 use interactions::{Disposition, InteractionCalls};
 
@@ -396,7 +396,7 @@ fn matches_host_mcp_tool_call(
 /// workspace authors (including its MCP tools), delegation and discovery. Nothing here reaches
 /// another Thread's catalog or another member's MCP owner.
 pub(super) async fn program_catalog(
-    host: std::sync::Arc<crate::thread_assembler::StudioAgentHost>,
+    host: std::sync::Arc<crate::session::StudioAgentHost>,
     workspace: Option<&std::sync::Arc<super::acp_workspace_tools::WorkspaceTools>>,
 ) -> Result<Vec<any_agent::tool::opaque::Registration>> {
     let mut registrations = match workspace {
@@ -406,13 +406,8 @@ pub(super) async fn program_catalog(
     let (has_children, has_native_child) = host
         .owner()?
         .child_tool_targets(host.identity.thread_id.as_str());
-    let mut agents = crate::thread_assembler::host_agent_tools::NativeAgentTools(Vec::new());
-    crate::thread_assembler::host_agent_tools::register(
-        host.clone(),
-        has_children,
-        true,
-        &mut agents,
-    )?;
+    let mut agents = crate::session::host_agent_tools::NativeAgentTools(Vec::new());
+    crate::session::host_agent_tools::register(host.clone(), has_children, true, &mut agents)?;
     registrations.extend(agents.0.into_iter().map(|registration| {
         registration
             .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
@@ -744,10 +739,10 @@ impl HostMcp {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    async fn close_program(&self, purpose: crate::thread_assembler::ClosePurpose) -> Result<()> {
+    async fn close_program(&self, purpose: crate::session::ClosePurpose) -> Result<()> {
         self.program.close(purpose).await?;
         if let Some(history) = &self.program.history {
-            use crate::thread_assembler::ClosePurpose;
+            use crate::session::ClosePurpose;
             match purpose {
                 ClosePurpose::Preserve => {
                     history
@@ -825,8 +820,8 @@ impl HostProgram {
         self.owner.is_some()
     }
 
-    pub(super) async fn close(&self, purpose: crate::thread_assembler::ClosePurpose) -> Result<()> {
-        use crate::thread_assembler::ClosePurpose;
+    pub(super) async fn close(&self, purpose: crate::session::ClosePurpose) -> Result<()> {
+        use crate::session::ClosePurpose;
         if let Some(owner) = &self.owner
             && owner.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Closed
         {
@@ -2538,7 +2533,8 @@ mod tests {
             target = Some(open.target.clone());
             let owner = fixture
                 .runtime
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .get(&crate::SessionId::new(open.target.session_id.clone())?)
                 .context("session owner")?;
@@ -2547,7 +2543,7 @@ mod tests {
                 .context("ACP resources")?;
             let identity = fixture
                 .runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .agent_execution_identity(&open.target.thread_id)
                 .context("member identity")?
@@ -2636,7 +2632,7 @@ mod tests {
             for closed in [
                 service.close().await,
                 service
-                    .close_program(crate::thread_assembler::ClosePurpose::Preserve)
+                    .close_program(crate::session::ClosePurpose::Preserve)
                     .await,
                 tools.close().await,
                 service.close_tools().await,
@@ -2686,7 +2682,7 @@ mod tests {
         }
 
         with_ssh_workspace(|workspace| Box::pin(async move {
-            let lsp = workspace.fixture.runtime.thread_factory
+            let lsp = workspace.fixture.runtime.session_commands.thread_factory
                 .prepare_acp_lsp(&workspace.binding.workspace, &workspace.binding.execution).await?;
             let registry = lsp.registry.clone();
             workspace.binding.lsp = Some(Arc::new(lsp));
@@ -2718,7 +2714,7 @@ mod tests {
             use pl_agent_tool::Tool as _;
             use pl_tool::lsp::{LspToolKind, ThreadLspTool};
 
-            let factory = &fixture.fixture.runtime.thread_factory;
+            let factory = &fixture.fixture.runtime.session_commands.thread_factory;
             let workspace = &fixture.binding.workspace;
             let first = &fixture.binding.execution;
             let (pipe, helper) = tokio::io::duplex(64 * 1024);
@@ -3242,7 +3238,7 @@ return proc.wait(pid)"#});
                     }
                 }).await?;
                 assert!(os_pid.exists());
-                service.close_program(crate::thread_assembler::ClosePurpose::Preserve).await?;
+                service.close_program(crate::session::ClosePurpose::Preserve).await?;
                 assert!(!os_pid.exists(), "member close left {os_pid:?} running");
                 assert_eq!(
                     tools.commands.process_result(ids["background"].as_str().context("background PID")?, None, 0)
@@ -3479,7 +3475,8 @@ return proc.wait(pid)"#;
         let target = open.target.clone();
         let owner = fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("session owner")?;
@@ -3488,7 +3485,7 @@ return proc.wait(pid)"#;
             .context("ACP resources")?;
         let identity = fixture
             .runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .agent_execution_identity(&target.thread_id)
             .context("member identity")?
@@ -3530,7 +3527,7 @@ return proc.wait(pid)"#;
         .await;
         service.close().await?;
         service
-            .close_program(crate::thread_assembler::ClosePurpose::Preserve)
+            .close_program(crate::session::ClosePurpose::Preserve)
             .await?;
         service.close_tools().await?;
         fixture.runtime.close_acp_session(target).await?;
@@ -3554,7 +3551,8 @@ return proc.wait(pid)"#;
             );
             let owner = fixture
                 .runtime
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .get(&crate::SessionId::new(open.target.session_id.clone())?)
                 .context("published ACP owner")?;

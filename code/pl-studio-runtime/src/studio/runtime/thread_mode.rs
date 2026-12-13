@@ -35,6 +35,7 @@ impl StudioRuntime {
             "only a root Thread can change mode"
         );
         let mode = self
+            .catalog
             .thread_modes
             .snapshot()
             .mode(&mode_id)
@@ -45,11 +46,14 @@ impl StudioRuntime {
         let session = self.require_session(thread_id)?;
         let agent = tokio::select! {
             biased;
-            () = self.shutdown_latch.committed() => return Err(any_agent::thread::ThreadError::Closed.into()),
+            () = self.sessions().closing() => return Err(any_agent::thread::ThreadError::Closed.into()),
             guard = session.agent_operation(thread_id) => guard,
         };
         self.validate_prompt_owner(thread_id, &session, &thread)?;
-        let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
+        let (gate, cancellation) = self
+            .session_commands
+            .thread_factory
+            .tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),
@@ -72,7 +76,7 @@ impl StudioRuntime {
         };
         let update = tokio::select! {
             biased;
-            () = self.shutdown_latch.committed() => return Err(any_agent::thread::ThreadError::Closed.into()),
+            () = self.sessions().closing() => return Err(any_agent::thread::ThreadError::Closed.into()),
             update = self.prepare_mode_bundle(thread_id, &thread, &state, &mode_id, prepared, cancellation) => update?,
         };
         self.validate_prompt_owner(thread_id, &session, &thread)?;
@@ -100,13 +104,16 @@ impl StudioRuntime {
         let runtime = self.clone();
         let thread_id = completion.thread_id.clone();
         let result = self
+            .tools
             .rejected_tools
             .reconfigure(thread, update, operation, move |committed| async move {
                 runtime.complete_thread_mode(committed, completion).await
             })
             .await;
         if result.is_err() {
-            self.thread_factory.retry_tool_refresh(&thread_id);
+            self.session_commands
+                .thread_factory
+                .retry_tool_refresh(&thread_id);
         }
         result
     }
@@ -128,8 +135,8 @@ impl StudioRuntime {
             &self.config_runtime,
             &candidate,
             self.store.location_resolver(thread_id),
-            &self.thread_modes,
-            self.thread_factory.instructions().clone(),
+            &self.catalog.thread_modes,
+            self.session_commands.thread_factory.instructions().clone(),
         )?;
         if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());
@@ -141,7 +148,7 @@ impl StudioRuntime {
                 NativeBundleOwner {
                     id: thread_id,
                     session: &session,
-                    factory: &self.thread_factory,
+                    factory: &self.session_commands.thread_factory,
                     config: &self.config_runtime,
                     thread,
                     snapshot: &candidate,
@@ -179,10 +186,12 @@ impl StudioRuntime {
             _agent,
             _installation,
         } = completion;
-        self.thread_factory.notify_lsp_binding_changed();
+        self.session_commands
+            .thread_factory
+            .notify_lsp_binding_changed();
         // The projection owner records this committed Mode before awaiting persistence.
         let directory_commit = self
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_observed_thread_mode(&thread_id, mode_id, changed_at)
             .await;

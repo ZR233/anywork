@@ -344,7 +344,10 @@ async fn archive_temp_failure_survives_restart_and_cold_reads_do_not_recreate_te
     // Catalog refresh also prepares temp directories. Hold its gate only while
     // replacing the directory with the file that makes archive cleanup fail.
     {
-        let (gate, _) = runtime.thread_factory.tool_operation(&thread.id)?;
+        let (gate, _) = runtime
+            .session_commands
+            .thread_factory
+            .tool_operation(&thread.id)?;
         let _guard = gate.lock().await;
         let path = workspace.join(files.temp());
         tokio::fs::remove_dir_all(&path).await?;
@@ -517,16 +520,12 @@ mod worktree_settlement {
                 .bind_workspace_identity(owner_id, &identity)
                 .await?;
             runtime
-                .agent_facility
+                .workspaces
                 .worktrees
                 .record_durable(lease.clone())
                 .await?;
             lease.transition(WorktreeLeaseState::Active);
-            runtime
-                .agent_facility
-                .worktrees
-                .record_durable(lease)
-                .await?;
+            runtime.workspaces.worktrees.record_durable(lease).await?;
             let root = if root_owned {
                 let (delta, session, agent) = DirectoryDelta::register_session(
                     crate::studio::store::directory::SessionDirectoryUpsert {
@@ -540,7 +539,7 @@ mod worktree_settlement {
                     },
                 );
                 runtime
-                    .agent_facility
+                    .workspaces
                     .directory_state
                     .commit_directory(delta)
                     .await?;
@@ -593,11 +592,11 @@ mod worktree_settlement {
             )
             .await?;
             let borrower = runtime
-                .agent_facility
+                .workspaces
                 .worktrees
                 .reserve_workspace("outside-tree", WorkspaceEndpoint::Local)?;
             runtime
-                .agent_facility
+                .workspaces
                 .worktrees
                 .assign_workspace(&borrower, identity.clone())?;
             assert!(

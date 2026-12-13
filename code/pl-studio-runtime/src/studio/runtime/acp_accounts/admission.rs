@@ -816,7 +816,7 @@ mod tests {
 
     /// 用真实受理身份的冻结字段占用槽位；busy 状态与占用操作保持一致。
     fn occupy_slot(runtime: &StudioRuntime, action: AcpAuthAction) -> (u64, u64) {
-        let mut registry = runtime.acp_accounts.inner.lock();
+        let mut registry = runtime.accounts.acp_accounts.inner.lock();
         let generation = registry.mint_generation();
         let slot = registry
             .slots
@@ -845,7 +845,7 @@ mod tests {
         runtime: &StudioRuntime,
         expected_connection_revision: u64,
     ) -> crate::AcpAuthBusyRejection {
-        let error = match runtime.acp_accounts.start(StartAcpAuthRequest {
+        let error = match runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "second".into(),
             account_id: "account".into(),
             expected_connection_revision,
@@ -875,7 +875,7 @@ mod tests {
         for action in [AcpAuthAction::Check, AcpAuthAction::QueryUsage] {
             let (home, runtime) = test_account_runtime().await?;
             let (revision, generation) = occupy_slot(&runtime, action.clone());
-            let snapshot_revision = runtime.acp_accounts.inner.lock().revision;
+            let snapshot_revision = runtime.accounts.acp_accounts.inner.lock().revision;
             // 请求动作与占用方不同也只投影占用方的真实身份与动作。
             let rejection = busy_rejection(&runtime, revision);
             assert_eq!(
@@ -894,7 +894,7 @@ mod tests {
                 }
             );
             // fake 操作没有 supervisor 句柄：按真实终态路径释放槽位后再关闭运行时。
-            runtime.acp_accounts.inner.complete_operation(
+            runtime.accounts.acp_accounts.inner.complete_operation(
                 "account",
                 generation,
                 revision,
@@ -917,7 +917,7 @@ mod tests {
         let (frozen_revision, generation) = occupy_slot(&runtime, AcpAuthAction::QueryUsage);
         // 模拟 observe_committed 的身份变化分支：账号已换新修订，旧操作仍在收束。
         let current_revision = {
-            let mut registry = runtime.acp_accounts.inner.lock();
+            let mut registry = runtime.accounts.acp_accounts.inner.lock();
             let slot = registry
                 .slots
                 .get_mut("account")
@@ -946,7 +946,7 @@ mod tests {
             }
         );
         // fake 操作没有 supervisor 句柄：按真实终态路径释放槽位后再关闭运行时。
-        runtime.acp_accounts.inner.complete_operation(
+        runtime.accounts.acp_accounts.inner.complete_operation(
             "account",
             generation,
             frozen_revision,
@@ -965,10 +965,10 @@ mod tests {
     async fn busy_slice_is_immutable_after_the_occupant_finishes() -> Result<()> {
         let (_home, runtime) = test_account_runtime().await?;
         let (revision, generation) = occupy_slot(&runtime, AcpAuthAction::Check);
-        let snapshot_revision = runtime.acp_accounts.inner.lock().revision;
+        let snapshot_revision = runtime.accounts.acp_accounts.inner.lock().revision;
         let rejection = busy_rejection(&runtime, revision);
         // 占用方终态：快照修订前进、槽位释放。
-        runtime.acp_accounts.inner.complete_operation(
+        runtime.accounts.acp_accounts.inner.complete_operation(
             "account",
             generation,
             revision,
@@ -979,7 +979,7 @@ mod tests {
             None,
             None,
         );
-        let advanced = runtime.acp_accounts.inner.lock().revision;
+        let advanced = runtime.accounts.acp_accounts.inner.lock().revision;
         assert!(advanced > snapshot_revision);
         // 已返回的切面不被占用方后续终态改写。
         assert_eq!(rejection.acp_auth_busy.snapshot_revision, snapshot_revision);
@@ -992,7 +992,7 @@ mod tests {
             }
         );
         // 槽位已释放：新的 start 不再被 Busy 拒绝。
-        let accepted = runtime.acp_accounts.start(StartAcpAuthRequest {
+        let accepted = runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "after-settle".into(),
             account_id: "account".into(),
             expected_connection_revision: revision,
@@ -1006,9 +1006,9 @@ mod tests {
     #[tokio::test]
     async fn idle_admission_and_non_busy_errors_carry_no_fabricated_details() -> Result<()> {
         let (_home, runtime) = test_account_runtime().await?;
-        let revision = runtime.acp_accounts.inner.lock().slots["account"].revision;
+        let revision = runtime.accounts.acp_accounts.inner.lock().slots["account"].revision;
         // 未占用：正常受理，没有任何错误详情。
-        let accepted = runtime.acp_accounts.start(StartAcpAuthRequest {
+        let accepted = runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "first".into(),
             account_id: "account".into(),
             expected_connection_revision: revision,
@@ -1016,7 +1016,7 @@ mod tests {
         })?;
         assert!(accepted.changed);
         // 非 Busy 拒绝不附加虚构字段。
-        let stale = match runtime.acp_accounts.start(StartAcpAuthRequest {
+        let stale = match runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "second".into(),
             account_id: "account".into(),
             expected_connection_revision: revision + 100,

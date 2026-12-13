@@ -98,7 +98,7 @@ impl AccountConnection {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         for member in members {
-            member.begin_close(crate::thread_assembler::ClosePurpose::Preserve);
+            member.begin_close(crate::session::ClosePurpose::Preserve);
         }
     }
 

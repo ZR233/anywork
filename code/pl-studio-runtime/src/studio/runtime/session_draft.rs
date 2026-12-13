@@ -6,8 +6,7 @@ use super::StudioRuntime;
 use super::composer::source::sources;
 use crate::studio::paths::StudioPaths;
 use crate::{
-    AgentThreadIdentity, ComposerAttachmentSource, StudioError, StudioErrorCode, ThreadId,
-    ThreadWorkspaceMode,
+    ComposerAttachmentSource, StudioError, StudioErrorCode, ThreadId, ThreadWorkspaceMode,
 };
 pub use pl_studio_protocol::{
     DraftAcpSelection, DraftAttachment, DraftBackend, SessionDraft, SessionDraftContent,
@@ -16,23 +15,16 @@ use pl_studio_storage::resource_store::FileResourceStore;
 
 mod migration;
 mod start;
-pub(super) use pl_studio_session::session_draft::{DraftStart, RunningStarts};
+pub(super) use pl_studio_session::session_draft::DraftStart;
 pub use start::{DraftStartRequest, DraftStartState};
 
 #[cfg(test)]
 use pl_studio_session::session_draft::{DraftScope, write_json};
 use pl_studio_session::session_draft::{
-    DraftWorkspaceHost, read_draft_scope, retire_scope_if_matches, validate_path, write_draft,
+    DraftWorkspaceHost, read_draft_scope, retire_scope_if_matches, validate_path,
 };
 
 impl StudioRuntime {
-    async fn run_draft_command<T: Send + 'static>(
-        &self,
-        command: impl Future<Output = Result<T>> + Send + 'static,
-    ) -> Result<T> {
-        self.sessions().run_draft_command(command).await
-    }
-
     pub async fn add_session_draft_attachments(
         &self,
         thread_id: ThreadId,
@@ -41,7 +33,10 @@ impl StudioRuntime {
         inputs: Vec<ComposerAttachmentSource>,
     ) -> Result<SessionDraft> {
         // Keep operation-bound source authorization and reading on the existing transport.
-        let operation = self.composer_staging.begin(&upload_operation, &inputs)?;
+        let operation = self
+            .session_commands
+            .composer_staging
+            .begin(&upload_operation, &inputs)?;
         operation.start(&inputs)?;
         let sources = sources(&operation, &inputs).await?;
         let paths = self.store.product().paths().clone();

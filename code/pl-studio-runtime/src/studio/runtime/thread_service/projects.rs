@@ -24,7 +24,7 @@ pub(in crate::studio::runtime) enum FoundProject {
     Stored(ProjectRow),
 }
 
-impl StudioRuntime {
+impl super::super::WorkspaceServices {
     /// Hot snapshot wins. A miss falls through to the durable path identity, including a closed row.
     pub(in crate::studio::runtime) async fn find_project_record(
         &self,
@@ -32,7 +32,6 @@ impl StudioRuntime {
         alias: Option<&str>,
     ) -> Result<Option<FoundProject>> {
         if let Some(project) = self
-            .agent_facility
             .directory_state
             .project_snapshot()
             .await
@@ -42,8 +41,7 @@ impl StudioRuntime {
             return Ok(Some(FoundProject::Published(project)));
         }
         Ok(self
-            .store
-            .product()
+            .storage
             .find_project_by_path(path, alias)
             .await?
             .map(FoundProject::Stored))
@@ -134,8 +132,7 @@ impl StudioRuntime {
             last_opened_at: Some(now),
             closed: false,
         };
-        self.agent_facility
-            .directory_state
+        self.directory_state
             .commit_directory(DirectoryDelta::upsert_project(delta))
             .await?;
         Ok(public)
@@ -152,22 +149,25 @@ impl StudioRuntime {
         })
         .await
     }
+}
 
+impl StudioRuntime {
     pub async fn open_project(&self, path: impl AsRef<Path>) -> Result<WorkspaceRecord> {
         let canonical = dunce::canonicalize(path.as_ref())?;
         anyhow::ensure!(canonical.is_dir(), "workspace path is not a directory");
-        let _guard = self.lifecycle_lock.lock().await;
-        self.commit_opened_project(OpenedProject::Local {
-            path: canonical.to_string_lossy().into_owned(),
-        })
-        .await
+        let _guard = self.sessions().lifecycle_lock().lock().await;
+        self.workspaces
+            .commit_opened_project(OpenedProject::Local {
+                path: canonical.to_string_lossy().into_owned(),
+            })
+            .await
     }
 
     /// Explicitly prepares the shared owner without creating a Thread or a Git repository.
     pub async fn prepare_standalone_workspace(&self) -> Result<crate::StudioProjectDirectoryState> {
         self.prepare_standalone_workspace_at(dirs::document_dir().map(|root| root.join("anywork")))
             .await?;
-        self.agent_facility
+        self.workspaces
             .directory_state
             .read_project_directory()
             .await
@@ -192,7 +192,7 @@ impl StudioRuntime {
         root: Option<std::path::PathBuf>,
     ) -> Result<WorkspaceRecord> {
         let published = self
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -245,7 +245,7 @@ impl StudioRuntime {
             // A cancelled earlier command may have durably written workspaces.toml without
             // publishing its directory event. Replay the exact canonical entry: persistence is
             // content-idempotent, while the missing in-memory projection and revision are repaired.
-            self.agent_facility
+            self.workspaces
                 .directory_state
                 .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                     id: entry.id,
@@ -262,7 +262,10 @@ impl StudioRuntime {
             return Ok(project);
         }
         ensure!(
-            self.find_project_record(&path, None).await?.is_none(),
+            self.workspaces
+                .find_project_record(&path, None)
+                .await?
+                .is_none(),
             "the standalone directory already belongs to a user project"
         );
         let now = crate::studio::unix_seconds();
@@ -274,7 +277,7 @@ impl StudioRuntime {
             ssh_alias: None,
             updated_at: now,
         };
-        self.agent_facility
+        self.workspaces
             .directory_state
             .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                 id: project.id.clone(),
@@ -293,14 +296,14 @@ impl StudioRuntime {
 
     /// Renames the project label without changing its filesystem identity.
     pub async fn rename_project(&self, id: &str, name: &str) -> Result<WorkspaceRecord> {
-        let _guard = self.lifecycle_lock.lock().await;
+        let _guard = self.sessions().lifecycle_lock().lock().await;
         let name = name.trim();
         anyhow::ensure!(
             !name.is_empty() && name.chars().count() <= 80,
             "project name must contain 1 to 80 characters"
         );
         let mut project = self
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -320,7 +323,7 @@ impl StudioRuntime {
         project.name = name.to_string();
         let now = crate::studio::unix_seconds();
         project.updated_at = now;
-        self.agent_facility
+        self.workspaces
             .directory_state
             .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                 id: project.id.clone(),
@@ -350,7 +353,7 @@ impl StudioRuntime {
     async fn archive_project_owned(&self, workspace_id: &str) -> Result<Option<WorkspaceRecord>> {
         ensure!(
             !self
-                .agent_facility
+                .workspaces
                 .directory_state
                 .project_snapshot()
                 .await
@@ -366,7 +369,7 @@ impl StudioRuntime {
             .await?
             .is_some_and(|operation| operation.phase != ArchivePhase::Published);
         let Some(project) = self
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -397,7 +400,7 @@ impl StudioRuntime {
         // New ACP roots cannot publish an Agent reference until the peer returns its ID.
         // Capture their real original owner under the same lifecycle admission boundary.
         let mut acp_owners = std::collections::BTreeMap::new();
-        for session in self.session_service.table().resident_sessions() {
+        for session in self.session_commands.domain.table().resident_sessions() {
             for root in session.acp_roots_for_workspace(workspace_id) {
                 roots.push(root.clone());
                 acp_owners.insert(root, session.clone());
@@ -486,7 +489,7 @@ impl StudioRuntime {
         // Reuse Saved/Cleaned ACKs without creating a new cold writer or rebuilding cleaned temp.
         self.finish_sealed_archive(&mut archive, &thread_ids)
             .await?;
-        self.agent_facility
+        self.workspaces
             .directory_state
             .commit_directory(DirectoryDelta {
                 project_removals: vec![ProjectRemoval {

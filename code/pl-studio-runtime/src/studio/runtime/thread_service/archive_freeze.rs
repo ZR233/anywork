@@ -53,8 +53,8 @@ impl StudioRuntime {
     pub(super) fn archive_bindings(&self) -> ArchiveBindings {
         ArchiveBindings {
             store: self.store.clone(),
-            factory: self.thread_factory.clone(),
-            worktrees: self.agent_facility.worktrees.clone(),
+            factory: self.session_commands.thread_factory.clone(),
+            worktrees: self.workspaces.worktrees.clone(),
         }
     }
 

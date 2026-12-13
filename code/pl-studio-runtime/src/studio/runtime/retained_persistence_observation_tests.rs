@@ -28,7 +28,7 @@ async fn persistence_pulls_owner_fault_and_queue_without_starting_a_relay() -> R
     let temp = tempfile::tempdir()?;
     let host = BotArchiveTestHost::new(temp.path()).await?;
     let runtime = &host.runtime;
-    let events = &runtime.agent_facility.directory_state;
+    let events = &runtime.workspaces.directory_state;
     let coordinator = runtime.store.thread_persistence();
     let writer = events.persistence_writer();
     let counts = || {
@@ -315,7 +315,7 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
     drop(health);
     drop(queue);
     writer
-        .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .close(epoch, crate::session::ClosePurpose::Preserve)
         .await?;
     coordinator.release_current_writer("current", &writer);
     let removed = runtime.read_persistence_queue_state();

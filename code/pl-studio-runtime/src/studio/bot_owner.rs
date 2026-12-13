@@ -72,10 +72,7 @@ impl super::thread_factory::BotToolProvider for pl_studio_connectors::manager::C
         frozen_enabled: Option<bool>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<
-            Vec<any_agent::tool::opaque::Registration>,
-            crate::thread_assembler::ThreadAssemblyError,
-        >,
+        Result<Vec<any_agent::tool::opaque::Registration>, crate::session::ThreadAssemblyError>,
     > {
         Box::pin(async move {
             let enabled = match frozen_enabled {

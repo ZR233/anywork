@@ -1,6 +1,6 @@
 //! Bind one Thread's execution-side session layout before tools freeze the workspace.
 use super::errors::resource_error;
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 use pl_tool::workspace::{SessionFiles, ToolWorkspace, WorkspaceMutability};
 
 /// Attaches [`SessionFiles::new`] using the original Thread identity.

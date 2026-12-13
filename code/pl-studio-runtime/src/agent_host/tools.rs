@@ -1,6 +1,6 @@
 //! Stateful Native tools shared by desktop and external host assembly.
 
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 use any_agent::tool::opaque::Registration;
 use pl_agent_tool::ToolHandle;
 use pl_tool::{
@@ -176,10 +176,10 @@ pub(crate) fn deepseek_search_options(
 }
 
 pub(crate) fn image_generation(
-    tools: crate::thread_assembler::StudioThreadTools,
+    tools: crate::session::StudioThreadTools,
     config: &crate::StudioConfig,
     store: &pl_studio_storage::resource_store::FileResourceStore,
-) -> anyhow::Result<crate::thread_assembler::StudioThreadTools> {
+) -> anyhow::Result<crate::session::StudioThreadTools> {
     if let Some(backend) = config.models.image_generation_backend()?.backend {
         return Ok(tools.with_image_generation(
             backend,

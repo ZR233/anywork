@@ -133,6 +133,7 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
     );
     assert!(
         env.runtime
+            .session_commands
             .thread_factory
             .resource_scope(&thread.id)
             .is_none()
@@ -209,8 +210,12 @@ async fn native_and_acp_assemblies_share_the_canonical_directory_and_release_ind
     let source = canonical.join("source.fixture");
     tokio::fs::write(&source, "source\n").await?;
 
-    let factory = &env.runtime.thread_factory;
-    let project = env.runtime.project_record(&env.project_id).await?;
+    let factory = &env.runtime.session_commands.thread_factory;
+    let project = env
+        .runtime
+        .workspaces
+        .project_record(&env.project_id)
+        .await?;
     let config = env.runtime.config_runtime.read()?.config;
     let member = "acp-lsp-equivalent-path";
     let usage = factory.reserve_workspace_use(member, &project).await?;
@@ -338,10 +343,12 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
         .await?;
     let scope = env
         .runtime
+        .session_commands
         .thread_factory
         .resource_scope(&first.id)
         .expect("active Thread resource scope");
     env.runtime
+        .session_commands
         .thread_factory
         .close_scope_tools(&first.id, &scope)
         .await?;
@@ -437,7 +444,11 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
     let services = env.runtime.lsp_observation_services();
     let refresh = tokio::spawn(async move { services.refresh_thread_states(&source).await });
     let captured = tokio::time::timeout(Duration::from_secs(10), captured).await??;
-    let current = env.runtime.thread_factory.binding_snapshot(&thread_id);
+    let current = env
+        .runtime
+        .session_commands
+        .thread_factory
+        .binding_snapshot(&thread_id);
     let Some(current) = current else {
         resume.send(()).unwrap();
         anyhow::bail!("current accepted Thread binding disappeared before cancellation");

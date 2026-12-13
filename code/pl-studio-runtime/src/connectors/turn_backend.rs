@@ -19,8 +19,8 @@ use std::sync::Arc;
 use super::session::{ConversationState, LaneSession, ResidentSession};
 use crate::{
     agent_host::configured_model,
+    session::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
     studio::{delegation::validate_credential, new_id},
-    thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
 };
 
 /// Creates the host's resident state for each connector lane.

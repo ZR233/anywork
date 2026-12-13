@@ -351,7 +351,7 @@ async fn wait_tool(
     id: String,
 ) -> Result<()> {
     let mut snapshots = thread.subscribe();
-    let mut recovery = env.runtime.recovery.subscribe();
+    let mut recovery = env.runtime.lifecycle.recovery.subscribe();
     let mut checked_revision = None;
 
     loop {
@@ -543,7 +543,8 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
         );
         assert!(
             env.runtime
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .observed_threads()
                 .is_empty()

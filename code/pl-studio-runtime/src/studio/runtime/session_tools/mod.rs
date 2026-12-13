@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use super::SessionCommandOwner;
 use super::SessionReadOwner;
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 use pl_studio_connectors::manager::ConnectorManager;
 
 #[derive(Clone, Copy)]
@@ -928,7 +928,7 @@ impl SessionCommandOwner {
                 "target session is archived"
             );
         }
-        let (owner, _) = crate::thread_assembler::decode_interaction_key(&args.interaction_id)?;
+        let (owner, _) = crate::session::decode_interaction_key(&args.interaction_id)?;
         ensure!(
             owner == session_id,
             "interaction belongs to another session"

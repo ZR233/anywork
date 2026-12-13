@@ -56,17 +56,15 @@ impl StudioRuntime {
                 {
                     return Ok(());
                 }
-                if crate::studio::session_runtime::native_terminal::saved_obligations(
-                    &self.store,
-                    &child,
-                )
-                .await?
-                .is_empty()
+                if crate::session::native_terminal::saved_obligations(&self.store, &child)
+                    .await?
+                    .is_empty()
                 {
                     return Ok(());
                 }
                 let session = self
-                    .session_service
+                    .session_commands
+                    .domain
                     .table()
                     .materialize(&crate::SessionId::new(entry.session_id.clone())?)?;
                 session.recover_saved_review_deliveries(&child).await?;
@@ -104,7 +102,7 @@ impl StudioRuntime {
                 continue;
             }
             if let Some((identity, _, _)) = self
-                .agent_facility
+                .workspaces
                 .directory_state
                 .agent_execution_identity(&record.agent_id)
             {
@@ -125,7 +123,12 @@ impl StudioRuntime {
             }
         }
         for session_id in session_ids {
-            match self.session_service.table().materialize(&session_id) {
+            match self
+                .session_commands
+                .domain
+                .table()
+                .materialize(&session_id)
+            {
                 Ok(session) => {
                     if let Err(error) = session.resume_agent_closes().await {
                         failures.push(format!("{}: {error:#}", session_id.as_str()));
@@ -135,7 +138,9 @@ impl StudioRuntime {
             }
         }
         for record in self.store.agent_closes().await? {
-            self.thread_factory.sync_agent_close_recovery(&record);
+            self.session_commands
+                .thread_factory
+                .sync_agent_close_recovery(&record);
         }
         anyhow::ensure!(failures.is_empty(), "{}", failures.join("\n"));
         Ok(())
@@ -158,7 +163,7 @@ impl StudioRuntime {
         &self,
         recovery_issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
-        for lease in self.agent_facility.worktrees.snapshot() {
+        for lease in self.workspaces.worktrees.snapshot() {
             // Only resources that need manual handling enter the cleanup entry: a healthy
             // A healthy confirmed binding is not an incident. In-creation leases remain
             // protected separately; failed or unresolved Prepared/Preserved facts stay visible.
@@ -177,14 +182,14 @@ impl StudioRuntime {
         issues: &mut Vec<StudioRecoveryIssue>,
     ) -> Result<()> {
         let known = self
-            .agent_facility
+            .workspaces
             .worktrees
             .snapshot()
             .into_iter()
             .filter(|lease| lease.state != WorktreeLeaseState::Cleaned)
             .map(|lease| normalized_local_path(Path::new(&lease.path)))
             .collect::<BTreeSet<_>>();
-        for project in self.agent_facility.directory_state.project_snapshot().await {
+        for project in self.workspaces.directory_state.project_snapshot().await {
             if project.ssh_alias.is_some() {
                 continue;
             }
@@ -242,43 +247,50 @@ impl StudioRuntime {
         }
         // 创建中的 lease 是进程内正在工作的资源：既不是崩溃遗留，也不可人工处置。
         if self
-            .agent_facility
+            .workspaces
             .worktrees
             .is_creating(&lease.owner_thread_id)
         {
             return None;
         }
         if lease.state == WorktreeLeaseState::Cleaned {
-            return if self.agent_facility.worktrees.is_durable(lease) {
+            return if self.workspaces.worktrees.is_durable(lease) {
                 None
             } else {
-                Some(self.workspace_recovery.worktree_issue(
+                Some(self.workspaces.workspace_recovery.worktree_issue(
                     lease,
                     &WorktreeIssueFacts {
                         observation: Err(WorktreeError::InvalidResource(
                             "physical cleanup completed; durable completion acknowledgement is pending".into(),
                         ).into()),
-                        owner: self.workspace_recovery.worktree_owner_facts(&lease.owner_thread_id).await,
+                        owner: self.workspaces.workspace_recovery.worktree_owner_facts(&lease.owner_thread_id).await,
                     },
                     worktree_state_message(lease),
                 ))
             };
         }
-        let facts = self.workspace_recovery.worktree_issue_facts(lease).await;
+        let facts = self
+            .workspaces
+            .workspace_recovery
+            .worktree_issue_facts(lease)
+            .await;
         // Archiving intentionally retains the original workspace. A confirmed, healthy
         // binding with an existing owner is normal even when that owner is archived.
         // Local content affects deletion eligibility, not whether recovery is needed.
         if lease.state == WorktreeLeaseState::Active
-            && self.agent_facility.worktrees.is_durable(lease)
+            && self.workspaces.worktrees.is_durable(lease)
             && matches!(facts.owner, Ok(WorktreeOwnerFacts { exists: true, .. }))
             && facts.inspection() == StudioWorktreeInspection::Available
         {
             return None;
         }
-        let mut issue =
-            self.workspace_recovery
-                .worktree_issue(lease, &facts, worktree_state_message(lease));
+        let mut issue = self.workspaces.workspace_recovery.worktree_issue(
+            lease,
+            &facts,
+            worktree_state_message(lease),
+        );
         if self
+            .workspaces
             .workspace_recovery
             .thread_requires_execution_workspace(lease, &facts)
             && facts.observation.is_err()
@@ -441,7 +453,7 @@ impl StudioRuntime {
         // stale, and every check below must run against the state that is true while nothing else can
         // change it.
         let lease = self
-            .agent_facility
+            .workspaces
             .worktrees
             .get(owner_thread_id)
             .ok_or_else(|| anyhow::anyhow!("worktree lease does not exist"))?;
@@ -451,7 +463,7 @@ impl StudioRuntime {
         );
         // 创建中的 lease 属于进程内正在进行的创建，陈旧卡片不得删除它。
         anyhow::ensure!(
-            !self.agent_facility.worktrees.is_creating(owner_thread_id),
+            !self.workspaces.worktrees.is_creating(owner_thread_id),
             "worktree lease is still being created"
         );
         anyhow::ensure!(
@@ -469,6 +481,7 @@ impl StudioRuntime {
         // eligible for explicit cleanup.
         anyhow::ensure!(
             !self
+                .workspaces
                 .workspace_recovery
                 .worktree_owner_facts(&lease.owner_thread_id)
                 .await?
@@ -486,7 +499,7 @@ impl StudioRuntime {
             );
         }
         let project = match self
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -511,7 +524,7 @@ impl StudioRuntime {
             crate::studio::worktree::workspace_preparation::resolved_project_root(&project)?;
         let (repository, manager, endpoint) =
             crate::studio::worktree::workspace_preparation::repository_manager(
-                &self.ssh_manager,
+                &self.workspaces.ssh_manager,
                 project.ssh_alias.as_deref(),
                 &project_root,
             )
@@ -531,20 +544,21 @@ impl StudioRuntime {
         );
         if let Err(error) = crate::studio::worktree::workspace_preparation::cleanup_workspace(
             &self.store,
-            &self.agent_facility.worktrees,
+            &self.workspaces.worktrees,
             &manager,
             lease,
             crate::agent::worktree::WorktreeCleanupPolicy::Safe,
         )
         .await
         {
-            if let Some(remaining) = self.agent_facility.worktrees.get(owner_thread_id) {
+            if let Some(remaining) = self.workspaces.worktrees.get(owner_thread_id) {
                 self.publish_worktree_recovery(Some("safe cleanup did not complete"), &remaining)
                     .await;
             }
             return Err(error);
         }
-        self.recovery
+        self.lifecycle
+            .recovery
             .remove_issue(&worktree_issue_id(owner_thread_id));
         Ok(())
     }
@@ -625,7 +639,9 @@ impl WorkspaceRecovery {
     async fn worktree_owner_facts(&self, thread_id: &str) -> Result<WorktreeOwnerFacts> {
         // A retained execution/shutdown owner is stronger evidence than a missing or archived
         // directory row. Never infer inactivity while an in-process incarnation still exists.
-        if super::super::session_entry::locate_session(&self.sessions, &self.directory, thread_id)
+        if self
+            .sessions
+            .resident_for_thread(&self.directory, thread_id)
             .and_then(|session| session.observed_thread(thread_id))
             .is_some()
         {
@@ -649,7 +665,7 @@ impl WorkspaceRecovery {
 
     pub(super) fn scheduled_publisher(
         self: &std::sync::Arc<Self>,
-    ) -> crate::thread_assembler::WorkspaceRecoveryPublisher {
+    ) -> crate::session::WorkspaceRecoveryPublisher {
         let publisher = std::sync::Arc::downgrade(self);
         std::sync::Arc::new(move |thread, error| {
             let publisher = publisher.clone();
@@ -712,7 +728,8 @@ impl StudioRuntime {
         reason: Option<&str>,
         lease: &WorktreeLease,
     ) {
-        self.workspace_recovery
+        self.workspaces
+            .workspace_recovery
             .publish_worktree_recovery(reason, lease)
             .await;
     }
@@ -773,6 +790,7 @@ impl StudioRuntime {
                 continue;
             }
             let result = self
+                .session_commands
                 .thread_factory
                 .verify_execution_workspace(
                     &thread,

@@ -12,7 +12,7 @@ use super::{
 use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::{
     agent::definition::VerifiedAgentIdentity,
-    thread_assembler::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
+    session::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
 };
 use pl_model::config::AgentRoleId;
 use pl_tool::workspace::ToolWorkspace;

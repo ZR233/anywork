@@ -192,7 +192,8 @@ impl StudioRuntime {
         max_bytes: u32,
     ) -> std::result::Result<pl_studio_storage::resource_store::ResourceWindow, crate::StudioError>
     {
-        self.session_reads
+        self.session_commands
+            .reads
             .read_resource_window(thread_id, resource_id, offset, max_bytes)
             .await
     }
@@ -204,7 +205,8 @@ impl StudioRuntime {
         thread_id: &str,
         initial_limit: u32,
     ) -> Result<ConversationFeed> {
-        self.session_reads
+        self.session_commands
+            .reads
             .open_conversation_feed_with_maintenance(thread_id, initial_limit)
             .await
     }
@@ -215,13 +217,17 @@ impl StudioRuntime {
         thread_id: &str,
         initial_limit: u32,
     ) -> Result<ConversationFeed> {
-        self.session_reads
+        self.session_commands
+            .reads
             .open_conversation_feed(thread_id, initial_limit)
             .await
     }
 
     /// Reads the prepared observation's metadata, or saved pause information when not running.
     pub async fn thread_session_meta(&self, thread_id: &str) -> Result<SessionMetaSnapshot> {
-        self.session_reads.thread_session_meta(thread_id).await
+        self.session_commands
+            .reads
+            .thread_session_meta(thread_id)
+            .await
     }
 }

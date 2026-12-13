@@ -10,7 +10,7 @@ pub(super) use pl_studio_session::command_receipts::{
 impl StudioRuntime {
     /// An owner incarnation; clones of this runtime share it, restarts do not.
     pub fn owner_epoch(&self) -> &str {
-        &self.owner_epoch
+        &self.session_commands.owner_epoch
     }
 
     pub(super) fn validate_operation_id(operation_id: &str) -> Result<()> {
@@ -18,7 +18,7 @@ impl StudioRuntime {
     }
 
     pub(super) fn resource_stamp(&self, key: impl Into<String>, revision: u64) -> ResourceStamp {
-        resource_stamp(&self.owner_epoch, key, revision)
+        resource_stamp(&self.session_commands.owner_epoch, key, revision)
     }
 
     pub(super) fn command_receipt(

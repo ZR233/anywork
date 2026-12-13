@@ -5,6 +5,8 @@ pub use archive_command::{
     StudioArchiveThreadResult, archive_native_work_busy,
 };
 mod continuation;
+mod first_input;
+pub use first_input::FirstInputEvidence;
 mod delete_command;
 pub(crate) use delete_command::unresolved_removal;
 pub use delete_command::{
@@ -203,6 +205,7 @@ pub struct SessionService<G: SessionGeneration> {
     residency: ThreadResidency,
     drafts: SessionDraftService,
     draft_workspaces: Arc<dyn DraftWorkspaceHost>,
+    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
     shutdown: ShutdownLatch,
     native: Arc<dyn NativeSessionHost<G>>,
     prompt_host: Arc<dyn NativePromptHost>,
@@ -258,6 +261,7 @@ impl<G: SessionGeneration> SessionService<G> {
             table,
             conversations,
             residency: ThreadResidency::new(),
+            lifecycle_lock: Default::default(),
             drafts,
             draft_workspaces,
             shutdown,
@@ -520,6 +524,8 @@ impl<G: SessionGeneration> SessionService<G> {
     /// Seal Session creation and all current generation execution gates before awaiting
     /// Runtime lifecycle work. Does not cancel preparations or close reliable writers.
     pub fn seal_admission(&self) {
+        self.shutdown.arm();
+        self.drafts.composer_staging.close();
         self.table.seal_admission();
     }
 
@@ -554,7 +560,35 @@ impl<G: SessionGeneration> SessionService<G> {
         &self.residency
     }
 
+    /// Abort queued admissions when the host seals the session table.
+    pub async fn thread_lifecycle_admission(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        // A bot operation can be awaited by shutdown while it is still queued for this lock.
+        // The existing one-way latch wakes that unadmitted operation instead of creating a
+        // lifecycle -> bot join -> lifecycle cycle. No accepted worker is cancelled here.
+        let guard = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            guard = self.lifecycle_lock.clone().lock_owned() => guard,
+        };
+        anyhow::ensure!(!self.shutdown.is_committed(), "Studio runtime is closing");
+        Ok(guard)
+    }
+
+    /// Serializes cleanup and commits that already own admission, including after sealing.
+    pub fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.lifecycle_lock
+    }
+
+    pub fn shutdown_committed(&self) -> bool {
+        self.shutdown.is_committed()
+    }
+
+    pub async fn closing(&self) {
+        self.shutdown.committed().await
+    }
+
     #[doc(hidden)]
+
     pub fn draft_scope_lock(&self) -> &Arc<tokio::sync::Mutex<()>> {
         self.drafts.scope_lock()
     }
@@ -602,16 +636,6 @@ impl<G: SessionGeneration> SessionService<G> {
     pub fn forget_deleted_persistence(&self, id: &str) -> Result<()> {
         self.conversations
             .forget_deleted(self.reads.storage.thread_persistence(), id)
-    }
-
-    #[doc(hidden)]
-    pub async fn run_draft_command<T: Send + 'static>(
-        &self,
-        command: impl Future<Output = Result<T>> + Send + 'static,
-    ) -> Result<T> {
-        self.drafts
-            .run_command(self.shutdown.committed(), command)
-            .await
     }
 
     #[doc(hidden)]

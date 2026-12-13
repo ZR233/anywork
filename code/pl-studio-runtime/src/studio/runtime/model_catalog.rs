@@ -35,6 +35,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn start_model_catalog_probes(&self) -> Result<()> {
         {
             let mut tasks = self
+                .catalog
                 .model_catalog_tasks
                 .0
                 .lock()
@@ -63,6 +64,7 @@ impl StudioRuntime {
         &self,
     ) -> Result<()> {
         let probes: Vec<_> = self
+            .catalog
             .model_catalog_tasks
             .0
             .lock()
@@ -87,6 +89,7 @@ impl StudioRuntime {
         // Reap terminal retired generations without ever taking responsibility out of the owner.
         let retired = {
             let tasks = self
+                .catalog
                 .model_catalog_tasks
                 .0
                 .lock()
@@ -105,6 +108,7 @@ impl StudioRuntime {
         for (key, payload, task) in retired {
             let outcome = wait_probe(&task).await;
             let mut tasks = self
+                .catalog
                 .model_catalog_tasks
                 .0
                 .lock()
@@ -121,6 +125,7 @@ impl StudioRuntime {
             tasks.probes.remove(key);
         }
         let mut tasks = self
+            .catalog
             .model_catalog_tasks
             .0
             .lock()
@@ -222,6 +227,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn stop_model_catalog_probes(&self) -> Result<()> {
         let (close, probes) = {
             let mut tasks = self
+                .catalog
                 .model_catalog_tasks
                 .0
                 .lock()
@@ -252,6 +258,7 @@ impl StudioRuntime {
             return Err(error);
         }
         let mut tasks = self
+            .catalog
             .model_catalog_tasks
             .0
             .lock()

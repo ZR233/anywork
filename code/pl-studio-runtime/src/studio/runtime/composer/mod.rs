@@ -13,11 +13,12 @@ use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 impl StudioRuntime {
     fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
         let (session, member) = self
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(thread_id)
             .ok_or_else(|| crate::StudioError::not_found("session"))?;
-        self.recovery
+        self.lifecycle
+            .recovery
             .ensure_member_read_access(&member.thread_id, &session.workspace_id)
     }
 
@@ -66,7 +67,7 @@ impl StudioRuntime {
         };
         let result = crate::timeline::resolve_resource(
             &self.store,
-            &self.session_service.table().downgrade(),
+            &self.session_commands.domain.table().downgrade(),
             reader.as_ref(),
             &thread_id,
             &attachment_id,

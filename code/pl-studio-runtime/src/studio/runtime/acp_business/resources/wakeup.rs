@@ -566,7 +566,8 @@ mod tests {
             opened.completion.wait().await?;
             let target = opened.target.clone();
             let owner = runtime
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("Session owner")?;
@@ -655,7 +656,7 @@ mod tests {
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
             let target = opened.target.clone();
-            let resources = runtime.session_service.table()
+            let resources = runtime.session_commands.domain.table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
@@ -847,7 +848,7 @@ mod tests {
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
             let target = opened.target;
-            let resources = runtime.session_service.table()
+            let resources = runtime.session_commands.domain.table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?

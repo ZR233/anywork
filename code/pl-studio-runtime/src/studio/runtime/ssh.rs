@@ -24,8 +24,15 @@ pub struct SshServerRuntimeEntry {
     pub has_password: bool,
 }
 
-impl StudioRuntime {
-    pub(super) async fn hydrate_ssh_servers(&self) -> Result<()> {
+// Borrow only the configuration and workspace binding owners for one SSH command.
+struct SshCommands<'a> {
+    ssh_manager: &'a pl_tool::remote::SshManager,
+    config_runtime: &'a crate::config::ConfigRuntime,
+    thread_factory: &'a crate::studio::thread_factory::StudioThreadFactory,
+}
+
+impl SshCommands<'_> {
+    async fn hydrate_ssh_servers(&self) -> Result<()> {
         let reload = self
             .ssh_manager
             .reload_servers()
@@ -62,7 +69,7 @@ impl StudioRuntime {
             .await;
     }
 
-    pub async fn list_ssh_servers(&self) -> Result<Vec<SshServerRuntimeEntry>> {
+    async fn list_ssh_servers(&self) -> Result<Vec<SshServerRuntimeEntry>> {
         // 以文件为唯一事实源；每次列表都重新解析，拾取手工编辑。
         self.hydrate_ssh_servers().await?;
         let entries = self.ssh_manager.list_servers().await;
@@ -81,7 +88,7 @@ impl StudioRuntime {
         Ok(out)
     }
 
-    pub async fn save_ssh_server(
+    async fn save_ssh_server(
         &self,
         profile: SshServerProfile,
         password: SshPasswordUpdate,
@@ -144,7 +151,7 @@ impl StudioRuntime {
         })
     }
 
-    pub async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
+    async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
         self.ssh_manager
             .delete_server(
                 alias,
@@ -168,7 +175,7 @@ impl StudioRuntime {
         self.thread_factory.invalidate_ssh_bindings(alias);
     }
 
-    pub async fn authenticate_ssh_server(
+    async fn authenticate_ssh_server(
         &self,
         alias: &str,
         password: String,
@@ -204,7 +211,7 @@ impl StudioRuntime {
         }
     }
 
-    pub async fn test_ssh_connection(&self, alias: &str) -> Result<SshConnectionSnapshot> {
+    async fn test_ssh_connection(&self, alias: &str) -> Result<SshConnectionSnapshot> {
         self.ensure_ssh_password_hydrated(alias).await;
         self.ssh_manager
             .test_connection(alias)
@@ -212,7 +219,7 @@ impl StudioRuntime {
             .map_err(|error| anyhow::anyhow!(error))
     }
 
-    pub async fn reconnect_ssh_server(&self, alias: &str) -> Result<SshConnectionSnapshot> {
+    async fn reconnect_ssh_server(&self, alias: &str) -> Result<SshConnectionSnapshot> {
         self.ensure_ssh_password_hydrated(alias).await;
         self.ssh_manager
             .reconnect_server(alias)
@@ -221,7 +228,7 @@ impl StudioRuntime {
         Ok(self.ssh_manager.connection_snapshot(alias).await?)
     }
 
-    pub async fn browse_remote_directories(
+    async fn browse_remote_directories(
         &self,
         alias: &str,
         path: Option<String>,
@@ -234,22 +241,78 @@ impl StudioRuntime {
             .map_err(|error| anyhow::anyhow!(error))
     }
 
-    pub async fn close_remote_directory(&self, alias: &str, cursor: String) -> Result<()> {
+    async fn close_remote_directory(&self, alias: &str, cursor: String) -> Result<()> {
         self.ssh_manager
             .close_directory(alias, cursor)
             .await
             .map_err(|error| anyhow::anyhow!(error))
     }
-
+}
+impl StudioRuntime {
+    fn ssh(&self) -> SshCommands<'_> {
+        SshCommands {
+            ssh_manager: &self.workspaces.ssh_manager,
+            config_runtime: &self.config_runtime,
+            thread_factory: &self.session_commands.thread_factory,
+        }
+    }
+    pub(super) async fn hydrate_ssh_servers(&self) -> Result<()> {
+        self.ssh().hydrate_ssh_servers().await
+    }
+    pub async fn list_ssh_servers(&self) -> Result<Vec<SshServerRuntimeEntry>> {
+        self.ssh().list_ssh_servers().await
+    }
+    pub async fn save_ssh_server(
+        &self,
+        profile: SshServerProfile,
+        password: SshPasswordUpdate,
+    ) -> Result<SshServerRuntimeEntry> {
+        self.ssh().save_ssh_server(profile, password).await
+    }
+    pub async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
+        self.ssh().delete_ssh_server(alias).await
+    }
+    pub async fn authenticate_ssh_server(
+        &self,
+        alias: &str,
+        password: String,
+        remember_password: bool,
+    ) -> Result<SshConnectionSnapshot> {
+        self.ssh()
+            .authenticate_ssh_server(alias, password, remember_password)
+            .await
+    }
+    pub async fn test_ssh_connection(&self, alias: &str) -> Result<SshConnectionSnapshot> {
+        self.ssh().test_ssh_connection(alias).await
+    }
+    pub async fn reconnect_ssh_server(&self, alias: &str) -> Result<SshConnectionSnapshot> {
+        self.ssh().reconnect_ssh_server(alias).await
+    }
+    pub async fn browse_remote_directories(
+        &self,
+        alias: &str,
+        path: Option<String>,
+        cursor: Option<String>,
+    ) -> Result<RemoteDirectoryListing> {
+        self.ssh()
+            .browse_remote_directories(alias, path, cursor)
+            .await
+    }
+    pub async fn close_remote_directory(&self, alias: &str, cursor: String) -> Result<()> {
+        self.ssh().close_remote_directory(alias, cursor).await
+    }
     pub async fn open_remote_project(&self, alias: &str, path: String) -> Result<WorkspaceRecord> {
-        self.ensure_ssh_password_hydrated(alias).await;
+        self.ssh().ensure_ssh_password_hydrated(alias).await;
         let workspace = self
+            .workspaces
             .ssh_manager
             .open_workspace(alias, path)
             .await
             .map_err(|error| anyhow::anyhow!(error))?;
         let canonical_path = workspace.canonical_path().to_string();
-        let _guard = self.lifecycle_lock.lock().await;
-        self.commit_remote_project(alias, canonical_path).await
+        let _guard = self.sessions().lifecycle_lock().lock().await;
+        self.workspaces
+            .commit_remote_project(alias, canonical_path)
+            .await
     }
 }

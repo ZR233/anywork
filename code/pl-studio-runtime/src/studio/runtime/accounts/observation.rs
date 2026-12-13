@@ -1,4 +1,4 @@
-use super::super::StudioRuntime;
+use super::super::AccountServices;
 use super::projection;
 use crate::{
     AccountDomainFrame, AccountObservationTarget, ResourceStamp, StudioError, StudioErrorCode,
@@ -16,7 +16,7 @@ pub struct AccountObservation {
 }
 
 struct ObservationInner {
-    runtime: StudioRuntime,
+    service: AccountServices,
     target: AccountObservationTarget,
     cancellation: CancellationToken,
     next: ObservationGate<AccountSignal, AccountMemory>,
@@ -59,16 +59,17 @@ impl PullSignal for AccountSignal {
 }
 
 pub(super) fn open(
-    runtime: StudioRuntime,
+    readers: CancellationToken,
+    service: AccountServices,
     target: AccountObservationTarget,
 ) -> Result<AccountObservation> {
     let signal = match &target {
         AccountObservationTarget::ChatGptLogin { .. } => {
-            AccountSignal::Watch(runtime.chatgpt_auth.subscribe())
+            AccountSignal::Watch(service.chatgpt_auth.subscribe())
         }
-        AccountObservationTarget::Usage => AccountSignal::Watch(runtime.account_usage.subscribe()),
+        AccountObservationTarget::Usage => AccountSignal::Watch(service.account_usage.subscribe()),
         AccountObservationTarget::Summaries => {
-            AccountSignal::Configuration(runtime.config_runtime.subscribe_settings())
+            AccountSignal::Configuration(service.config_runtime.subscribe_settings())
         }
         AccountObservationTarget::Detail { identity } => {
             let id = match identity {
@@ -78,30 +79,30 @@ pub(super) fn open(
             if id.trim().is_empty() {
                 return Err(StudioError::invalid_argument("Account identity is required").into());
             }
-            AccountSignal::Configuration(runtime.config_runtime.subscribe_settings())
+            AccountSignal::Configuration(service.config_runtime.subscribe_settings())
         }
         AccountObservationTarget::Models { account_id } => {
             pl_model::config::AccountId::new(account_id)?;
-            AccountSignal::Configuration(runtime.config_runtime.subscribe_model_catalogs())
+            AccountSignal::Configuration(service.config_runtime.subscribe_model_catalogs())
         }
         AccountObservationTarget::AcpAuth => {
-            AccountSignal::Watch(runtime.acp_accounts.subscribe_state())
+            AccountSignal::Watch(service.acp_accounts.subscribe_state())
         }
         AccountObservationTarget::AcpInstall => {
-            AccountSignal::Watch(runtime.acp_install.subscribe_state())
+            AccountSignal::Watch(service.acp_install.subscribe_state())
         }
         AccountObservationTarget::AcpLocalDetection => {
-            AccountSignal::Watch(runtime.acp_detection.subscribe_state())
+            AccountSignal::Watch(service.acp_detection.subscribe_state())
         }
     };
     let cancellation = if matches!(&signal, AccountSignal::Configuration(_)) {
-        runtime.observations.readers_cancellation().child_token()
+        readers.child_token()
     } else {
         CancellationToken::new()
     };
     Ok(AccountObservation {
         inner: Arc::new(ObservationInner {
-            runtime,
+            service,
             target,
             cancellation: cancellation.clone(),
             next: ObservationGate::open(
@@ -131,7 +132,7 @@ impl AccountObservation {
                 .into(),
                 |memory| {
                     let Some((frame, revision)) = projection::read_changed(
-                        &self.inner.runtime,
+                        &self.inner.service,
                         &self.inner.target,
                         memory.target_revision,
                         &[&self.inner.cancellation],

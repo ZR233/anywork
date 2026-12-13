@@ -66,7 +66,7 @@ impl StudioRuntime {
                     .thread_archive(&ArchiveScope::Thread(root.to_owned()))
                     .await?
                     .is_none()
-                && self.agent_facility.worktrees.get(root).is_none(),
+                && self.workspaces.worktrees.get(root).is_none(),
             StudioError::new(
                 StudioErrorCode::Conflict,
                 "The missing draft still has stored session or workspace obligations",

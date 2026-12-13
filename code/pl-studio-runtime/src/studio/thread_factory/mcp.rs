@@ -27,8 +27,8 @@ use super::thread_tools::CatalogPreparation;
 use super::tool_bindings::ThreadToolLifetime;
 use crate::config::ResolvedThreadMcpServer;
 use crate::config::mcp_resource::ResolvedThreadMcpSnapshot;
+use crate::session::ThreadAssemblyError;
 use crate::studio::WorkspaceRecord;
-use crate::thread_assembler::ThreadAssemblyError;
 
 pub(super) struct ThreadMcpPreparation<'a> {
     pub thread_id: &'a str,

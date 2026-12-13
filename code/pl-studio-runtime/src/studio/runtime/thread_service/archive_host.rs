@@ -22,8 +22,8 @@ impl StudioRuntime {
         ArchivePhysical {
             store: self.store.clone(),
             bindings: self.archive_bindings(),
-            ssh_manager: self.ssh_manager.clone(),
-            recovery: self.recovery.clone(),
+            ssh_manager: self.workspaces.ssh_manager.clone(),
+            recovery: self.lifecycle.recovery.clone(),
             title_tasks: self.title_tasks.clone(),
         }
     }
@@ -82,7 +82,7 @@ impl ArchiveCleanupHost for ArchivePhysical {
 
 use crate::{
     session::SessionRuntime,
-    thread_assembler::{ArchiveScopeSeal, ThreadAssemblyError},
+    session::{ArchiveScopeSeal, ThreadAssemblyError},
 };
 use any_agent::thread::AgentHost;
 use pl_studio_session::session_service::{ArchiveAdmission, ArchiveCommandHost, ArchiveGeneration};

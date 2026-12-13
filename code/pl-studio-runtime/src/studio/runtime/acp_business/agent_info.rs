@@ -21,7 +21,7 @@ impl StudioRuntime {
     ) -> Result<AcpAgentInfoSnapshot> {
         let stale = || projection::failure(sdk::Error::Stale);
         let session_id = SessionId::new(target.session_id.clone()).map_err(|_| stale())?;
-        let events = &self.agent_facility.directory_state;
+        let events = &self.workspaces.directory_state;
         let member = match events.directory_member(&target.thread_id)? {
             Some(member) => Some(member),
             None => self.store.directory_member(&target.thread_id)?,
@@ -39,7 +39,7 @@ impl StudioRuntime {
         } else {
             None
         };
-        let resources = if let Some(owner) = self.session_service.table().get(&session_id) {
+        let resources = if let Some(owner) = self.session_commands.domain.table().get(&session_id) {
             let resources = owner.resident_acp(&target.thread_id)?;
             if let Some(resources) = &resources {
                 ensure!(
@@ -66,7 +66,8 @@ impl StudioRuntime {
                     .map(|resources| resources.workspace_id.as_str())
             })
             .ok_or_else(|| StudioError::not_found("ACP session"))?;
-        self.recovery
+        self.lifecycle
+            .recovery
             .ensure_member_read_access(&target.thread_id, workspace_id)?;
 
         let account_id = resources
@@ -150,6 +151,7 @@ impl StudioRuntime {
         } else if let Some(member) = &member {
             let project = self.store.product().read_project(workspace_id).await?;
             let root = self
+                .session_commands
                 .thread_factory
                 .acp_business_root(&target.thread_id, &member.session);
             Some(AcpWorkspaceBindingSummary {

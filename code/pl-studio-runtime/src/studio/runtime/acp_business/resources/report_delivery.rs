@@ -133,7 +133,7 @@ mod tests {
     use super::super::AcpReportDelivery;
     use super::super::tests::test_resources;
     use super::*;
-    use crate::thread_assembler::ClosePurpose;
+    use crate::session::ClosePurpose;
     use crate::{StudioError, StudioErrorCode};
 
     #[tokio::test]

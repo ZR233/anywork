@@ -805,9 +805,7 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
 #[cfg(unix)]
 #[tokio::test]
 async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() -> Result<()> {
-    use crate::thread_assembler::tools::{
-        StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools,
-    };
+    use crate::session::tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
     use pl_provider_fixture::{RealtimeToolCall, responses_tool_calls};
     use pl_studio_storage::resource_store::FileResourceStore;
     use pl_tool::{

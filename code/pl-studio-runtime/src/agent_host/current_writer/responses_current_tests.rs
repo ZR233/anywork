@@ -417,7 +417,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         check_saved(&loaded, &stream_from_file(&loaded)?, epoch, &commentary, &executions)?;
         let source_attempt = saved.0.model_call.as_ref().context("saved call")?.source_attempt_id.clone();
 
-        store.close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve).await?;
+        store.close_current(epoch, crate::session::ClosePurpose::Preserve).await?;
         join_cancelled_turn(&mut turn).await?;
         ensure!(handle.snapshot().lifecycle == ThreadLifecycle::Closed && !store.current_save_state()?.observer_registered, "close must join the owner and its observer");
         ensure!(!release.is_cancelled(), "close must finish without waiting for the next network frame");
@@ -473,7 +473,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         ensure!(requests.len() == 3 && requests.iter().all(|request| request.accepted));
         // ToolCompletion matches one terminal delivery for this Program and checks the report in
         // its body. The preview in its separate event header can also contain the same text.
-        store.close_current(new_epoch, crate::thread_assembler::ClosePurpose::Preserve).await?;
+        store.close_current(new_epoch, crate::session::ClosePurpose::Preserve).await?;
         let reopened = load_current_for_recovery(&studio, &record).await?.context("reopen saved Current")?;
         ensure!(reopened.state.inbox.is_empty() && reopened.state.context.records.iter()
             .filter(|entry| matches!(&entry.source, ContextSource::AgentMessage { source_id, .. } if source_id == &task_id)).count() == 1);
@@ -489,7 +489,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
             && let Some(epoch) = state.runtime_epoch
         {
             store
-                .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+                .close_current(epoch, crate::session::ClosePurpose::Preserve)
                 .await?;
         }
         Ok::<_, anyhow::Error>(())

@@ -78,10 +78,7 @@ pub(in crate::studio) trait BotToolProvider: Send + Sync {
         frozen_enabled: Option<bool>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<
-            Vec<any_agent::tool::opaque::Registration>,
-            crate::thread_assembler::ThreadAssemblyError,
-        >,
+        Result<Vec<any_agent::tool::opaque::Registration>, crate::session::ThreadAssemblyError>,
     >;
 
     fn is_legacy_session<'a>(
@@ -125,6 +122,37 @@ struct NativeToolAdmissions {
 }
 
 impl StudioThreadFactory {
+    /// Use the exact same directory, store and recovery handles for physical assembly
+    /// and member services. The recovery callback only retains a weak host reference.
+    pub(in crate::studio) fn session_assignment(
+        &self,
+        statistics: crate::studio::runtime::StatisticsService,
+        acp_business: crate::studio::runtime::acp_business::AcpBusinessOwner,
+        workspace_recovery: crate::session::WorkspaceRecoveryPublisher,
+    ) -> crate::session::SessionAssignment {
+        let services = &self.services;
+        let product = crate::session::owner::generation_product(
+            &services.store,
+            &services.directory_state,
+            &statistics,
+            self,
+        );
+        crate::session::SessionAssignment::Installation {
+            services: Arc::new(crate::session::owner::StudioSessionOwner {
+                product,
+                factory: self.clone(),
+                config: services.config_runtime.clone(),
+                store: services.store.clone(),
+                events: services.directory_state.clone(),
+                statistics,
+                recovery: services.recovery.clone(),
+                workspace_recovery: Some(workspace_recovery),
+                acp_business: Some(acp_business),
+            }),
+            child_factory: crate::session::children::ChildFactory::new(self.clone()),
+        }
+    }
+
     pub(in crate::studio) fn local_executor(&self) -> pl_remote_helper::Executor {
         self.services.local_executor.clone()
     }
@@ -148,7 +176,7 @@ impl StudioThreadFactory {
         &self,
         caller: &str,
         id: &str,
-    ) -> Result<(), crate::thread_assembler::ThreadAssemblyError> {
+    ) -> Result<(), crate::session::ThreadAssemblyError> {
         let parent = self.directory_member(caller)?;
         self.services
             .store
@@ -166,8 +194,7 @@ impl StudioThreadFactory {
     pub(in crate::studio) fn directory_member(
         &self,
         id: &str,
-    ) -> Result<crate::studio::records::DirectoryMember, crate::thread_assembler::ThreadAssemblyError>
-    {
+    ) -> Result<crate::studio::records::DirectoryMember, crate::session::ThreadAssemblyError> {
         self.services
             .directory_state
             .directory_member(id)
@@ -176,7 +203,7 @@ impl StudioThreadFactory {
                 None => self.services.store.directory_member(id),
             })
             .map_err(|error| errors::resource_error("read directory association", error))?
-            .ok_or_else(|| crate::thread_assembler::ThreadAssemblyError::Identity(id.into()))
+            .ok_or_else(|| crate::session::ThreadAssemblyError::Identity(id.into()))
     }
 
     pub(crate) fn resource_scope(&self, id: &str) -> Option<Arc<crate::session::NativeResources>> {
@@ -237,7 +264,7 @@ impl StudioThreadFactory {
         &self,
         id: &str,
         scope: &Arc<crate::session::NativeResources>,
-    ) -> Result<(), crate::thread_assembler::ThreadAssemblyError> {
+    ) -> Result<(), crate::session::ThreadAssemblyError> {
         let mut scopes = self
             .scopes
             .lock()
@@ -246,9 +273,7 @@ impl StudioThreadFactory {
             && !Arc::ptr_eq(&previous, scope)
             && previous.has_obligations()
         {
-            return Err(crate::thread_assembler::ThreadAssemblyError::Unpublished(
-                id.into(),
-            ));
+            return Err(crate::session::ThreadAssemblyError::Unpublished(id.into()));
         }
         scopes.insert(id.into(), Arc::downgrade(scope));
         Ok(())
@@ -347,25 +372,18 @@ impl StudioThreadFactory {
     pub(crate) fn activation(
         &self,
         thread_id: &str,
-    ) -> Result<
-        crate::thread_assembler::ThreadActivation,
-        crate::thread_assembler::ThreadAssemblyError,
-    > {
+    ) -> Result<crate::session::ThreadActivation, crate::session::ThreadAssemblyError> {
         let (agent, binding, parent_thread_id) = self
             .services
             .directory_state
             .agent_execution_identity(thread_id)
-            .ok_or_else(|| {
-                crate::thread_assembler::ThreadAssemblyError::Identity(thread_id.to_owned())
-            })?;
+            .ok_or_else(|| crate::session::ThreadAssemblyError::Identity(thread_id.to_owned()))?;
         if matches!(&binding, crate::AgentBinding::Acp(_)) {
-            return Err(
-                crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                    backend: crate::AgentBackendKind::Acp,
-                },
-            );
+            return Err(crate::session::ThreadAssemblyError::UnsupportedBackend {
+                backend: crate::AgentBackendKind::Acp,
+            });
         }
-        Ok(crate::thread_assembler::ThreadActivation {
+        Ok(crate::session::ThreadActivation {
             agent,
             parent_thread_id,
             binding,
@@ -380,18 +398,18 @@ impl std::fmt::Debug for StudioThreadFactory {
     }
 }
 
-impl crate::thread_assembler::StudioActivationFactory for StudioThreadFactory {
+impl crate::session::StudioActivationFactory for StudioThreadFactory {
     async fn prepare_execution(
         &self,
-        identity: &crate::thread_assembler::ThreadActivation,
+        identity: &crate::session::ThreadActivation,
     ) -> Result<
         (
             Option<crate::DelegationSettings>,
             Option<any_agent::thread::current::ThreadCurrent>,
         ),
-        crate::thread_assembler::ThreadAssemblyError,
+        crate::session::ThreadAssemblyError,
     > {
-        use crate::thread_assembler::ThreadAssemblyError;
+        use crate::session::ThreadAssemblyError;
         let thread = self.thread_record(identity.id()).await?;
         if thread.parent_thread_id.as_deref() != identity.parent_id() {
             return Err(ThreadAssemblyError::Identity(thread.id));
@@ -417,11 +435,8 @@ impl crate::thread_assembler::StudioActivationFactory for StudioThreadFactory {
 
     async fn prepare(
         &self,
-        request: crate::thread_assembler::ThreadPreparation,
-    ) -> Result<
-        crate::thread_assembler::StudioThreadSpec,
-        crate::thread_assembler::ThreadAssemblyError,
-    > {
+        request: crate::session::ThreadPreparation,
+    ) -> Result<crate::session::StudioThreadSpec, crate::session::ThreadAssemblyError> {
         if request.identity.parent_thread_id.is_some() {
             self.prepare_restored_child(request).await
         } else {
@@ -434,7 +449,7 @@ impl StudioThreadFactory {
     async fn thread_record(
         &self,
         id: &str,
-    ) -> Result<crate::studio::ThreadRecord, crate::thread_assembler::ThreadAssemblyError> {
+    ) -> Result<crate::studio::ThreadRecord, crate::session::ThreadAssemblyError> {
         if let Some(record) = self
             .services
             .directory_state
@@ -448,12 +463,12 @@ impl StudioThreadFactory {
             .read_thread(id)
             .await
             .map_err(|error| errors::resource_error("read Thread association", error))?
-            .ok_or_else(|| crate::thread_assembler::ThreadAssemblyError::Identity(id.into()))
+            .ok_or_else(|| crate::session::ThreadAssemblyError::Identity(id.into()))
     }
     async fn project_record(
         &self,
         id: &str,
-    ) -> Result<crate::studio::WorkspaceRecord, crate::thread_assembler::ThreadAssemblyError> {
+    ) -> Result<crate::studio::WorkspaceRecord, crate::session::ThreadAssemblyError> {
         if let Some(record) = self
             .services
             .directory_state
@@ -470,23 +485,23 @@ impl StudioThreadFactory {
             .read_project(id)
             .await
             .map_err(|error| errors::resource_error("read project association", error))?
-            .ok_or_else(|| crate::thread_assembler::ThreadAssemblyError::Identity(id.into()))
+            .ok_or_else(|| crate::session::ThreadAssemblyError::Identity(id.into()))
     }
 }
 
 #[cfg(test)]
 mod review_archive_tests {
     //! Archive admission while a real factory binding is in flight.
+    use crate::session::{
+        SessionRuntime, StudioActivationFactory, StudioThreadSpec, ThreadActivation,
+        ThreadAssemblyError, ThreadPreparation,
+    };
     use crate::studio::{
         StudioStore,
         store::directory::{DirectoryDelta, ProjectDirectoryRecord},
         worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
     };
     use crate::test_support::storage::close_factory;
-    use crate::thread_assembler::{
-        SessionRuntime, StudioActivationFactory, StudioThreadSpec, ThreadActivation,
-        ThreadAssemblyError, ThreadPreparation,
-    };
 
     #[tokio::test]
     async fn archive_registry_seal_rejects_factory_binding_before_scope_commit()

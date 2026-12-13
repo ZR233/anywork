@@ -69,9 +69,15 @@ impl StudioRuntime {
         account_id: &str,
         save: impl FnOnce(Option<super::chatgpt_auth::LoginClaim>) -> Result<T>,
     ) -> Result<T> {
-        let state = self.chatgpt_auth.with_claim(intent, account_id, save)?;
+        let state = self
+            .accounts
+            .chatgpt_auth
+            .with_claim(intent, account_id, save)?;
         if matches!(intent, crate::AccountAuthenticationIntent::ApiKey) {
-            self.chatgpt_auth.discard_account(account_id).await?;
+            self.accounts
+                .chatgpt_auth
+                .discard_account(account_id)
+                .await?;
         }
         Ok(state)
     }
@@ -83,7 +89,7 @@ impl StudioRuntime {
             .with_consistent_snapshot(|state, catalog| {
                 Ok(SettingsStateResponse {
                     config: project_settings_config(
-                        &self.acp_accounts,
+                        &self.accounts.acp_accounts,
                         state,
                         self.config_runtime.agents(),
                     )?,
@@ -120,7 +126,7 @@ impl StudioRuntime {
     ) -> Result<SettingsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         if let SettingsFieldUpdate::ProjectPinned { id, value: true } = &request.update {
-            let projects = self.agent_facility.directory_state.project_snapshot().await;
+            let projects = self.workspaces.directory_state.project_snapshot().await;
             anyhow::ensure!(
                 !projects.iter().any(|project| {
                     project.kind == crate::WorkspaceKind::Standalone && id.trim() == project.id
@@ -393,7 +399,7 @@ impl StudioRuntime {
                 Ok(config)
             })?;
         if mark_skills_stale {
-            self.skills.mark_all_stale().await;
+            self.catalog.skills.mark_all_stale().await;
         }
         self.settings_command_reply(request.operation_id, &state, changed, effect)
     }
@@ -425,9 +431,9 @@ impl StudioRuntime {
     pub async fn reload_settings(&self, expected_revision: u64) -> Result<SettingsStateResponse> {
         self.config_runtime.reload_from_disk(expected_revision)?;
         if !self.desktop_mount_enabled()? {
-            self.remote_mounts.stop_all();
+            self.workspaces.remote_mounts.stop_all();
         }
-        self.skills.mark_all_stale().await;
+        self.catalog.skills.mark_all_stale().await;
         self.read_settings()
     }
 
@@ -655,7 +661,8 @@ impl StudioRuntime {
         let state = self
             .config_runtime
             .replace(request.expected_revision, next)?;
-        self.chatgpt_auth
+        self.accounts
+            .chatgpt_auth
             .discard_account(&request.account_id)
             .await?;
         self.settings_command_reply(

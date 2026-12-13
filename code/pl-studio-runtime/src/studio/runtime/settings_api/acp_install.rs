@@ -14,7 +14,7 @@ use super::StudioRuntime;
 impl StudioRuntime {
     /// 当前 canonical 安装快照；纯读取，不联网、不扫描、不启动。
     pub fn read_acp_install_state(&self) -> AcpInstallSnapshot {
-        self.acp_install.read_state()
+        self.accounts.acp_install.read_state()
     }
 
     /// 受理一次官方 server 准备；不保存账号、不启动认证。
@@ -24,7 +24,7 @@ impl StudioRuntime {
     ) -> Result<AcpInstallCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.acp_install.start(request)?;
+        let acceptance = self.accounts.acp_install.start(request)?;
         Ok(AcpInstallCommandReply {
             receipt: self.command_receipt(
                 operation_id,
@@ -44,7 +44,7 @@ impl StudioRuntime {
     ) -> Result<AcpInstallCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.acp_install.cancel(request)?;
+        let acceptance = self.accounts.acp_install.cancel(request)?;
         Ok(AcpInstallCommandReply {
             receipt: self.command_receipt(
                 operation_id,
@@ -64,7 +64,7 @@ impl StudioRuntime {
     ) -> Result<AcpInstallCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.acp_install.check_update(request)?;
+        let acceptance = self.accounts.acp_install.check_update(request)?;
         Ok(AcpInstallCommandReply {
             receipt: self.command_receipt(
                 operation_id,

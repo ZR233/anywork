@@ -1,6 +1,6 @@
 use super::{CurrentSource, CurrentWriter};
 use crate::agent_host::current_file::{CurrentRead, current_file};
-use crate::{test_fixture_binding_host as binding_host, thread_assembler::ClosePurpose};
+use crate::{session::ClosePurpose, test_fixture_binding_host as binding_host};
 use any_agent::{
     context::OpaquePayload,
     control::{ProgramTiming, register_run_code},

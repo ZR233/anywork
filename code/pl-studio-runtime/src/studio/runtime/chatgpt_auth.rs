@@ -329,6 +329,7 @@ impl StudioRuntime {
             })
             .transpose()?;
         let mut registry = self
+            .accounts
             .chatgpt_auth
             .inner
             .lock()
@@ -394,7 +395,7 @@ impl StudioRuntime {
             account: None,
             failure: None,
         };
-        let owner = self.chatgpt_auth.clone();
+        let owner = self.accounts.chatgpt_auth.clone();
         let config = self.config_runtime.clone();
         let login_id = input.login_id.clone();
         let cancel = cancellation.clone();
@@ -442,7 +443,7 @@ impl StudioRuntime {
             },
             task,
         );
-        self.chatgpt_auth.updates.send_replace(());
+        self.accounts.chatgpt_auth.updates.send_replace(());
         Ok(ChatGptLoginCommandReply {
             stamp: self.resource_stamp(
                 format!("chatgpt-login:{}", input.login_id),
@@ -458,6 +459,7 @@ impl StudioRuntime {
     ) -> Result<ChatGptLoginCommandReply> {
         {
             let mut registry = self
+                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()
@@ -477,9 +479,10 @@ impl StudioRuntime {
             operation.record = None;
             operation.claimed = true;
         }
-        self.chatgpt_auth.join(&input.login_id).await?;
+        self.accounts.chatgpt_auth.join(&input.login_id).await?;
         let snapshot = {
             let mut registry = self
+                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()
@@ -495,7 +498,7 @@ impl StudioRuntime {
             }
             operation.snapshot.clone()
         };
-        self.chatgpt_auth.updates.send_replace(());
+        self.accounts.chatgpt_auth.updates.send_replace(());
         Ok(ChatGptLoginCommandReply {
             stamp: self.resource_stamp(
                 format!("chatgpt-login:{}", input.login_id),
@@ -635,7 +638,7 @@ mod tests {
             })
             .unwrap();
         let cancellation = CancellationToken::new();
-        let mut registry = runtime.chatgpt_auth.inner.lock().unwrap();
+        let mut registry = runtime.accounts.chatgpt_auth.inner.lock().unwrap();
         let generation = registry.allocate_id().expect("login identity");
         retain_login(
             &mut registry,
@@ -761,12 +764,14 @@ mod tests {
         };
         // A failure returned by the save callback must release the claim without
         // consuming the authorized login. Durable recovery is tested by the Config owner.
-        let failed = runtime
-            .chatgpt_auth
-            .with_claim(&input.authentication, account_id, |claim| {
-                assert!(claim.is_some());
-                anyhow::bail!("injected settings save failure")
-            });
+        let failed =
+            runtime
+                .accounts
+                .chatgpt_auth
+                .with_claim(&input.authentication, account_id, |claim| {
+                    assert!(claim.is_some());
+                    anyhow::bail!("injected settings save failure")
+                });
         let failed: anyhow::Result<()> = failed;
         assert!(
             failed
@@ -776,6 +781,7 @@ mod tests {
         );
         assert!(
             !runtime
+                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()
@@ -786,6 +792,7 @@ mod tests {
         );
         assert!(
             runtime
+                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()

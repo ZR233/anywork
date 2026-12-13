@@ -9,7 +9,7 @@ use super::{
     super::{ARCHIVE_TREE_SETTLE_TIMEOUT, DeleteThreadCommandReply, StudioRuntime},
     archive_host::ArchivePhysical,
 };
-use crate::{session::SessionRuntime, thread_assembler::ThreadAssemblyError};
+use crate::{session::SessionRuntime, session::ThreadAssemblyError};
 #[cfg(test)]
 use pl_studio_session::session_service::{PrivateDeletionError, deletion_step};
 use pl_studio_session::{
@@ -30,7 +30,7 @@ impl StudioRuntime {
         thread_id: String,
     ) -> Result<Option<DeleteThreadCommandReply>> {
         Self::validate_operation_id(&operation_id)?;
-        let sessions = self.session_service.clone();
+        let sessions = self.session_commands.domain.clone();
         let statistics = self.statistics.clone();
         let host = DeletePhysical {
             archive: self.archive_host(),
@@ -65,7 +65,7 @@ impl StudioRuntime {
 /// An invocation owns at most its matching cached SSH handles, not the Runtime or session table.
 struct DeletePhysical {
     archive: ArchivePhysical,
-    observations: crate::studio::session_runtime::native_delivery::ThreadObservations,
+    observations: crate::session::native_delivery::ThreadObservations,
     config: crate::config::ConfigRuntime,
     remote_hosts: Mutex<Vec<(WorkspaceIdentity, pl_tool::remote::SshWorkspaceBinding)>>,
 }

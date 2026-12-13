@@ -1,7 +1,7 @@
 //! Real collaboration paths; only the external ACP peer is replaced.
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+use crate::session::{SessionRuntime, StudioAgentHost};
 use crate::studio::runtime::discovery_fixture;
-use crate::thread_assembler::{SessionRuntime, StudioAgentHost};
 use crate::{AcpOpenIntent, OpenAcpSessionRequest};
 use anyhow::{Context, Result};
 use futures::FutureExt;
@@ -140,7 +140,7 @@ async fn native_inbox_report(
         "agentId": child.agent_id, "backend": "acp", "generation": resources.generation,
         "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
         "completionSequence": completed.completion_sequence,
-        "runRef": crate::studio::session_runtime::run_ref::acp(&resources.generation, completed.run.instance, completed.run.sequence),
+        "runRef": crate::session::run_ref::acp(&resources.generation, completed.run.instance, completed.run.sequence),
         "result": response,
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
@@ -159,7 +159,7 @@ async fn native_inbox_report(
         } else {
             ""
         },
-        crate::studio::session_runtime::run_ref::acp(
+        crate::session::run_ref::acp(
             &resources.generation,
             completed.run.instance,
             completed.run.sequence
@@ -228,7 +228,7 @@ async fn close_runtime(
     let cleanup = runtime.shutdown_runtime().await.map(|_| ());
     if cleanup.is_err() {
         // A storage failure remains a test failure, but cannot leave the peer process behind.
-        for owner in runtime.session_service.table().resident_sessions() {
+        for owner in runtime.session_commands.domain.table().resident_sessions() {
             for id in owner.acp_roots_for_workspace(workspace) {
                 if let Some(resources) = owner.resident_acp(&id)? {
                     let _ = resources.close().await;
@@ -572,7 +572,7 @@ async fn host_with_model(
             .context("Native owner")?;
         let identity = fixture
             .runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .agent_execution_identity(&root.id)
             .context("Native identity")?
@@ -587,7 +587,8 @@ async fn host_with_model(
         Fixture::ready(&mut open).await?;
         let owner = fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(open.target.session_id)?)
             .context("ACP owner")?;
@@ -663,7 +664,7 @@ fn rebuild_native_parent_and_restore_child<'a>(
                 .context("reconstructed parent delegation")?;
             let host = owner.native_agent_host(caller, &resources, &profiles, selection)?;
             let restored_identity = runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .member_identity(&caller.session_id, &child.agent_id)
                 .context("reconstructed public child identity")?;
@@ -786,7 +787,7 @@ async fn spawn_child(
     let agent = crate::AgentId::new(result.receipt.agent_id)?;
     let identity = fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .member_identity(&caller.session_id, &agent)
         .context("child identity")?;
@@ -1330,7 +1331,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     assert!(result.receipt.model.is_some());
     assert!(result.receipt.message_sequence.is_some());
     let agent = crate::AgentId::new(result.receipt.agent_id)?;
-    let identity = fixture.runtime.agent_facility.directory_state
+    let identity = fixture.runtime.workspaces.directory_state
         .member_identity(&caller.session_id, &agent).context("Native child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
     let (report_cursor, event, body) = acp_parent_report(&owner, &caller, None)
@@ -1535,7 +1536,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert!(result.receipt.model.is_some());
     assert!(result.receipt.message_sequence.is_some());
     let agent = crate::AgentId::new(result.receipt.agent_id)?;
-    let identity = fixture.runtime.agent_facility.directory_state
+    let identity = fixture.runtime.workspaces.directory_state
         .member_identity(&caller.session_id, &agent).context("Native child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
     let (report_cursor, event, body) = acp_parent_report(&owner, &caller, None)
@@ -1702,11 +1703,11 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert_eq!(projected.mode, frozen_delegation.mode);
     assert_eq!(projected.preference, frozen_delegation.preference);
 
-    let protocol = fixture.runtime.agent_facility.directory_state
+    let protocol = fixture.runtime.workspaces.directory_state
         .thread_snapshot(identity.thread_id.as_str())?.context("Native child projection")?;
     assert_eq!(
         owner.acknowledge_parent_reports(&protocol).await?,
-        crate::thread_assembler::observation::ParentReportAcknowledgement::Absent,
+        crate::session::observation::ParentReportAcknowledgement::Absent,
     );
     assert!(owner.observed_thread(caller.thread_id.as_str()).is_none());
     assert_eq!(owner.resident_acp(caller.thread_id.as_str())?.unwrap().instance, parent_instance);
@@ -1921,7 +1922,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         // Settle only after the report and its wake were handed over.
         owner.settle_native_child_wake_leases(
             "acp-held-child",
-            crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::new(1),
+            crate::session::wake_leases::NativeTerminalSettlement::new(1),
         );
 
         let completion = tokio::time::timeout(Duration::from_secs(5), running)
@@ -1960,12 +1961,12 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
                         text: "resolved".into(),
                     }],
                 },
-                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
+                crate::session::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
             )
             .await?;
         assert!(matches!(
             delivery,
-            crate::thread_assembler::observation::ParentMessageDelivery::Accepted { .. }
+            crate::session::observation::ParentMessageDelivery::Accepted { .. }
         ));
         // Idle parent must stay idle without spawning an automatic step.
         assert!(thread.snapshot().execution.is_none());
@@ -2048,11 +2049,11 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
         child.agent_id = child_id.into();
         child.thread_id = child_id.into();
         child.parent_agent_id = Some(parent.agent_id.to_string());
-        runtime.agent_facility.directory_state.commit_directory(DirectoryDelta {
+        runtime.workspaces.directory_state.commit_directory(DirectoryDelta {
             agent_upserts: vec![child],
             ..Default::default()
         }).await?;
-        let mut lease = runtime.agent_facility.worktrees.get(parent_id).context("parent lease")?;
+        let mut lease = runtime.workspaces.worktrees.get(parent_id).context("parent lease")?;
         let child_path = parent_path.with_file_name(child_id);
         let child_path_str = child_path.to_str().context("fixture checkout path")?;
         git(root, &["worktree", "add", "--detach", child_path_str, &lease.base_commit])?;
@@ -2063,7 +2064,7 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
         runtime.store.bind_workspace_identity(child_id, &WorkspaceIdentity::canonical(
             WorkspaceEndpoint::Local, lease.path.clone(),
         )?).await?;
-        runtime.agent_facility.worktrees.record_durable(lease).await?;
+        runtime.workspaces.worktrees.record_durable(lease).await?;
         std::fs::write(parent_path.join("delivery.txt"), "deliver parent commit\n")?;
         git(&parent_path, &["add", "delivery.txt"])?;
         git(&parent_path, &["commit", "-m", "delivery"])?;
@@ -2103,7 +2104,7 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
 
         // Change real Git state after the exact removal grant was persisted. The
         // second validation must reject without invoking Git removal, and permit retry.
-        let (entered, release) = runtime.thread_factory.child_git_removal_pause.arm(child_id);
+        let (entered, release) = runtime.session_commands.thread_factory.child_git_removal_pause.arm(child_id);
         let racing_close = close("block-at-removal-recheck");
         tokio::pin!(racing_close);
         tokio::select! {
@@ -2290,8 +2291,8 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
         // An out-of-scope owner has a real assigned workspace lease and a live process
         // in it. Await the process's actual exit before releasing the lease.
         let borrower = "outside-close-tree-borrower";
-        let usage = runtime.thread_factory.reserve_workspace_use(borrower, &fixture.workspace).await?;
-        runtime.thread_factory.assign_workspace_identity(&usage, binding).await?;
+        let usage = runtime.session_commands.thread_factory.reserve_workspace_use(borrower, &fixture.workspace).await?;
+        runtime.session_commands.thread_factory.assign_workspace_identity(&usage, binding).await?;
         let mut process = tokio::process::Command::new("sh")
             .args(["-c", "echo ready; read -r line || :; test -f uncommitted.txt"])
             .current_dir(&path)
@@ -2618,7 +2619,7 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
         )).await?;
         anyhow::ensure!(spawned.receipt.message_accepted, "{:?}", spawned.message_error);
         let target = crate::AgentId::new(spawned.receipt.agent_id)?;
-        let child = runtime.agent_facility.directory_state
+        let child = runtime.workspaces.directory_state
             .member_identity(&parent.session_id, &target)
             .context("saved Native child")?;
         let child_handle = owner.observed_thread(child.thread_id.as_str()).context("hot Native child")?;

@@ -1,7 +1,7 @@
 //! Resource errors retain their underlying source across the product boundary.
 use crate::agent::worktree::WorktreeError;
+use crate::session::ThreadAssemblyError;
 use crate::studio::session_data_error::SessionDataError;
-use crate::thread_assembler::ThreadAssemblyError;
 
 #[derive(Debug, thiserror::Error)]
 #[error("workspace preparation failed")]

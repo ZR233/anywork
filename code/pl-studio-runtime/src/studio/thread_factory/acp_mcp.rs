@@ -15,10 +15,10 @@ use super::StudioThreadFactory;
 use super::errors::resource_error;
 use super::mcp::{OwnerMembership, ThreadMcpOwner};
 use crate::McpScope;
+use crate::session::ThreadAssemblyError;
 use crate::studio::WorkspaceRecord;
 use crate::studio::runtime::acp_business::AcpResources;
 use crate::studio::runtime::acp_workspace_tools::WorkspaceTools;
-use crate::thread_assembler::ThreadAssemblyError;
 
 /// Product inputs of one physical ACP member's MCP generation.
 pub(in crate::studio) struct AcpMcpRequest<'a> {

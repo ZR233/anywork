@@ -32,7 +32,7 @@ pub(super) struct InitialRoot {
 }
 
 pub(super) struct MemberOpen {
-    pub(super) owner: crate::thread_assembler::SessionRuntime,
+    pub(super) owner: crate::session::SessionRuntime,
     pub(super) identity: crate::AgentThreadIdentity,
     pub(super) project: crate::studio::WorkspaceRecord,
     pub(super) definition: crate::config::AcpServiceDefinition,
@@ -55,7 +55,7 @@ pub(super) struct PendingOpen {
 }
 
 struct MemberProtocol<'a> {
-    owner: &'a crate::thread_assembler::SessionRuntime,
+    owner: &'a crate::session::SessionRuntime,
     identity: &'a crate::AgentThreadIdentity,
     resources: &'a Arc<AcpResources>,
     delegation: crate::DelegationSettings,
@@ -104,7 +104,7 @@ impl PendingOpen {
 impl AcpBusinessOwner {
     pub(crate) async fn activate_child(
         &self,
-        owner: &crate::thread_assembler::SessionRuntime,
+        owner: &crate::session::SessionRuntime,
         caller: &str,
         target: &str,
     ) -> Result<Arc<AcpResources>> {
@@ -177,8 +177,8 @@ impl AcpBusinessOwner {
 
     pub(crate) async fn open_child(
         &self,
-        owner: &crate::thread_assembler::SessionRuntime,
-        request: &crate::thread_assembler::ChildThreadRequest,
+        owner: &crate::session::SessionRuntime,
+        request: &crate::session::ChildThreadRequest,
         profile: &crate::AgentProfile,
         definition: crate::config::AcpServiceDefinition,
     ) -> Result<(Arc<AcpResources>, crate::AgentWorkspaceAssignmentSnapshot)> {
@@ -421,12 +421,12 @@ impl AcpBusinessOwner {
                         biased;
                         result = session.open_outcome() => result,
                         () = resources.cancellation.cancelled() => {
-                            resources.begin_close(crate::thread_assembler::ClosePurpose::Preserve);
+                            resources.begin_close(crate::session::ClosePurpose::Preserve);
                             session.open_outcome().await
                         },
                     };
                     if matches!(outcome, sdk::OpenOutcome::Unknown(_)) {
-                        resources.begin_close(crate::thread_assembler::ClosePurpose::Preserve);
+                        resources.begin_close(crate::session::ClosePurpose::Preserve);
                         outcome = session.open_outcome().await;
                     }
                     let opened = match outcome {

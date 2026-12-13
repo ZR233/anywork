@@ -119,7 +119,7 @@ impl StudioRuntime {
 
     /// 当前 canonical ACP 认证快照；纯读取，不启动程序。
     pub fn read_acp_auth_state(&self) -> AcpAuthSnapshot {
-        self.acp_accounts.read_state()
+        self.accounts.acp_accounts.read_state()
     }
 
     pub async fn read_acp_initial_configuration(
@@ -128,7 +128,8 @@ impl StudioRuntime {
         expected_connection_revision: u64,
         refresh: bool,
     ) -> Result<crate::AcpConfigCacheState> {
-        self.acp_accounts
+        self.accounts
+            .acp_accounts
             .initial_configuration(account_id, expected_connection_revision, refresh)
             .await
     }
@@ -139,7 +140,7 @@ impl StudioRuntime {
     /// 发布，调用方不会因人工登录而挂起。
     pub fn start_acp_auth(&self, request: StartAcpAuthRequest) -> Result<AcpAuthCommandReply> {
         self.run_acp_command(request.operation_id.clone(), || {
-            self.acp_accounts.start(request)
+            self.accounts.acp_accounts.start(request)
         })
     }
 
@@ -152,14 +153,14 @@ impl StudioRuntime {
         request: ContinueAcpAuthRequest,
     ) -> Result<AcpAuthCommandReply> {
         self.run_acp_command(request.operation_id.clone(), || {
-            self.acp_accounts.continue_auth(request)
+            self.accounts.acp_accounts.continue_auth(request)
         })
     }
 
     /// 取消当前 ACP 认证操作；终态仍由 owner 在资源收尾后发布。
     pub fn cancel_acp_auth(&self, request: CancelAcpAuthRequest) -> Result<AcpAuthCommandReply> {
         self.run_acp_command(request.operation_id.clone(), || {
-            self.acp_accounts.cancel(request)
+            self.accounts.acp_accounts.cancel(request)
         })
     }
 

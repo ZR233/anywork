@@ -24,7 +24,8 @@ impl StudioRuntime {
         snapshot: Option<&any_agent::thread::ThreadSnapshot>,
     ) -> Result<()> {
         Box::pin(
-            self.thread_factory
+            self.session_commands
+                .thread_factory
                 .verify_and_report_execution_workspace(thread, snapshot),
         )
         .await
@@ -41,8 +42,8 @@ impl StudioRuntime {
 impl StudioRuntime {
     /// A join error is diagnostic; the original task is no longer running.
     pub(super) async fn finish_thread_lifecycle(&self) -> Result<()> {
-        let lifecycle = background_task::finish(&self.thread_lifecycle_task).await;
-        self.thread_lifecycle_task.lock().await.take();
+        let lifecycle = background_task::finish(&self.lifecycle.thread_lifecycle_task).await;
+        self.lifecycle.thread_lifecycle_task.lock().await.take();
         lifecycle.context("failed to join Thread lifecycle operation")
     }
 
@@ -59,7 +60,7 @@ impl StudioRuntime {
     /// Independently wait for the directory records already accepted, even
     /// while Session producers retain permission to publish terminal records.
     pub(super) async fn flush_directory_prefix(&self) -> Result<()> {
-        let repository = self.agent_facility.persistence.lock().await.clone();
+        let repository = self.lifecycle.persistence.lock().await.clone();
         if let Some(repository) = repository {
             let target = repository.freeze_write_target();
             repository.flush_write_target(&target).await?;
@@ -83,19 +84,19 @@ impl StudioRuntime {
             futures::join!(self.flush_history_prefix(), self.flush_current_prefix());
         history?;
         current?;
-        let repository = self.agent_facility.persistence.lock().await.clone();
+        let repository = self.lifecycle.persistence.lock().await.clone();
         if let Some(repository) = repository {
             let target = repository.freeze_write_target();
             repository.flush_write_target(&target).await?;
             repository.shutdown().await?;
-            self.agent_facility.persistence.lock().await.take();
+            self.lifecycle.persistence.lock().await.take();
         }
         Ok(())
     }
 
     /// 当前尚未落库的 pending commit 数量（关机进度用）。
     pub(super) async fn pending_persistence_commits(&self) -> usize {
-        let repository = self.agent_facility.persistence.lock().await.clone();
+        let repository = self.lifecycle.persistence.lock().await.clone();
         repository.map_or(0, |repository| repository.pending_commit_count())
             + usize::try_from(
                 self.store

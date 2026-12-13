@@ -8,7 +8,7 @@ use pl_agent_tool::{ToolHandle, typed::TypedTool};
 use pl_tool::binding::{ToolCallPolicy, prepare_json_tool, prepare_registration};
 
 use super::{StudioThreadFactory, mcp::ThreadMcpOwner, mcp_refresh_tool::McpToolCatalogStatus};
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[cfg_attr(test, derive(Debug))]

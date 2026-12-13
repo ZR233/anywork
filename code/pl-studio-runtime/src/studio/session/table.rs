@@ -1,0 +1,242 @@
+//! 应用拥有活动会话代次；成员资源只由各自会话登记。
+//!
+//! 唯一的 [`SessionTable`] 属于 `pl-studio-session`：代次生命周期、计划登记与「先检查后
+//! 提交」的安装顺序都在那里。本模块只把 Runtime 的会话代次接到该表的窄合同上，不复制表，
+//! 也不新增第二份代次状态。
+use std::sync::Arc;
+
+use crate::SessionId;
+use any_agent::thread::AgentHost;
+
+use super::{SessionPhase, SessionRuntime};
+use crate::session::{AssignmentGuard, SessionAssignment, ThreadAssemblyError};
+use pl_studio_session::SessionGeneration;
+
+pub(crate) type SessionTable = pl_studio_session::SessionTable<SessionRuntime>;
+pub(crate) type WeakSessionTable = pl_studio_session::WeakSessionTable<SessionRuntime>;
+
+impl SessionGeneration for SessionRuntime {
+    type Assignment = SessionAssignment;
+    type Slot<'a> = AssignmentGuard<'a>;
+
+    fn open(id: SessionId) -> Self {
+        SessionRuntime::open(id)
+    }
+
+    fn incarnation(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    fn phase(&self) -> SessionPhase {
+        SessionRuntime::phase(self)
+    }
+
+    fn slot(&self) -> Self::Slot<'_> {
+        self.lock_assignment()
+    }
+
+    fn hosts(&self, thread_id: &str) -> bool {
+        SessionRuntime::hosts(self, thread_id)
+    }
+
+    fn observed_threads(&self) -> Vec<(String, AgentHost)> {
+        SessionRuntime::observed_threads(self)
+    }
+
+    fn close(
+        &self,
+    ) -> futures::future::BoxFuture<'_, pl_studio_session::generation::SessionCloseReport> {
+        Box::pin(self.close_session())
+    }
+
+    fn native_thread(&self, id: &str) -> Option<AgentHost> {
+        self.0.native_thread(id)
+    }
+
+    fn retain_directory_identity(
+        &self,
+        identity: &pl_studio_protocol::AgentThreadIdentity,
+    ) -> Result<(), ThreadAssemblyError> {
+        self.0.retain_directory_identity(identity)
+    }
+
+    fn member_operation<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, tokio::sync::OwnedMutexGuard<()>> {
+        Box::pin(self.0.agent_operation(id))
+    }
+
+    fn require_member_execution_open(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        self.0.require_member_execution_open(id)
+    }
+
+    fn evict_idle_native<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, ThreadAssemblyError>> {
+        Box::pin(self.evict_idle(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    fn session_id(value: &str) -> SessionId {
+        SessionId::new(value).expect("valid session id")
+    }
+
+    fn observation_assignment() -> SessionAssignment {
+        use futures::FutureExt;
+        SessionAssignment::observation(
+            |_, _, _| {},
+            |_, _| async { Ok(()) }.boxed(),
+            None,
+            |_, _, _| async { Ok(()) }.boxed(),
+            |_| async { Ok(()) }.boxed(),
+        )
+    }
+
+    fn install_observation(session: &SessionRuntime) -> Result<(), ThreadAssemblyError> {
+        use futures::FutureExt;
+        session.observe_assembly(
+            |_, _, _| {},
+            |_, _| async { Ok(()) }.boxed(),
+            None,
+            |_, _, _| async { Ok(()) }.boxed(),
+            |_| async { Ok(()) }.boxed(),
+        )
+    }
+
+    #[test]
+    fn closing_generation_is_not_reused() {
+        let table = SessionTable::new();
+        let id = session_id("closing");
+        let session = table.materialize(&id).unwrap();
+        session.test_enter_closing();
+        assert!(matches!(
+            table.materialize(&id),
+            Err(ThreadAssemblyError::Closed)
+        ));
+        assert_eq!(table.get(&id).unwrap().phase(), SessionPhase::Closing);
+    }
+
+    #[tokio::test]
+    async fn closed_generation_reopen_receives_registered_assignment() {
+        let table = SessionTable::new();
+        table.push_assignment(observation_assignment()).unwrap();
+        let id = session_id("replaced");
+        let first = table.materialize(&id).unwrap();
+        assert!(first.test_has_observation());
+        assert!(first.close_session().await.is_empty());
+        assert_eq!(first.phase(), SessionPhase::Closed);
+        let second = table.materialize(&id).unwrap();
+        assert_eq!(second.phase(), SessionPhase::Open);
+        assert!(!Arc::ptr_eq(&first.0, &second.0));
+        assert!(
+            second.test_has_observation(),
+            "reopened generation must receive plans registered for its SessionId"
+        );
+    }
+
+    #[test]
+    fn rejected_assignment_writes_nothing_and_is_not_registered() {
+        let table = SessionTable::new();
+        table
+            .push_assignment(SessionAssignment::child_factory(
+                crate::session::children::TestChildFactory,
+            ))
+            .unwrap();
+        let first = session_id("session-a");
+        let second = session_id("session-b");
+        let left = table.materialize(&first).unwrap();
+        let right = table.materialize(&second).unwrap();
+        install_observation(&left).unwrap();
+        let error = table
+            .push_assignment(observation_assignment())
+            .expect_err("one generation already has observation");
+        assert!(matches!(error, ThreadAssemblyError::Closed));
+        assert!(left.test_has_observation());
+        assert!(left.test_has_child_factory());
+        assert!(!right.test_has_observation());
+        assert!(right.test_has_child_factory());
+        let late = table.materialize(&session_id("session-c")).unwrap();
+        assert!(!late.test_has_observation());
+        assert!(late.test_has_child_factory());
+    }
+
+    #[test]
+    fn concurrent_assignments_do_not_overwrite_each_other() {
+        let table = SessionTable::new();
+        let id = session_id("shared");
+        table.materialize(&id).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let observation = {
+            let table = table.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                table.push_assignment(observation_assignment())
+            })
+        };
+        let factory = {
+            let table = table.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                table.push_assignment(SessionAssignment::child_factory(
+                    crate::session::children::TestChildFactory,
+                ))
+            })
+        };
+        assert!(observation.join().expect("observation thread").is_ok());
+        assert!(factory.join().expect("factory thread").is_ok());
+        let session = table.get(&id).unwrap();
+        assert!(session.test_has_observation());
+        assert!(session.test_has_child_factory());
+        let later = table.materialize(&session_id("later")).unwrap();
+        assert!(later.test_has_observation());
+        assert!(later.test_has_child_factory());
+    }
+
+    #[test]
+    fn concurrent_materialize_publishes_one_generation() {
+        let table = SessionTable::new();
+        let id = session_id("shared");
+        let barrier = Arc::new(Barrier::new(2));
+        let left = {
+            let table = table.clone();
+            let id = id.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                table.materialize(&id).unwrap()
+            })
+        };
+        let right = std::thread::spawn(move || {
+            barrier.wait();
+            table.materialize(&id).unwrap()
+        });
+        let left = left.join().expect("left materialize");
+        let right = right.join().expect("right materialize");
+        assert!(Arc::ptr_eq(&left.0, &right.0));
+    }
+
+    #[test]
+    fn closing_table_does_not_publish_or_register() {
+        let table = SessionTable::new();
+        let _published = table.begin_close();
+        let id = session_id("late");
+        assert!(matches!(
+            table.materialize(&id),
+            Err(ThreadAssemblyError::Closed)
+        ));
+        assert!(table.get(&id).is_none());
+        assert!(matches!(
+            table.push_assignment(observation_assignment()),
+            Err(ThreadAssemblyError::Closed)
+        ));
+    }
+}
