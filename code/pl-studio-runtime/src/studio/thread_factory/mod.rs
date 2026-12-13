@@ -292,6 +292,10 @@ impl StudioThreadFactory {
     }
 
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
+    pub(in crate::studio) fn builtin_agents(&self) -> &crate::agent::catalog::BuiltinAgentCatalog {
+        &self.services.builtin_agents
+    }
+
     pub(in crate::studio) fn thread_modes(&self) -> &crate::mode::ThreadModeManager {
         &self.services.thread_modes
     }

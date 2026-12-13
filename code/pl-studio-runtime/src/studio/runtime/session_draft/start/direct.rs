@@ -27,7 +27,7 @@ impl StudioRuntime {
             &request.input,
             request_fingerprint(&request)?,
         )?;
-        let studio = self.clone();
+        let driver = self.first_input_driver();
         let state = self
             .session_commands
             .domain
@@ -35,10 +35,12 @@ impl StudioRuntime {
                 start,
                 seed,
                 |_| async { Ok(Vec::new()) },
-                move |start, _| async move {
-                    let receipt = studio.start_native_thread(request, start).await?;
-                    Ok(DraftStartState::Settled {
-                        receipt: Box::new(receipt),
+                move |start, _| {
+                    Box::pin(async move {
+                        let receipt = driver.start_native_thread(request, start).await?;
+                        Ok(DraftStartState::Settled {
+                            receipt: Box::new(receipt),
+                        })
                     })
                 },
             )
@@ -74,7 +76,7 @@ impl StudioRuntime {
             hex::encode(Sha256::digest(frozen)),
         )?;
         start.set_cancellation(request.cancellation);
-        let studio = self.clone();
+        let driver = self.first_input_driver();
         let staging = self.session_commands.composer_staging.clone();
         self.session_commands
             .domain
@@ -97,12 +99,14 @@ impl StudioRuntime {
                     )
                     .await
                 },
-                move |start, draft| async move {
-                    let content = draft.content.clone();
-                    let input = start.retained_input(draft);
-                    studio
-                        .start_acp_draft(start, content, input, None, request.config)
-                        .await
+                move |start, draft| {
+                    Box::pin(async move {
+                        let content = draft.content.clone();
+                        let input = start.retained_input(draft);
+                        driver
+                            .start_acp_draft(start, content, input, None, request.config)
+                            .await
+                    })
                 },
             )
             .await

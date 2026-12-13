@@ -2,6 +2,7 @@ use super::*;
 use crate::studio::runtime::thread_service::test_support::{configure, options, request};
 use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
 use pl_studio_session::session_draft::{Journal, read_json};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Result<()> {

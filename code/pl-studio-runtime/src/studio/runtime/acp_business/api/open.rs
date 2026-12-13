@@ -233,7 +233,7 @@ impl AcpBusinessOwner {
         store: crate::studio::StudioStore,
         events: crate::studio::StudioDirectoryState,
         connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
-        thread_modes: crate::mode::ThreadModeManager,
+        statistics: crate::studio::runtime::statistics::StatisticsService,
     ) -> Self {
         Self {
             factory,
@@ -241,36 +241,8 @@ impl AcpBusinessOwner {
             store,
             events,
             connections,
-            thread_modes,
-            statistics: None,
+            statistics,
         }
-    }
-
-    /// 交给组合根注入唯一统计服务；根成员由 `StudioRuntime` 在打开时注入。
-    pub(crate) fn with_statistics(
-        mut self,
-        statistics: crate::studio::runtime::statistics::StatisticsService,
-    ) -> Self {
-        self.statistics = Some(statistics);
-        self
-    }
-
-    /// 把统计服务绑定到这次执行并交付协议 hook；没有服务时记录一次警告，ACP 照常执行。
-    pub(super) fn statistics_hook(
-        &self,
-        resources: &AcpResources,
-        identity: &crate::AgentThreadIdentity,
-        definition: &crate::config::AcpServiceDefinition,
-        session_origin: crate::studio::storage::calls::AcpCostSessionOrigin,
-    ) -> Option<sdk::OnStatisticsObservation> {
-        let Some(service) = &self.statistics else {
-            tracing::warn!(
-                account = %definition.id,
-                "ACP member opens without the statistics service; its prompts are not recorded"
-            );
-            return None;
-        };
-        resources.bind_statistics(service, identity, definition, session_origin)
     }
 
     pub(super) fn begin_open(&self, request: MemberOpen) -> Result<PendingOpen> {
@@ -393,8 +365,8 @@ impl AcpBusinessOwner {
                             intent,
                             requested_mode,
                             expected_server_version: prepared.expected_version,
-                            on_statistics_observation: business.statistics_hook(
-                                &resources,
+                            on_statistics_observation: resources.bind_statistics(
+                                &business.statistics,
                                 &identity,
                                 &definition,
                                 session_origin,
@@ -648,7 +620,7 @@ impl AcpBusinessOwner {
             identity.thread_id.to_string(),
             identity.parent_agent_id.is_none(),
             res_dir,
-            self.thread_modes.clone(),
+            self.factory.thread_modes().clone(),
             requested_mode,
         )
         .await

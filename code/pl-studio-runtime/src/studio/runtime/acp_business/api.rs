@@ -41,10 +41,7 @@ pub(crate) struct AcpBusinessOwner {
     store: crate::studio::StudioStore,
     events: crate::studio::StudioDirectoryState,
     connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
-    thread_modes: crate::mode::ThreadModeManager,
-    /// 唯一统计服务的句柄。`None` 只出现在组合根（`lifecycle/builder.rs`）尚未把它交给
-    /// 安装到 `SessionTable` 的 owner 时：此时 ACP 照常执行，但 prompt 不会被记录。
-    statistics: Option<crate::studio::runtime::statistics::StatisticsService>,
+    statistics: crate::studio::runtime::statistics::StatisticsService,
 }
 
 enum OpenAttempt {
@@ -58,7 +55,7 @@ enum OpenAttempt {
     },
 }
 
-impl StudioRuntime {
+impl super::super::session_draft::FirstInputDriver {
     pub(in crate::studio::runtime) async fn start_acp_draft(
         &self,
         draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
@@ -88,12 +85,13 @@ impl StudioRuntime {
         let workspace_id = content
             .workspace_id
             .context("draft has no selected project")?;
-        let admission = self.sessions().thread_lifecycle_admission().await?;
-        self.sessions().require_prompt_runtime_ready()?;
-        self.ensure_project_thread_admission_open(&workspace_id)?;
+        let admission = self.commands.domain.thread_lifecycle_admission().await?;
+        self.commands.domain.require_prompt_runtime_ready()?;
+        self.commands
+            .ensure_project_thread_admission_open(&workspace_id)?;
         let project = self
-            .workspaces
-            .directory_state
+            .commands
+            .directory
             .project_snapshot()
             .await
             .into_iter()
@@ -105,23 +103,27 @@ impl StudioRuntime {
             "standalone sessions only support local workspaces"
         );
         let definition = self
-            .config_runtime
+            .commands
+            .reads
+            .config
             .resolve_acp_definition(&account_id, expected_connection_revision)?;
         let cached_configuration = self
-            .accounts
-            .acp_accounts
+            .commands
+            .acp_business
+            .connections
             .configuration_observation(&account_id, expected_connection_revision)
             .await?;
-        self.catalog
-            .thread_modes
+        self.commands
+            .thread_factory
+            .thread_modes()
             .snapshot()
             .mode(&content.mode)
             .context("requested Thread Mode is unavailable")?;
-        self.session_commands
+        self.commands
             .thread_factory
             .verify_project_workspace(&project)
             .await?;
-        let defaults = self.config_runtime.read()?.config.delegation;
+        let defaults = self.commands.reads.config.read()?.config.delegation;
         let input_id = input.input_id.clone();
         let report = |stage, path: Option<&str>, branch: Option<&str>| {
             if let Some(observer) = &observer {
@@ -171,22 +173,14 @@ impl StudioRuntime {
                 last_user_message_at: None,
                 archived: false,
             };
-            root.prepare_manifest(self.store.product(), &session_record)
+            root.prepare_manifest(self.commands.store.product(), &session_record)
                 .await?;
             let owner = self
-                .session_commands
+                .commands
                 .domain
                 .table()
                 .materialize(&root.identity.session_id)?;
-            let business = AcpBusinessOwner::new(
-                self.session_commands.thread_factory.clone(),
-                self.config_runtime.clone(),
-                self.store.clone(),
-                self.workspaces.directory_state.clone(),
-                self.accounts.acp_accounts.clone(),
-                self.catalog.thread_modes.clone(),
-            )
-            .with_statistics(self.statistics.clone());
+            let business = &self.commands.acp_business;
             let (configuration, configured) = tokio::sync::oneshot::channel();
             draft.check_cancelled()?;
             let pending = business.begin_member_open(
@@ -254,8 +248,8 @@ impl StudioRuntime {
             Ok(result) => result,
             Err(error) => {
                 if self
-                    .workspaces
-                    .directory_state
+                    .commands
+                    .directory
                     .directory_facts(thread_id.as_str())
                     .is_some()
                 {
@@ -272,11 +266,11 @@ impl StudioRuntime {
         };
         self.clear_creating_session_worktree(&lease);
         let target = open.target;
-        let resources = self.business_resources(&target)?;
+        let resources = self.commands.business_resources(&target)?;
         let result = async {
             let (_, agent) = self
-                .workspaces
-                .directory_state
+                .commands
+                .directory
                 .directory_facts(&target.thread_id)
                 .context("published ACP draft is missing its association")?;
             let AgentBackend::Acp { reference } = agent.backend else {
@@ -301,21 +295,21 @@ impl StudioRuntime {
                 .await??;
             report(crate::ThreadPreparationStage::SubmittingPrompt, None, None);
             let operation_id = input.input_id;
-            let submission =
-                self.session_commands
-                    .submit_acp_first_composer(AcpSubmitComposerRequest {
-                        target: target.clone(),
-                        operation_id: operation_id.clone(),
-                        text: input.text,
-                        attachments: input.attachments,
-                        expected_active_run: None,
-                    });
+            let submission = self
+                .commands
+                .submit_acp_first_composer(AcpSubmitComposerRequest {
+                    target: target.clone(),
+                    operation_id: operation_id.clone(),
+                    text: input.text,
+                    attachments: input.attachments,
+                    expected_active_run: None,
+                });
             tokio::pin!(submission);
             let result = tokio::select! {
                 biased;
                 result = &mut submission => result,
                 () = draft.cancellation().cancelled() => {
-                    self.cancel_composer_operation(&operation_id);
+                    self.commands.composer_staging.cancel(&operation_id);
                     submission.await
                 }
             };
@@ -344,7 +338,9 @@ impl StudioRuntime {
         resources.finish_initial_configuration();
         result
     }
+}
 
+impl StudioRuntime {
     /// Attach the display window of an already started ACP Thread.
     pub async fn take_started_acp_observation(
         &self,

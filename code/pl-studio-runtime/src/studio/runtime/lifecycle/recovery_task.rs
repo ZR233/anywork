@@ -43,26 +43,31 @@ impl StudioRuntime {
             return;
         }
         self.lifecycle.recovery.begin();
-        let runtime = self.clone();
+        let commands = self.session_commands.clone();
+        let workspace = self.workspaces.workspace_recovery.clone();
         *slot = Some(BackgroundTask::new(tokio::spawn(async move {
             let mut issues = Vec::new();
             let result = async {
-                runtime.resume_native_terminal_deliveries(&mut issues).await;
-                if let Err(error) = runtime.resume_agent_closes().await {
+                commands
+                    .resume_native_terminal_deliveries(&mut issues)
+                    .await;
+                if let Err(error) = commands.resume_agent_closes().await {
                     // Only new, durable explicit grants are resumed, with their original policy.
                     // The retained collaboration owner outlives cancellation of this scan.
                     tracing::warn!(%error, "explicit child retirement recovery remains pending");
                 }
-                runtime
+                commands
                     .append_agent_close_recovery_issues(&mut issues)
                     .await?;
                 let stage = crate::startup_timing::Stage::new("recover_worktrees");
-                runtime.append_worktree_recovery_issues(&mut issues).await?;
+                workspace
+                    .append_worktree_recovery_issues(&mut issues)
+                    .await?;
                 drop(stage);
-                runtime
+                commands
                     .append_unavailable_project_recovery_issues(&mut issues)
                     .await?;
-                runtime
+                commands
                     .append_thread_execution_recovery_issues(&mut issues)
                     .await?;
                 Ok::<_, anyhow::Error>(())
@@ -71,19 +76,19 @@ impl StudioRuntime {
             match result {
                 Ok(()) => {
                     issues.retain(|issue| issue.worktree.as_ref().is_none_or(|preview| {
-                        runtime.workspaces.worktrees.get(&preview.owner_thread_id)
+                        workspace.worktrees.get(&preview.owner_thread_id)
                             .is_some_and(|lease| lease.revision == preview.lease_revision
                                 && (lease.state != crate::studio::worktree::worktree_lease::WorktreeLeaseState::Cleaned
-                                    || !runtime.workspaces.worktrees.is_durable(&lease)))
+                                    || !workspace.worktrees.is_durable(&lease)))
                     }));
-                    runtime.lifecycle.recovery.replace(issues);
+                    workspace.recovery.replace(issues);
                 }
                 Err(error) => {
                     tracing::warn!(
                         error_bytes = error.to_string().len(),
                         "background recovery failed"
                     );
-                    runtime.lifecycle.recovery.fail(crate::StateError {
+                    workspace.recovery.fail(crate::StateError {
                         code: "recoveryCheckFailed".into(),
                         message: format!("{error:#}"),
                         retryable: true,

@@ -18,6 +18,9 @@ use pl_studio_protocol::{
 };
 use std::{future::Future, sync::Arc};
 
+// Keep backend preparation futures out of the caller and publication task frames.
+type FirstInputFuture = futures::future::BoxFuture<'static, Result<DraftStartState>>;
+
 /// Live evidence tied to the exact resident session generation. An absent
 /// receipt is inconclusive and never authorizes another dispatch.
 pub trait FirstInputEvidence: Send + Sync + 'static {
@@ -66,7 +69,7 @@ impl<G: SessionGeneration + FirstInputEvidence> SessionService<G> {
     async fn run_first_input(
         &self,
         start: Arc<DraftStart>,
-        command: impl Future<Output = Result<DraftStartState>> + Send + 'static,
+        command: FirstInputFuture,
     ) -> Result<DraftStartState> {
         let claim = self.claim_first_input(start).await?;
         claim.run(&self.drafts.composer_staging, command).await
@@ -144,80 +147,83 @@ impl<G: SessionGeneration + FirstInputEvidence> SessionService<G> {
 
     /// Direct starts share the same publication and recovery rules without taking
     /// the desktop draft scope. Only ACP retains attachment originals before opening.
-    pub async fn submit_direct_start<A, F>(
+    pub async fn submit_direct_start<A>(
         self: &Arc<Self>,
         start: DraftStart,
         seed: crate::session_draft::DirectStartInput,
         attachments: impl FnOnce(Arc<DraftStart>) -> A + Send + 'static,
-        dispatch: impl FnOnce(Arc<DraftStart>, SessionDraft) -> F + Send + 'static,
+        dispatch: impl FnOnce(Arc<DraftStart>, SessionDraft) -> FirstInputFuture + Send + 'static,
     ) -> Result<DraftStartState>
     where
         A: Future<Output = Result<Vec<pl_studio_protocol::DraftAttachment>>> + Send + 'static,
-        F: Future<Output = Result<DraftStartState>> + Send + 'static,
     {
         let start = Arc::new(start);
         let service = self.clone();
-        self.run_first_input(start.clone(), async move {
-            let (mut draft, new) = match start.load_direct_start(seed).await? {
-                Ok(loaded) => loaded,
-                Err(journal) => return service.reconcile_draft_start(&start, journal).await,
-            };
-            if new {
-                draft.attachments = attachments(start.clone()).await?;
-                let paths = start.paths().clone();
-                draft = tokio::task::spawn_blocking(move || {
-                    crate::session_draft::write_draft(&paths, &draft)?;
-                    Ok::<_, anyhow::Error>(draft)
-                })
-                .await??;
-            }
-            service
-                .dispatch_first_input(start, draft, Origin::Direct, dispatch)
-                .await
-        })
+        self.run_first_input(
+            start.clone(),
+            Box::pin(async move {
+                let (mut draft, new) = match start.load_direct_start(seed).await? {
+                    Ok(loaded) => loaded,
+                    Err(journal) => return service.reconcile_draft_start(&start, journal).await,
+                };
+                if new {
+                    draft.attachments = attachments(start.clone()).await?;
+                    let paths = start.paths().clone();
+                    draft = tokio::task::spawn_blocking(move || {
+                        crate::session_draft::write_draft(&paths, &draft)?;
+                        Ok::<_, anyhow::Error>(draft)
+                    })
+                    .await??;
+                }
+                service
+                    .dispatch_first_input(start, draft, Origin::Direct, dispatch)
+                    .await
+            }),
+        )
         .await
     }
 
-    pub async fn submit_session_draft<
-        F: Future<Output = Result<DraftStartState>> + Send + 'static,
-    >(
+    pub async fn submit_session_draft(
         self: &Arc<Self>,
         request: DraftStartRequest,
-        dispatch: impl FnOnce(Arc<DraftStart>, SessionDraft) -> F + Send + 'static,
+        dispatch: impl FnOnce(Arc<DraftStart>, SessionDraft) -> FirstInputFuture + Send + 'static,
     ) -> Result<DraftStartState> {
         crate::command_receipts::validate_operation_id(&request.operation_id)?;
         let start = self.bind_start(request)?;
         let service = self.clone();
-        self.run_first_input(start.clone(), async move {
-            let draft = match start
-                .update_preparation(|storage| {
-                    if let Some(journal) = storage.journal()?
-                        && !journal.can_prepare()
-                    {
-                        return Ok::<_, anyhow::Error>(Err(journal));
+        self.run_first_input(
+            start.clone(),
+            Box::pin(async move {
+                let draft = match start
+                    .update_preparation(|storage| {
+                        if let Some(journal) = storage.journal()?
+                            && !journal.can_prepare()
+                        {
+                            return Ok::<_, anyhow::Error>(Err(journal));
+                        }
+                        Ok(Ok(storage.read_draft()?))
+                    })
+                    .await?
+                {
+                    Ok(draft) => draft,
+                    Err(journal) => {
+                        return service.reconcile_draft_start(&start, journal).await;
                     }
-                    Ok(Ok(storage.read_draft()?))
-                })
-                .await?
-            {
-                Ok(draft) => draft,
-                Err(journal) => {
-                    return service.reconcile_draft_start(&start, journal).await;
-                }
-            };
-            service
-                .dispatch_first_input(start, draft, Origin::Desktop, dispatch)
-                .await
-        })
+                };
+                service
+                    .dispatch_first_input(start, draft, Origin::Desktop, dispatch)
+                    .await
+            }),
+        )
         .await
     }
 
-    async fn dispatch_first_input<F: Future<Output = Result<DraftStartState>>>(
+    async fn dispatch_first_input(
         &self,
         start: Arc<DraftStart>,
         draft: SessionDraft,
         origin: Origin,
-        dispatch: impl FnOnce(Arc<DraftStart>, SessionDraft) -> F,
+        dispatch: impl FnOnce(Arc<DraftStart>, SessionDraft) -> FirstInputFuture,
     ) -> Result<DraftStartState> {
         let native = matches!(draft.content.backend, DraftBackend::Native { .. });
         // Desktop drafts can still point at a published Native identity after a restart.

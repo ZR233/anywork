@@ -62,7 +62,7 @@ impl StudioRuntime {
                 "mode must be an available mode.* id",
             ))
         })?;
-        self.start_new_thread(StudioStartNewThreadRequest {
+        Box::pin(self.start_new_thread(StudioStartNewThreadRequest {
             workspace_id,
             title: request.title,
             input: request.input,
@@ -74,7 +74,7 @@ impl StudioRuntime {
             workspace_mode: request.workspace_mode,
             options: super::StudioSubmitPromptOptions::default(),
             preparation_observer,
-        })
+        }))
         .await
     }
 }

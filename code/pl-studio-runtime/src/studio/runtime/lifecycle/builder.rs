@@ -135,9 +135,8 @@ impl StudioRuntime {
             store.clone(),
             directory_state.clone(),
             acp_accounts.clone(),
-            thread_modes.clone(),
-        )
-        .with_statistics(statistics.clone());
+            statistics.clone(),
+        );
         let workspace_recovery = std::sync::Arc::new(super::WorkspaceRecovery {
             store: store.clone(),
             worktrees: worktrees.clone(),

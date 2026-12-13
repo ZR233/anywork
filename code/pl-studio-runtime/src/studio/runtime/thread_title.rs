@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::StudioRuntime;
+use super::SessionCommandOwner;
 
 pub(super) const PROVISIONAL_TITLE_MAX_CHARS: usize = 80;
 const GENERATED_TITLE_MAX_CHARS: usize = 36;
@@ -57,10 +57,45 @@ pub(super) enum ThreadTitleCancellationCause {
     ProjectArchive,
 }
 
+impl SessionCommandOwner {
+    async fn apply_automatic_thread_title(
+        &self,
+        thread_id: &str,
+        expected_title: &str,
+        title: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        let _lifecycle_guard = tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            guard = self.domain.lifecycle_lock().lock() => guard,
+        };
+        if cancellation.is_cancelled() {
+            return Ok(());
+        }
+        let Some((mut session, agent)) = self.directory.directory_facts(thread_id) else {
+            return Ok(());
+        };
+        if session.archived
+            || agent.parent_agent_id.is_some()
+            || session.title != expected_title
+            || session.title == title
+        {
+            return Ok(());
+        }
+        let baseline = session.clone();
+        session.title = title.to_string();
+        session.updated_at = crate::studio::unix_seconds();
+        self.directory
+            .commit_session_update(baseline, session)
+            .await?;
+        Ok(())
+    }
+}
+
 impl ThreadTitleTasks {
     pub(super) async fn spawn(
         &self,
-        runtime: StudioRuntime,
+        runtime: Arc<SessionCommandOwner>,
         thread_id: String,
         provisional_title: String,
         prompt: String,
@@ -192,7 +227,7 @@ impl ThreadTitleTasks {
 }
 
 async fn wait_for_initial_turn(
-    runtime: &StudioRuntime,
+    runtime: &SessionCommandOwner,
     thread_id: &str,
     cancellation: &CancellationToken,
 ) -> Result<()> {
@@ -267,17 +302,17 @@ fn truncate_generated_title(raw: &str) -> Result<String> {
 }
 
 async fn generate_title(
-    runtime: &StudioRuntime,
+    runtime: &SessionCommandOwner,
     thread_id: &str,
     prompt: &str,
     cancellation: &CancellationToken,
 ) -> Result<String> {
     let owner = runtime.ensure_thread_owner(thread_id).await?;
-    let config = runtime.config_runtime.read()?;
+    let config = runtime.reads.config.read()?;
     let explorer = crate::config::system_agent_profile(
         &config.config,
         "explorer",
-        &**runtime.builtin_agents(),
+        runtime.thread_factory.builtin_agents(),
     )?;
     let mut route = crate::config::resolve_profile_route(&config.config, &explorer)?;
     if let pl_model::model::ModelProtocolOptions::Responses(options) =
@@ -296,7 +331,7 @@ async fn generate_title(
             summary: None,
         });
     let client =
-        pl_model::runtime::ModelTurnClient::new(runtime.config_runtime.bind_model_route(&route)?);
+        pl_model::runtime::ModelTurnClient::new(runtime.reads.config.bind_model_route(&route)?);
     let input = vec![pl_model::completion::ModelContextItem::from(
         pl_model::completion::Message {
             role: pl_model::completion::MessageRole::User,

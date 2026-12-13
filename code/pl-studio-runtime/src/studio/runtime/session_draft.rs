@@ -14,9 +14,12 @@ pub use pl_studio_protocol::{
 use pl_studio_storage::resource_store::FileResourceStore;
 
 mod migration;
+mod native;
 mod start;
+mod workspace;
 pub(super) use pl_studio_session::session_draft::DraftStart;
 pub use start::{DraftStartRequest, DraftStartState};
+pub(super) use workspace::local_thread_workspace;
 
 #[cfg(test)]
 use pl_studio_session::session_draft::{DraftScope, write_json};
@@ -24,7 +27,29 @@ use pl_studio_session::session_draft::{
     DraftWorkspaceHost, read_draft_scope, retire_scope_if_matches, validate_path,
 };
 
+/// Only keep the resources needed through publication and the first dispatch.
+pub(super) struct FirstInputDriver {
+    pub(super) commands: std::sync::Arc<super::SessionCommandOwner>,
+    pub(super) workspace: DraftWorkspaceAdapter,
+    pub(super) ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
+    pub(super) title_tasks: super::ThreadTitleTasks,
+    pub(super) run_export: Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
+}
+
 impl StudioRuntime {
+    fn first_input_driver(&self) -> FirstInputDriver {
+        FirstInputDriver {
+            commands: self.session_commands.clone(),
+            workspace: DraftWorkspaceAdapter {
+                worktrees: self.workspaces.worktrees.clone(),
+                recovery: self.workspaces.workspace_recovery.clone(),
+            },
+            ssh_manager: self.workspaces.ssh_manager.clone(),
+            title_tasks: self.title_tasks.clone(),
+            run_export: self.lifecycle.run_export.clone(),
+        }
+    }
+
     pub async fn add_session_draft_attachments(
         &self,
         thread_id: ThreadId,
