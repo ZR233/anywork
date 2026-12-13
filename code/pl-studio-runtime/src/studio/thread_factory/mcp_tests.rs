@@ -151,6 +151,7 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
             incarnation: incarnation.clone(),
             authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             catalog: None,
+            added_skills: Default::default(),
             policy_key: String::new(),
             policies: BTreeMap::new(),
             project: WorkspaceRecord {

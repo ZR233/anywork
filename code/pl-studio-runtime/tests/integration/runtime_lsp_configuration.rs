@@ -291,7 +291,10 @@ async fn shell_configuration_publishes_servers_and_tools_in_the_same_real_thread
 
 async fn configuration_journey(shell: bool) -> Result<()> {
     let deadline = support::integration_test_deadline()?;
-    let configuration = fixture_configuration()?;
+    let mut configuration = fixture_configuration()?;
+    if shell {
+        configuration.push_str("[env]\nLSP_FIXTURE_INDEX_UNTIL_HOVER = '1'\n");
+    }
     let env = Environment::new(script(&configuration, shell), Vec::new()).await?;
     let observed = tokio::time::timeout(deadline, async {
         let directory = env.repo.join(".anywork/lsp");
@@ -464,6 +467,23 @@ async fn configuration_journey(shell: bool) -> Result<()> {
             "expected one LSP availability update"
         );
         ensure!(!input.contains("LSP available for missing"));
+        let before_hover = requests.iter().rev().nth(1).context("before hover")?;
+        ensure!(
+            before_hover.body["input"].to_string().contains(notice) != shell,
+            "a reporting server should wait for idle, a silent server should advertise availability"
+        );
+        ensure!(input.contains("For code navigation, prefer lsp_query"));
+        ensure!(
+            last.body["input"]
+                .as_array()
+                .context("wire input")?
+                .starts_with(
+                    first.body["input"]
+                        .as_array()
+                        .context("initial wire input")?
+                ),
+            "capability delivery must preserve the observed input prefix"
+        );
         ensure!(
             requests
                 .iter()

@@ -154,6 +154,14 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
         ensure!(tool_output(&env.root_provider, "invalid-refresh")?.contains("unknown field"));
         ensure!(env.runtime.read_thread_mcp("another-thread").await.is_err());
 
+        // Publish a skill and a peer in the same live catalog. Both should be visible
+        // on the wire once, even when the model immediately requests another refresh.
+        let skill = env.repo.join(".agents/skills/live-fixture");
+        std::fs::create_dir_all(&skill)?;
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: live-fixture\ndescription: Private description.\n---\n\nPrivate skill text.\n",
+        )?;
         let created = env
             .runtime
             .create_mcp_document(&CreateMcpDocumentRequest {
@@ -229,6 +237,26 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
                 .iter()
                 .all(|server| server["id"] != "fixture")
         );
+
+        let requests = env.root_provider.recorded();
+        let first = requests.first().context("initial model request")?;
+        let last = requests.last().context("last model request")?;
+        for notice in [
+            "MCP tool groups available: mcp:fixture",
+            "Additional skills available via skill_view: live-fixture",
+        ] {
+            ensure!(!first.body["input"].to_string().contains(notice));
+            ensure!(
+                last.body["input"].to_string().matches(notice).count() == 1,
+                "expected a single catalog announcement for {notice}"
+            );
+        }
+        for request in &requests {
+            ensure!(request.body["tools"] == first.body["tools"]);
+            ensure!(request.body["instructions"] == first.body["instructions"]);
+            ensure!(!request.body.to_string().contains("Private skill text."));
+            ensure!(!request.body.to_string().contains("Private description."));
+        }
 
         std::fs::write(&path, configuration(&env, "reloaded", true)?)?;
         env.runtime.reload_mcp_catalog(&McpScope::Host).await?;

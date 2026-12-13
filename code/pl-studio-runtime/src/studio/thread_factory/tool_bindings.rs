@@ -30,6 +30,8 @@ pub(crate) struct ToolBinding {
     pub incarnation: std::sync::Arc<()>,
     pub authorization: any_agent::tool::opaque::ToolAuthorization,
     pub catalog: Option<std::sync::Arc<pl_tool::skill::FrozenSkillCatalog>>,
+    /// Bounded names introduced since this live Thread's initial catalog.
+    pub added_skills: std::sync::Arc<[String]>,
     pub policy_key: String,
     pub policies: std::collections::BTreeMap<
         String,

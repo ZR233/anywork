@@ -69,6 +69,11 @@ impl PreparedThreadTools {
             });
         binding.lsp_lease = self.lsp_lease.clone();
         binding.remote = self.remote.clone();
+        binding.added_skills = crate::context_preparation::added_skills(
+            binding.catalog.as_ref().map(|catalog| catalog.snapshot()),
+            self.catalog.as_ref().map(|catalog| catalog.snapshot()),
+            &binding.added_skills,
+        );
         binding.catalog = self.catalog.clone();
         binding.workspace = self.workspace.clone();
         binding.execution_facts = self.tools.execution_facts.clone();
@@ -133,6 +138,7 @@ impl StudioThreadFactory {
             incarnation: std::sync::Arc::new(()),
             authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             catalog: None,
+            added_skills: Default::default(),
             policy_key: approval_policy_key(assembly.config, assembly.route),
             policies: Default::default(),
             project: assembly.project.clone(),

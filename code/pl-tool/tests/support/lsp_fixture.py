@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 log_path = sys.argv[1]
+index_until_hover = os.environ.get("LSP_FIXTURE_INDEX_UNTIL_HOVER") == "1"
 
 
 def log(value):
@@ -62,6 +63,13 @@ while True:
         continue
     if method == "initialize":
         time.sleep(float(os.environ.get("LSP_FIXTURE_DELAY", "0")))
+        if index_until_hover:
+            # Hold a progress token across the initialization response. The test can
+            # observe a healthy server with work pending, without relying on a timer.
+            send({"jsonrpc": "2.0", "id": "progress", "method": "window/workDoneProgress/create",
+                  "params": {"token": "index"}})
+            send({"jsonrpc": "2.0", "method": "$/progress",
+                  "params": {"token": "index", "value": {"kind": "begin", "title": "Indexing"}}})
         result = {"capabilities": {"hoverProvider": True, "textDocumentSync":
                                   json.loads(os.environ.get("LSP_FIXTURE_SYNC", "1"))}}
         if os.environ.get("LSP_FIXTURE_FAIL") == "1":
@@ -73,6 +81,10 @@ while True:
                   "method": "workspace/configuration",
                   "params": {"items": [{"section": "fixture.nested"}, {"section": "absent"}]}})
     elif method == "textDocument/hover":
+        if index_until_hover:
+            send({"jsonrpc": "2.0", "method": "$/progress",
+                  "params": {"token": "index", "value": {"kind": "end"}}})
+            index_until_hover = False
         result = {"contents": {"kind": "plaintext", "value": os.environ.get("LSP_FIXTURE_HOVER", "fixture hover")}}
     elif method == "shutdown":
         if os.environ.get("LSP_FIXTURE_LATE_DIAGNOSTIC"):
