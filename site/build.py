@@ -267,6 +267,7 @@ def assemble_benchmarks_data(reports_dir: Path, out_dir: Path) -> int:
                 "pricingTableVersion": report["pricingTableVersion"],
                 "note": report["note"],
                 "taskCount": len(report["taskIds"]),
+                "taskIds": report["taskIds"],
                 "variants": compact_variants,
                 "pairedComparisons": report["pairedComparisons"],
             }

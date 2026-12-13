@@ -5,7 +5,7 @@ use super::{
 };
 use any_agent::{
     context::OpaquePayload,
-    control::{discover_tools, task_control},
+    control::{api, task_control},
     thread::{
         AgentHost, ThreadError,
         external::ExternalProgram,
@@ -125,7 +125,7 @@ struct ReadEventInput {
 impl Operation {
     fn definition(self) -> Result<ToolDefinition> {
         Ok(match self {
-            Self::Discover => discover_tools::discover_tools_definition(),
+            Self::Discover => api::api_definition(),
             Self::Run => {
                 let description = format!(
                     "{}\n\nUse a stable unique clientRequestId for side effects; reuse the same ID and source after a lost response. Pass the last received cursor. Set timeoutMs only for a genuine observation deadline; it does not stop the Program.\n\n{}",
@@ -134,10 +134,7 @@ impl Operation {
                             "Run Lua and return its result by default. Detach only to overlap independent work, not because of expected duration.",
                         )
                     },
-                    pl_tool::lua::LuaTool::description_for_entry(
-                        "anywork_discover_tools",
-                        "anywork_task",
-                    )
+                    pl_tool::lua::LuaTool::description_for_entry("anywork_api", "anywork_task")
                 );
                 ToolDefinition::json("run_code", description, input_schema_for::<RunInput>())?
             }

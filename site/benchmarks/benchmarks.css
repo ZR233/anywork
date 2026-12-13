@@ -143,6 +143,11 @@
   background-repeat: no-repeat;
 }
 
+#tasks-select {
+  max-width: min(230px, 62vw);
+  text-overflow: ellipsis;
+}
+
 .compact-select {
   background-color: var(--bg-subtle);
   border: 1px solid var(--border-hairline);

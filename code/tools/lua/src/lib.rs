@@ -223,13 +223,13 @@ fn input_schema() -> serde_json::Value {
 }
 
 /// Renders the canonical `run_code` description for a specific top-level tool surface
-/// (e.g., Native `discover_tools`/`task` or ACP `anywork_discover_tools`/`anywork_task`).
+/// (e.g., Native `api`/`task` or ACP `anywork_api`/`anywork_task`).
 pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> String {
     const SUMMARY: &str = pl_agent_tool::checked_tool_description(
         "Run one Lua program that can call authorized tools.",
     );
-    let discovery = if discover_tool == "discover_tools" {
-        "Use known Lua calls directly. Call discover_tools outside the program for missing parameters or an unknown or changed interface.".to_owned()
+    let discovery = if discover_tool == "api" {
+        "Use known Lua calls directly. Call api outside the program for missing parameters or an unknown or changed interface.".to_owned()
     } else {
         format!(
             "Call {discover_tool} directly, outside the program. Copy the Lua call and argument shape it returns."
@@ -267,7 +267,7 @@ A run_code receipt identifies a program. Never pass its task ID to proc.wait. Re
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::text(
         TOOL_RUN_CODE,
-        format!("{}\n\nThe receipt identifies an asynchronous Program; its terminal result is delivered automatically.", run_code_description_for_entry("discover_tools", "task")),
+        format!("{}\n\nThe receipt identifies an asynchronous Program; its terminal result is delivered automatically.", run_code_description_for_entry("api", "task")),
     )
     .expect("static Lua declaration")
     .with_output_schema(serde_json::json!({"type":"object","properties":{
@@ -535,7 +535,7 @@ async fn run<H: ToolHost>(
                     "tools[{name:?}] is absent: external MCP tools use mcp.call({name:?}, json_text), never tools.*"
                 )));
             }
-            Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use discover_tools to inspect available calls.")))
+            Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use api to inspect available calls.")))
         })?)?;
         tools.set_metatable(Some(tools_meta))?;
         globals.set("tools", tools.clone())?;
@@ -562,7 +562,7 @@ async fn run<H: ToolHost>(
                         if type(rawget(native, name)) == "function" then
                             error(string.format("%q is a Native tool. Call tools[%q] with its declared input.", name, name), 0)
                         end
-                        error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use discover_tools to inspect available calls.", name), 0)
+                        error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use api to inspect available calls.", name), 0)
                     end
                     if type(payload) ~= "string" then
                         error("mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)", 0)

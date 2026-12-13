@@ -214,8 +214,8 @@ role is writable and its workspace assignment is not confined to a root that onl
 bounds the member's own workspace tools; that boundary is not a sandbox for the
 Host stdio children an MCP server starts.
 
-`discover_tools` searches the calling Thread's frozen directory. After refresh,
-select the updated tool IDs to obtain their current call forms and schemas; do not claim usability solely from a
+`api` searches the calling Thread's frozen directory. After refresh,
+select the updated IDs with `ids` for call forms and add `full=true` for full schemas. Do not claim usability solely from a
 saved file or a runtime generation.
 
 The Settings catalog describes desired configuration, not connection health.

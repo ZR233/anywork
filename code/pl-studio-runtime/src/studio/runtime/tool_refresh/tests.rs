@@ -279,9 +279,8 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
                 executor: None,
                 members: None,
                 mcp_authority: None,
-                mcp_catalog: None,
+                catalog: CatalogSources::default(),
                 skills: None,
-                lsp: None,
                 bot_config: Some(bot_config),
             };
             let sources = latest.read_and_mark(Some((0, tools_enabled)), &[None, None]);
@@ -426,9 +425,8 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
                 executor: None,
                 members: None,
                 mcp_authority: None,
-                mcp_catalog: None,
+                catalog: CatalogSources::default(),
                 skills: None,
-                lsp: None,
                 bot_config: Some(bot_config),
             };
             let sources = latest.read_and_mark(Some((0, authorized)), &[None, None]);
@@ -1023,7 +1021,7 @@ fn refresh_reuses_model_keys_only_for_plain_result_appends() {
         turn_id: None,
         source: ContextSource::ToolResult {
             call_id: "call".into(),
-            tool_id: "discover_tools".into(),
+            tool_id: "api".into(),
         },
         content: vec![ContextContent::Text { text: "ok".into() }],
         tool_data: Default::default(),

@@ -33,8 +33,8 @@ impl ModelSession for PlanningModel {
             // A Native Turn needs work that can wake the next Step alongside the progress text.
             (
                 "discover-plan",
-                "discover_tools",
-                json!({"op":"details","ids":[TOOL_PLAN_TRANSITION]}),
+                "api",
+                json!({"full":true,"ids":[TOOL_PLAN_TRANSITION]}),
             )
         } else {
             assert!(request.context.records.iter().any(|record| {
@@ -402,8 +402,8 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
                 ),
                 confirmation_call(
                     "discover-plan",
-                    "discover_tools",
-                    json!({"op":"details","ids":[TOOL_PLAN_TRANSITION]}),
+                    "api",
+                    json!({"full":true,"ids":[TOOL_PLAN_TRANSITION]}),
                 ),
             ])
             .unwrap();

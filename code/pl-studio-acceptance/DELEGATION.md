@@ -125,15 +125,15 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
 
 ## 工具发现的消费约定
 
-`discover_tools` 的 `op=list` 用规范化的 `query` 匹配工具 ID 或名称的子串。列表返回本轮授权目录中的
-`tools` 和 `nextCursor`，默认每页 20 项，可用 `limit` 调整至 1–50 项。按 `{ids: [...]}`
+`api` 用 `query` 匹配工具 ID、名称、分组或摘要。列表返回本轮授权目录中的
+`tools` 和 `nextCursor`，默认每页 20 项，可用 `limit` 调整至 1–50 项。按 `{ids: [...], full: true}`
 查询精确的 Lua 调用说明，并核对 `tools` 和 `unavailableIds`。
 
 - automatic root 用 `delegation_model` 查询并核对 `list_delegation_models` 与
   `get_delegation_models`。精确选择两项后使用回执提供的 Lua 绑定。每次模型请求保留
-  `run_code`、`discover_tools` 和 `task`。
+  `run_code`、`api`、`task`、`wait` 和 `return_control_now`。
 - child 分别查询 `spawn_agent`、`list_delegation_models`、`get_delegation_models` 和
-  `evaluate_agent`。每个回执的 `tools` 是空数组且 `nextCursor` 为空，所有请求发送相同三个控制声明。
+  `evaluate_agent`。每个回执的 `tools` 是空数组且 `nextCursor` 为空，所有请求发送相同五个控制声明。
 - 发现回执必须与原 call ID、工具名称和查询参数对应。列表分页遵循 `nextCursor`。
 - 普通 executor 和 explorer 分别执行四次隔离搜索再结算。reviewer 通过 `tools.exec`
   与 `proc` 读取 `work/review-surface.txt`、检查进程退出和完整正文并验证 SHA-256，
@@ -205,7 +205,7 @@ completion=normal 及 completedAt>0；InteractionRequested 等不默认成 norma
 | 自动 / 快速 | `[[delegation:routing:fast]]` |
 
 主模型保持 A/shared。固定 root 的 explorer 必须使用已配置 A/other/high，不接受 root 路由
-冒充 Profile 路由。自动 root 从真实 `discover_tools`、完整模型查询、详情的结果选取
+冒充 Profile 路由。自动 root 从真实 `api`、完整模型查询、详情的结果选取
 A/shared、A/other/low、B/shared，逐一真实 spawn→终态报告→绑定真实 child 的独立审查→
 最终评价→close（固定模式也实际调用评价工具）；不是从
 fixture 的期望清单重新实现候选路由器。第一个自动 child 使用 `obsolete_route` 角色，

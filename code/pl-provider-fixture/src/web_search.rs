@@ -64,7 +64,7 @@ pub const MARK_EXPECT_SEARCH_TOOLS: &str = "[[expect_search]]";
 pub const MARK_EXPECT_NO_SEARCH_TOOLS: &str = "[[expect_no_search]]";
 /// Answer with a stream that never completes, so the operator can cancel.
 pub const MARK_SLOW_RESPONSE: &str = "[[slow_response]]";
-/// Query that finds the actual MCP binding ID through `discover_tools`.
+/// Query that finds the actual MCP binding ID through `api`.
 pub const MCP_DISCOVER_QUERY: &str = MCP_SERVER_ID;
 
 /// Prompt marker: this root session turn must spawn a real child Agent through
@@ -495,11 +495,7 @@ pub(super) async fn responses(
     // The current-Turn identity of one step: the generation counts earlier Turns
     // that declared the same tool, so a re-used step stays unique per Thread.
     let generation = |name: &str| {
-        let wire = if name == "discover_tools" {
-            name
-        } else {
-            "run_code"
-        };
+        let wire = if name == "api" { name } else { "run_code" };
         prior_calls
             .iter()
             .filter(|call| call.as_str() == wire)
@@ -523,7 +519,7 @@ pub(super) async fn responses(
     if matches!(marker_of(&prompt), Marker::Mcp | Marker::ChildSearch) {
         for item in &items[start..] {
             if item["type"] == "function_call"
-                && item["name"] == "discover_tools"
+                && item["name"] == "api"
                 && item["arguments"]
                     .as_str()
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -546,11 +542,7 @@ pub(super) async fn responses(
         }
         required.extend(candidate_ids.iter().map(String::as_str));
     }
-    let scope = format!(
-        "web-{:?}-g{}",
-        marker_of(&prompt),
-        generation("discover_tools")
-    );
+    let scope = format!("web-{:?}-g{}", marker_of(&prompt), generation("api"));
     match crate::tool_directory::select_missing(&body, &required, &scope) {
         Ok(Some(Reply::Sse(events))) => {
             record(
@@ -587,7 +579,7 @@ pub(super) async fn responses(
     }
     if marker_of(&prompt) == Marker::ExpectNoSearchTools {
         for name in search_tools {
-            let id = format!("web-absent-{name}-g{}", generation("discover_tools"));
+            let id = format!("web-absent-{name}-g{}", generation("api"));
             if let Some(output) = observed_tool_output(&body, &id) {
                 let absent = serde_json::from_str::<Value>(&output)
                     .ok()
@@ -621,8 +613,8 @@ pub(super) async fn responses(
                     &[RealtimeToolCall {
                         item_id: &id,
                         call_id: &id,
-                        name: "discover_tools",
-                        arguments: json!({"op":"list","query":name}).to_string(),
+                        name: "api",
+                        arguments: json!({"query":name}).to_string(),
                     }],
                 );
                 record(
@@ -648,7 +640,7 @@ pub(super) async fn responses(
             let openai = declared(&tools, "web_search");
             let deepseek_search = declared(&tools, "deepseek_web_search");
             let deepseek_fetch = declared(&tools, "deepseek_web_fetch");
-            let discovery = declared(&tools, "discover_tools");
+            let discovery = declared(&tools, "api");
             let normal = declared(&tools, "exec");
             // Every function-calling session model must declare OpenAI search
             // plus both DeepSeek Search & Fetch tools. Discovery and a normal
@@ -728,9 +720,7 @@ pub(super) async fn responses(
             let mcp_committed = mcp_name
                 .as_deref()
                 .is_some_and(|name| outputs.iter().any(|id| id == &expected("mcp-search", name)));
-            let discover_committed = outputs
-                .iter()
-                .any(|id| id == &expected("discover", "discover_tools"));
+            let discover_committed = outputs.iter().any(|id| id == &expected("discover", "api"));
             if mcp_committed {
                 // This Turn's tool result is already committed; answer.
             } else if let Some(name) = mcp_name {
@@ -743,13 +733,13 @@ pub(super) async fn responses(
                 ));
                 // Fresh evidence: the MCP tool is actually called in this Turn.
                 note = Some("mcp_tool_call_issued");
-            } else if declared(&tools, "discover_tools") && !discover_committed {
+            } else if declared(&tools, "api") && !discover_committed {
                 // MCP tools are deferred; discover the fixture server's tool first.
                 tool_call = Some(planned(
-                    "discover_tools",
-                    json!({"op":"list","query": MCP_DISCOVER_QUERY}),
+                    "api",
+                    json!({"query": MCP_DISCOVER_QUERY}),
                     "discover",
-                    generation("discover_tools"),
+                    generation("api"),
                 ));
                 note = Some("mcp_discover_issued");
             } else {
@@ -839,7 +829,7 @@ pub(super) async fn responses(
                 let web = declared(&tools, "web_search");
                 let deepseek = declared(&tools, "deepseek_web_search");
                 let deepseek_fetch = declared(&tools, "deepseek_web_fetch");
-                let discovery = declared(&tools, "discover_tools");
+                let discovery = declared(&tools, "api");
                 let normal = declared(&tools, "exec");
                 let mcp = declared_mcp_tool(&tools);
                 let web_committed = outputs
@@ -853,7 +843,7 @@ pub(super) async fn responses(
                     .any(|id| id == &expected("child-deepseek-fetch", "deepseek_web_fetch"));
                 let discover_committed = outputs
                     .iter()
-                    .any(|id| id == &expected("child-discover", "discover_tools"));
+                    .any(|id| id == &expected("child-discover", "api"));
                 let mcp_committed = mcp.as_deref().is_some_and(|name| {
                     outputs.iter().any(|id| id == &expected("child-mcp", name))
                 });
@@ -919,10 +909,10 @@ pub(super) async fn responses(
                     });
                     if discovery {
                         tool_call = Some(planned(
-                            "discover_tools",
-                            json!({"op":"list","query": MCP_DISCOVER_QUERY}),
+                            "api",
+                            json!({"query": MCP_DISCOVER_QUERY}),
                             "child-discover",
-                            generation("discover_tools"),
+                            generation("api"),
                         ));
                     }
                 } else if !mcp_committed {

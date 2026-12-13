@@ -29,15 +29,13 @@ fn after(steps: &mut Vec<Step>, call: &str, marker: &str, reply: pl_provider_fix
     ));
 }
 
+const CATALOG_ATTEMPTS: usize = 16;
+
 fn script() -> Vec<Step> {
     let mut steps = vec![prompt_step(
         "empty",
         0,
-        tool_reply(
-            "discover_tools",
-            "empty-discovery",
-            json!({"op":"list","query":"refresh_mcp"}),
-        ),
+        tool_reply("api", "empty-discovery", json!({"query":"refresh_mcp"})),
     )];
     after(
         &mut steps,
@@ -66,6 +64,28 @@ fn script() -> Vec<Step> {
         "unknown field",
         text_reply("override rejected", "invalid"),
     );
+    // Peer readiness can precede the installation of the new Thread binding.
+    for attempt in 0..CATALOG_ATTEMPTS {
+        let call = format!("peer-catalog-{attempt}");
+        steps.push(
+            prompt_step(
+                &format!("observe peer {attempt}"),
+                steps.len(),
+                tool_reply("api", &call, json!({"group":"mcp:fixture"})),
+            )
+            .optional(),
+        );
+        steps.push(
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                &call,
+                "nextCursor",
+                steps.len(),
+                text_reply("catalog checked", &call),
+            )
+            .optional(),
+        );
+    }
     steps.push(prompt_step(
         "refresh-live",
         steps.len(),
@@ -158,6 +178,16 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
         ensure!(tool_output(&env.root_provider, "invalid-refresh")?.contains("unknown field"));
         ensure!(env.runtime.read_thread_mcp("another-thread").await.is_err());
 
+        // Publish a skill and a peer in the same live catalog. Both should be visible
+        // on the wire once, even when the model immediately requests another refresh.
+        // Keep the name unrelated to the prompts so user-turn skill suggestions
+        // cannot independently add the description to the request.
+        let skill = env.repo.join(".agents/skills/orbital-chart");
+        std::fs::create_dir_all(&skill)?;
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: orbital-chart\ndescription: Private description.\n---\n\nPrivate skill text.\n",
+        )?;
         let created = env
             .runtime
             .create_mcp_document(&CreateMcpDocumentRequest {
@@ -167,6 +197,18 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
             })
             .await?;
         state(&env, id, true, 0).await?;
+        let mut published = false;
+        for attempt in 0..CATALOG_ATTEMPTS {
+            submit(&env, id, &format!("observe peer {attempt}")).await?;
+            let page = receipt(&env.root_provider, &format!("peer-catalog-{attempt}"))?;
+            let tools = page["tools"].as_array().context("MCP group tools")?;
+            if !tools.is_empty() {
+                ensure!(tools.len() == 1);
+                published = true;
+                break;
+            }
+        }
+        ensure!(published, "MCP group never appeared in the model catalog");
         submit(&env, id, "refresh-live").await?;
         let live = receipt(&env.root_provider, "live-refresh").with_context(|| {
             format!(
@@ -234,6 +276,26 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
                 .all(|server| server["id"] != "fixture")
         );
 
+        let requests = env.root_provider.recorded();
+        let first = requests.first().context("initial model request")?;
+        let last = requests.last().context("last model request")?;
+        for notice in [
+            "MCP tool groups available: mcp:fixture",
+            "Additional skills available via skill_view: orbital-chart",
+        ] {
+            ensure!(!first.body["input"].to_string().contains(notice));
+            ensure!(
+                last.body["input"].to_string().matches(notice).count() == 1,
+                "expected a single catalog announcement for {notice}"
+            );
+        }
+        for request in &requests {
+            ensure!(request.body["tools"] == first.body["tools"]);
+            ensure!(request.body["instructions"] == first.body["instructions"]);
+            ensure!(!request.body.to_string().contains("Private skill text."));
+            ensure!(!request.body.to_string().contains("Private description."));
+        }
+
         std::fs::write(&path, configuration(&env, "reloaded", true)?)?;
         env.runtime.reload_mcp_catalog(&McpScope::Host).await?;
         state(&env, id, true, 0).await?;
@@ -256,9 +318,9 @@ fn reconnect_script() -> Vec<Step> {
         "empty",
         0,
         tool_reply(
-            "discover_tools",
+            "api",
             "reconnect-discovery",
-            json!({"op":"list","query":"reconnect_mcp"}),
+            json!({"query":"reconnect_mcp"}),
         ),
     )];
     after(

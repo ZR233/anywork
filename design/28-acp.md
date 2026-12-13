@@ -339,7 +339,7 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 
 | 入口 | 契约 |
 | --- | --- |
-| `anywork_discover_tools` | 列举或查询当前授权的 Lua 调用形式及输入。 |
+| `anywork_api` | 与 Native 的 `api` 共用目录。空对象列分组，`group`、`query` 查签名，`ids` 精确选择，加 `full=true` 返回完整声明。 |
 | `anywork_run_code` | 原样提交 Lua `input`（含 raw 参数）。`mode=auto`（默认）等本任务可靠终态并投影可用原结果；需要并行时用 `detach`，准入即返。待决策事件可以提前返回，任务继续。先校验游标，再准入；同一实例内相同 `clientRequestId` 和原文重试返回原任务，不同原文拒绝。键可选，限 1–128 个 ASCII 字母、数字或 `._:-`；有副作用的调用应使用稳定唯一键。观察方式、期限和游标不改变任务身份。 |
 | `anywork_task` | 使用 `list`、`cancel` 操作当前实例的顶层 Program；使用 `get`、`read` 查询顶层 Program 或归属当前实例代次下由 Program 准入的嵌套子任务（`task:nested:...`）。用 `readEvent` 和普通消息的 `messageRef` 读取 Inbox 原件。结果页的游标为 UTF-8 字节偏移，`list` 可按 `clientRequestId` 精确查找。 |
 | `anywork_wait` | 等待任一有效事件（`until=any`），或所有指定目标可靠结算（`until=all`）。可指定当前 Owner 的 `taskIds` 和已受理直接子运行的精确 `runRefs`，去重后合计最多 64 项；`all` 和 `mode=park` 必须有目标。无目标且无相关激活源时立即返回 `idle`；与本轮无关的独立进程不会维持默认等待。紧急事件破栅；已 ACK 的目标只返回可核验的结算引用。 |
@@ -411,7 +411,7 @@ listener、handler、IPC 连接驱动、共享任务资源和请求任务的 joi
 
 ## 28.13 业务线程 MCP 复用与观察水位
 
-ACP 成员与 Native 同类成员通过同一套 Thread MCP 能力接入已启用的 MCP 服务，不新增顶层直通 MCP 工具，也不向外部智能体转发上游配置、命令、环境变量或凭据。外部智能体仍只使用四个 Program 入口：`anywork_discover_tools` 发现调用形式，`anywork_run_code` 内以 `mcp.call(name, json_text)` 调用，`anywork_task` 与 `anywork_wait` 观察与取回原件。结构化输出由 `mcp.call` 直接返回 JSON 文本；无 `structuredContent` 的纯文本或媒体结果保持既有 Lua `nil` 契约，由父 Program 原文 `details.nestedCallIds` 加上 `task:` 前缀，经 `anywork_task` 的 `get`/`read` 取回完整文本与受限图片。
+ACP 成员与 Native 同类成员通过同一套 Thread MCP 能力接入已启用的 MCP 服务，不新增顶层直通 MCP 工具，也不向外部智能体转发上游配置、命令、环境变量或凭据。外部智能体仍只使用四个 Program 入口：`anywork_api` 发现调用形式，`anywork_run_code` 内以 `mcp.call(name, json_text)` 调用，`anywork_task` 与 `anywork_wait` 观察与取回原件。结构化输出由 `mcp.call` 直接返回 JSON 文本；无 `structuredContent` 的纯文本或媒体结果保持既有 Lua `nil` 契约，由父 Program 原文 `details.nestedCallIds` 加上 `task:` 前缀，经 `anywork_task` 的 `get`/`read` 取回完整文本与受限图片。
 
 **所有权。** 每个物理业务 Thread 实例（Native 或 ACP）独占一个 `ThreadMcpOwner`：连接表、stdio 子进程、代次租约、状态与关闭责任都不共享。多个 ACP 线程复用同一账号进程时仍各自持有独立连接。按逻辑 `threadId` 维护的索引与物理资源槽分离：索引供配置调和、重连与关闭定位当前实例，槽位归该实例自有资源并以身份比较移除，迟到的旧实例不会清除后继实例。
 

@@ -514,7 +514,7 @@ impl RuntimeWorker {
         Some(ActiveToolRefresh {
             future: async move {
                 let definitions =
-                    match tokio::time::timeout(timeout, session.discover_tools()).await {
+                    match tokio::time::timeout(timeout, session.list_uncached_tools()).await {
                         Ok(Ok(tools)) => Ok(filter_tool_definitions(tools, &config)),
                         Ok(Err(error)) => {
                             let message = redactor.redact(error.to_string());

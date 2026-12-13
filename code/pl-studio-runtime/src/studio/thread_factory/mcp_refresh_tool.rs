@@ -49,7 +49,7 @@ enum RefreshMcpError {
 
 impl TypedTool for RefreshMcpTool {
     const NAME: &'static str = "refresh_mcp";
-    const DESCRIPTION: &'static str = "Reload this thread's MCP configuration and rediscover tools without restarting unchanged servers.\n\nUses the calling thread's configuration scope, including host inheritance for SSH. Reports the catalog revision, connection state and discovery outcomes separately from scheduled catalog installation. Use discover_tools after the refresh to inspect available tools. Use reconnect_mcp for a transport failure.";
+    const DESCRIPTION: &'static str = "Reload this thread's MCP configuration and rediscover tools without restarting unchanged servers.\n\nUses the calling thread's configuration scope, including host inheritance for SSH. Reports the catalog revision, connection state and discovery outcomes separately from scheduled catalog installation. Use api after the refresh to inspect available tools. Use reconnect_mcp for a transport failure.";
     type Args = RefreshMcpInput;
     type Context = CallContext;
     type Output = ThreadMcpRefreshReceipt;
@@ -81,8 +81,10 @@ pub(in crate::studio) fn registration(
     let tool = prepare_json_tool::<RefreshMcpTool>(std::convert::identity, std::convert::identity)?;
     let prepared =
         prepare_registration("refresh_mcp", tool.definition(), ToolCallPolicy::DirectOnly)?;
-    Ok(prepared.attach(ToolHandle::new(tool.attach(RefreshMcpTool {
-        factory,
-        owner: Arc::downgrade(owner),
-    }))))
+    Ok(prepared
+        .attach(ToolHandle::new(tool.attach(RefreshMcpTool {
+            factory,
+            owner: Arc::downgrade(owner),
+        })))
+        .with_group("mcp"))
 }

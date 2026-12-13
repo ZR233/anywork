@@ -428,7 +428,7 @@ runRef 按真实受理回执绑定本次工作；reportRef 按实际宿主结果
 
 - 用本 PR 最终完整 HEAD 重新构建对应 `anywk` 和桌面应用，核对实际二进制 SHA-256、构建提交、已发布内置提示词 hash；如使用 `--keep-builtin-resources` 调试，记录实际资产，不能以仅修改 Skill 的结果冒充包含工具改名的完整版本。
 - 从第 3 节的独立 seed 开始，优先使用实际复现的 deepseek-flash 主模型及授权执行模型。CLI 用生产 `anywk exec --help` 核实参数，从各自 clone 执行 `anywk exec --studio-home <隔离测试home> --account <实际账号> --model <实际模型ID> --output-dir <全新证据目录> --prompt-file <外部任务文件>`。不在生产用户 home 执行实验，不向输入加入等待提示。按第 2 节控制模型、权限与预算。
-- 基准 A 的旧工具声明为 `end_turn`，B 的 Native 模型请求应只出现 `discover_tools`、`return_control_now`、`run_code`、`task`、`wait`，不得同时注册旧工具或把 ACP 协议 stopReason 改名。生产请求证据可按 design/29-cli-harbor.md 的受控 wire capture 获取，先脱敏再保存。
+- 基准 A 的旧工具声明为 `end_turn`，B 的 Native 模型请求应只出现 `api`、`return_control_now`、`run_code`、`task`、`wait`，不得同时注册旧工具或把 ACP 协议 stopReason 改名。生产请求证据可按 design/29-cli-harbor.md 的受控 wire capture 获取，先脱敏再保存。
 
 | 场景 | 输入与判定 |
 | --- | --- |

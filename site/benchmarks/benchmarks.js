@@ -17,6 +17,7 @@
     detailCache: new Map(),
     expandedKeys: new Set(),
     suite: "all",
+    taskSet: "",
     model: "all",
     effort: "all",
     axis: "time",
@@ -30,6 +31,7 @@
 
   let trendChart = null;
   let compareChart = null;
+  let compareRequest = 0;
   let diagChart = null;
 
   function seriesKey(entry) {
@@ -160,7 +162,7 @@
     return rows;
   }
 
-  function filteredRuns() {
+  function matchingRuns() {
     return state.runs.filter((run) => {
       if (state.suite !== "all" && run.suite !== state.suite) {
         return false;
@@ -176,6 +178,42 @@
       }
       return true;
     });
+  }
+
+  // A dev suite can change datasets. Keep comparisons on one exact set of tasks.
+  function taskSetKey(run) {
+    return JSON.stringify([run.dataset, [...run.taskIds].sort()]);
+  }
+
+  function filteredRuns() {
+    return matchingRuns().filter((run) => taskSetKey(run) === state.taskSet);
+  }
+
+  function syncTaskSets() {
+    const select = document.getElementById("tasks-select");
+    const groups = new Map();
+    // The index is ordered by recordedAt, oldest first.
+    for (const run of matchingRuns().reverse()) {
+      const key = taskSetKey(run);
+      if (!groups.has(key)) {
+        groups.set(key, run);
+      }
+    }
+    if (!groups.has(state.taskSet)) {
+      state.taskSet = groups.keys().next().value || "";
+    }
+    select.replaceChildren();
+    select.disabled = !groups.size;
+    for (const [key, run] of groups) {
+      const option = document.createElement("option");
+      option.value = key;
+      option.textContent = run.taskIds.length === 1
+        ? run.taskIds[0]
+        : `${run.dataset} · ${run.taskIds.length} 项`;
+      option.title = [run.dataset, ...run.taskIds].join(" · ");
+      select.appendChild(option);
+    }
+    select.value = state.taskSet;
   }
 
   function populateSelect(selectEl, options, currentValue, allLabel) {
@@ -349,7 +387,7 @@
   }
 
   function renderTrendChart(runs, entries) {
-    document.getElementById("trend-count").textContent = `${runs.length} runs`;
+    document.getElementById("trend-count").textContent = `${runs.length} 次运行`;
     if (!trendChart) {
       trendChart = window.echarts.init(document.getElementById("chart-trend"));
     }
@@ -580,6 +618,7 @@
   }
 
   async function renderCompareChart(entries) {
+    const request = ++compareRequest;
     if (!compareChart) {
       compareChart = window.echarts.init(document.getElementById("chart-compare"));
     }
@@ -597,6 +636,8 @@
       anyRef ? fetchRunDetail(anyRef.run.runId) : Promise.resolve(null),
       codexRef ? fetchRunDetail(codexRef.run.runId) : Promise.resolve(null),
     ]);
+
+    if (request !== compareRequest) return;
 
     const anyVariant = anyRun
       ? anyRun.variants.find((v) => v.variant === anyRef.variant.variant)
@@ -804,7 +845,7 @@
         ],
         series: [
           {
-            name: "discover 费用占比",
+            name: "工具发现费用占比",
             type: "line",
             yAxisIndex: 0,
             smooth: 0.15,
@@ -824,7 +865,7 @@
             data: cacheRate,
           },
           {
-            name: "重复 discover",
+            name: "重复发现",
             type: "bar",
             yAxisIndex: 1,
             barMaxWidth: 16,
@@ -878,8 +919,8 @@
             <th class="num">参考费用</th>
             <th class="num">Token</th>
             <th class="num">缓存命中</th>
-            <th class="num">discover 占比</th>
-            <th class="num">重复 discover</th>
+            <th class="num">工具发现占比</th>
+            <th class="num">重复发现</th>
             <th class="num">耗时</th>
           </tr>
         </thead>
@@ -981,6 +1022,7 @@
     emptyEl.hidden = true;
     contentEl.hidden = false;
 
+    syncTaskSets();
     const runs = filteredRuns();
     const entries = flattenEntries(runs);
     renderKpis(entries);
@@ -1035,6 +1077,10 @@
       renderDiagnosticsChart(flattenEntries(filteredRuns()));
     });
 
+    document.getElementById("tasks-select").addEventListener("change", (event) => {
+      state.taskSet = event.target.value;
+      renderAll();
+    });
     document.getElementById("model-select").addEventListener("change", (event) => {
       state.model = event.target.value;
       renderAll();

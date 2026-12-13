@@ -93,8 +93,8 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
     let lua = LuaTool::new().with_processes(processes.clone(), domains, resources.clone());
     let calls = [
         (
-            "discover_tools".into(),
-            json!({"op":"details","ids":["exec"]}).to_string(),
+            "api".into(),
+            json!({"full":true,"ids":["exec"]}).to_string(),
         ),
         (
             "run_code".into(),
@@ -141,7 +141,7 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
 
     let deliveries = || effects.iter().flat_map(|effect| effect.deliveries.iter());
     let discovery = deliveries()
-        .find(|delivery| delivery.tool_id == "discover_tools")
+        .find(|delivery| delivery.tool_id == "api")
         .unwrap();
     let guide = &discovery.output.data().unwrap()["tools"][0];
     assert_eq!(guide["execution"], "spawned");

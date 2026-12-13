@@ -30,8 +30,7 @@ from .pricing import PricingTable
 from .render_profile import load_profile, render_profile
 
 HARBOR_COMMIT = "06d0e86a8cfbac213548e0caec533afc5d81ff31"
-DATASET = "terminal-bench/terminal-bench"
-DATASET_VERSION = "4.0.0"
+DATASETS = {"dev": "swebench_multilingual@1.0", "full": "terminal-bench/terminal-bench@4.0.0"}
 DEV_TIMEOUT_SECONDS = 1800
 
 
@@ -158,6 +157,39 @@ def freeze_dev_deadline(directory: Path) -> None:
     path.write_text(text)
 
 
+async def dataset_tasks(manifest: dict) -> list[TaskConfig]:
+    """Resolve the suite before local filtering. Git tasks have a path, not a package name."""
+    suite = manifest["suite"]
+    expected = DATASETS[suite]
+    if manifest.get("dataset") != expected:
+        raise ValueError(f"{suite} 评测要求固定数据集 {expected}")
+    name, version = expected.rsplit("@", 1)
+    selection = manifest.get("selection")
+    if suite == "full":
+        if selection != "all":
+            raise ValueError("完整基准必须选择全部任务")
+        configs = await DatasetConfig(name=name, version=version).get_task_configs()
+        return sorted(configs, key=lambda config: str(config.get_task_id()))
+
+    if (
+        not isinstance(selection, list)
+        or not selection
+        or not all(isinstance(task, str) and task for task in selection)
+        or len(set(selection)) != len(selection)
+        or not re.fullmatch(r"[0-9a-f]{40}", manifest.get("gitCommit", ""))
+    ):
+        raise ValueError("开发基准必须列出唯一任务 ID 并固定 Git 提交")
+    configs = await DatasetConfig(
+        name=name, version=version, task_names=selection
+    ).get_task_configs()
+    by_name = {config.get_task_id().get_name(): config for config in configs}
+    if len(configs) != len(selection) or set(by_name) != set(selection):
+        raise ValueError("开发基准解析结果与固定任务清单不一致")
+    if any(config.git_commit_id != manifest["gitCommit"] for config in configs):
+        raise ValueError("开发基准任务的 Git 提交已改变")
+    return [by_name[task_id] for task_id in selection]
+
+
 async def resolve_task_sources(configs, suite, requested_task_ids):
     if suite == "smoke":
         return [(i, config, config.get_local_path()) for i, config in enumerate(configs)]
@@ -165,7 +197,7 @@ async def resolve_task_sources(configs, suite, requested_task_ids):
     selected = [
         (i, config)
         for i, config in enumerate(configs)
-        if not requested_task_ids or config.name in requested_task_ids
+        if not requested_task_ids or config.get_task_id().get_name() in requested_task_ids
     ]
     downloads = await JobPlan.cache_tasks([config for _, config in selected])
     return [(i, config, downloads[config.get_task_id()].path) for i, config in selected]
@@ -263,14 +295,7 @@ async def prepare(args) -> Path:
             for task in manifest["tasks"]
         ]
     else:
-        if manifest.get("dataset") != f"{DATASET}@{DATASET_VERSION}":
-            raise ValueError("只支持固定 Terminal-Bench 4.0.0 数据集")
-        configs = await DatasetConfig(name=DATASET, version=DATASET_VERSION).get_task_configs()
-        configs.sort(key=lambda config: str(config.get_task_id()))
-        if suite == "dev":
-            configs = configs[:10]
-        if suite == "dev" and len(configs) != 10:
-            raise ValueError("开发集必须解析出十个任务")
+        configs = await dataset_tasks(manifest)
     requested_task_ids = list(dict.fromkeys(getattr(args, "task_id", []) or []))
     task_selection = "subset" if requested_task_ids else "canonical"
     tasks = []
@@ -344,7 +369,9 @@ async def prepare(args) -> Path:
                 }
     if not math.isfinite(args.pass_threshold):
         raise ValueError("奖励阈值必须是有限数值")
-    attempts = args.attempts or {"smoke": 1, "dev": 3, "full": 5}[suite]
+    attempts = args.attempts or manifest.get("attempts", 1)
+    if type(attempts) is not int or attempts <= 0:
+        raise ValueError("任务清单的 attempts 必须是正整数")
     slots = [
         {
             "slotId": str(uuid4()),

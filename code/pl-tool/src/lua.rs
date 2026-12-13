@@ -5,7 +5,7 @@ mod progress;
 use any_agent::{
     binding::{BindingError, ToolCallPolicy, prepare_registration},
     context::{ContextContent, OpaquePayload, ResourceAccess},
-    control::{ProgramTiming, ProgramWake, discover_tools::binding_kind},
+    control::{ProgramTiming, ProgramWake, api::binding_kind},
     model::ToolPresentationContract,
     thread::{TaskAccess, ThreadError, ToolOutcome},
     tool::{
@@ -404,7 +404,7 @@ mod tests {
     #[tokio::test]
     async fn discovered_call_form_round_trips_a_native_tool_name() {
         use super::{BindingKind, ExecInput, ToolDefinition};
-        use any_agent::control::discover_tools::call_form;
+        use any_agent::control::api::call_form;
         use pl_tool_lua::{Binding, CallFailure, ToolHost};
         use serde_json::{Value, json};
 

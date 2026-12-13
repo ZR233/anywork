@@ -69,8 +69,8 @@ impl Probe {
                     &[RealtimeToolCall {
                         item_id: &call_id,
                         call_id: &call_id,
-                        name: "discover_tools",
-                        arguments: serde_json::json!({"op":"details","ids": ids}).to_string(),
+                        name: "api",
+                        arguments: serde_json::json!({"full":true,"ids": ids}).to_string(),
                     }],
                 )),
             ),
@@ -117,11 +117,11 @@ impl Probe {
             .iter()
             .find(|record| {
                 record.turn_id.as_deref() == Some(self.turn.as_str())
-                    && matches!(&record.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "discover_tools")
+                    && matches!(&record.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "api")
             })
-            .context("missing committed discover_tools result")?;
+            .context("missing committed api result")?;
         let [ContextContent::Text { text }] = result.content.as_slice() else {
-            anyhow::bail!("unexpected discover_tools result: {:?}", result.content);
+            anyhow::bail!("unexpected api result: {:?}", result.content);
         };
         let discovery: Discovery = serde_json::from_str(text)?;
         let mut reported = discovery

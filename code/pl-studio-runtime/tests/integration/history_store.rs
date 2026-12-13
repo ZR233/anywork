@@ -1225,7 +1225,7 @@ async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> 
         &run.to_string(),
         Some("turn"),
         "discover",
-        "discover_tools",
+        "api",
         "declaration",
         meta,
         json!({}),

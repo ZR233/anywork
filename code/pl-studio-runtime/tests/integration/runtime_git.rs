@@ -19,7 +19,7 @@ fn turn(script: &mut Vec<Step>, prompt: &str, actions: &[(&str, Value, &str)]) {
     script.push(support::prompt_step(
         prompt,
         script.len(),
-        support::tool_reply("discover_tools", &id, json!({"op":"details","ids":ids})),
+        support::tool_reply("api", &id, json!({"full":true,"ids":ids})),
     ));
     for (i, (name, args, expected)) in actions.iter().enumerate() {
         let next = format!("{prompt}-{i}");

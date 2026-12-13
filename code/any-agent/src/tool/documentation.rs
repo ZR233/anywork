@@ -110,7 +110,7 @@ const BLOCK_BYTES: usize = 768;
 const REFERENCE_BYTES: usize = 4096;
 const HEADING: &str = "Current resident Lua interfaces (compact). This reference supersedes earlier resident references. Use known valid calls directly. Query details only for missing parameters or constraints.\n";
 const OMISSION: &str =
-    "Some resident references were omitted for space. Find them with discover_tools as needed.\n";
+    "Some resident references were omitted for space. Find them with api as needed.\n";
 
 /// Renders bounded hints from the frozen resident declarations. Discovery keeps the full schemas.
 pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<String> {
@@ -131,26 +131,26 @@ pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<Stri
                 ProgramExecution::Spawned => "spawned",
             };
             let call = format!("\nid: {}\ncall: {}\n", doc.id, doc.call);
-            let index = format!("{call}For missing parameters, use discover_tools details by ID.\n");
+            let index = format!("{call}For missing parameters, use api with full=true by ID.\n");
             let header = format!(
                 "{call}summary: {}\nexecution: {execution}; parallel: {}\n",
                 entry.declaration.definition.summary(), doc.parallel
             );
             let (hint, expanded) = match doc.input {
                 LuaInput::Json { schema } => (
-                    "Complex input; use discover_tools details for this ID before using unfamiliar arguments.\n".into(),
-                    object_signature(schema).map(|signature| format!("args: {signature}\n")),
+                    "Complex input; use api with full=true for this ID before using unfamiliar arguments.\n".into(),
+                    object_signature(schema, true).map(|signature| format!("args: {signature}\n")),
                 ),
                 LuaInput::Text => ("input: raw text\n".into(), None),
                 LuaInput::Grammar { syntax, definition } => (
-                    format!("input: raw {syntax} grammar; use details for unfamiliar syntax.\n"),
+                    format!("input: raw {syntax} grammar. Use api with full=true for unfamiliar syntax.\n"),
                     Some(format!("input: raw {syntax} grammar\n{definition}\n")),
                 ),
             };
             let mut detailed = format!("{header}{}", expanded.as_ref().unwrap_or(&hint));
             if let Some(schema) = doc.output_schema {
                 let output = value_signature(schema)
-                    .or_else(|| object_signature(schema))
+                    .or_else(|| object_signature(schema, true))
                     .unwrap_or_else(|| "See details for the full result schema.".into());
                 writeln!(detailed, "returns: {output}").expect("writing to String");
             }
@@ -189,7 +189,17 @@ pub fn render_resident_reference(catalog: &[ProgramCatalogEntry]) -> Option<Stri
     Some(text)
 }
 
-fn object_signature(schema: &Map<String, Value>) -> Option<String> {
+/// Keep API hints bounded and use the same type rules as the resident reference.
+pub(crate) fn signature(definition: &ToolDefinition) -> Option<String> {
+    match definition.input() {
+        InputFormat::JsonSchema(schema) => object_signature(schema.as_object()?, false),
+        InputFormat::Text => Some("text".into()),
+        InputFormat::Grammar { syntax, .. } => Some(format!("raw {syntax} grammar")),
+    }
+    .filter(|s| s.len() <= BLOCK_BYTES)
+}
+
+fn object_signature(schema: &Map<String, Value>, descriptions: bool) -> Option<String> {
     if schema.get("type")?.as_str()? != "object"
         || !schema.keys().all(|key| {
             matches!(
@@ -198,6 +208,7 @@ fn object_signature(schema: &Map<String, Value>) -> Option<String> {
                     | "title"
                     | "description"
                     | "$schema"
+                    | "$defs"
                     | "properties"
                     | "required"
                     | "additionalProperties"
@@ -206,7 +217,11 @@ fn object_signature(schema: &Map<String, Value>) -> Option<String> {
     {
         return None;
     }
-    let properties = schema.get("properties")?.as_object()?;
+    let empty = Map::new();
+    let properties = match schema.get("properties") {
+        Some(value) => value.as_object()?,
+        None => &empty,
+    };
     let required = match schema.get("required") {
         Some(value) => value.as_array()?.as_slice(),
         None => &[],
@@ -228,7 +243,24 @@ fn object_signature(schema: &Map<String, Value>) -> Option<String> {
         .into_iter()
         .map(|(name, value)| {
             let field = value.as_object()?;
-            let signature = value_signature(field)?;
+            // Resolve only direct local scalar definitions. Nested and recursive schemas
+            // keep the full declaration as the single source of constraints.
+            let shape = match field.get("$ref") {
+                Some(reference)
+                    if field
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "$ref" | "title" | "description")) =>
+                {
+                    let key = reference.as_str()?.strip_prefix("#/$defs/")?;
+                    if key.contains(['/', '~']) {
+                        return None;
+                    }
+                    schema.get("$defs")?.get(key)?.as_object()?
+                }
+                Some(_) => return None,
+                None => field,
+            };
+            let signature = value_signature(shape)?;
             let optional = if required.iter().any(|item| item.as_str() == Some(name)) {
                 ""
             } else {
@@ -244,6 +276,7 @@ fn object_signature(schema: &Map<String, Value>) -> Option<String> {
             };
             let description = field
                 .get("description")
+                .filter(|_| descriptions)
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -380,8 +413,30 @@ mod tests {
             execution: ExecutionMode::Awaited,
             exposure: ToolExposure::Program { parallel: true },
             documentation: ToolDocumentation::Resident,
+            group: "builtin".into(),
             required_review_report: false,
         }
+    }
+
+    #[test]
+    fn api_hints_handle_unit_inputs_and_local_enums_without_expanding_arbitrary_refs() {
+        let hint = |schema| signature(&entry("probe", schema).declaration.definition);
+        let status = json!({"type":"object","additionalProperties":false});
+        assert_eq!(hint(status).as_deref(), Some("{} (closed)"));
+        let mut query = json!({
+            "type":"object", "additionalProperties":false, "required":["operation"],
+            "properties":{"operation":{"$ref":"#/$defs/Operation","description":"Full guidance"}},
+            "$defs":{"Operation":{"type":"string","enum":["hover","goToDefinition"]}}
+        });
+        assert_eq!(
+            hint(query.clone()).as_deref(),
+            Some(r#"{operation: string enum=["hover","goToDefinition"]} (closed)"#)
+        );
+        query["properties"]["operation"]["pattern"] = json!("hover");
+        assert_eq!(hint(query.clone()), None);
+        query["properties"]["operation"] = json!({"$ref":"#/$defs/Operation"});
+        query["$defs"]["Operation"] = json!({"$ref":"#/$defs/Operation"});
+        assert_eq!(hint(query), None);
     }
 
     #[test]
@@ -442,7 +497,7 @@ mod tests {
         );
         assert!(blocks.iter().any(|block| block.contains(&"界".repeat(175))));
         for block in blocks.iter().filter(|block| !block.contains("args: ")) {
-            assert!(block.contains("use discover_tools details"));
+            assert!(block.contains("use api with full=true"));
             assert!(!block.contains('界'));
         }
         assert!(!text.contains("^x$"));
@@ -451,7 +506,7 @@ mod tests {
     #[test]
     fn oversized_index_does_not_hide_other_tools_or_change_discovery() {
         use crate::{
-            control::discover_tools::{DiscoveryInput, discover},
+            control::api::{ApiInput, discover},
             tool::opaque::ToolCatalogEntry,
         };
 
@@ -470,8 +525,10 @@ mod tests {
         assert!(reference.len() <= REFERENCE_BYTES);
 
         let result = discover(
-            DiscoveryInput::Details {
-                ids: vec![long_id.clone()],
+            ApiInput {
+                full: true,
+                ids: Some(vec![long_id.clone()]),
+                ..Default::default()
             },
             &[ToolCatalogEntry {
                 instance_id: uuid::Uuid::new_v4(),

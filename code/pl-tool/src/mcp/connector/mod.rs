@@ -432,12 +432,12 @@ impl ConnectedMcp {
     }
 
     pub async fn list_tools(&self) -> Result<Vec<Tool>> {
-        self.discover_tools()
+        self.list_uncached_tools()
             .await
             .map_err(|error| connection_error("tools/list", error))
     }
 
-    pub(crate) async fn discover_tools(&self) -> std::result::Result<Vec<Tool>, ServiceError> {
+    pub(crate) async fn list_uncached_tools(&self) -> std::result::Result<Vec<Tool>, ServiceError> {
         if self.closing.load(Ordering::Acquire) {
             return Err(ServiceError::TransportClosed);
         }

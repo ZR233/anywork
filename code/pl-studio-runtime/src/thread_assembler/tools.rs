@@ -243,7 +243,6 @@ impl StudioThreadTools {
             self.capabilities.lsp,
             registry,
             paths,
-            host_workspace_tools::LspReadiness::ReadyOnly,
         )
         .await?;
         Ok(self)
@@ -405,6 +404,7 @@ impl WorkspaceRegistrationSink<'_> {
         } = prepared;
         let mut registration = registration
             .attach(ToolHandle::new(author))
+            .with_group(metadata.domain.group())
             .with_documentation(metadata.documentation);
         if let Some(contract) = metadata.presentation {
             registration =
@@ -453,13 +453,7 @@ mod tests {
                 .iter()
                 .map(|tool| tool.tool_id.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "discover_tools",
-                "return_control_now",
-                "run_code",
-                "task",
-                "wait"
-            ]
+            ["api", "return_control_now", "run_code", "task", "wait"]
         );
         let call = ModelToolCall {
             call_id: id.into(),
@@ -872,8 +866,8 @@ mod tests {
             let attempt = request.attempt_id.clone();
             let (tool, args) = match attempt.as_str() {
                 "root" | "child" | "review" => (
-                    "discover_tools",
-                    json!({"op":"details","ids":["apply_patch","show_files","view_image","request_user_input","submit_report"]}),
+                    "api",
+                    json!({"full":true,"ids":["apply_patch","show_files","view_image","request_user_input","submit_report"]}),
                 ),
                 "direct-patch" => (
                     "apply_patch",
@@ -970,7 +964,7 @@ mod tests {
                 }
                 thread.register_tools(tools.into_registrations()).await?;
                 step(&thread, attempt).await?;
-                let data = control_data(&thread, attempt, "discover_tools")?;
+                let data = control_data(&thread, attempt, "api")?;
                 assert_eq!(
                     data["unavailableIds"],
                     match attempt {

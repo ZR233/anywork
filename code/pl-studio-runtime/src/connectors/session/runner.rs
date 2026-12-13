@@ -250,13 +250,7 @@ mod tests {
             tools.sort_unstable();
             assert_eq!(
                 tools,
-                [
-                    "discover_tools",
-                    "return_control_now",
-                    "run_code",
-                    "task",
-                    "wait"
-                ]
+                ["api", "return_control_now", "run_code", "task", "wait"]
             );
         }
         assert!(session_dir.join("current.json").is_file());

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use any_agent::thread::AgentHost;
 use tokio_util::sync::CancellationToken;
 
-use crate::studio::runtime::acp_workspace_tools::{AcpMcpCatalogSnapshot, WorkspaceTools};
+use super::{acp_workspace_tools::WorkspaceTools, catalog_sources::CatalogSources};
 use crate::studio::thread_factory::mcp::ThreadMcpOwner;
 use crate::thread_assembler::StudioAgentHost;
 
@@ -23,7 +23,7 @@ const CATALOG_RETRY_BACKOFF: [std::time::Duration; 5] = [
 
 /// Why the installer woke up.
 enum Wake {
-    /// A new MCP generation or configuration change published a new target.
+    /// An MCP generation or LSP readiness change published a new target.
     Target,
     /// The bounded retry timer fired for the target that already failed.
     Retry,
@@ -46,7 +46,7 @@ fn retry_backoff(failures: usize) -> Option<std::time::Duration> {
 /// A `Wake::Target` always starts a full budget. A retry timer that won the `select` while a
 /// publish landed is also a new target, which is why the reason alone is never trusted: any
 /// advanced version resets the budget for the target it describes.
-fn adopt_wake(wake: &Wake, observed: u64, last_observed: u64, failures: usize) -> (u64, usize) {
+fn adopt_wake<T: Eq>(wake: &Wake, observed: T, last_observed: T, failures: usize) -> (T, usize) {
     if matches!(wake, Wake::Target) || observed != last_observed {
         (observed, 0)
     } else {
@@ -54,7 +54,7 @@ fn adopt_wake(wake: &Wake, observed: u64, last_observed: u64, failures: usize) -
     }
 }
 
-/// Reinstalls a member's whole Program catalog when its MCP generation changes.
+/// Reinstalls a member's whole Program catalog on MCP generation or LSP readiness changes.
 ///
 /// Exactly one of these runs per physical instance. It holds no resources, publication or
 /// Program lock while it builds a catalog, and it rechecks the physical incarnation and the
@@ -63,40 +63,50 @@ pub(super) struct AcpCatalogInstaller {
     workspace: Arc<WorkspaceTools>,
     host: Arc<StudioAgentHost>,
     program_owner: AgentHost,
-    owner: Arc<ThreadMcpOwner>,
+    owner: Option<Arc<ThreadMcpOwner>>,
     cancellation: CancellationToken,
 }
 
 impl AcpCatalogInstaller {
-    pub(super) fn new(
-        workspace: Arc<WorkspaceTools>,
-        catalog: AcpMcpCatalogSnapshot,
-        host: Arc<StudioAgentHost>,
-        program_owner: AgentHost,
-        cancellation: CancellationToken,
-    ) -> Self {
-        Self {
-            workspace,
-            host,
-            program_owner,
-            owner: catalog.owner,
-            cancellation,
+    /// Subscribe before assembly so transitions racing the initial lease read are observed.
+    pub(super) fn subscribe(
+        workspace: &Arc<WorkspaceTools>,
+        host: &Arc<StudioAgentHost>,
+        program_owner: &AgentHost,
+        cancellation: &CancellationToken,
+    ) -> Option<(Self, CatalogSources)> {
+        let mcp = workspace.mcp_catalog().map(|(catalog, _)| catalog);
+        let lsp = workspace
+            .binding
+            .lsp
+            .as_ref()
+            .map(|lsp| lsp.lease.subscribe_tool_readiness());
+        if mcp.is_none() && lsp.is_none() {
+            return None;
         }
-    }
-
-    /// The receiver was subscribed by the caller before the first lease was read.
-    pub(super) fn spawn(
-        self,
-        changes: tokio::sync::watch::Receiver<u64>,
-    ) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(self.run(changes))
+        let changes = CatalogSources {
+            mcp: mcp.as_ref().map(|c| c.changes.clone()),
+            lsp,
+        };
+        Some((
+            Self {
+                workspace: workspace.clone(),
+                host: host.clone(),
+                program_owner: program_owner.clone(),
+                owner: mcp.map(|c| c.owner),
+                cancellation: cancellation.clone(),
+            },
+            changes,
+        ))
     }
 
     /// Whether this installer may still install for the same physical instance.
     fn admits(&self) -> bool {
         !self.cancellation.is_cancelled()
-            && !self.owner.cancellation().is_cancelled()
-            && self.owner.is_current_incarnation()
+            && !self.workspace.closed.is_cancelled()
+            && self.owner.as_ref().is_none_or(|owner| {
+                !owner.cancellation().is_cancelled() && owner.is_current_incarnation()
+            })
     }
 
     /// Waits until this installer may (re)install something.
@@ -107,18 +117,14 @@ impl AcpCatalogInstaller {
     /// The reason reported here is not proof by itself: `run` confirms it against the watch
     /// version it consumes, because a publish that lands while this select is polling Pending is
     /// still a coalesced new target even when the timer branch wins.
-    async fn wait(
-        &self,
-        changes: &mut tokio::sync::watch::Receiver<u64>,
-        failures: usize,
-    ) -> Option<Wake> {
+    async fn wait(&self, changes: &mut CatalogSources, failures: usize) -> Option<Wake> {
         let Some(backoff) = retry_backoff(failures) else {
             // No failure yet, or the bounded retries are exhausted: the retained error and the
             // last successfully installed catalog stay until a new target arrives.
             return tokio::select! {
                 biased;
                 () = self.cancellation.cancelled() => None,
-                changed = changes.changed() => changed.ok().map(|()| Wake::Target),
+                changed = changes.changed() => changed.then_some(Wake::Target),
             };
         };
         let wait = tokio::time::sleep(backoff);
@@ -127,19 +133,19 @@ impl AcpCatalogInstaller {
             biased;
             () = self.cancellation.cancelled() => None,
             // A newer target supersedes the pending retry and installs without waiting it out.
-            changed = changes.changed() => changed.ok().map(|()| Wake::Target),
+            changed = changes.changed() => changed.then_some(Wake::Target),
             () = &mut wait => self.admits().then_some(Wake::Retry),
         }
     }
 
-    async fn run(self, mut changes: tokio::sync::watch::Receiver<u64>) {
+    pub(super) async fn run(self, mut changes: CatalogSources) {
         let mut retained: Option<String> = None;
         let mut failures: usize = 0;
         // Catalog signal version consumed by the last install attempt. It starts at the version
         // this installer was subscribed with: `HostMcp::launch` already built the initial catalog
         // from the lease, while anything announced afterwards stays unobserved here and still
         // wakes the first `wait`.
-        let mut last_observed = *changes.borrow();
+        let mut last_observed = changes.current();
         loop {
             let Some(wake) = self.wait(&mut changes, failures).await else {
                 break;
@@ -149,7 +155,7 @@ impl AcpCatalogInstaller {
             // timer can then win that race; the observed version closes the window that the wake
             // reason alone leaves open, so a coalesced target is never marked as seen while still
             // being treated as a retry of the failed one.
-            let observed = *changes.borrow_and_update();
+            let observed = changes.read_and_mark();
             // A new target owns a full retry budget: what a previous target spent says nothing
             // about it. The lease read below still resolves the latest desired state, so coalesced
             // wakes cannot lose the final target.
@@ -157,19 +163,14 @@ impl AcpCatalogInstaller {
             if !self.admits() {
                 break;
             }
-            let lease = match self.owner.catalog_lease().await {
-                Ok(lease) => lease,
-                Err(_) => {
-                    // A worker still settling is not a lost update: the next published frame
-                    // wakes this same installer again.
-                    if !self.admits() {
-                        break;
-                    }
-                    continue;
+            if let Some(owner) = &self.owner {
+                // A settling MCP worker can publish a fresh lease later. Its last frozen
+                // generation must not block a change to unrelated LSP operations.
+                if let Ok(lease) = owner.catalog_lease().await
+                    && !self.workspace.install_mcp_lease(owner, lease)
+                {
+                    break;
                 }
-            };
-            if !self.workspace.install_mcp_lease(&self.owner, lease) || !self.admits() {
-                break;
             }
             // Building the catalog awaits without holding any resource or publication lock.
             let catalog = crate::studio::runtime::acp_host_mcp::program_catalog(
@@ -177,6 +178,9 @@ impl AcpCatalogInstaller {
                 Some(&self.workspace),
             )
             .await;
+            if changes.current() != observed {
+                continue;
+            }
             let catalog = match catalog {
                 Ok(catalog) => catalog,
                 Err(error) => {
@@ -185,7 +189,7 @@ impl AcpCatalogInstaller {
                     retained = Some(error.to_string());
                     failures = failures.saturating_add(1);
                     tracing::warn!(
-                        thread_id = %self.owner.thread_id,
+                        thread_id = %self.host.identity.thread_id.as_str(),
                         %error,
                         failures,
                         "failed to build the ACP Program catalog"
@@ -208,7 +212,7 @@ impl AcpCatalogInstaller {
                     retained = Some(error.to_string());
                     failures = failures.saturating_add(1);
                     tracing::warn!(
-                        thread_id = %self.owner.thread_id,
+                        thread_id = %self.host.identity.thread_id.as_str(),
                         %error,
                         failures,
                         "failed to install the ACP Program catalog"
@@ -219,7 +223,7 @@ impl AcpCatalogInstaller {
         if let Some(error) = retained {
             // Never reset to success: the close path keeps the real install failure visible.
             tracing::warn!(
-                thread_id = %self.owner.thread_id,
+                thread_id = %self.host.identity.thread_id.as_str(),
                 %error,
                 "ACP catalog installer stopped with a retained failure"
             );

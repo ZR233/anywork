@@ -53,8 +53,8 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
     let page = |id: &str, cursor: Option<&str>| {
         call(
             id,
-            "discover_tools",
-            json!({"op":"list","limit":1,"cursor":cursor}),
+            "api",
+            json!({"query":"lookup","limit":1,"cursor":cursor}),
         )
     };
     next_step(&mut steps)
@@ -72,8 +72,8 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
             page("next", Some(cursor)),
             call(
                 "details",
-                "discover_tools",
-                json!({"op":"details","ids":["hidden.lookup","missing.lookup"]}),
+                "api",
+                json!({"full":true,"ids":["hidden.lookup","missing.lookup"]}),
             ),
         ])
         .unwrap();
@@ -161,7 +161,7 @@ async fn frozen_program_docs_track_eligible_declarations_not_instances() {
         };
         let mut registrations = vec![
             control,
-            discover_tools::register().unwrap(),
+            api::register().unwrap(),
             probe("read", ToolDocumentation::Resident, &authority),
             probe(
                 "query",
@@ -193,9 +193,7 @@ async fn frozen_program_docs_track_eligible_declarations_not_instances() {
     authority.revoke();
     assert_eq!(render_resident_reference(&plan.program_catalog()), sdk);
     assert!(render_resident_reference(&registry.freeze().program_catalog()).is_none());
-    registry
-        .replace(vec![discover_tools::register().unwrap()])
-        .unwrap();
+    registry.replace(vec![api::register().unwrap()]).unwrap();
     assert!(registry.freeze().program_catalog().is_empty());
     drop(excluded);
     drop(plan);
@@ -288,8 +286,8 @@ async fn unpublished_catalog_changes_do_not_discard_a_prepared_model_request() {
     let details = |call_id| {
         call(
             call_id,
-            "discover_tools",
-            json!({"op":"details","ids":["mcp__fixture_lookup"]}),
+            "api",
+            json!({"full":true,"ids":["mcp__fixture_lookup"]}),
         )
     };
     first.respond.send(vec![details("before-refresh")]).unwrap();

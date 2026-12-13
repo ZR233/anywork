@@ -25,7 +25,7 @@ impl ThreadBuiltin {
             Self::Exec => crate::exec::exec_definition(),
             Self::AskUser => crate::request_user_input::ask_user_tool_definition(),
             Self::Todo => crate::todo::todo_update_tool_definition(),
-            Self::Discover => any_agent::control::discover_tools::discover_tools_definition(),
+            Self::Discover => any_agent::control::api::api_definition(),
             Self::Note(kind) => kind.declaration(),
         }
     }

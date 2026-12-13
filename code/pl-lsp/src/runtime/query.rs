@@ -39,6 +39,7 @@ impl LspRuntimeRegistry {
             &value,
             &resolved.workspace_root,
             client.path_style(),
+            query.max_results.unwrap_or(usize::MAX),
         );
         Ok(LspQueryResult {
             success: true,

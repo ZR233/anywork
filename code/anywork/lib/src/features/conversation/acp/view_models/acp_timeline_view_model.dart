@@ -255,7 +255,7 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
                   ? literal!.substring(4)
                   : null);
           return const {
-            'anywork_discover_tools',
+            'anywork_api',
             'anywork_run_code',
             'anywork_task',
             'anywork_wait',

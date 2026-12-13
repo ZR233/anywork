@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 const MAX_TOOL_NAME_BYTES: usize = 64;
 /// Dedicated model-visible prefix reserved strictly for external MCP tools.
-use any_agent::control::discover_tools::EXTERNAL_MCP_PREFIX;
+use any_agent::control::api::EXTERNAL_MCP_PREFIX;
 
 pub(super) fn assign_exposed_tool_names<'a>(
     tools: impl IntoIterator<Item = (&'a str, &'a str)>,

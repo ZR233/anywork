@@ -11,7 +11,7 @@ pub(in crate::thread) enum UserCommand {
         oneshot::Sender<Result<(external::Admission, String), ThreadError>>,
     ),
     DiscoverExternal(
-        crate::control::discover_tools::DiscoveryInput,
+        crate::control::api::ApiInput,
         oneshot::Sender<Result<crate::tool::ToolOutput, ThreadError>>,
     ),
     /// Acknowledges the carried cursor, judges the join condition and reports the owner's facts.

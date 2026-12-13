@@ -74,7 +74,7 @@ pub fn native_tools(
 ) -> Vec<any_agent::tool::opaque::Registration> {
     [
         lua.registration().unwrap(),
-        any_agent::control::discover_tools::register().unwrap(),
+        any_agent::control::api::register().unwrap(),
         any_agent::control::task_control::register().unwrap(),
         any_agent::control::return_control_now::register().unwrap(),
         any_agent::control::wait::register().unwrap(),

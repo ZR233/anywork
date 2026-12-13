@@ -1,6 +1,6 @@
 //! Host-driven Program admission and acknowledged observation of the Thread inbox.
 use super::*;
-use crate::control::discover_tools::{DiscoveryInput, discover};
+use crate::control::api::{ApiInput, discover};
 use crate::tool::{ToolOutput, opaque::BindingExecution};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -147,10 +147,7 @@ impl AgentHost {
         }
     }
 
-    pub async fn discover_external(
-        &self,
-        input: DiscoveryInput,
-    ) -> Result<ToolOutput, ThreadError> {
+    pub async fn discover_external(&self, input: ApiInput) -> Result<ToolOutput, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.user_commands
             .send(UserCommand::DiscoverExternal(input, reply))
@@ -306,10 +303,7 @@ impl Owner {
             .ok_or(ThreadError::EventOriginalUnavailable)
     }
 
-    pub(super) fn discover_external(
-        &self,
-        input: DiscoveryInput,
-    ) -> Result<ToolOutput, ThreadError> {
+    pub(super) fn discover_external(&self, input: ApiInput) -> Result<ToolOutput, ThreadError> {
         self.check_external_open()?;
         let catalog = self
             .tools

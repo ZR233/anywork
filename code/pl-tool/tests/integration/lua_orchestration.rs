@@ -1140,11 +1140,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let exercise_discovery = family_size == 100;
         let done = || Reply::Sse(responses_text("checked", "final", FIXTURE_MODEL));
         let first_reply = if exercise_discovery {
-            response_call(
-                "search",
-                "discover_tools",
-                json!({"op":"list","query":"  MCP__FIXTURE__  "}),
-            )
+            response_call("search", "api", json!({"query":"  MCP__FIXTURE__  "}))
         } else {
             done()
         };
@@ -1160,7 +1156,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                     "run_code",
                     json!({"input": pl_provider_fixture::source_with_args(r#"
                     assert(json.decode(mcp.call("mcp__fixture__read", json.encode(args))) == '{"n":6}')
-                    assert(not pcall(function() tools.discover_tools({}) end))
+                    assert(not pcall(function() tools.api({}) end))
                     return "available before discovery"
                 "#, &json!({"n":6}))}),
                 ),
@@ -1171,9 +1167,9 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 2,
                 response_call(
                     "select",
-                    "discover_tools",
-                    json!({"op":"details","ids":[
-                        "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "discover_tools"
+                    "api",
+                    json!({"full":true,"ids":[
+                        "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "api"
                     ]}),
                 ),
             ),
@@ -1255,7 +1251,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let receipts: Vec<_> = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
-            .filter(|delivery| delivery.tool_id == "discover_tools")
+            .filter(|delivery| delivery.tool_id == "api")
             .map(|delivery| delivery.output.data().unwrap().clone())
             .collect();
         let [search, selection] = receipts.as_slice() else {
@@ -1266,12 +1262,9 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         assert_eq!(candidates.len(), 20);
         assert_eq!(
             candidates[0],
-            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(119))})
+            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(119)), "args":null, "call":r#"mcp.call("mcp__fixture__read", json_text)"#, "parallel":true})
         );
-        assert_eq!(
-            selection["unavailableIds"],
-            json!(["Fixture.read", "discover_tools"])
-        );
+        assert_eq!(selection["unavailableIds"], json!(["Fixture.read", "api"]));
         let tools = selection["tools"].as_array().unwrap();
         assert_eq!(
             tools
@@ -1317,7 +1310,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             );
             assert!(tools.iter().all(|tool| matches!(
                 tool["name"].as_str(),
-                Some("run_code" | "discover_tools" | "task" | "wait" | "return_control_now")
+                Some("run_code" | "api" | "task" | "wait" | "return_control_now")
             )));
         }
     }
@@ -1329,7 +1322,7 @@ async fn discovery_can_repeat_after_compaction_and_revoked_guidance_cannot_be_us
     use any_agent::thread::{ContextReplacementReason, ReplaceContext};
     use any_agent::tool::opaque::ToolAuthorization;
 
-    let select = |id| response_call(id, "discover_tools", json!({"op":"details","ids":["edit"]}));
+    let select = |id| response_call(id, "api", json!({"full":true,"ids":["edit"]}));
     let done = |id| Reply::Sse(responses_text("checked", id, FIXTURE_MODEL));
     let fixture = FixtureServer::start(vec![
         Step::prompt(RESPONSES, "Run the registered tool", 0, select("first")),
@@ -1374,7 +1367,7 @@ async fn discovery_can_repeat_after_compaction_and_revoked_guidance_cannot_be_us
         .unwrap()
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
-        .filter(|delivery| delivery.tool_id == "discover_tools")
+        .filter(|delivery| delivery.tool_id == "api")
         .map(|delivery| delivery.output.data().unwrap().clone())
         .collect();
     let [first, repeat, revoked] = receipts.as_slice() else {
@@ -1470,12 +1463,12 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
             model: host::Calls {
                 calls: [
                     (
-                        "discover_tools".into(),
-                        json!({"op":"details","ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
+                        "api".into(),
+                        json!({"full":true,"ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
                     ),
                     (
-                        "discover_tools".into(),
-                        json!({"op":"details","ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
+                        "api".into(),
+                        json!({"full":true,"ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
                             .to_string(),
                     ),
                     (
@@ -1543,7 +1536,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     let receipts: Vec<_> = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
-        .filter(|delivery| delivery.tool_id == "discover_tools")
+        .filter(|delivery| delivery.tool_id == "api")
         .map(|delivery| delivery.output.data().unwrap())
         .collect();
     let [search, selection] = receipts.as_slice() else {
@@ -1573,7 +1566,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     assert_eq!(excluded_calls.load(Ordering::SeqCst), 0);
     assert!(requests.lock().unwrap().iter().all(|request| {
         request.tools.iter().map(|tool| tool.tool_id.as_str()).eq([
-            "discover_tools",
+            "api",
             "return_control_now",
             "run_code",
             "task",

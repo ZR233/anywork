@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 1,
+  "runId": "39383a62-811c-4b98-b9ee-34c15c915095",
+  "recordedAt": "2026-12-13T08:35:57Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "swebench_multilingual@1.0",
+  "planHash": "c04b9bcfa13b633c23680b517585d14d97c8bf2edb052e0bf48b1d526f57aa8d",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/deepseek-flash",
+  "effort": "high",
+  "pricingTableVersion": "2026-12-12",
+  "note": "Tokio-4384 · Rust 跨模块类型约束 · DeepSeek Flash high · Codex 与 Anywk 各一次",
+  "taskIds": [
+    "tokio-rs__tokio-4384"
+  ],
+  "variants": [
+    {
+      "variant": "A",
+      "agent": "codex",
+      "version": "0.172.0",
+      "gitCommit": null,
+      "mode": null,
+      "connectionMode": "baseline",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 180306.824,
+        "p95": 180306.824
+      },
+      "tokens": {
+        "input": 1531766,
+        "cachedInput": 1487872,
+        "cacheWrite": null,
+        "output": 22737,
+        "reasoning": 8846,
+        "total": 1554503,
+        "cacheHitRate": 0.9713441870364011
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "0.049379832",
+        "knownReferenceUsd": "0.049379832",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 37,
+        "toolCalls": 56,
+        "toolErrorCalls": null,
+        "toolErrorRate": null,
+        "discoverToolsCalls": null,
+        "discoverListCalls": null,
+        "discoverDetailsCalls": null,
+        "redundantDiscoverCalls": null,
+        "discoverOnlyInferences": null,
+        "discoverOnlyInferenceRatio": null,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": null,
+        "runCodeCalls": null,
+        "compactionCount": null
+      },
+      "tasks": [
+        {
+          "taskId": "tokio-rs__tokio-4384",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 180306.824,
+          "tokens": {
+            "input": 1531766,
+            "cachedInput": 1487872,
+            "cacheWrite": null,
+            "output": 22737,
+            "reasoning": 8846,
+            "total": 1554503,
+            "cacheHitRate": 0.9713441870364011
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.049379832",
+            "knownReferenceUsd": "0.049379832",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 37,
+            "toolCalls": 56,
+            "toolErrorCalls": null,
+            "toolErrorRate": null,
+            "discoverToolsCalls": null,
+            "discoverListCalls": null,
+            "discoverDetailsCalls": null,
+            "redundantDiscoverCalls": null,
+            "discoverOnlyInferences": null,
+            "discoverOnlyInferenceRatio": null,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": null,
+            "runCodeCalls": null,
+            "compactionCount": null
+          }
+        }
+      ]
+    },
+    {
+      "variant": "B",
+      "agent": "anywork",
+      "version": "6.93.0",
+      "gitCommit": "6d70e07bd04d0cc3a0cffd7c1253812b37382be2",
+      "mode": "mode.auto",
+      "connectionMode": "direct",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 291095.33900000004,
+        "p95": 291095.33900000004
+      },
+      "tokens": {
+        "input": 1286232,
+        "cachedInput": 1255936,
+        "cacheWrite": null,
+        "output": 27606,
+        "reasoning": 19840,
+        "total": 1313838,
+        "cacheHitRate": 0.9764459288837473
+      },
+      "costs": {
+        "standardUsd": "0.024875808",
+        "knownStandardUsd": "0.024875808",
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "0.049751616",
+        "knownReferenceUsd": "0.049751616",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 34,
+        "toolCalls": 76,
+        "toolErrorCalls": 2,
+        "toolErrorRate": 0.02631578947368421,
+        "discoverToolsCalls": 1,
+        "discoverListCalls": 0,
+        "discoverDetailsCalls": 1,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 1,
+        "discoverOnlyInferenceRatio": 0.029411764705882353,
+        "discoverCostShare": 0.016057046267602643,
+        "discoverThenRunCodePairs": 1,
+        "runCodeCalls": 32,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "tokio-rs__tokio-4384",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 291095.33900000004,
+          "tokens": {
+            "input": 1286232,
+            "cachedInput": 1255936,
+            "cacheWrite": null,
+            "output": 27606,
+            "reasoning": 19840,
+            "total": 1313838,
+            "cacheHitRate": 0.9764459288837473
+          },
+          "costs": {
+            "standardUsd": "0.024875808",
+            "knownStandardUsd": "0.024875808",
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.049751616",
+            "knownReferenceUsd": "0.049751616",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 34,
+            "toolCalls": 76,
+            "toolErrorCalls": 2,
+            "toolErrorRate": 0.02631578947368421,
+            "discoverToolsCalls": 1,
+            "discoverListCalls": 0,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 1,
+            "discoverOnlyInferenceRatio": 0.029411764705882353,
+            "discoverCostShare": 0.016057046267602643,
+            "discoverThenRunCodePairs": 1,
+            "runCodeCalls": 32,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": [
+    {
+      "left": "A",
+      "right": "B",
+      "nTasks": 1,
+      "missingPairs": 0,
+      "meanRewardDifference": 0.0,
+      "interval95": [
+        0.0,
+        0.0
+      ],
+      "stableConclusionAllowed": false
+    }
+  ]
+}

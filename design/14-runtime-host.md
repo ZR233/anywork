@@ -138,7 +138,7 @@ Thread Owner 管理 Program、Process 与普通业务调用的任务事实、准
 | `run_code` 已受理 | 提交原 call ID 的回执，保持 Program 活跃唤醒源并按需继续等待。 |
 | `wait({delayMs, reason?})` 已受理 | 提交原 call ID 的被动回执，登记一次性 `ephemeral_wake_timer`，无其它活跃事件时挂起至到期并投递 `timer_fired`。 |
 | `return_control_now({})` 已受理 | 提交原 call ID 的被动回执并标记提前结束本轮，即使仍有活跃 Program、定时或 `WakeLease` 亦在原 Join 结束判定中提前退出 Turn 并交还控制权。不是等待或结束 Step 的工具。 |
-| `run_code` 未受理、`discover_tools` 或 `task` 操作结果、工具调用错误 | 提交配对结果并标记下一 Step 就绪。 |
+| `run_code` 未受理、`api` 或 `task` 操作结果、工具调用错误 | 提交配对结果并标记下一 Step 就绪。 |
 | Program 终态、`task_tick`、未被 Lua 消费的独立进程终态、`timer_fired` | 通过 Inbox 唤醒。 |
 | 普通子工具完成、活跃 Lua 等待者收到进程结果、审批或用户回答 | 恢复原协程。 |
 | 流式输出、进度、普通 GUI 与保存通知 | 更新相应观察事实。 |

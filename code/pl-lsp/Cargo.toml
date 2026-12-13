@@ -19,3 +19,6 @@ percent-encoding = { workspace = true }
 pl-remote-helper = { workspace = true }
 lsp-server = { workspace = true }
 tokio-util = { workspace = true, features = ["io-util", "rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

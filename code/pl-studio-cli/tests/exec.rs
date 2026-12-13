@@ -499,13 +499,7 @@ fn assert_native_model_tools(requests: &[RecordedRequest]) {
         names.sort_unstable();
         assert_eq!(
             names,
-            [
-                "discover_tools",
-                "return_control_now",
-                "run_code",
-                "task",
-                "wait"
-            ]
+            ["api", "return_control_now", "run_code", "task", "wait"]
         );
     }
 }
@@ -1357,9 +1351,9 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             child_input.as_str(),
             0,
             native_tool(
-                "discover_tools",
+                "api",
                 "child-discover",
-                json!({"op":"details","ids": ["skills_list", "skill_view"]}),
+                json!({"full":true,"ids": ["skills_list", "skill_view"]}),
             ),
         ),
         Step::tool_output(
@@ -1391,9 +1385,9 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             PROMPT,
             0,
             native_tool(
-                "discover_tools",
+                "api",
                 "root-discover",
-                json!({"op":"details","ids": ["skills_list", "skill_view", "spawn_agent"]}),
+                json!({"full":true,"ids": ["skills_list", "skill_view", "spawn_agent"]}),
             ),
         ),
         Step::tool_output(
@@ -2282,9 +2276,9 @@ async fn native_agent_once_fixture(
             PROMPT,
             0,
             native_tool(
-                "discover_tools",
+                "api",
                 "discover-once",
-                json!({"op":"details","ids":["agent_once"]}),
+                json!({"full":true,"ids":["agent_once"]}),
             ),
         ),
         Step::tool_output(
