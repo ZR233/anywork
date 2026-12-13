@@ -49,6 +49,10 @@ Use relevant quality skills when available, without assuming every specialty is
 installed or loading them all for a small question.
 
 Choose checks for the changed behavior using the same toolchain, platform and
-feature selection as the analysis. Preserve lockfiles and repository build
+feature selection as the analysis. When a focused test already builds the
+affected target, consider going straight to it. Check for pending Cargo jobs
+before queuing another build in the same target directory, even within one
+session. Reuse their results and continue independent work while they run.
+Preserve lockfiles and repository build
 entry points. Report source locations, actual evidence and inactive/unverified
 branches; semantic navigation is not a replacement for compilation or tests.
