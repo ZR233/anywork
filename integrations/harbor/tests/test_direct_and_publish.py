@@ -539,6 +539,7 @@ def test_publish_sanitized_history_report_and_site_build_end_to_end(tmp_path):
     index = json.loads((pages_out / "benchmarks/data/index.json").read_text(encoding="utf-8"))
     assert len(index["runs"]) == 1
     assert index["runs"][0]["runId"] == "bench-run-20261211"
+    assert index["runs"][0]["taskIds"] == ["task-alpha"]
     assert "tasks" not in index["runs"][0]["variants"][0]
     detail = json.loads(
         (pages_out / "benchmarks/data/runs/bench-run-20261211.json").read_text(encoding="utf-8")

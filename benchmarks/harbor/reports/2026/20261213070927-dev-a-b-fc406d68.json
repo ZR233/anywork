@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 1,
+  "runId": "fc406d68-2410-48ea-a676-d472631141f0",
+  "recordedAt": "2026-12-13T07:09:27Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "swebench_multilingual@1.0",
+  "planHash": "cd88daf3cc400a8a8fdf03d2361cb922d9e1a7a22caa51051df51e489083fa50",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/deepseek-flash",
+  "effort": "high",
+  "pricingTableVersion": "2026-12-12",
+  "note": "Axum 多模块 Rust 单题 · DeepSeek Flash high · Codex 与 Anywk 各 1/1。同一题面，限时 1800 秒，解题时仅开放模型服务，无额外 LSP 提示，费用按统一参考价折算。",
+  "taskIds": [
+    "tokio-rs__axum-1730"
+  ],
+  "variants": [
+    {
+      "variant": "A",
+      "agent": "codex",
+      "version": "0.172.0",
+      "gitCommit": null,
+      "mode": null,
+      "connectionMode": "baseline",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 862549.354,
+        "p95": 862549.354
+      },
+      "tokens": {
+        "input": 9529946,
+        "cachedInput": 9416960,
+        "cacheWrite": null,
+        "output": 93278,
+        "reasoning": 60658,
+        "total": 9623224,
+        "cacheHitRate": 0.9881441091061797
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "0.20233116",
+        "knownReferenceUsd": "0.20233116",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 83,
+        "toolCalls": 110,
+        "toolErrorCalls": null,
+        "toolErrorRate": null,
+        "discoverToolsCalls": null,
+        "discoverListCalls": null,
+        "discoverDetailsCalls": null,
+        "redundantDiscoverCalls": null,
+        "discoverOnlyInferences": null,
+        "discoverOnlyInferenceRatio": null,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": null,
+        "runCodeCalls": null,
+        "compactionCount": null
+      },
+      "tasks": [
+        {
+          "taskId": "tokio-rs__axum-1730",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 862549.354,
+          "tokens": {
+            "input": 9529946,
+            "cachedInput": 9416960,
+            "cacheWrite": null,
+            "output": 93278,
+            "reasoning": 60658,
+            "total": 9623224,
+            "cacheHitRate": 0.9881441091061797
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.20233116",
+            "knownReferenceUsd": "0.20233116",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 83,
+            "toolCalls": 110,
+            "toolErrorCalls": null,
+            "toolErrorRate": null,
+            "discoverToolsCalls": null,
+            "discoverListCalls": null,
+            "discoverDetailsCalls": null,
+            "redundantDiscoverCalls": null,
+            "discoverOnlyInferences": null,
+            "discoverOnlyInferenceRatio": null,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": null,
+            "runCodeCalls": null,
+            "compactionCount": null
+          }
+        }
+      ]
+    },
+    {
+      "variant": "B",
+      "agent": "anywork",
+      "version": "6.93.0",
+      "gitCommit": "f75378803e1ba4daf3c05e7334bb610e3c64e817",
+      "mode": "mode.auto",
+      "connectionMode": "direct",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 646612.336,
+        "p95": 646612.336
+      },
+      "tokens": {
+        "input": 5555181,
+        "cachedInput": 5486336,
+        "cacheWrite": null,
+        "output": 75666,
+        "reasoning": 66071,
+        "total": 5630847,
+        "cacheHitRate": 0.9876070644682865
+      },
+      "costs": {
+        "standardUsd": "0.072185358",
+        "knownStandardUsd": "0.072185358",
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "0.144370716",
+        "knownReferenceUsd": "0.144370716",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 66,
+        "toolCalls": 115,
+        "toolErrorCalls": 5,
+        "toolErrorRate": 0.043478260869565216,
+        "discoverToolsCalls": 0,
+        "discoverListCalls": 0,
+        "discoverDetailsCalls": 0,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 0,
+        "discoverOnlyInferenceRatio": 0.0,
+        "discoverCostShare": 0.0,
+        "discoverThenRunCodePairs": 0,
+        "runCodeCalls": 65,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "tokio-rs__axum-1730",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 646612.336,
+          "tokens": {
+            "input": 5555181,
+            "cachedInput": 5486336,
+            "cacheWrite": null,
+            "output": 75666,
+            "reasoning": 66071,
+            "total": 5630847,
+            "cacheHitRate": 0.9876070644682865
+          },
+          "costs": {
+            "standardUsd": "0.072185358",
+            "knownStandardUsd": "0.072185358",
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.144370716",
+            "knownReferenceUsd": "0.144370716",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 66,
+            "toolCalls": 115,
+            "toolErrorCalls": 5,
+            "toolErrorRate": 0.043478260869565216,
+            "discoverToolsCalls": 0,
+            "discoverListCalls": 0,
+            "discoverDetailsCalls": 0,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 0,
+            "discoverOnlyInferenceRatio": 0.0,
+            "discoverCostShare": 0.0,
+            "discoverThenRunCodePairs": 0,
+            "runCodeCalls": 65,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": [
+    {
+      "left": "A",
+      "right": "B",
+      "nTasks": 1,
+      "missingPairs": 0,
+      "meanRewardDifference": 0.0,
+      "interval95": [
+        0.0,
+        0.0
+      ],
+      "stableConclusionAllowed": false
+    }
+  ]
+}

@@ -1,1 +1,9 @@
-{"schemaVersion":1,"suite":"dev","dataset":"terminal-bench/terminal-bench@4.0.0","selection":"canonical-first-10","attempts":3,"agentTimeoutSec":1800}
+{
+  "schemaVersion": 1,
+  "suite": "dev",
+  "dataset": "swebench_multilingual@1.0",
+  "selection": ["tokio-rs__axum-1730"],
+  "gitCommit": "61366953049fd63a7dff54f67193bf39f5d1cde6",
+  "attempts": 1,
+  "agentTimeoutSec": 1800
+}

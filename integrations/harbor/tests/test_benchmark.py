@@ -5,10 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from harbor.models.job.config import DatasetConfig
+from harbor.models.trial.config import TaskConfig
 from harbor.utils.env import resolve_env_vars
 
 from anywork_harbor.benchmark import (
     atomic_json,
+    dataset_tasks,
     digest_object,
     job_config,
     resolve_task_sources,
@@ -217,11 +220,11 @@ async def test_budget_stop_uses_exact_standard_decimal_not_actual(tmp_path, monk
 
 
 async def test_resolve_only_selected_package_preserving_suite_index(tmp_path, monkeypatch):
-    selected = SimpleNamespace(name="suite/wanted", get_task_id=lambda: "package-id")
-    cache = AsyncMock(return_value={"package-id": SimpleNamespace(path=tmp_path)})
+    selected = TaskConfig(name="suite/wanted")
+    cache = AsyncMock(return_value={selected.get_task_id(): SimpleNamespace(path=tmp_path)})
     monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", cache)
-    configs = [SimpleNamespace(name="suite/skipped"), selected]
-    sources = await resolve_task_sources(configs, "dev", ["suite/wanted"])
+    configs = [TaskConfig(name="suite/skipped"), selected]
+    sources = await resolve_task_sources(configs, "full", ["suite/wanted"])
     cache.assert_awaited_once_with([selected])
     assert sources == [(1, selected, tmp_path)]
 
@@ -237,3 +240,59 @@ def test_dev_deadline_overrides_only_the_execution_notice(tmp_path, source):
     assert task.read_text().count("You have 1800 seconds to complete this task.") == 1
     assert "Preserve 28800 rows." in task.read_text()
     assert "28800 seconds" not in task.read_text()
+
+
+def axum_task(commit):
+    return TaskConfig(
+        path=Path("datasets/swebench_multilingual/tokio-rs__axum-1730"),
+        git_url="https://github.com/laude-institute/harbor-datasets.git",
+        git_commit_id=commit,
+    )
+
+
+async def test_dev_selects_pinned_axum_git_task_and_supports_task_id(tmp_path, monkeypatch):
+    manifest = json.loads((ROOT / "manifests/dev.json").read_text())
+    task = axum_task("61366953049fd63a7dff54f67193bf39f5d1cde6")
+
+    async def resolve(dataset):
+        assert (dataset.name, dataset.version) == ("swebench_multilingual", "1.0")
+        assert dataset.task_names == ["tokio-rs__axum-1730"]
+        return [task]
+
+    monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
+    cache = AsyncMock(return_value={task.get_task_id(): SimpleNamespace(path=tmp_path)})
+    monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", cache)
+    configs = await dataset_tasks(manifest)
+    assert task.name is None
+    assert await resolve_task_sources(configs, "dev", ["tokio-rs__axum-1730"]) == [
+        (0, task, tmp_path)
+    ]
+    cache.assert_awaited_once_with([task])
+
+
+@pytest.mark.parametrize("failure", ["commit", "empty", "duplicate", "wrong-task"])
+async def test_dev_rejects_registry_drift(monkeypatch, failure):
+    manifest = json.loads((ROOT / "manifests/dev.json").read_text())
+    task = axum_task(manifest["gitCommit"])
+    results = {
+        "commit": [axum_task("a" * 40)],
+        "empty": [],
+        "duplicate": [task, task],
+        "wrong-task": [TaskConfig(name="different/task")],
+    }
+    monkeypatch.setattr(DatasetConfig, "get_task_configs", AsyncMock(return_value=results[failure]))
+    with pytest.raises(ValueError, match="开发基准"):
+        await dataset_tasks(manifest)
+
+
+async def test_full_keeps_all_terminal_bench_packages_in_stable_order(monkeypatch):
+    manifest = json.loads((ROOT / "manifests/full.json").read_text())
+    packages = [TaskConfig(name=f"suite/item-{i:02d}") for i in range(12)]
+
+    async def resolve(dataset):
+        assert (dataset.name, dataset.version) == ("terminal-bench/terminal-bench", "4.0.0")
+        assert not dataset.task_names
+        return packages[::-1]
+
+    monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
+    assert await dataset_tasks(manifest) == packages
