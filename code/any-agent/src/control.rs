@@ -16,10 +16,36 @@ use crate::{
 };
 use std::time::Duration;
 
+/// Scheduling policy for a running program, independent of cancellation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProgramWake {
+    #[default]
+    Disabled,
+    /// Notify once per quiet period. Real progress rearms the clock.
+    Idle(Duration),
+    Periodic(Duration),
+}
+
+impl ProgramWake {
+    pub(crate) fn first(self) -> Option<Duration> {
+        match self {
+            Self::Disabled => None,
+            Self::Idle(delay) | Self::Periodic(delay) => Some(delay),
+        }
+    }
+
+    pub(crate) fn interval(self) -> Option<Duration> {
+        match self {
+            Self::Periodic(delay) => Some(delay),
+            Self::Disabled | Self::Idle(_) => None,
+        }
+    }
+}
+
 /// Validated Program timing supplied by the Lua author before Owner admission.
 #[derive(Debug, Clone, Copy)]
 pub struct ProgramTiming {
-    pub wake_interval: Option<Duration>,
+    pub wake: ProgramWake,
     pub timeout: Option<Duration>,
 }
 

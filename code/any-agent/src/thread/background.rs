@@ -5,13 +5,22 @@ pub(super) struct ProgramClock {
     pub(super) registered: tokio::time::Instant,
     pub(super) timeout: Option<tokio::time::Instant>,
     pub(super) next_tick: Option<tokio::time::Instant>,
-    pub(super) interval: Option<std::time::Duration>,
+    pub(super) wake: crate::control::ProgramWake,
     pub(super) timed_out: bool,
     pub(super) tick_pending: bool,
     pub(super) paused_at: Option<tokio::time::Instant>,
 }
 
 impl ProgramClock {
+    pub(super) fn activity(&mut self) {
+        if let crate::control::ProgramWake::Idle(delay) = self.wake {
+            // A paused clock advances again only when the interaction resumes.
+            let now = self.paused_at.unwrap_or_else(tokio::time::Instant::now);
+            self.next_tick = now.checked_add(delay);
+            self.tick_pending = false;
+        }
+    }
+
     pub(super) fn resume(&mut self, now: tokio::time::Instant) {
         if let Some(paused_at) = self.paused_at.take() {
             let paused_for = now.duration_since(paused_at);
@@ -252,10 +261,14 @@ impl Owner {
                 clock.timeout = None;
                 requests.push(id.clone());
             }
-            if let (Some(interval), Some(next)) = (clock.interval, clock.next_tick)
+            if let Some(next) = clock.next_tick
                 && next <= now
             {
                 clock.tick_pending = true;
+                let Some(interval) = clock.wake.interval() else {
+                    clock.next_tick = None;
+                    continue;
+                };
                 let remainder = now.duration_since(next).as_nanos() % interval.as_nanos();
                 let remaining = interval.as_nanos() - remainder;
                 let seconds = (remaining / 1_000_000_000) as u64;

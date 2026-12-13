@@ -148,7 +148,7 @@ pub(super) struct TaskAdmission {
     pub(super) lifetime_owner: LifetimeOwner,
     pub(super) origin_program_id: Option<String>,
     pub(super) process_domain: Option<String>,
-    pub(super) wake_interval: Option<Duration>,
+    pub(super) wake: crate::control::ProgramWake,
     pub(super) timeout: Option<Duration>,
 }
 
@@ -168,7 +168,7 @@ impl Owner {
             lifetime_owner: admission.lifetime_owner.clone(),
             origin_program_id: admission.origin_program_id.clone(),
             process_domain: admission.process_domain.clone(),
-            wake_interval: admission.wake_interval,
+            wake_interval: admission.wake.interval(),
             started_at_ms: Some(now_ms()),
             finished_at_ms: None,
             parent_call_id: call.parent_call_id.clone(),
@@ -188,6 +188,13 @@ impl Owner {
         }
         self.current_task_start_ordinal = started_order;
         let id = record.id.clone();
+        if let Some(clock) = admission
+            .origin_program_id
+            .as_ref()
+            .and_then(|id| self.program_clocks.get_mut(id))
+        {
+            clock.activity();
+        }
         record_change(&mut self.state, record);
         if admission.kind == TaskKind::Program && !self.driver_mode.is_external() {
             self.acknowledge_task(&call.call.call_id)?;
@@ -252,6 +259,13 @@ impl Owner {
             .ok_or(ThreadError::InvalidIdentity)?;
         if record.status.is_terminal() {
             return Err(ThreadError::InvalidIdentity);
+        }
+        if let Some(clock) = record
+            .origin_program_id
+            .as_ref()
+            .and_then(|id| self.program_clocks.get_mut(id))
+        {
+            clock.activity();
         }
         record.status = TaskStatus::from_outcome(outcome);
         record.finished_at_ms = Some(now_ms());

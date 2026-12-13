@@ -113,7 +113,7 @@ impl Owner {
                 .map_err(|error| ThreadError::InvalidToolArguments(Arc::new(error)))?;
                 task::TaskAdmission {
                     kind: task::TaskKind::Program,
-                    wake_interval: timing.wake_interval,
+                    wake: timing.wake,
                     timeout: timing.timeout,
                     ..Default::default()
                 }
@@ -157,7 +157,7 @@ impl Owner {
                 .transpose()
         };
         let (timeout, next_tick) = match deadline(admission.timeout)
-            .and_then(|timeout| deadline(admission.wake_interval).map(|tick| (timeout, tick)))
+            .and_then(|timeout| deadline(admission.wake.first()).map(|tick| (timeout, tick)))
         {
             Ok(deadlines) => deadlines,
             Err(error) => {
@@ -280,7 +280,7 @@ impl Owner {
                     registered,
                     timeout,
                     next_tick,
-                    interval: admission.wake_interval,
+                    wake: admission.wake,
                     timed_out: false,
                     tick_pending: false,
                     paused_at: None,
@@ -607,6 +607,10 @@ impl Owner {
 
     fn publish_tool_progress(&mut self, caller: String, next: crate::model::ToolProgress) {
         if let Some(task) = self.state.tasks.get(&caller) {
+            let program = task.origin_program_id.as_ref().unwrap_or(&caller);
+            if let Some(clock) = self.program_clocks.get_mut(program) {
+                clock.activity();
+            }
             self.event_bus.emit(events::CoreEvent::Live(
                 events::CoreLiveEvent::ToolProgress {
                     task_id: task.id.clone(),

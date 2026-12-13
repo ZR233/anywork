@@ -5,7 +5,7 @@ mod progress;
 use any_agent::{
     binding::{BindingError, ToolCallPolicy, prepare_registration},
     context::{ContextContent, OpaquePayload, ResourceAccess},
-    control::{ProgramTiming, discover_tools::binding_kind},
+    control::{ProgramTiming, ProgramWake, discover_tools::binding_kind},
     model::ToolPresentationContract,
     thread::{TaskAccess, ThreadError, ToolOutcome},
     tool::{
@@ -60,7 +60,13 @@ impl LuaTool {
     pub fn validate_input(input: &OpaquePayload) -> Result<ProgramTiming, ToolError> {
         let validated = validated_input(input)?;
         Ok(ProgramTiming {
-            wake_interval: validated.wake_interval(),
+            wake: match validated.wake_interval() {
+                Some(interval) => ProgramWake::Periodic(interval),
+                None if validated.wake_disabled() || validated.timeout().is_some() => {
+                    ProgramWake::Disabled
+                }
+                None => ProgramWake::Idle(std::time::Duration::from_secs(300)),
+            },
             timeout: validated.timeout(),
         })
     }
@@ -459,7 +465,23 @@ mod tests {
 
         let source = OpaquePayload::text("--! wake_ms=-1\n--! timeout_ms=70\nreturn 1");
         let timing = super::LuaTool::validate_input(&source).unwrap();
-        assert_eq!(timing.wake_interval, None);
+        use super::ProgramWake;
+        assert_eq!(timing.wake, ProgramWake::Disabled);
+        for (prefix, expected) in [
+            ("", ProgramWake::Idle(Duration::from_secs(300))),
+            ("--! wake_ms=-1\n", ProgramWake::Disabled),
+            ("--! timeout_ms=500\n", ProgramWake::Disabled),
+            (
+                "--! wake_ms=10\n",
+                ProgramWake::Periodic(Duration::from_millis(10)),
+            ),
+        ] {
+            let source = OpaquePayload::text(format!("{prefix}return 1"));
+            assert_eq!(
+                super::LuaTool::validate_input(&source).unwrap().wake,
+                expected
+            );
+        }
         assert_eq!(timing.timeout, Some(Duration::from_millis(70)));
         let old = OpaquePayload::new("application/json", 1, r#"{"code":"return 1"}"#).unwrap();
         assert!(super::LuaTool::validate_input(&old).is_err());

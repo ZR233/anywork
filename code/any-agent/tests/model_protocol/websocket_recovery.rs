@@ -693,7 +693,7 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
                     })),
                 |_| {
                     Ok(any_agent::control::ProgramTiming {
-                        wake_interval: None,
+                        wake: Default::default(),
                         timeout: None,
                     })
                 },

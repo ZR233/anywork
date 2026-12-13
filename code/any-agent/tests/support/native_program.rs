@@ -89,7 +89,7 @@ pub fn program(
     let prepared = Registration::prepare("run_code".into(), definition().clone(), false).unwrap();
     register_run_code(prepared.attach(RuntimeTool::new(tool)), |_| {
         Ok(ProgramTiming {
-            wake_interval: None,
+            wake: Default::default(),
             timeout: None,
         })
     })

@@ -786,7 +786,7 @@ mod tests {
                     .attach(ToolHandle::new(ProgramFixture(definition, count.clone()))),
                 |_| {
                     Ok(ProgramTiming {
-                        wake_interval: None,
+                        wake: Default::default(),
                         timeout: None,
                     })
                 },
@@ -856,7 +856,7 @@ mod tests {
                     .attach(ToolHandle::new(InterruptedProgram(definition))),
                 |_| {
                     Ok(ProgramTiming {
-                        wake_interval: None,
+                        wake: Default::default(),
                         timeout: None,
                     })
                 },

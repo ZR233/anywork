@@ -48,6 +48,7 @@ pub struct ValidatedRunCodeInput {
     pub(crate) code: String,
     pub(crate) source: InputSource,
     wake_interval: Option<Duration>,
+    wake_disabled: bool,
     timeout: Option<Duration>,
     pub(crate) max_output_bytes: usize,
 }
@@ -175,6 +176,7 @@ impl ValidatedRunCodeInput {
             code: code.to_owned(),
             source: InputSource::RawText(args),
             wake_interval: wake.flatten(),
+            wake_disabled: wake == Some(None),
             timeout,
             max_output_bytes: max_output_bytes.unwrap_or(DEFAULT_MODEL_OUTPUT_BYTES),
         })
@@ -182,6 +184,10 @@ impl ValidatedRunCodeInput {
 
     pub fn wake_interval(&self) -> Option<Duration> {
         self.wake_interval
+    }
+
+    pub fn wake_disabled(&self) -> bool {
+        self.wake_disabled
     }
 
     pub fn timeout(&self) -> Option<Duration> {
@@ -216,6 +222,7 @@ impl ValidatedRunCodeInput {
                 raw,
             },
             wake_interval,
+            wake_disabled: input.wake_interval_ms == Some(-1),
             timeout,
             max_output_bytes,
         })

@@ -2575,7 +2575,7 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
                     })),
                 |_| {
                     Ok(any_agent::control::ProgramTiming {
-                        wake_interval: None,
+                        wake: Default::default(),
                         timeout: None,
                     })
                 },

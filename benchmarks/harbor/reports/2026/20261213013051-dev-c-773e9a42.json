@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "runId": "773e9a42-da06-40b8-bba4-c104467842bd",
+  "recordedAt": "2026-12-13T01:30:51Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "terminal-bench/terminal-bench@4.0.0",
+  "planHash": "54251b7d5b956a36d5ef5a6778f5c239178c9065a3e26b5f73c60deaa4d730e7",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "gpt-6.3-astra",
+  "effort": "medium",
+  "pricingTableVersion": "2026-12-12",
+  "note": "Astra medium · C 自动委派 · 静默提醒修复后，未触发提醒。主线程独立完成，官方检查通过 6/8，整题得分 0。",
+  "taskIds": [
+    "terminal-bench/data-anonymization"
+  ],
+  "variants": [
+    {
+      "variant": "C",
+      "agent": "anywork",
+      "version": "6.92.0",
+      "gitCommit": "4b4f217053e7717055ab710d4217497dfa9702b9",
+      "mode": "mode.auto",
+      "connectionMode": "profile",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 0,
+      "timeouts": 0,
+      "deliveryRate": 0.0,
+      "validRewardMean": 0.0,
+      "latencyMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "tokens": {
+        "input": 372345,
+        "cachedInput": 343808,
+        "cacheWrite": 0,
+        "output": 7187,
+        "reasoning": 385,
+        "total": 379532,
+        "cacheHitRate": 0.9233587130215257
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": null,
+        "knownReferenceUsd": null,
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 16,
+        "toolCalls": 29,
+        "toolErrorCalls": 2,
+        "toolErrorRate": 0.06896551724137931,
+        "discoverToolsCalls": 1,
+        "discoverListCalls": 0,
+        "discoverDetailsCalls": 1,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 1,
+        "discoverOnlyInferenceRatio": 0.0625,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": 1,
+        "runCodeCalls": 14,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "terminal-bench/data-anonymization",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 0,
+          "wallMsMean": 392728.79699999996,
+          "tokens": {
+            "input": 372345,
+            "cachedInput": 343808,
+            "cacheWrite": 0,
+            "output": 7187,
+            "reasoning": 385,
+            "total": 379532,
+            "cacheHitRate": 0.9233587130215257
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": null,
+            "knownReferenceUsd": null,
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 16,
+            "toolCalls": 29,
+            "toolErrorCalls": 2,
+            "toolErrorRate": 0.06896551724137931,
+            "discoverToolsCalls": 1,
+            "discoverListCalls": 0,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 1,
+            "discoverOnlyInferenceRatio": 0.0625,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": 1,
+            "runCodeCalls": 14,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": []
+}
