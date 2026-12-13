@@ -794,6 +794,35 @@ async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> 
     Ok(())
 }
 
+// AcpSettled records local admission. Wait for this run's completion before
+// asserting what the peer received.
+async fn wait_for_first_prompt(
+    runtime: &crate::StudioRuntime,
+    target: &AcpSessionTarget,
+    receipt: &AcpComposerReceipt,
+) -> Result<()> {
+    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let AcpSessionEvent::Completed { completed } = observer
+                .recv()
+                .await
+                .context("first input observation ended")?
+            {
+                anyhow::ensure!(completed.run == receipt.run, "unexpected first input run");
+                anyhow::ensure!(
+                    completed.result.is_ok(),
+                    "first input failed: {:?}",
+                    completed.result
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -885,21 +914,7 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
     assert_eq!(saved.thread_id, target.thread_id);
     assert_eq!(runtime.submit_session_draft(request, None).await?, outcome);
 
-    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
-    timeout(Duration::from_secs(15), async {
-        loop {
-            if let AcpSessionEvent::Completed { completed } = observer
-                .recv()
-                .await
-                .context("first input observation ended")?
-            {
-                assert_eq!(completed.run, receipt.run);
-                assert!(completed.result.is_ok());
-                return Ok::<_, anyhow::Error>(());
-            }
-        }
-    })
-    .await??;
+    wait_for_first_prompt(runtime, target, receipt).await?;
     let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
     assert_eq!(
         calls.lines().filter(|call| *call == "session/new").count(),
@@ -1714,10 +1729,10 @@ async fn concurrent_direct_rejection_is_shared_until_explicit_retry() -> Result<
         let retry = timeout(limit, runtime.start_acp_thread(request("same input")))
             .await
             .context("explicit ACP retry timed out")??;
-        anyhow::ensure!(
-            matches!(retry, crate::DraftStartState::AcpSettled { .. }),
-            "expected ACP retry to settle, got {retry:?}"
-        );
+        let crate::DraftStartState::AcpSettled { target, receipt } = retry else {
+            anyhow::bail!("expected ACP retry to settle, got {retry:?}");
+        };
+        wait_for_first_prompt(runtime, &target, &receipt).await?;
         let after = count_calls()?;
         anyhow::ensure!(
             after == (2, 1),
