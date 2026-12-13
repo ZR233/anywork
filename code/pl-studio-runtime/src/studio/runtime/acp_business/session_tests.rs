@@ -468,11 +468,11 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
                 .contains(&*fixture.home.path().to_string_lossy())
         );
         assert!(
-            fixture
-                .runtime
-                .store
-                .directory_members_for_project(&fixture.workspace.id)?
-                .is_empty(),
+            pl_studio_session::session_reads::read_catalog_members_for_project(
+                fixture.runtime.store.product(),
+                &fixture.workspace.id
+            )?
+            .is_empty(),
             "failed launch must not invent a product association"
         );
     }
@@ -634,10 +634,11 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     );
     for project in [&fixture.workspace, &other] {
         assert!(
-            runtime
-                .store
-                .directory_members_for_project(&project.id)?
-                .is_empty()
+            pl_studio_session::session_reads::read_catalog_members_for_project(
+                runtime.store.product(),
+                &project.id
+            )?
+            .is_empty()
         );
     }
     let calls = std::fs::read_to_string(fixture.home.path().join("probe-calls"))?;

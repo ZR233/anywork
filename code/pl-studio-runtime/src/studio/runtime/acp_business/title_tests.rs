@@ -1333,10 +1333,11 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
             .await?;
         ensure!(current()?.display_title() == "Fix the documentation");
         ensure!(
-            runtime
-                .store
-                .directory_members_for_project(&fixture.workspace.id)?
-                .len()
+            pl_studio_session::session_reads::read_catalog_members_for_project(
+                runtime.store.product(),
+                &fixture.workspace.id
+            )?
+            .len()
                 == 1
         );
         tokio::fs::write(
