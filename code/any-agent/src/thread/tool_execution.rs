@@ -607,10 +607,6 @@ impl Owner {
 
     fn publish_tool_progress(&mut self, caller: String, next: crate::model::ToolProgress) {
         if let Some(task) = self.state.tasks.get(&caller) {
-            let program = task.origin_program_id.as_ref().unwrap_or(&caller);
-            if let Some(clock) = self.program_clocks.get_mut(program) {
-                clock.activity();
-            }
             self.event_bus.emit(events::CoreEvent::Live(
                 events::CoreLiveEvent::ToolProgress {
                     task_id: task.id.clone(),

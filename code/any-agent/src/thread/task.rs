@@ -188,13 +188,6 @@ impl Owner {
         }
         self.current_task_start_ordinal = started_order;
         let id = record.id.clone();
-        if let Some(clock) = admission
-            .origin_program_id
-            .as_ref()
-            .and_then(|id| self.program_clocks.get_mut(id))
-        {
-            clock.activity();
-        }
         record_change(&mut self.state, record);
         if admission.kind == TaskKind::Program && !self.driver_mode.is_external() {
             self.acknowledge_task(&call.call.call_id)?;
@@ -265,7 +258,7 @@ impl Owner {
             .as_ref()
             .and_then(|id| self.program_clocks.get_mut(id))
         {
-            clock.activity();
+            clock.tool_finished();
         }
         record.status = TaskStatus::from_outcome(outcome);
         record.finished_at_ms = Some(now_ms());
