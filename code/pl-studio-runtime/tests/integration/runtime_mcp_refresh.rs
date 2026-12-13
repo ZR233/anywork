@@ -29,6 +29,8 @@ fn after(steps: &mut Vec<Step>, call: &str, marker: &str, reply: pl_provider_fix
     ));
 }
 
+const CATALOG_ATTEMPTS: usize = 16;
+
 fn script() -> Vec<Step> {
     let mut steps = vec![prompt_step(
         "empty",
@@ -62,6 +64,28 @@ fn script() -> Vec<Step> {
         "unknown field",
         text_reply("override rejected", "invalid"),
     );
+    // Peer readiness can precede the installation of the new Thread binding.
+    for attempt in 0..CATALOG_ATTEMPTS {
+        let call = format!("peer-catalog-{attempt}");
+        steps.push(
+            prompt_step(
+                &format!("observe peer {attempt}"),
+                steps.len(),
+                tool_reply("api", &call, json!({"group":"mcp:fixture"})),
+            )
+            .optional(),
+        );
+        steps.push(
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                &call,
+                "nextCursor",
+                steps.len(),
+                text_reply("catalog checked", &call),
+            )
+            .optional(),
+        );
+    }
     steps.push(prompt_step(
         "refresh-live",
         steps.len(),
@@ -156,11 +180,13 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
 
         // Publish a skill and a peer in the same live catalog. Both should be visible
         // on the wire once, even when the model immediately requests another refresh.
-        let skill = env.repo.join(".agents/skills/live-fixture");
+        // Keep the name unrelated to the prompts so user-turn skill suggestions
+        // cannot independently add the description to the request.
+        let skill = env.repo.join(".agents/skills/orbital-chart");
         std::fs::create_dir_all(&skill)?;
         std::fs::write(
             skill.join("SKILL.md"),
-            "---\nname: live-fixture\ndescription: Private description.\n---\n\nPrivate skill text.\n",
+            "---\nname: orbital-chart\ndescription: Private description.\n---\n\nPrivate skill text.\n",
         )?;
         let created = env
             .runtime
@@ -171,6 +197,18 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
             })
             .await?;
         state(&env, id, true, 0).await?;
+        let mut published = false;
+        for attempt in 0..CATALOG_ATTEMPTS {
+            submit(&env, id, &format!("observe peer {attempt}")).await?;
+            let page = receipt(&env.root_provider, &format!("peer-catalog-{attempt}"))?;
+            let tools = page["tools"].as_array().context("MCP group tools")?;
+            if !tools.is_empty() {
+                ensure!(tools.len() == 1);
+                published = true;
+                break;
+            }
+        }
+        ensure!(published, "MCP group never appeared in the model catalog");
         submit(&env, id, "refresh-live").await?;
         let live = receipt(&env.root_provider, "live-refresh").with_context(|| {
             format!(
@@ -243,7 +281,7 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
         let last = requests.last().context("last model request")?;
         for notice in [
             "MCP tool groups available: mcp:fixture",
-            "Additional skills available via skill_view: live-fixture",
+            "Additional skills available via skill_view: orbital-chart",
         ] {
             ensure!(!first.body["input"].to_string().contains(notice));
             ensure!(
