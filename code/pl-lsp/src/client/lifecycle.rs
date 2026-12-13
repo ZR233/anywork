@@ -12,11 +12,14 @@ use super::message::{clear_progress_status, record_last_error_status};
 use super::rpc::RpcClient;
 use super::status::LspClientRuntimeStatus;
 use super::transport::LspTransport;
-use crate::host::{LspHostProcess, LspHostSpawnRequest};
+use crate::host::{LspHostError, LspHostProcess, LspHostSpawnRequest};
 use crate::runtime::{LspResult, LspRuntimeError};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+// A fully indexed server can still be dropping its database after it answers shutdown.
+// Only extend the process wait after a successful protocol exchange.
+const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 static NEXT_LSP_PROCESS_ID: AtomicU64 = AtomicU64::new(1);
 
 impl LspClient {
@@ -233,24 +236,29 @@ impl LspClient {
         self.process_monitor_stop.cancel();
         let was_initialized = self.initialized.swap(false, Ordering::Relaxed);
         let prior_issues = shutdown.issues.len();
+        let mut graceful_exit = false;
         // The process monitor can observe exit before the dispatcher clears initialized.
         if was_initialized
             && self.connection_alive.load(Ordering::Acquire)
             && let Ok(rpc) = self.rpc()
         {
-            if let Err(error) = rpc
+            let acknowledged = match rpc
                 .request("shutdown", Value::Null, Duration::from_secs(3))
                 .await
             {
-                shutdown.note("LSP 'shutdown' request failed", error);
-            }
+                Ok(_) => true,
+                Err(error) => {
+                    shutdown.note("LSP 'shutdown' request failed", error);
+                    false
+                }
+            };
             // The outbound channel is capacity-bounded: a stalled writer can in principle
             // block a `notify` forever, which would stop this reclaim path from ever
             // reaching the process-tree owner. Bound it so a cancel is never blocked by an
             // unbounded protocol write.
             match tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, rpc.notify("exit", Value::Null)).await
             {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => graceful_exit = acknowledged,
                 Ok(Err(error)) => {
                     shutdown.note("LSP 'exit' notification failed", error);
                 }
@@ -270,17 +278,7 @@ impl LspClient {
                 None => Ok(()),
                 Some(child) => {
                     if was_initialized {
-                        match tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, child.wait()).await {
-                            Ok(Ok(_)) => Ok(()),
-                            Ok(Err(error)) => {
-                                shutdown.note("LSP process wait failed", error);
-                                child.terminate().await
-                            }
-                            Err(elapsed) => {
-                                shutdown.note("LSP process did not exit after shutdown", elapsed);
-                                child.terminate().await
-                            }
-                        }
+                        shutdown.wait_for_exit(child, graceful_exit).await
                     } else {
                         child.terminate().await
                     }
@@ -420,6 +418,24 @@ impl LspClient {
 }
 
 impl ClientShutdown {
+    async fn wait_for_exit(
+        &mut self,
+        child: &mut LspHostProcess,
+        graceful_exit: bool,
+    ) -> Result<(), LspHostError> {
+        let timeout = if graceful_exit {
+            GRACEFUL_EXIT_TIMEOUT
+        } else {
+            SHUTDOWN_WAIT_TIMEOUT
+        };
+        match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(error)) => self.note("LSP process wait failed", error),
+            Err(elapsed) => self.note("LSP process did not exit after shutdown", elapsed),
+        }
+        child.terminate().await
+    }
+
     fn note(&mut self, step: &'static str, source: impl std::error::Error + Send + Sync + 'static) {
         self.issues
             .push(Arc::new(LspRuntimeError::shutdown_step(step, source)));
@@ -471,4 +487,35 @@ fn negotiated_operations(
                 .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::LspHostProcessExit;
+
+    #[tokio::test(start_paused = true)]
+    async fn acknowledged_shutdown_allows_index_cleanup_but_still_bounds_exit() {
+        for (acknowledged, delay, forced) in [(true, 3, false), (false, 3, true), (true, 12, true)]
+        {
+            let mut shutdown = ClientShutdown::default();
+            let (signal, mut terminated) = tokio::sync::oneshot::channel();
+            let mut child = LspHostProcess::new(
+                None,
+                None,
+                None,
+                async move {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    Ok(LspHostProcessExit { exit_code: Some(0) })
+                },
+                move || Box::pin(async move { signal.send(()).unwrap() }),
+            );
+            shutdown
+                .wait_for_exit(&mut child, acknowledged)
+                .await
+                .unwrap();
+            assert_eq!(terminated.try_recv().is_ok(), forced);
+            assert_eq!(shutdown.issues.len(), usize::from(forced));
+        }
+    }
 }
