@@ -12,7 +12,7 @@ pub(super) struct ProgramClock {
 }
 
 impl ProgramClock {
-    pub(super) fn activity(&mut self) {
+    pub(super) fn tool_finished(&mut self) {
         if let crate::control::ProgramWake::Idle(delay) = self.wake {
             // A paused clock advances again only when the interaction resumes.
             let now = self.paused_at.unwrap_or_else(tokio::time::Instant::now);
@@ -259,7 +259,10 @@ impl Owner {
             }
             if clock.timeout.is_some_and(|timeout| timeout <= now) {
                 clock.timeout = None;
+                clock.next_tick = None;
+                clock.tick_pending = false;
                 requests.push(id.clone());
+                continue;
             }
             if let Some(next) = clock.next_tick
                 && next <= now
@@ -350,6 +353,11 @@ impl Owner {
                 serde_json::json!({
                     "event": "task_tick", "id": id, "status": program.status, "elapsedMs": elapsed,
                     "output": output, "activeTools": active_tools,
+                    "reason": match clock.wake {
+                        crate::control::ProgramWake::Idle(_) => "idle",
+                        crate::control::ProgramWake::Periodic(_) => "periodic",
+                        crate::control::ProgramWake::Disabled => unreachable!("disabled clock cannot tick"),
+                    },
                 })
             };
             // Keep the serialized event within its budget, including JSON escaping.

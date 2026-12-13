@@ -28,7 +28,11 @@ pub struct ExecInput {
     /// JSON object injected as args, args_json and raw_args. Defaults to {}.
     #[serde(default)]
     pub args: Map<String, Value>,
-    /// Milliseconds between wakeups. Omit or use -1 to disable.
+    /// One reminder after this many milliseconds without a nested tool finishing.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u64", range(min = 1, max = "MAX_SAFE_INTEGER"))]
+    pub idle_ms: Option<u64>,
+    /// Periodic wakeups in milliseconds. Use -1 to disable reminders.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "i64", range(min = -1, max = "MAX_SAFE_INTEGER"))]
     pub wake_interval_ms: Option<i64>,
@@ -42,13 +46,20 @@ pub struct ExecInput {
     pub max_output_bytes: Option<usize>,
 }
 
+/// Mutually exclusive wake directives. The program owner supplies the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeDirective {
+    Disabled,
+    Idle(Duration),
+    Periodic(Duration),
+}
+
 /// Validated Lua code and its explicitly selected input protocol.
 #[derive(Debug)]
 pub struct ValidatedRunCodeInput {
     pub(crate) code: String,
     pub(crate) source: InputSource,
-    wake_interval: Option<Duration>,
-    wake_disabled: bool,
+    pub wake: Option<WakeDirective>,
     timeout: Option<Duration>,
     pub(crate) max_output_bytes: usize,
 }
@@ -122,12 +133,29 @@ impl ValidatedRunCodeInput {
                 }
             };
             match key {
-                "wake_ms" if wake.is_none() => {
+                "idle_ms" | "wake_ms" => {
+                    if let Some(previous) = wake {
+                        let same = matches!(previous, WakeDirective::Idle(_)) == (key == "idle_ms");
+                        let detail = if same {
+                            "duplicate run_code directive"
+                        } else {
+                            "cannot combine idle_ms and wake_ms:"
+                        };
+                        return Err(admission_error(format!(
+                            "{detail} {key} on line {line_number}"
+                        )));
+                    }
                     wake = Some(match valid_number()? {
-                        "-1" => None,
+                        "-1" => WakeDirective::Disabled,
                         value => {
                             let millis = value.parse().map_err(|_| invalid_value())?;
-                            Some(checked_duration(key, millis).map_err(|_| invalid_value())?)
+                            let delay =
+                                checked_duration(key, millis).map_err(|_| invalid_value())?;
+                            if key == "idle_ms" {
+                                WakeDirective::Idle(delay)
+                            } else {
+                                WakeDirective::Periodic(delay)
+                            }
                         }
                     });
                 }
@@ -149,14 +177,14 @@ impl ValidatedRunCodeInput {
                     args_line = Some(line_number);
                 }
                 "args" => return Err(argument_error(line_number, "duplicate args directive")),
-                "wake_ms" | "timeout_ms" | "max_output_bytes" => {
+                "timeout_ms" | "max_output_bytes" => {
                     return Err(admission_error(format!(
                         "duplicate run_code directive {key} on line {line_number}"
                     )));
                 }
                 _ => {
                     return Err(admission_error(format!(
-                        "unknown run_code directive {key} on line {line_number}; use wake_ms, timeout_ms, max_output_bytes, or args=raw"
+                        "unknown run_code directive {key} on line {line_number}; use idle_ms, wake_ms, timeout_ms, max_output_bytes, or args=raw"
                     )));
                 }
             }
@@ -175,19 +203,10 @@ impl ValidatedRunCodeInput {
         Ok(Self {
             code: code.to_owned(),
             source: InputSource::RawText(args),
-            wake_interval: wake.flatten(),
-            wake_disabled: wake == Some(None),
+            wake,
             timeout,
             max_output_bytes: max_output_bytes.unwrap_or(DEFAULT_MODEL_OUTPUT_BYTES),
         })
-    }
-
-    pub fn wake_interval(&self) -> Option<Duration> {
-        self.wake_interval
-    }
-
-    pub fn wake_disabled(&self) -> bool {
-        self.wake_disabled
     }
 
     pub fn timeout(&self) -> Option<Duration> {
@@ -198,12 +217,19 @@ impl ValidatedRunCodeInput {
         if input.code.trim().is_empty() {
             return Err(ExecError::InvalidInput("code must be nonblank".into()));
         }
-        let wake_interval = match input.wake_interval_ms {
-            None | Some(-1) => None,
-            Some(ms) => Some(checked_duration(
+        let wake = match (input.idle_ms, input.wake_interval_ms) {
+            (Some(_), Some(_)) => {
+                return Err(ExecError::InvalidInput(
+                    "cannot combine idleMs and wakeIntervalMs".into(),
+                ));
+            }
+            (Some(ms), None) => Some(WakeDirective::Idle(checked_duration("idleMs", ms)?)),
+            (None, None) => None,
+            (None, Some(-1)) => Some(WakeDirective::Disabled),
+            (None, Some(ms)) => Some(WakeDirective::Periodic(checked_duration(
                 "wakeIntervalMs",
                 u64::try_from(ms).unwrap_or_default(),
-            )?),
+            )?)),
         };
         let timeout = input
             .timeout_ms
@@ -221,8 +247,7 @@ impl ValidatedRunCodeInput {
                 value: input.args,
                 raw,
             },
-            wake_interval,
-            wake_disabled: input.wake_interval_ms == Some(-1),
+            wake,
             timeout,
             max_output_bytes,
         })

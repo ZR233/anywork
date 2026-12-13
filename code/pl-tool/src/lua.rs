@@ -60,12 +60,11 @@ impl LuaTool {
     pub fn validate_input(input: &OpaquePayload) -> Result<ProgramTiming, ToolError> {
         let validated = validated_input(input)?;
         Ok(ProgramTiming {
-            wake: match validated.wake_interval() {
-                Some(interval) => ProgramWake::Periodic(interval),
-                None if validated.wake_disabled() || validated.timeout().is_some() => {
-                    ProgramWake::Disabled
-                }
-                None => ProgramWake::Idle(std::time::Duration::from_secs(300)),
+            wake: match validated.wake {
+                Some(pl_tool_lua::WakeDirective::Disabled) => ProgramWake::Disabled,
+                Some(pl_tool_lua::WakeDirective::Periodic(delay)) => ProgramWake::Periodic(delay),
+                Some(pl_tool_lua::WakeDirective::Idle(delay)) => ProgramWake::Idle(delay),
+                None => ProgramWake::Idle(std::time::Duration::from_secs(30)),
             },
             timeout: validated.timeout(),
         })
@@ -468,9 +467,16 @@ mod tests {
         use super::ProgramWake;
         assert_eq!(timing.wake, ProgramWake::Disabled);
         for (prefix, expected) in [
-            ("", ProgramWake::Idle(Duration::from_secs(300))),
+            ("", ProgramWake::Idle(Duration::from_secs(30))),
+            (
+                "--! idle_ms=300000\n",
+                ProgramWake::Idle(Duration::from_secs(300)),
+            ),
             ("--! wake_ms=-1\n", ProgramWake::Disabled),
-            ("--! timeout_ms=500\n", ProgramWake::Disabled),
+            (
+                "--! timeout_ms=500\n",
+                ProgramWake::Idle(Duration::from_secs(30)),
+            ),
             (
                 "--! wake_ms=10\n",
                 ProgramWake::Periodic(Duration::from_millis(10)),
