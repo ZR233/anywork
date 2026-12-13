@@ -16,9 +16,11 @@
   "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
   "rust": "1.85.1",
   "rustAnalyzer": "1.85.1",
-  "anywkBinarySha256": "c98a9aa12f8eda0226a3e6b24e937c6da9e1bdaa604bea338a3a36d5e94790a4",
+  "anywkBinarySha256": "3e9d865b4a044ff42bcb3bf960f2fa6a6af832632fdd36a7e34d860eab84de31",
   "image": "swebench/sweb.eval.x86_64.tokio-rs_1776_axum-1730@sha256:67c573f22265133e0eba6f3f3119330674c494a109ea9eb77e4c37d2c1f2e3ae",
   "controlledProbe": {
+    "sourceCommit": "560d9bb96d4d018044c0ca52ffcb253cc516c95b",
+    "anywkBinarySha256": "c98a9aa12f8eda0226a3e6b24e937c6da9e1bdaa604bea338a3a36d5e94790a4",
     "provider": "scripted chat completions",
     "requests": 15,
     "distinctSystemMessages": 1,
@@ -148,7 +150,7 @@
     ],
     "stopMs": 24965
   },
-  "sourceCommit": "560d9bb96d4d018044c0ca52ffcb253cc516c95b",
+  "sourceCommit": "f75378803e1ba4daf3c05e7334bb610e3c64e817",
   "excludedRuns": [
     {
       "reason": "Agent obtained an upstream patch during a network-enabled pilot. Aborted and discarded."
@@ -357,6 +359,8 @@
     }
   ],
   "lspShutdown": {
+    "sourceCommit": "560d9bb96d4d018044c0ca52ffcb253cc516c95b",
+    "anywkBinarySha256": "c98a9aa12f8eda0226a3e6b24e937c6da9e1bdaa604bea338a3a36d5e94790a4",
     "previousProcessWaitMs": 2000,
     "acknowledgedProcessWaitMs": 10000,
     "failedProtocolProcessWaitMs": 2000,
@@ -394,7 +398,45 @@
       "shutdownWallMs": 1607
     }
   },
-  "harborTrial": {
+  "maxResultsReplay": {
+    "provider": "scripted chat completions",
+    "workspace": "original unmodified task checkout",
+    "query": {
+      "operation": "findReferences",
+      "filePath": "axum/src/routing/mod.rs",
+      "line": 613,
+      "character": 6,
+      "languageId": "rust",
+      "maxResults": 20
+    },
+    "before": {
+      "sourceCommit": "560d9bb96d4d018044c0ca52ffcb253cc516c95b",
+      "binarySha256": "c98a9aa12f8eda0226a3e6b24e937c6da9e1bdaa604bea338a3a36d5e94790a4",
+      "resultCount": 52,
+      "fileCount": 2,
+      "displayed": 52,
+      "omitted": 0,
+      "utf8ResultBytes": 2359,
+      "executionOutcome": "completed",
+      "cliExitCode": 0,
+      "shutdownHealth": "clean"
+    },
+    "after": {
+      "sourceCommit": "af9530a26f45e69e92246878046b8902fb7b887b",
+      "binarySha256": "d0d414be10d8495394a70ee3a6461a612ea532e63defd2137ea19d950f33bac6",
+      "resultCount": 52,
+      "fileCount": 2,
+      "displayed": 20,
+      "omitted": 32,
+      "utf8ResultBytes": 990,
+      "executionOutcome": "completed",
+      "cliExitCode": 0,
+      "shutdownHealth": "clean"
+    }
+  },
+  "preLimitTrial": {
+    "sourceCommit": "560d9bb96d4d018044c0ca52ffcb253cc516c95b",
+    "anywkBinarySha256": "c98a9aa12f8eda0226a3e6b24e937c6da9e1bdaa604bea338a3a36d5e94790a4",
     "model": "deepseek-flash",
     "mode": "mode.auto",
     "reasoningEffort": "high",
@@ -644,40 +686,183 @@
       "files": 2
     }
   },
-  "maxResultsReplay": {
-    "provider": "scripted chat completions",
-    "workspace": "original unmodified task checkout",
-    "query": {
-      "operation": "findReferences",
-      "filePath": "axum/src/routing/mod.rs",
-      "line": 613,
-      "character": 6,
-      "languageId": "rust",
-      "maxResults": 20
+  "harborTrial": {
+    "model": "deepseek-flash",
+    "mode": "mode.auto",
+    "reasoningEffort": "high",
+    "subagents": false,
+    "maxInferences": 160,
+    "attempts": 1,
+    "phaseNetwork": "isolated agent, fixed TLS forward to api.deepseek.com",
+    "agentInput": {
+      "instruction": "official instruction.md followed by two line breaks and the following guidance",
+      "guidance": "Work independently from the checked-out source. No external solutions, upstream patches or repository history. Cargo dependencies are available offline.\nFor this LSP test, first call the top-level api tool with {\"group\":\"lsp\"}. Use run_code with tools.lsp_query at least once to verify a cross-file dependency. If the server is still loading, continue reading code and check again. Run relevant tests before finishing."
     },
-    "before": {
-      "sourceCommit": "560d9bb96d4d018044c0ca52ffcb253cc516c95b",
-      "binarySha256": "c98a9aa12f8eda0226a3e6b24e937c6da9e1bdaa604bea338a3a36d5e94790a4",
-      "resultCount": 52,
-      "fileCount": 2,
-      "displayed": 52,
-      "omitted": 0,
-      "utf8ResultBytes": 2359,
-      "executionOutcome": "completed",
-      "cliExitCode": 0,
-      "shutdownHealth": "clean"
+    "executionOutcome": "completed",
+    "verifiedReward": 1.0,
+    "wallSeconds": 736.26,
+    "agentSeconds": 608.291,
+    "verifierSeconds": 59.78,
+    "toolsCalled": {
+      "api": 2,
+      "run_code": 65,
+      "skills_list": 1,
+      "skill_view": 2,
+      "exec": 46,
+      "task": 10,
+      "lsp_status": 1,
+      "lsp_query": 2,
+      "apply_patch": 8,
+      "return_control_now": 1
     },
-    "after": {
-      "sourceCommit": "af9530a26f45e69e92246878046b8902fb7b887b",
-      "binarySha256": "d0d414be10d8495394a70ee3a6461a612ea532e63defd2137ea19d950f33bac6",
-      "resultCount": 52,
-      "fileCount": 2,
-      "displayed": 20,
-      "omitted": 32,
-      "utf8ResultBytes": 990,
-      "executionOutcome": "completed",
-      "cliExitCode": 0,
-      "shutdownHealth": "clean"
+    "tokens": {
+      "input": 7452915,
+      "cachedInput": 7384704,
+      "cacheWrite": null,
+      "output": 79109,
+      "reasoning": 68885,
+      "total": 7532024,
+      "cacheHitRate": 0.9908477421250611
+    },
+    "referenceCostUsd": "0.159702324",
+    "diagnostics": {
+      "inferences": 77,
+      "toolCalls": 138,
+      "toolErrorCalls": 2,
+      "toolErrorRate": 0.014492753623188406,
+      "discoverToolsCalls": 2,
+      "discoverListCalls": 2,
+      "discoverDetailsCalls": 0,
+      "redundantDiscoverCalls": 0,
+      "discoverOnlyInferences": 0,
+      "discoverOnlyInferenceRatio": 0.0,
+      "discoverCostShare": 0.0,
+      "discoverThenRunCodePairs": 2,
+      "runCodeCalls": 65,
+      "compactionCount": 0
+    },
+    "prefixChangedReasons": {
+      "initial": 1,
+      "contextAppended": 76
+    },
+    "promptGenerations": {
+      "1": 77
+    },
+    "lspIndexEndMillisecondsAfterInitialized": [
+      1566,
+      19789,
+      339277,
+      343296,
+      383140,
+      396756,
+      544912
+    ],
+    "cliExitCode": 0,
+    "artifactValidation": "passed",
+    "shutdownHealth": "clean",
+    "rewardValid": true,
+    "binaryVersion": "6.93.0",
+    "harborException": null,
+    "apiAndLspReceipts": [
+      {
+        "tool": "api",
+        "msSinceFirstEvent": 2271,
+        "outcome": "completed",
+        "group": "lsp",
+        "returnedIds": [
+          "lsp_status"
+        ],
+        "full": false,
+        "calledMsSinceFirstEvent": 2160,
+        "completedMsSinceFirstEvent": 2170,
+        "lifecycleDurationMs": 10
+      },
+      {
+        "tool": "lsp_status",
+        "msSinceFirstEvent": 203189,
+        "outcome": "completed",
+        "phase": "ready",
+        "activity": "idle",
+        "calledMsSinceFirstEvent": 202750,
+        "completedMsSinceFirstEvent": 202752,
+        "lifecycleDurationMs": 2
+      },
+      {
+        "tool": "api",
+        "msSinceFirstEvent": 219604,
+        "outcome": "completed",
+        "group": "lsp",
+        "returnedIds": [
+          "lsp_capabilities",
+          "lsp_query",
+          "lsp_status"
+        ],
+        "full": false,
+        "calledMsSinceFirstEvent": 219544,
+        "completedMsSinceFirstEvent": 219556,
+        "lifecycleDurationMs": 12
+      },
+      {
+        "tool": "lsp_query",
+        "msSinceFirstEvent": 259820,
+        "outcome": "completed",
+        "languageId": "rust",
+        "operation": "findReferences",
+        "line": 398,
+        "character": 12,
+        "maxResults": 30,
+        "filePath": "axum/src/routing/mod.rs",
+        "success": true,
+        "resultCount": 10,
+        "fileCount": 5,
+        "calledMsSinceFirstEvent": 221360,
+        "completedMsSinceFirstEvent": 229351,
+        "lifecycleDurationMs": 7991
+      },
+      {
+        "tool": "lsp_query",
+        "msSinceFirstEvent": 418433,
+        "outcome": "completed",
+        "languageId": "rust",
+        "operation": "diagnostics",
+        "filePath": "axum/src/routing/method_routing.rs",
+        "success": true,
+        "resultCount": 0,
+        "fileCount": 0,
+        "calledMsSinceFirstEvent": 418216,
+        "completedMsSinceFirstEvent": 418217,
+        "lifecycleDurationMs": 1
+      }
+    ],
+    "lspMethods": {
+      "textDocument/didOpen": 2,
+      "textDocument/references": 1,
+      "textDocument/publishDiagnostics": 5,
+      "textDocument/didChange": 1,
+      "textDocument/didSave": 1
+    },
+    "semanticRequests": [
+      {
+        "method": "textDocument/references",
+        "msAfterInitialized": 220591,
+        "responseTimeMs": 7918
+      }
+    ],
+    "lspProcessExit": 0,
+    "cargoOfflineDuringAgent": true,
+    "cargoFeaturesPrefetched": "all",
+    "exitToStopMs": 2664,
+    "trackedDiffSha256": "4fbfa9fb92d5f957bc92e0b32b37332af569ac2c2a32bb8036739bd5b3c80d27",
+    "verifier": {
+      "status": "PASSED",
+      "compileCheck": "method_router_fallback_with_state",
+      "passToPassCount": 7,
+      "failToPassCount": 0,
+      "additionalCandidateTest": "routing::tests::fallback::method_router_fallback_that_requires_state",
+      "passed": 8,
+      "failed": 0,
+      "ignored": 0,
+      "filteredOut": 263
     }
   }
 }
