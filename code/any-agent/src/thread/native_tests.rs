@@ -29,7 +29,7 @@ where
     fn definition(&self) -> &ToolDefinition {
         static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
             ToolDefinition::json("run_code", "Controlled program author for Owner tests", json!({
-                "type": "object", "properties": {"code": {"type": "string"}, "wakeIntervalMs": {"type": "integer"}, "timeoutMs": {"type": "integer"}},
+                "type": "object", "properties": {"code": {"type": "string"}, "idle": {"type": "boolean"}, "wakeIntervalMs": {"type": "integer"}, "timeoutMs": {"type": "integer"}},
                 "required": ["code"], "additionalProperties": false
             })).unwrap()
         });
@@ -66,7 +66,11 @@ where
             }
         };
         Ok(ProgramTiming {
-            wake_interval,
+            wake: match wake_interval {
+                None => crate::control::ProgramWake::Disabled,
+                Some(delay) if input["idle"] == true => crate::control::ProgramWake::Idle(delay),
+                Some(delay) => crate::control::ProgramWake::Periodic(delay),
+            },
             timeout: input["timeoutMs"].as_u64().map(Duration::from_millis),
         })
     })
@@ -1299,6 +1303,129 @@ async fn receipts_pair_once_and_second_program_completion_wakes_before_first() {
     third.respond.send(vec![]).unwrap();
     assert_eq!(complete(running).await.model_steps, 3);
     assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn external_idle_wake_follows_progress_and_rearms_after_new_output() {
+    use crate::thread::{
+        external::ExternalProgram,
+        observe::{JoinCondition, ObservationReason, ObserveRequest, ObserveTarget},
+    };
+
+    let host = AgentHost::start_external("idle-progress".into()).unwrap();
+    let (send, mut access) = mpsc::unbounded_channel();
+    let finish = CancellationToken::new();
+    install(
+        &host,
+        {
+            let finish = finish.clone();
+            move |_, context| {
+                let finish = finish.clone();
+                send.send(context.tasks.unwrap()).unwrap();
+                async move {
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output":"done"})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let task = host
+        .submit_external(
+            ExternalProgram {
+                input: OpaquePayload::new("application/json", 1, r#"{"code":"held","idle":true}"#)
+                    .unwrap(),
+                client_request_id: None,
+                prompt_id: Some("quiet".into()),
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let progress = access.recv().await.unwrap();
+    let mut cursor = None;
+    for chunk in ["a", "b"] {
+        tokio::time::advance(Duration::from_secs(240)).await;
+        progress
+            .report_output(crate::model::ToolProgressUpdate::append("stdout", chunk))
+            .await
+            .unwrap();
+        let since = tokio::time::Instant::now();
+        let query = ObserveRequest::new(JoinCondition::Any)
+            .with_targets(vec![ObserveTarget::Task(task.id.clone())])
+            .with_cursor(cursor)
+            .with_deadline(Some(since + Duration::from_secs(310)));
+        let event = host
+            .observe_join(query, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(event.reason, ObservationReason::Actionable);
+        assert_eq!(since.elapsed(), Duration::from_secs(300));
+        assert!(!event.satisfied);
+        assert_eq!(event.batch.events.len(), 1);
+        assert_eq!(event.batch.events[0]["type"], "task_tick");
+        cursor = Some(event.batch.cursor);
+    }
+    finish.cancel();
+    host.wait_task(&task.id, CancellationToken::new())
+        .await
+        .unwrap();
+    host.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_program_wake_does_not_repeat_without_progress_or_cancel() {
+    let (thread, mut steps) = model_thread();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let finish = finish.clone();
+            move |_, _| {
+                let finish = finish.clone();
+                async move {
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output":"finished","error":null})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "program",
+            "run_code",
+            json!({"code":"held","idle":true}),
+        )])
+        .unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(299_999)).await;
+    assert_no_step(&mut steps);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let tick = next_step(&mut steps).await;
+    let delivered = reports(&tick.request.context);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["event"], "task_tick");
+    assert_eq!(delivered[0]["elapsedMs"], 300_000);
+    assert_eq!(delivered[0]["status"], "running");
+    assert_no_step(&mut steps);
+    tick.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_secs(1_200)).await;
+    assert_no_step(&mut steps);
+    finish.cancel();
+    let terminal = next_step(&mut steps).await;
+    let delivered = reports(&terminal.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1]["event"], "task_completed");
+    terminal.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
     thread.close().await.unwrap();
 }
 
@@ -3829,7 +3956,7 @@ async fn raw_args_program_failure_summary_omits_child_dynamic_text_while_get_rea
         Registration::prepare("run_code".into(), author.definition().clone(), false).unwrap();
     let run_code = register_run_code(prepared.attach(ToolHandle::new(author)), |_| {
         Ok(ProgramTiming {
-            wake_interval: None,
+            wake: Default::default(),
             timeout: None,
         })
     })

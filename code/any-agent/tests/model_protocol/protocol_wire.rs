@@ -963,7 +963,7 @@ fn bind_replay_program(
         })),
         |_| {
             Ok(any_agent::control::ProgramTiming {
-                wake_interval: None,
+                wake: Default::default(),
                 timeout: None,
             })
         },

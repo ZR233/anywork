@@ -417,7 +417,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         let gate = Arc::new(ObservationGate::default());
         let program = register_run_code(registration("run_code", Some(gate.clone()))?, |_| {
             Ok(ProgramTiming {
-                wake_interval: None,
+                wake: Default::default(),
                 timeout: None,
             })
         })?;

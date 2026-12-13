@@ -142,7 +142,7 @@ async fn frozen_program_docs_track_eligible_declarations_not_instances() {
                 .attach(ToolHandle::new(program)),
             |_| {
                 Ok(ProgramTiming {
-                    wake_interval: None,
+                    wake: Default::default(),
                     timeout: None,
                 })
             },
