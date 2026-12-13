@@ -154,64 +154,69 @@ class _DocumentFiles implements DesktopFiles {
 }
 
 void main() {
-  testWidgets(
-    'remote Markdown resolves versioned images and links from the document',
-    (tester) async {
-      const base = (document: '/project/docs/guide.md', connection: 'original');
-      const body =
-          '![cat](../图片/a%20b.png?v=2#preview)\n\n'
-          '[Next](./next%20part.md?raw=true#section)';
-      final bytes = await tester.runAsync(
-        () => rootBundle.load('assets/branding/anywork-startup-cat.png'),
-      );
-      final files = _DocumentFiles(image: bytes!.buffer.asUint8List());
-      FileReadingRequest? opened;
-      await tester.pumpWidget(
-        ProviderScope(
-          child: MaterialApp(
-            localizationsDelegates: const [AppLocalizations.delegate],
-            home: Scaffold(
-              body: FileReadingScope(
-                onOpen: (request) => opened = request,
-                child: FileReadingPanel(
-                  request: FileReadingRequest(
-                    identity: Object(),
-                    filename: 'guide.md',
-                    readBytes: () async => utf8.encode(body),
-                    isActive: () => true,
-                    links: WorkspaceLinks(
-                      files,
-                      'thread',
-                      () => true,
-                      base: base,
+  for (final document in [
+    '/project/docs/guide.md',
+    r'\\?\C:\project\docs\guide.md',
+    r'\\?\UNC\server\share\docs\guide.md',
+  ]) {
+    testWidgets(
+      'Markdown resolves versioned images and links relative to $document',
+      (tester) async {
+        final base = (document: document, connection: 'original');
+        const body =
+            '![cat](../图片/a%20b.png?v=2#preview)\n\n'
+            '[Next](./next%20part.md?raw=true#section)';
+        final bytes = await tester.runAsync(
+          () => rootBundle.load('assets/branding/anywork-startup-cat.png'),
+        );
+        final files = _DocumentFiles(image: bytes!.buffer.asUint8List());
+        FileReadingRequest? opened;
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              localizationsDelegates: const [AppLocalizations.delegate],
+              home: Scaffold(
+                body: FileReadingScope(
+                  onOpen: (request) => opened = request,
+                  child: FileReadingPanel(
+                    request: FileReadingRequest(
+                      identity: Object(),
+                      filename: 'guide.md',
+                      readBytes: () async => utf8.encode(body),
+                      isActive: () => true,
+                      links: WorkspaceLinks(
+                        files,
+                        'thread',
+                        () => true,
+                        base: base,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final thumbnail = find.byType(Image);
-      await tester.runAsync(
-        () => precacheImage(
-          tester.widget<Image>(thumbnail).image,
-          tester.element(thumbnail),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(tester.getSize(thumbnail).height, greaterThan(0));
-      await tester.tap(find.text('Next', findRichText: true));
-      await tester.pumpAndSettle();
-      expect(opened?.filename, 'next part.md');
-      expect(files.reads, [
-        ('thread', DesktopAction.image, '../图片/a b.png', base),
-        ('thread', DesktopAction.text, './next part.md', base),
-      ]);
-    },
-  );
-
+        );
+        await tester.pumpAndSettle();
+        final thumbnail = find.byType(Image);
+        await tester.runAsync(
+          () => precacheImage(
+            tester.widget<Image>(thumbnail).image,
+            tester.element(thumbnail),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getSize(thumbnail).height, greaterThan(0));
+        await tester.tap(find.text('Next', findRichText: true));
+        await tester.pumpAndSettle();
+        expect(opened?.filename, 'next part.md');
+        expect(files.reads, [
+          ('thread', DesktopAction.image, '../图片/a b.png', base),
+          ('thread', DesktopAction.text, './next part.md', base),
+        ]);
+      },
+    );
+  }
   testWidgets('failed inline image retries after reconnect', (tester) async {
     const path = 'assets/branding/anywork-startup-cat.png';
     final bytes = await tester.runAsync(() => rootBundle.load(path));
@@ -318,6 +323,11 @@ void main() {
       '?raw=true',
       'https://example.org/a.png?v=1',
       '//host/file?v=1',
+      r'C:\docs\guide.md?v=1',
+      r'\\server\share\guide.md?v=1',
+      r'\\?\C:\docs\guide.md',
+      'file:///C:/docs/guide.md?v=1',
+      'docs%5Cguide.md?v=1',
       'a%2fb.txt?raw=true',
       '//host/file',
       'file://server/share',
