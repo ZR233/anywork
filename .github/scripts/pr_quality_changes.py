@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import os
 import subprocess
 import sys
@@ -489,10 +491,61 @@ def write_github_output(plan: dict[str, object], stream) -> None:
     stream.write(f"release_only={'true' if plan['release_only'] else 'false'}\n")
 
 
+def verified_report_update(
+    event_path: str, repository: str, base: str, git_dir: str | None,
+) -> list[str] | None:
+    """Reuse a completed PR gate only for a data-only fast-forward on the same base."""
+    try:
+        event = json.loads(Path(event_path).read_text())
+        if event["action"] != "synchronize":
+            return None
+        before, after = event["before"], event["pull_request"]["head"]["sha"]
+        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (before, after, base)):
+            return None
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", before, after],
+            cwd=git_dir, check=True, timeout=15,
+        )
+        delta = changed_paths(before, after, git_dir=git_dir)
+        if not delta or not all(re.fullmatch(
+            r"benchmarks/harbor/(reports/[^/]+/[^/]+[.]json|experiments/[^/]+/[^/]+[.](md|json))",
+            path,
+        ) for path in delta):
+            return None
+        # Workflow runs for fork PRs may have an empty pull_requests array.
+        # The run title records the PR number and the tested base independently.
+        endpoint = (
+            f"repos/{repository}/actions/workflows/pr-quality.yml/runs"
+            f"?event=pull_request&head_sha={before}&per_page=1"
+        )
+        runs = json.loads(subprocess.check_output(
+            ["gh", "api", endpoint], timeout=20,
+        ))["workflow_runs"]
+        previous = runs[0]
+        if (
+            previous["head_sha"] == before
+            and previous["display_title"] == f"PR Quality Gate #{event['number']} @ {base}"
+            and previous["conclusion"] == "success"
+            and previous["status"] == "completed"
+        ):
+            return delta
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+        pass  # No usable evidence. Classify the full PR as usual.
+    return None
+
+
 def plan_for_event(
     paths: list[str], *, event_name: str, base: str, head: str, repository: str,
     ref: str, event_path: str, git_dir: str | None = None,
 ) -> dict[str, object]:
+    if event_name == "pull_request" and paths and event_path:
+        delta = verified_report_update(event_path, repository, base, git_dir)
+        if delta:
+            return {
+                **plan_from_paths(delta, event_name=event_name),
+                "plan": "report-update",
+                "reason": "previous gate passed on the same base; only benchmark reports changed",
+            }
     if is_release_only(
         event_name=event_name, base=base, head=head, paths=paths,
         repository=repository, ref=ref, event_path=event_path, git_dir=git_dir,

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
+from unittest.mock import patch
 from io import StringIO
 from pathlib import Path
 import sys
@@ -16,10 +19,38 @@ from pr_quality_changes import (  # noqa: E402
     parse_name_status,
     plan_from_paths,
     write_github_output,
+    verified_report_update,
 )
 
 
 class PlanFromPathsTest(unittest.TestCase):
+    def test_report_update_requires_a_successful_same_base_gate_and_only_report_paths(self):
+        base, before, after = "a" * 40, "b" * 40, "c" * 40
+        event = {"action": "synchronize", "number": 42, "before": before,
+                 "pull_request": {"head": {"sha": after}}}
+        report = "benchmarks/harbor/reports/2026/run.json"
+        passed = {"head_sha": before, "display_title": f"PR Quality Gate #42 @ {base}",
+                  "status": "completed", "conclusion": "success"}
+        with tempfile.TemporaryDirectory() as tmp, patch("pr_quality_changes.subprocess.run"), \
+                patch("pr_quality_changes.subprocess.check_output") as output:
+            path = Path(tmp) / "event.json"
+            path.write_text(json.dumps(event))
+            for delta, change, expected in (
+                ([report], {}, [report]),
+                ([report, "code/app/src/lib.rs"], {}, None),
+                ([report], {"conclusion": "failure"}, None),
+                ([report], {"status": "in_progress"}, None),
+                ([report], {"display_title": "PR Quality Gate #42 @ old"}, None),
+                ([report], {"head_sha": after}, None),
+            ):
+                with self.subTest(delta=delta, change=change):
+                    output.side_effect = [
+                        b"".join(b"M\0" + item.encode() + b"\0" for item in delta),
+                        json.dumps({"workflow_runs": [passed | change]}),
+                    ]
+                    self.assertEqual(verified_report_update(str(path), "org/repo", base, tmp), expected)
+        self.assertEqual(self.plan(report)["required_jobs"], ("changes", "pr-title", "pages-preview"))
+
     def test_harbor_is_local_manual_and_does_not_select_product_ci(self):
         plan = plan_from_paths([
             "integrations/harbor/src/anywork_harbor/agent.py",
