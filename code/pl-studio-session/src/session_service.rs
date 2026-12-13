@@ -588,7 +588,6 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     #[doc(hidden)]
-
     pub fn draft_scope_lock(&self) -> &Arc<tokio::sync::Mutex<()>> {
         self.drafts.scope_lock()
     }
