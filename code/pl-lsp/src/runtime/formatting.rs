@@ -28,27 +28,65 @@ impl FormattedLspResult {
     }
 }
 
+/// Count all matches, but format only the requested prefix. A row can span several
+/// lines, so truncating the final text would lose both structure and totals.
+struct ResultRows {
+    limit: usize,
+    total: usize,
+    rows: Vec<String>,
+}
+
+impl ResultRows {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            total: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, render: impl FnOnce() -> String) {
+        if self.total < self.limit {
+            self.rows.push(render());
+        }
+        self.total += 1;
+    }
+
+    fn finish(mut self, noun: &str, files: Option<usize>) -> FormattedLspResult {
+        let omitted = self.total - self.rows.len();
+        if omitted > 0 {
+            let suffix = if omitted == 1 { "" } else { "s" };
+            self.rows
+                .push(format!("... {omitted} more {noun}{suffix} omitted"));
+        }
+        FormattedLspResult::new(self.rows.join("\n"), Some(self.total), files)
+    }
+}
+
 pub(crate) fn format_lsp_result(
     operation: LspQueryOperation,
     value: &Value,
     workspace_root: &Path,
     style: LspPathStyle,
+    max_results: usize,
 ) -> FormattedLspResult {
     match operation {
         LspQueryOperation::GoToDefinition | LspQueryOperation::GoToImplementation => {
-            format_locations(value, workspace_root, style, "definition")
+            format_locations(value, style, "definition", max_results)
         }
         LspQueryOperation::FindReferences => {
-            format_locations(value, workspace_root, style, "reference")
+            format_locations(value, style, "reference", max_results)
         }
         LspQueryOperation::Hover => format_hover(value),
-        LspQueryOperation::DocumentSymbol => format_document_symbols(value),
+        LspQueryOperation::DocumentSymbol => format_document_symbols(value, max_results),
         LspQueryOperation::WorkspaceSymbol => {
-            format_workspace_symbols(value, workspace_root, style)
+            format_workspace_symbols(value, workspace_root, style, max_results.min(200))
         }
         LspQueryOperation::PrepareCallHierarchy
         | LspQueryOperation::IncomingCalls
-        | LspQueryOperation::OutgoingCalls => format_call_items(value, workspace_root, style),
+        | LspQueryOperation::OutgoingCalls => {
+            format_call_items(value, workspace_root, style, max_results)
+        }
         LspQueryOperation::Diagnostics => FormattedLspResult::new(value.to_string(), None, None),
     }
 }
@@ -61,70 +99,60 @@ pub(crate) fn format_diagnostics(
         return FormattedLspResult::new("No diagnostics.", Some(0), Some(0));
     }
     let mut files = BTreeSet::new();
-    let mut lines = Vec::new();
-    for diagnostic in diagnostics.iter().take(max_results) {
-        files.insert(diagnostic.path.clone());
-        let code = diagnostic
-            .code
-            .as_ref()
-            .map(|code| format!(" [{code}]"))
-            .unwrap_or_default();
-        let source = diagnostic
-            .source
-            .as_ref()
-            .map(|source| format!(" ({source})"))
-            .unwrap_or_default();
-        lines.push(format!(
-            "{}:{}:{} {}{}{}",
-            diagnostic.path,
-            diagnostic.range.start.line + 1,
-            diagnostic.range.start.character + 1,
-            diagnostic.message,
-            code,
-            source
-        ));
+    let mut rows = ResultRows::new(max_results);
+    for diagnostic in diagnostics {
+        files.insert(&diagnostic.path);
+        rows.push(|| {
+            let code = diagnostic
+                .code
+                .as_ref()
+                .map(|code| format!(" [{code}]"))
+                .unwrap_or_default();
+            let source = diagnostic
+                .source
+                .as_ref()
+                .map(|source| format!(" ({source})"))
+                .unwrap_or_default();
+            format!(
+                "{}:{}:{} {}{}{}",
+                diagnostic.path,
+                diagnostic.range.start.line + 1,
+                diagnostic.range.start.character + 1,
+                diagnostic.message,
+                code,
+                source
+            )
+        });
     }
-    let omitted = diagnostics.len().saturating_sub(lines.len());
-    if omitted > 0 {
-        lines.push(format!("... {omitted} more diagnostics omitted"));
-    }
-    FormattedLspResult::new(lines.join("\n"), Some(diagnostics.len()), Some(files.len()))
+    rows.finish("diagnostic", Some(files.len()))
 }
 
 fn format_locations(
     value: &Value,
-    workspace_root: &Path,
     style: LspPathStyle,
     noun: &str,
+    max_results: usize,
 ) -> FormattedLspResult {
-    let locations = collect_locations(value, style);
-    if locations.is_empty() {
+    let items = value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+    let mut files = BTreeSet::new();
+    let mut rows = ResultRows::new(max_results);
+    for location in items.iter().filter_map(|item| location_text(item, style)) {
+        rows.push(|| format!("{}:{}:{}", location.path, location.line, location.character));
+        files.insert(location.path);
+    }
+    if rows.total == 0 {
         return FormattedLspResult::new(format!("No {noun}s found."), Some(0), Some(0));
     }
-    let mut files = BTreeSet::new();
-    let lines = locations
-        .iter()
-        .map(|location| {
-            files.insert(location.path.clone());
-            let path = &location.path;
-            let line = location.line;
-            let character = location.character;
-            format!("{path}:{line}:{character}")
-        })
-        .collect::<Vec<_>>();
-    let prefix = if locations.len() == 1 {
+    let prefix = if rows.total == 1 {
         format!("Found 1 {noun}:")
     } else {
-        format!(
-            "Found {} {noun}s across {} files:",
-            locations.len(),
-            files.len()
-        )
+        format!("Found {} {noun}s across {} files:", rows.total, files.len())
     };
-    let joined = lines.join("\n");
-    let text = format!("{prefix}\n{joined}");
-    let _ = workspace_root;
-    FormattedLspResult::new(text, Some(locations.len()), Some(files.len()))
+    let mut result = rows.finish(noun, Some(files.len()));
+    result.text = format!("{prefix}\n{}", result.text);
+    result
 }
 
 fn format_hover(value: &Value) -> FormattedLspResult {
@@ -139,24 +167,25 @@ fn format_hover(value: &Value) -> FormattedLspResult {
     }
 }
 
-fn format_document_symbols(value: &Value) -> FormattedLspResult {
+fn format_document_symbols(value: &Value, max_results: usize) -> FormattedLspResult {
     let Some(items) = value.as_array() else {
         return FormattedLspResult::new("No document symbols found.", Some(0), None);
     };
     if items.is_empty() {
         return FormattedLspResult::new("No document symbols found.", Some(0), None);
     }
-    let mut lines = Vec::new();
+    let mut rows = ResultRows::new(max_results);
     for item in items {
-        push_document_symbol(item, 0, &mut lines);
+        push_document_symbol(item, 0, &mut rows);
     }
-    FormattedLspResult::new(lines.join("\n"), Some(lines.len()), None)
+    rows.finish("symbol", None)
 }
 
 fn format_workspace_symbols(
     value: &Value,
     workspace_root: &Path,
     style: LspPathStyle,
+    max_results: usize,
 ) -> FormattedLspResult {
     let Some(items) = value.as_array() else {
         return FormattedLspResult::new("No workspace symbols found.", Some(0), Some(0));
@@ -165,33 +194,31 @@ fn format_workspace_symbols(
         return FormattedLspResult::new("No workspace symbols found.", Some(0), Some(0));
     }
     let mut files = BTreeSet::new();
-    let mut lines = Vec::new();
-    for item in items.iter().take(200) {
-        let name = item
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("<unknown>");
-        let kind = item.get("kind").and_then(Value::as_u64).unwrap_or_default();
+    let mut rows = ResultRows::new(max_results);
+    for item in items {
         let uri = item
-            .get("location")
-            .and_then(|location| location.get("uri"))
+            .pointer("/location/uri")
             .and_then(Value::as_str)
             .unwrap_or("");
         let path = uri_display_path(uri, Some(workspace_root), style);
-        files.insert(path.clone());
-        lines.push(format!("{name} kind={kind} {path}"));
+        rows.push(|| {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("<unknown>");
+            let kind = item.get("kind").and_then(Value::as_u64).unwrap_or_default();
+            format!("{name} kind={kind} {path}")
+        });
+        files.insert(path);
     }
-    let omitted = items.len().saturating_sub(lines.len());
-    if omitted > 0 {
-        lines.push(format!("... {omitted} more symbols omitted"));
-    }
-    FormattedLspResult::new(lines.join("\n"), Some(items.len()), Some(files.len()))
+    rows.finish("symbol", Some(files.len()))
 }
 
 fn format_call_items(
     value: &Value,
     workspace_root: &Path,
     style: LspPathStyle,
+    max_results: usize,
 ) -> FormattedLspResult {
     let Some(items) = value.as_array() else {
         return FormattedLspResult::new("No call hierarchy results found.", Some(0), Some(0));
@@ -200,34 +227,36 @@ fn format_call_items(
         return FormattedLspResult::new("No call hierarchy results found.", Some(0), Some(0));
     }
     let mut files = BTreeSet::new();
-    let lines = items
-        .iter()
-        .map(|item| {
-            let target = item.get("from").or_else(|| item.get("to")).unwrap_or(item);
+    let mut rows = ResultRows::new(max_results);
+    for item in items {
+        let target = item.get("from").or_else(|| item.get("to")).unwrap_or(item);
+        let uri = target.get("uri").and_then(Value::as_str).unwrap_or("");
+        let path = uri_display_path(uri, Some(workspace_root), style);
+        rows.push(|| {
             let name = target
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("<unknown>");
-            let uri = target.get("uri").and_then(Value::as_str).unwrap_or("");
-            let path = uri_display_path(uri, Some(workspace_root), style);
-            files.insert(path.clone());
             format!("{name} {path}")
-        })
-        .collect::<Vec<_>>();
-    FormattedLspResult::new(lines.join("\n"), Some(items.len()), Some(files.len()))
+        });
+        files.insert(path);
+    }
+    rows.finish("call hierarchy result", Some(files.len()))
 }
 
-fn push_document_symbol(item: &Value, depth: usize, lines: &mut Vec<String>) {
-    let name = item
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("<unknown>");
-    let kind = item.get("kind").and_then(Value::as_u64).unwrap_or_default();
-    let indent = "  ".repeat(depth);
-    lines.push(format!("{indent}{name} kind={kind}"));
+fn push_document_symbol(item: &Value, depth: usize, rows: &mut ResultRows) {
+    rows.push(|| {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("<unknown>");
+        let kind = item.get("kind").and_then(Value::as_u64).unwrap_or_default();
+        let indent = "  ".repeat(depth);
+        format!("{indent}{name} kind={kind}")
+    });
     if let Some(children) = item.get("children").and_then(Value::as_array) {
         for child in children {
-            push_document_symbol(child, depth + 1, lines);
+            push_document_symbol(child, depth + 1, rows);
         }
     }
 }
@@ -237,17 +266,6 @@ struct LocationText {
     path: String,
     line: u64,
     character: u64,
-}
-
-fn collect_locations(value: &Value, style: LspPathStyle) -> Vec<LocationText> {
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| location_text(item, style))
-            .collect(),
-        Value::Null => Vec::new(),
-        item => location_text(item, style).into_iter().collect(),
-    }
 }
 
 fn location_text(value: &Value, style: LspPathStyle) -> Option<LocationText> {
@@ -282,5 +300,124 @@ fn markup_text(value: &Value) -> String {
             .unwrap_or("")
             .to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn render(operation: LspQueryOperation, value: &Value, limit: usize) -> FormattedLspResult {
+        format_lsp_result(
+            operation,
+            value,
+            Path::new("/src"),
+            LspPathStyle::Posix,
+            limit,
+        )
+    }
+
+    #[test]
+    fn bounded_locations_keep_match_and_file_totals() {
+        let locations = Value::Array(
+            (0..52)
+                .map(|line| {
+                    let uri = if line < 30 {
+                        "file:///src/a.rs"
+                    } else {
+                        "file:///src/b.rs"
+                    };
+                    json!({"uri": uri, "range": {"start": {"line":line,"character":0}}})
+                })
+                .collect(),
+        );
+        for op in [
+            LspQueryOperation::FindReferences,
+            LspQueryOperation::GoToDefinition,
+            LspQueryOperation::GoToImplementation,
+        ] {
+            let result = render(op, &locations, 20);
+            assert_eq!(result.result_count, Some(52));
+            assert_eq!(result.file_count, Some(2));
+            assert_eq!(result.text.matches("/src/a.rs:").count(), 20);
+            assert!(!result.text.contains("/src/b.rs"));
+            assert!(result.text.contains("32 more"));
+            let all = render(op, &locations, 52);
+            assert!(!all.text.contains("omitted"));
+            assert_eq!(all.text.matches("/src/b.rs:").count(), 22);
+        }
+        let single = json!({"targetUri":"file:///src/a.rs","targetSelectionRange":{"start":{"line":1,"character":2}}});
+        let one = render(LspQueryOperation::GoToDefinition, &single, 1);
+        assert_eq!(one.text, "Found 1 definition:\n/src/a.rs:2:3");
+        assert_eq!(
+            render(LspQueryOperation::FindReferences, &Value::Null, 1).result_count,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn multiline_diagnostics_consume_one_row_and_keep_total_file_count() {
+        let diagnostic = |path: &str, message: &str| {
+            let origin = json!({"line":0,"character":0});
+            serde_json::from_value::<LspDiagnostic>(json!({
+                "serverId": "test", "uri": format!("file://{path}"), "path": path,
+                "range": {"start":origin,"end":origin}, "receivedAt":0, "message":message
+            }))
+            .unwrap()
+        };
+        let result = format_diagnostics(
+            &[
+                diagnostic("/src/a.rs", "first\nsecond"),
+                diagnostic("/src/b.rs", "hidden"),
+            ],
+            1,
+        );
+        assert_eq!((result.result_count, result.file_count), (Some(2), Some(2)));
+        assert_eq!(
+            result.text,
+            "/src/a.rs:1:1 first\nsecond\n... 1 more diagnostic omitted"
+        );
+    }
+
+    #[test]
+    fn symbol_children_share_a_single_result_budget() {
+        let symbols = json!([{"name":"outer","children":[{"name":"inner"},{"name":"hidden"}]},{"name":"next"}]);
+        let result = render(LspQueryOperation::DocumentSymbol, &symbols, 2);
+        assert_eq!(result.result_count, Some(4));
+        assert_eq!(
+            result.text,
+            "outer kind=0\n  inner kind=0\n... 2 more symbols omitted"
+        );
+    }
+
+    #[test]
+    fn workspace_symbols_and_call_edges_omit_rows_across_files() {
+        let first = json!({"name":"visible","uri":"file:///src/a.rs"});
+        let last = json!({"name":"hidden","uri":"file:///src/b.rs"});
+        for (op, items) in [
+            (
+                LspQueryOperation::WorkspaceSymbol,
+                json!([{"name":"visible","location":first},{"name":"hidden","location":last}]),
+            ),
+            (
+                LspQueryOperation::PrepareCallHierarchy,
+                json!([first, last]),
+            ),
+            (
+                LspQueryOperation::IncomingCalls,
+                json!([{"from":first},{"from":last}]),
+            ),
+            (
+                LspQueryOperation::OutgoingCalls,
+                json!([{"to":first},{"to":last}]),
+            ),
+        ] {
+            let result = render(op, &items, 1);
+            assert_eq!((result.result_count, result.file_count), (Some(2), Some(2)));
+            assert!(result.text.contains("visible"));
+            assert!(!result.text.contains("hidden"));
+            assert!(result.text.contains("1 more"));
+        }
     }
 }
