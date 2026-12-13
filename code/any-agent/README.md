@@ -1,6 +1,6 @@
 # any-agent
 
-`any-agent` 是糊来帮和外部 Rust 应用共用的原生 Agent SDK。它默认在内存运行。Native 模型使用 `run_code`、`discover_tools` 和 `task`。宿主可提供自己的指令、模型路由和 Lua 业务工具。
+`any-agent` 是糊来帮和外部 Rust 应用共用的原生 Agent SDK。它默认在内存运行。Native 模型使用 `run_code`、`api`、`task`、`wait` 和 `return_control_now`。宿主可提供自己的指令、模型路由和 Lua 业务工具。
 
 模型向 `run_code` 提交原始 Lua，例如 `return proc.wait(tools.exec{command="pwd"})`。调用方实现模型适配时，交给 Native Program 注册的载荷是 `text/plain` v1。只支持 Function Calling 的供应商通过 `{"input":"..."}` 承载同一源码。
 
@@ -32,7 +32,7 @@ async fn answer(api_key: String) -> Result<(), Box<dyn std::error::Error>> {
 
 更新现有执行所有者的模型时，可用 `ModelTarget::runtime_model` 准备目标和可选折叠策略。将结果传给 `RuntimeBundle::model_only`，再调用 `AgentHost::apply_runtime_update` 安装。随工具目录更新的模型可见事实通过 `RuntimeTools::facts` 提交。
 
-`#[any_agent::tool]` 和 `#[any_agent::tool_args]` 提供 typed 工具入口。`AgentBuilder::tool` 注册 Lua 业务工具，`tool_with_options` 可声明审批策略。Builder 装配 `discover_tools` 和 `task`。`prompt().stream()` 可读文本增量、工具状态、交互与最终结果。丢弃流会结束读取，`interrupt` 会请求停止对应轮次。
+`#[any_agent::tool]` 和 `#[any_agent::tool_args]` 提供 typed 工具入口。`AgentBuilder::tool` 注册 Lua 业务工具，`tool_with_options` 可声明审批策略。Builder 装配固定控制入口。`prompt().stream()` 可读文本增量、工具状态、交互与最终结果。丢弃流会结束读取，`interrupt` 会请求停止对应轮次。
 
 `start_build` 和 `start_restore` 适用于需要取消等待的宿主。保留操作句柄即可再次 `wait` 并接收同一个构建结果。失败回执可能携带待关闭资源，可用它重试清理。已启动的构建被弃置时，清理任务在原 Tokio runtime 上重试关闭未领取的资源。
 

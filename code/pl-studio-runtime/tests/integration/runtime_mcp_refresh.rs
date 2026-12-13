@@ -33,11 +33,7 @@ fn script() -> Vec<Step> {
     let mut steps = vec![prompt_step(
         "empty",
         0,
-        tool_reply(
-            "discover_tools",
-            "empty-discovery",
-            json!({"op":"list","query":"refresh_mcp"}),
-        ),
+        tool_reply("api", "empty-discovery", json!({"query":"refresh_mcp"})),
     )];
     after(
         &mut steps,
@@ -256,9 +252,9 @@ fn reconnect_script() -> Vec<Step> {
         "empty",
         0,
         tool_reply(
-            "discover_tools",
+            "api",
             "reconnect-discovery",
-            json!({"op":"list","query":"reconnect_mcp"}),
+            json!({"query":"reconnect_mcp"}),
         ),
     )];
     after(

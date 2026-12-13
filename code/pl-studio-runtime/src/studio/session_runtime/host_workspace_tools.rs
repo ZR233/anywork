@@ -29,6 +29,17 @@ pub(crate) enum HostToolDomain {
     Command,
     Skill,
     Transfer,
+    Lsp,
+}
+
+impl HostToolDomain {
+    pub(crate) fn group(self) -> &'static str {
+        match self {
+            Self::Workspace | Self::Command | Self::Transfer => "workspace",
+            Self::Skill => "skill",
+            Self::Lsp => "lsp",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -316,28 +327,19 @@ pub(crate) fn local_skill_management(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum LspReadiness {
-    ReadyOnly,
-    IncludePending,
-}
-
-/// Consumers without live catalog replacement retain query entries while the
-/// actual registry remains the authority for readiness and supported operations.
+/// Both hosts publish semantic operations as soon as a healthy server is available.
+/// Work-done progress is independent of tool visibility.
 pub(crate) async fn lsp(
     sink: &mut WorkspaceRegistrationSink<'_>,
     enabled: bool,
     registry: pl_lsp::runtime::LspRuntimeRegistry,
     paths: pl_tool::lsp::LspPathBinding,
-    readiness: LspReadiness,
 ) -> Result<(), ThreadAssemblyError> {
     if !enabled {
         return Ok(());
     }
     let mut kinds = vec![pl_tool::lsp::LspToolKind::Status];
-    if matches!(readiness, LspReadiness::IncludePending)
-        || registry.has_ready_servers(paths.workspace_root()).await
-    {
+    if registry.has_ready_servers(paths.workspace_root()).await {
         kinds.extend([
             pl_tool::lsp::LspToolKind::Capabilities,
             pl_tool::lsp::LspToolKind::Query,
@@ -346,6 +348,7 @@ pub(crate) async fn lsp(
     for kind in kinds {
         let definition = kind.declaration();
         let mut metadata = HostToolMetadata::workspace(paths.workspace().authorization());
+        metadata.domain = HostToolDomain::Lsp;
         metadata.parallel = true;
         metadata.presentation = Some(match kind {
             pl_tool::lsp::LspToolKind::Status => "builtin.lsp_status@1",

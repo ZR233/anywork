@@ -49,7 +49,7 @@ def test_tool_handoffs_nested_calls_and_retries_are_distinct(archive):
         )
         artifacts.originals[seq] = CompletionOriginal(payload, {})
 
-    tool("model-call:5:子:a:3:x:y", "discover_tools", "succeeded", arguments='{"op":"list"}')
+    tool("model-call:5:子:a:3:x:y", "api", "succeeded", arguments='{}')
     tool("nested:one", "exec", "failed", command="private command")
     tool("nested:two", "exec", "cancelled", command="private command")
     tool("nested:one", "exec", "succeeded", thread="thread-child-1", command="private command")

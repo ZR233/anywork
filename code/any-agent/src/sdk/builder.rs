@@ -294,7 +294,7 @@ impl AgentBuilder {
             }) {
                 return Err(AgentBuildError::MissingRunCodeControl);
             }
-            tools.push(crate::control::discover_tools::register()?);
+            tools.push(crate::control::api::register()?);
             tools.push(crate::control::task_control::register()?);
             tools.push(crate::control::return_control_now::register()?);
             tools.push(crate::control::wait::register()?);

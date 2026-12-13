@@ -343,7 +343,7 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
         "typed-add".into(),
         DynModelSession::new(host::Calls {
             calls: [
-                ("discover_tools".into(), json!({"op":"details","ids":["example.add", "submit_report", "run_code"]}).to_string()),
+                ("api".into(), json!({"full":true,"ids":["example.add", "submit_report", "run_code"]}).to_string()),
                 ("example.add".into(), r#"{"left":2,"right":3}"#.into()),
                 ("run_code".into(), format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args(r#"
                     local sum = tools.add(args)
@@ -364,7 +364,7 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
         .register_tools(vec![
             add,
             lua,
-            any_agent::control::discover_tools::register().unwrap(),
+            any_agent::control::api::register().unwrap(),
             any_agent::control::task_control::register().unwrap(),
             any_agent::control::return_control_now::register().unwrap(),
             any_agent::control::wait::register().unwrap(),
@@ -381,12 +381,7 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
             .flat_map(|effect| effect.deliveries.iter())
             .filter(move |delivery| delivery.tool_id == id)
     };
-    let discovery = find("discover_tools")
-        .next()
-        .unwrap()
-        .output
-        .data()
-        .unwrap();
+    let discovery = find("api").next().unwrap().output.data().unwrap();
     assert_eq!(discovery["unavailableIds"], json!(["run_code"]));
     let add = &discovery["tools"][0];
     assert_eq!(add["id"], "example.add");
@@ -445,13 +440,7 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
             .iter()
             .map(|tool| tool.tool_id.as_str())
             .collect::<Vec<_>>()
-            == [
-                "discover_tools",
-                "return_control_now",
-                "run_code",
-                "task",
-                "wait",
-            ]
+            == ["api", "return_control_now", "run_code", "task", "wait"]
     }));
     thread.close().await.unwrap();
 }

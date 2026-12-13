@@ -12,15 +12,75 @@ use crate::{
 use pl_agent_tool::{DefinitionError, ToolDefinition};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub use crate::thread::task::{TaskRecord, TaskStatus};
+
+// Providers require a root object. Project every allowed field without narrowing the union,
+// and leave cross-field constraints on the original closed branches.
+fn object_union(schema: &mut schemars::Schema) {
+    let object = schema.as_object_mut().expect("input schema object");
+    let variants = object
+        .get("anyOf")
+        .or_else(|| object.get("oneOf"))
+        .and_then(Value::as_array)
+        .expect("input schema union");
+    let mut field_schemas = BTreeMap::<_, Vec<&Value>>::new();
+    for variant in variants {
+        for (name, schema) in variant["properties"]
+            .as_object()
+            .expect("variant properties")
+        {
+            let schemas = field_schemas.entry(name.clone()).or_default();
+            if !schemas.contains(&schema) {
+                schemas.push(schema);
+            }
+        }
+    }
+    let properties = field_schemas
+        .into_iter()
+        .map(|(name, schemas)| {
+            let schema = match schemas.as_slice() {
+                [only] => (*only).clone(),
+                _ if schemas.iter().all(|schema| schema["const"].is_string()) => {
+                    let values = schemas
+                        .iter()
+                        .map(|schema| &schema["const"])
+                        .collect::<Vec<_>>();
+                    json!({"type": "string", "enum": values})
+                }
+                _ => json!({"anyOf": schemas}),
+            };
+            (name, schema)
+        })
+        .collect();
+    let required: Vec<_> = variants[0]["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| {
+            variants[1..].iter().all(|variant| {
+                variant["required"]
+                    .as_array()
+                    .is_some_and(|required| required.contains(field))
+            })
+        })
+        .cloned()
+        .collect();
+    object.insert("type".into(), "object".into());
+    object.insert("properties".into(), Value::Object(properties));
+    object.insert("additionalProperties".into(), false.into());
+    if !required.is_empty() {
+        object.insert("required".into(), Value::Array(required));
+    }
+}
 
 #[derive(Debug)]
 pub struct TaskControl;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = super::discover_tools::object_union)]
+#[schemars(transform = object_union)]
 pub enum TaskInput {
     List {
         status: Option<TaskStatus>,

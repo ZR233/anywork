@@ -448,7 +448,7 @@ impl Reducer {
             "task" if is_legacy => {
                 self.summary.calls.task = Some(self.summary.calls.task.unwrap_or(0) + 1)
             }
-            "discover_tools" if is_legacy => {
+            "api" if is_legacy => {
                 self.summary.calls.discover = Some(self.summary.calls.discover.unwrap_or(0) + 1)
             }
             _ => {}
@@ -468,7 +468,7 @@ impl Reducer {
                 "run_code" => &mut self.summary.calls.run_code,
                 "wait" => &mut self.summary.calls.wait,
                 "task" => &mut self.summary.calls.task,
-                "discover_tools" => &mut self.summary.calls.discover,
+                "api" => &mut self.summary.calls.discover,
                 _ => continue,
             };
             *slot = Some(slot.unwrap_or(0) + 1);

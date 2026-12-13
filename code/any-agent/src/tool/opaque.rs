@@ -59,6 +59,7 @@ pub struct ProgramCatalogEntry {
     pub exposure: ToolExposure,
     pub execution: ExecutionMode,
     pub documentation: ToolDocumentation,
+    pub group: Arc<str>,
     pub(crate) required_review_report: bool,
 }
 
@@ -291,6 +292,7 @@ impl PreparedRegistration {
                 capabilities: ToolCapabilities::default(),
                 exposure: ToolExposure::default(),
                 documentation: ToolDocumentation::default(),
+                group: "builtin".into(),
                 execution: BindingExecution::Awaited,
                 review_report: None,
             },
@@ -588,6 +590,7 @@ pub(crate) struct FrozenTool {
     capabilities: ToolCapabilities,
     exposure: ToolExposure,
     documentation: ToolDocumentation,
+    group: Arc<str>,
     execution: BindingExecution,
     review_report: Option<fn(&ToolOutput) -> bool>,
 }
@@ -635,6 +638,13 @@ impl Registration {
 
     pub fn exposure(&self) -> ToolExposure {
         self.binding.exposure
+    }
+
+    /// Descriptive group in the frozen directory. Does not change identity or authorization.
+    #[must_use]
+    pub fn with_group(mut self, group: impl Into<Arc<str>>) -> Self {
+        self.binding.group = group.into();
+        self
     }
 
     /// Selects model documentation visibility for a Program tool.
@@ -787,6 +797,7 @@ impl FrozenTool {
             exposure: self.exposure,
             execution: self.execution.mode(),
             documentation: self.documentation,
+            group: self.group.clone(),
             required_review_report: self.review_report.is_some(),
         }
     }
@@ -809,8 +820,9 @@ impl FrozenTool {
     pub(crate) fn may_call_nested(&self) -> bool {
         self.capabilities.call_nested
     }
-    pub(crate) fn may_discover_tools(&self) -> bool {
-        self.exposure == ToolExposure::Control && self.declaration.tool_id == "discover_tools"
+    pub(crate) fn may_discover(&self) -> bool {
+        self.exposure == ToolExposure::Control
+            && self.declaration.tool_id == crate::control::api::NAME
     }
     fn authorization_active(&self) -> bool {
         authorization_active(self.authorization.as_ref())
@@ -1006,7 +1018,7 @@ impl PreparedTools {
                                 BindingExecution::Inline => {
                                     matches!(
                                         id.as_str(),
-                                        "task" | "discover_tools" | "wait" | crate::control::return_control_now::TOOL_RETURN_CONTROL_NOW
+                                        "task" | crate::control::api::NAME | "wait" | crate::control::return_control_now::TOOL_RETURN_CONTROL_NOW
                                     )
                                 }
                                 BindingExecution::Program(_) => id == "run_code",
@@ -1018,7 +1030,7 @@ impl PreparedTools {
                             id.as_str(),
                             "run_code"
                                 | "task"
-                                | "discover_tools"
+                                | crate::control::api::NAME
                                 | "wait"
                                 | crate::control::return_control_now::TOOL_RETURN_CONTROL_NOW
                         ) && tool.permits_nesting()
@@ -1144,7 +1156,7 @@ impl ToolManager {
             excluded_tool_ids: Default::default(),
             discovery: None,
         };
-        if plan.top_level().any(FrozenTool::may_discover_tools) {
+        if plan.top_level().any(FrozenTool::may_discover) {
             plan.discovery = Some(DiscoveryPlan(Arc::new(
                 plan.documented_tools()
                     .map(|tool| {
@@ -1291,7 +1303,8 @@ impl ToolPlan {
                         && previous.capabilities == next.capabilities
                         && previous.exposure == next.exposure
                         && (previous.exposure == ToolExposure::Control
-                            || previous.documentation == next.documentation)
+                            || (previous.documentation == next.documentation
+                                && previous.group == next.group))
                         && previous.authority().matches_registration(Some(next))
                 })
             })

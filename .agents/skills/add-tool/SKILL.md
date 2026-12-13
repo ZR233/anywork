@@ -23,7 +23,7 @@ description: Use when implementing, registering, migrating, or testing a 糊来�
 - **输入声明**由实际参数类型或动态协议生成。逐字段说明含义、来源、单位和缺省语义。必填、可空、范围、枚举和互斥应由类型、结构化声明和真实校验表达。可复制的调用形式由发现工具生成。
 - **输出声明与错误回执**分别说明模型可读取的值与真实失败。输出值的字段、形状、单位和缺失值由结果类型定义。具体失败原因、参数路径和适用的修复建议由诊断回执提供。
 
-`discover_tools` 的列表返回工具标识、名称和概要。详情返回完整说明、调用形式、输入声明、输出声明和执行方式。第三方只提供长单行说明时，列表使用有界预览，详情保留完整原文。
+`api({})` 返回分组和数量。按 `query` 搜索、`group` 筛选或 `ids` 精确查询均返回调用方式与参数摘要。按 `ids` 查询时加 `full=true` 返回完整说明、输入声明、输出声明和执行方式。第三方只提供长单行说明时，列表使用有界预览，详情保留完整原文。
 
 类型化注册会在编译时校验 `TypedTool::DESCRIPTION`。直接构造内置工具声明时，对静态描述使用 `const { pl_agent_tool::checked_tool_description("概要\n\n详情") }`。需要按运行状态补充详情时，先校验静态概要，再拼接动态段落。外部协议提供的动态描述由发现列表生成预览。
 
@@ -45,7 +45,7 @@ Native 的 `run_code` 作者声明为 Text，统一由模型适配层处理协�
 - 失败从原始类型化原因生成一份 `ToolDiagnostic`。`ToolError::new` 和 `from_boxed` 保留已有 `ToolError`、错误类型、分类与已观察输出。参数解码器提供错误码和真实字段路径，业务作者可直接交付类型化诊断。直接调用、任务查询、Lua 和宿主 MCP 共用该诊断。适配层只添加各自拥有的调用身份、源码位置与传输信息。错误文案不用于分类，不为工具名称建立转发表。
 - 已执行且有可检查业务结果的失败用 `ToolError::operation`。调用失败使用 `ToolError::new`，有已观察结果时通过 `with_output` 保存。状态由任务所有者提交。Lua 可检查业务失败结果，也可通过 `pcall` 观察调用失败。长错误原件可通过任务读取入口分页取回，失败预览先显示诊断。原文参数模式中的动态原因和路径只由授权的子回执持有。
 - 嵌套调用消费 owner 提交后的 `ToolCompletion`，先判断真实终态，再读取可选 output 和原 typed error。取消／中断仍是错误，活跃父脚本可以从 `err.output` 读取部分数据；父脚本自己取消仍需退出并收束。没有完成事实的准入／提交故障不伪装成作者结果。
-- 外部 MCP 的程序值只来自 `structuredContent`。`mcp.call` 成功有结构值时返回原始 JSON 字符串（含 `"null"`），无输出 schema 的成功回执缺结构值时返回 `nil`；已声明 schema 的成功回执缺值时明确失败。`isError=true` 保持调用失败，`pcall` 的 `err.output` 在有已观察结构值时为 JSON 字符串，缺值则为 `nil`；不能把协议 content record 冒充程序值。禁止为外部 MCP 保留 `tools.mcp__*` 旧表入口或普通 native 占用 `mcp__` 前缀。发现回执的调用形式和参数说明派生自同一份作者声明。直接调用 `discover_tools` 时用 `op=list` 搜索，或用 `op=details` 和 `ids` 读取声明。`run_code` 常驻入口独立于本次冻结的业务绑定数量。
+- 外部 MCP 的程序值只来自 `structuredContent`。`mcp.call` 成功有结构值时返回原始 JSON 字符串（含 `"null"`），无输出 schema 的成功回执缺结构值时返回 `nil`；已声明 schema 的成功回执缺值时明确失败。`isError=true` 保持调用失败，`pcall` 的 `err.output` 在有已观察结构值时为 JSON 字符串，缺值则为 `nil`；不能把协议 content record 冒充程序值。禁止为外部 MCP 保留 `tools.mcp__*` 旧表入口或普通 native 占用 `mcp__` 前缀。发现回执的调用形式和参数说明派生自同一份作者声明。直接调用 `api` 时用 `query` 搜索，或用 `full=true` 和 `ids` 读取声明。`run_code` 常驻入口独立于本次冻结的业务绑定数量。
 - 私有后端错误在宿主边界保留原始 typed 值及显式受信访问入口；对外标准 source 链、序列化和 Debug 只含安全诊断。保留原始来源不等于把凭据或私有远端诊断沿错误链写入模型与历史。
 - 普通 JSON helper 从业务返回值生成 JSON data 与默认 Text，复用共用呈现，不创建旧 `application/json@1` 结果信封，也不猜测 content/message/path。编码失败保留 JsonOutputError 的阶段与 serde source，明确可能已有副作用，不重执行。
 - 后台完成通知只带事件类型、任务 ID、任务类别和终态。作者内容紧随通知交付一次。需要主动查询任务时，快照才生成有界预览；分页读取仍保留原件字节。

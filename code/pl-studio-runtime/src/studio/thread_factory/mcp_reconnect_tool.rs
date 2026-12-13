@@ -50,7 +50,7 @@ enum ReconnectMcpError {
 
 impl TypedTool for ReconnectMcpTool {
     const NAME: &'static str = "reconnect_mcp";
-    const DESCRIPTION: &'static str = "Replace one configured MCP server session in this thread after a connection failure.\n\nRepeats the handshake and tool discovery. Reports connection state and runtime generation separately from scheduled catalog installation. Session state is reset, so register Dart roots and reconnect runtime or debug sessions. Use discover_tools after refresh to inspect available tools.";
+    const DESCRIPTION: &'static str = "Replace one configured MCP server session in this thread after a connection failure.\n\nRepeats the handshake and tool discovery. Reports connection state and runtime generation separately from scheduled catalog installation. Session state is reset, so register Dart roots and reconnect runtime or debug sessions. Use api after refresh to inspect available tools.";
     type Args = ReconnectMcpInput;
     type Context = CallContext;
     type Output = ReconnectMcpReceipt;
@@ -81,7 +81,7 @@ impl TypedTool for ReconnectMcpTool {
             state,
             tool_catalog: McpToolCatalogStatus::RefreshScheduled,
             session_state_reset: true,
-            guidance: "The server session was replaced. Register Dart roots and reconnect runtime/debug sessions as needed; historical calls were not replayed. Use discover_tools to observe the asynchronously installed tool catalog.",
+            guidance: "The server session was replaced. Register Dart roots and reconnect runtime/debug sessions as needed; historical calls were not replayed. Use api to observe the asynchronously installed tool catalog.",
         })
     }
 }
@@ -97,12 +97,12 @@ pub(in crate::studio) fn registration(
         tool.definition(),
         ToolCallPolicy::DirectOnly,
     )?;
-    Ok(
-        prepared.attach(ToolHandle::new(tool.attach(ReconnectMcpTool {
+    Ok(prepared
+        .attach(ToolHandle::new(tool.attach(ReconnectMcpTool {
             factory,
             owner: Arc::downgrade(owner),
-        }))),
-    )
+        })))
+        .with_group("mcp"))
 }
 
 fn reject_blank_server_id(server_id: &str) -> Result<(), ReconnectMcpError> {

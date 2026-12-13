@@ -34,7 +34,7 @@ fn ordinary_report_preserves_text_without_review_or_turn_control() {
 
 #[tokio::test]
 async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
-    use discover_tools::{DiscoverTools, DiscoveryInput};
+    use api::{Api, ApiInput};
     let long_description = format!("{}\n\nComplete details.", "查".repeat(125));
     let tool = |id: &str, name: &str, exposure, execution| {
         let description = if id == "z.lookup" {
@@ -42,24 +42,31 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         } else {
             "Look up a value\n\nPass the registered lookup key."
         };
+        let input = json!({
+            "type":"object",
+            "properties":{"value":{"type":"string"}},
+            "required":["value"]
+        });
+        let definition = ToolDefinition::json(name, description, input)
+            .unwrap()
+            .with_output_schema(json!({"type":"integer"}))
+            .unwrap();
         ToolCatalogEntry {
-        instance_id: uuid::Uuid::new_v4(),
-        document: crate::tool::opaque::ProgramCatalogEntry {
-        declaration: Arc::new(ModelToolDeclaration {
-            tool_id: id.into(),
-            definition: ToolDefinition::json(
-                name, description,
-                json!({"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}),
-            ).unwrap().with_output_schema(json!({"type":"integer"})).unwrap(),
-            allow_programmatic: false,
-            presentation_contract: None,
-        }),
-        exposure,
-        execution,
-        documentation: Default::default(),
-        required_review_report: false,
-        },
-    }
+            instance_id: uuid::Uuid::new_v4(),
+            document: crate::tool::opaque::ProgramCatalogEntry {
+                declaration: Arc::new(ModelToolDeclaration {
+                    tool_id: id.into(),
+                    definition,
+                    allow_programmatic: false,
+                    presentation_contract: None,
+                }),
+                exposure,
+                execution,
+                documentation: Default::default(),
+                group: if id == "z.lookup" { "mcp:z" } else { "builtin" }.into(),
+                required_review_report: false,
+            },
+        }
     };
     let mut context = context();
     context.catalog = Arc::from([
@@ -82,12 +89,82 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
             ExecutionMode::Spawned,
         ),
     ]);
-    let first = DiscoverTools
+    let call = |input| Api.execute(input, context.clone());
+    let groups = call(ApiInput::default()).await.unwrap();
+    assert_eq!(
+        groups.data().unwrap(),
+        &json!({"groups":{"builtin":1,"mcp:z":1},"nextCursor":null})
+    );
+    let page = call(ApiInput {
+        limit: Some(1),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let page = page.data().unwrap();
+    assert_eq!(page["groups"], json!({"builtin":1}));
+    let cursor = page["nextCursor"].as_str().unwrap();
+    let last = call(ApiInput {
+        cursor: Some(cursor.into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        last.data().unwrap(),
+        &json!({"groups":{"mcp:z":1},"nextCursor":null})
+    );
+    let stale = call(ApiInput {
+        cursor: Some(cursor.into()),
+        group: Some("mcp:z".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(stale.control_error_code(), "stale_cursor");
+    let exact = call(ApiInput {
+        ids: Some(vec![
+            "a.lookup".into(),
+            "a.lookup".into(),
+            "run_code".into(),
+        ]),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(exact.data().unwrap()["unavailableIds"], json!(["run_code"]));
+    let grouped = call(ApiInput {
+        group: Some("builtin".into()),
+        query: Some("lookup".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        grouped.data().unwrap()["tools"],
+        exact.data().unwrap()["tools"]
+    );
+    assert!(serde_json::from_value::<ApiInput>(json!({"op":"list"})).is_err());
+    for invalid in [
+        json!({"full":true}),
+        json!({"ids":[]}),
+        json!({"group":" "}),
+        json!({"ids":["a.lookup"],"limit":3}),
+        json!({"query":"look","ids":["a.lookup"]}),
+    ] {
+        assert!(
+            call(serde_json::from_value(invalid).unwrap())
+                .await
+                .is_err()
+        );
+    }
+    let first = Api
         .execute(
-            DiscoveryInput::List {
-                query: None,
+            ApiInput {
+                query: Some("look".into()),
                 cursor: None,
                 limit: Some(1),
+                ..Default::default()
             },
             context.clone(),
         )
@@ -97,15 +174,20 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     let first = first.data().unwrap();
     assert_eq!(
         first["tools"],
-        json!([{"id":"a.lookup","name":"lookup_a","summary":"Look up a value"}])
+        json!([{
+            "id":"a.lookup","name":"lookup_a","summary":"Look up a value",
+            "call":r#"tools["lookup_a"](args)"#, "args":"{value: string} (open)",
+            "parallel":true, "spawned":true
+        }])
     );
     let cursor = first["nextCursor"].as_str().unwrap().to_owned();
-    let second = DiscoverTools
+    let second = Api
         .execute(
-            DiscoveryInput::List {
-                query: None,
+            ApiInput {
+                query: Some("look".into()),
                 cursor: Some(cursor.clone()),
                 limit: Some(1),
+                ..Default::default()
             },
             context.clone(),
         )
@@ -117,12 +199,13 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         json!(format!("{}…", "查".repeat(119)))
     );
     assert_eq!(second.data().unwrap()["nextCursor"], json!(null));
-    let error = DiscoverTools
+    let error = Api
         .execute(
-            DiscoveryInput::List {
+            ApiInput {
                 query: Some("LOOKUP".into()),
                 cursor: Some(cursor),
                 limit: Some(1),
+                ..Default::default()
             },
             context.clone(),
         )
@@ -130,15 +213,17 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         .unwrap_err();
     assert_eq!(error.control_error_code(), "stale_cursor");
 
-    let details = DiscoverTools
+    let details = Api
         .execute(
-            DiscoveryInput::Details {
-                ids: vec![
+            ApiInput {
+                full: true,
+                ids: Some(vec![
                     "a.lookup".into(),
                     "run_code".into(),
                     "a.lookup".into(),
                     "z.lookup".into(),
-                ],
+                ]),
+                ..Default::default()
             },
             context,
         )
@@ -163,7 +248,7 @@ fn compact_reference_keeps_complex_arguments_in_full_discovery() {
         documentation::render_resident_reference,
         opaque::{ProgramCatalogEntry, ToolDocumentation},
     };
-    use discover_tools::{DiscoveryInput, discover};
+    use api::{ApiInput, discover};
 
     let schema = json!({
         "type": "object",
@@ -206,6 +291,7 @@ fn compact_reference_keeps_complex_arguments_in_full_discovery() {
                 } else {
                     ToolDocumentation::Resident
                 },
+                group: "builtin".into(),
                 required_review_report: false,
             },
         }
@@ -213,10 +299,14 @@ fn compact_reference_keeps_complex_arguments_in_full_discovery() {
     .collect::<Vec<_>>();
 
     let result = discover(
-        DiscoveryInput::Details {
-            ids: ["typed", "raw", "patch", "mcp__remote"]
-                .map(str::to_owned)
-                .to_vec(),
+        ApiInput {
+            full: true,
+            ids: Some(
+                ["typed", "raw", "patch", "mcp__remote"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+            ..Default::default()
         },
         &entries,
     )
@@ -239,7 +329,7 @@ fn compact_reference_keeps_complex_arguments_in_full_discovery() {
         .map(|entry| entry.document.clone())
         .collect::<Vec<_>>();
     let reference = render_resident_reference(&catalog).unwrap();
-    assert!(reference.contains("Complex input; use discover_tools details"));
+    assert!(reference.contains("Complex input; use api with full=true"));
     assert!(reference.contains("returns: string"));
     assert!(reference.contains("execution: spawned; parallel: true"));
     assert!(reference.contains("input: raw text"));

@@ -12,9 +12,9 @@ async fn deferred_session_note_rejects_stale_writer_and_survives_restart() -> Re
                 "write-note",
                 0,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "select-writer",
-                    json!({"op":"details","ids":["write_session_note"]}),
+                    json!({"full":true,"ids":["write_session_note"]}),
                 ),
             ),
             Step::tool_output(
@@ -50,9 +50,9 @@ async fn deferred_session_note_rejects_stale_writer_and_survives_restart() -> Re
                 "read-note",
                 4,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "select-reader",
-                    json!({"op":"details","ids":["read_session_note"]}),
+                    json!({"full":true,"ids":["read_session_note"]}),
                 ),
             ),
             Step::tool_output(

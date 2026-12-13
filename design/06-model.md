@@ -228,7 +228,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
   - OpenAI Responses 及其他标准 Responses 适配器使用 `developer` 角色；
   - DeepSeek Responses 与所有 Chat Completions 适配器使用 `system` 角色。
   基础指令不再通过独立的顶层 `instructions` 字段与历史消息双轨发送；若固定请求体或参数映射试图重新注入顶层 `instructions`，在请求准备阶段直接报错拒绝。
-- **工具规格（`ToolSpec`）**：每个 Native Step 仅携带 `run_code`、`discover_tools`、`task` 的已冻结声明。`pl-model` 编码厂商请求并还原完整调用，动态业务工具经授权目录进入 Lua。历史记录保存原参数与工具名。独立协议使用方仍可消费其供应商托管工具声明。
+- **工具规格（`ToolSpec`）**：每个 Native Step 仅携带 `run_code`、`api`、`task` 的已冻结声明。`pl-model` 编码厂商请求并还原完整调用，动态业务工具经授权目录进入 Lua。历史记录保存原参数与工具名。独立协议使用方仍可消费其供应商托管工具声明。
 - **工具调用解析拒绝**：助手工具名与本地稳定工具 ID 分属不同身份空间，仅允许通过本次冻结声明精确解析。未知名称和已知工具的参数转换失败分别向内核提供类型化拒绝事实，保存原始工具名、调用 ID、原始参数与转换原因，不将未知名称用作执行身份，不将转换错误吞并为未知工具。内核统一负责整批拒绝与受宿主步骤策略约束的纠正（见 [16](./16-core-contracts.md) §16.3）；模型适配层不另行重试。纠正请求从已提交上下文重建并提供当前有效工具声明，被拒绝响应的协议回放材料与私有续接状态不参与后续请求，正常工具结果继续按原供应商调用身份配对。
 
 ## 6.6 多模态消息
@@ -405,7 +405,7 @@ Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，�
 
 ## 6.11 联网搜索（Web Search）与账号边界
 
-Native 的联网搜索以 Lua 业务工具装配。OpenAI 独立搜索接口（`/alpha/search`）提供 `web_search`。DeepSeek 官方工具接口提供 `deepseek_web_search` 与 `deepseek_web_fetch`。多个已启用的独立后端和 MCP 服务可以并存，通过 `discover_tools` 查询各自的调用签名。
+Native 的联网搜索以 Lua 业务工具装配。OpenAI 独立搜索接口（`/alpha/search`）提供 `web_search`。DeepSeek 官方工具接口提供 `deepseek_web_search` 与 `deepseek_web_fetch`。多个已启用的独立后端和 MCP 服务可以并存，通过 `api` 查询各自的调用签名。
 
 ### 独立搜索服务规划与 DeepSeek 工具客户端契约
 

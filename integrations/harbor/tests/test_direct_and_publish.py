@@ -278,16 +278,16 @@ def _write_discover_archive(tmp_path: Path) -> Path:
         if (e["type"] == "threadSealed" and e["threadId"] == "thread-root")
         or e["type"] == "runSealed"
     ]
-    # 1: 首次 discover_tools(list) -> 2: run_code -> 3: 同代次重复 discover_tools(list) -> 4: 压缩后重新 discover_tools(details) -> 5: run_code(failed)
+    # 1: 首次 api(list) -> 2: run_code -> 3: 同代次重复 api(list) -> 4: 压缩后重新 api(details) -> 5: run_code(failed)
     mid = [
         make_bill("inf-1", amount="1", in_tok=1000, cache_tok=0, out_tok=100, prefix_reason="initial"),
-        make_tool("inf-1", 10, "c-1", "discover_tools", '{"op":"list","query":"exec"}', "exec-summary"),
+        make_tool("inf-1", 10, "c-1", "api", '{"query":"exec"}', "exec-summary"),
         make_bill("inf-2", amount="2", in_tok=2000, cache_tok=1600, out_tok=200, prefix_reason="contextAppended"),
         make_tool("inf-2", 11, "c-2", "run_code", '{"code":"exec()"}', "ok"),
         make_bill("inf-3", amount="3", in_tok=3000, cache_tok=2400, out_tok=100, prefix_reason="contextAppended"),
-        make_tool("inf-3", 12, "c-3", "discover_tools", '{"query":"exec","op":"list"}', "exec-summary"),
+        make_tool("inf-3", 12, "c-3", "api", '{"query":"exec"}', "exec-summary"),
         make_bill("inf-4", amount="2", in_tok=1500, cache_tok=0, out_tok=100, prefix_reason="contextCompacted"),
-        make_tool("inf-4", 13, "c-4", "discover_tools", '{"op":"list","query":"exec"}', "exec-summary"),
+        make_tool("inf-4", 13, "c-4", "api", '{"query":"exec"}', "exec-summary"),
         make_bill("inf-5", amount="2", in_tok=2500, cache_tok=2000, out_tok=200, prefix_reason="contextAppended"),
         make_tool("inf-5", 14, "c-5", "run_code", '{"code":"exec()"}', "err", failed=True),
     ]

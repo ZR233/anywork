@@ -1713,7 +1713,7 @@ impl any_agent::model::ModelSession for ModelDuringRetry {
             Ok(any_agent::model::PreparedModelCall::new(async move {
                 let mut output = prepared.execute().await?;
                 output.tool_calls.push(any_agent::model::ModelToolCall {
-                    tool_id: "discover_tools".into(),
+                    tool_id: "api".into(),
                     call_id: "archive-discovery".into(),
                     arguments: OpaquePayload::text("{}"),
                     rejection: None,

@@ -185,10 +185,7 @@ impl Owner {
                 executor: executor.clone(),
                 parent_call_id: None,
                 nested_plan: executor.may_call_nested().then(|| Arc::new(plan.clone())),
-                discovery_plan: executor
-                    .may_discover_tools()
-                    .then(|| plan.discovery())
-                    .flatten(),
+                discovery_plan: executor.may_discover().then(|| plan.discovery()).flatten(),
             },
         );
         Ok(())

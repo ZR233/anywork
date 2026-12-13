@@ -223,7 +223,6 @@ impl WorkspaceTools {
                 self.capabilities.lsp,
                 lsp.registry.clone(),
                 lsp.paths.clone(),
-                family::LspReadiness::IncludePending,
             )
             .await?;
         }

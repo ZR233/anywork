@@ -1,9 +1,7 @@
 //! Controlled model and author futures around the real serial Thread Owner.
 use super::*;
 use crate::{
-    control::{
-        ProgramTiming, discover_tools, register_run_code, return_control_now, task_control, wait,
-    },
+    control::{ProgramTiming, api, register_run_code, return_control_now, task_control, wait},
     model::{ModelSession, ModelToolCall, PreparedModelCall},
     tool::{
         ToolOutput,
@@ -77,7 +75,7 @@ where
     .unwrap();
     let controls = [
         run_code,
-        discover_tools::register().unwrap(),
+        api::register().unwrap(),
         task_control::register().unwrap(),
         return_control_now::register().unwrap(),
         wait::register().unwrap(),
@@ -206,13 +204,7 @@ async fn next_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) -> ModelStep 
     names.sort_unstable();
     assert_eq!(
         names,
-        [
-            "discover_tools",
-            "return_control_now",
-            "run_code",
-            "task",
-            "wait"
-        ]
+        ["api", "return_control_now", "run_code", "task", "wait"]
     );
     step
 }
@@ -3000,8 +2992,8 @@ async fn rejected_program_and_hidden_tool_pair_errors_and_wake_the_next_step() {
             hidden,
             call(
                 "catalog",
-                "discover_tools",
-                json!({"op":"details","ids":["probe_process"]}),
+                "api",
+                json!({"full":true,"ids":["probe_process"]}),
             ),
         ])
         .unwrap();
@@ -3964,7 +3956,7 @@ async fn raw_args_program_failure_summary_omits_child_dynamic_text_while_get_rea
     thread
         .register_tools(vec![
             run_code,
-            discover_tools::register().unwrap(),
+            api::register().unwrap(),
             task_control::register().unwrap(),
             return_control_now::register().unwrap(),
             wait::register().unwrap(),

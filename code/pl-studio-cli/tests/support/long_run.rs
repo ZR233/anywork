@@ -80,9 +80,9 @@ impl ChildFixture {
                 .map(|id| RealtimeToolCall {
                     item_id: id,
                     call_id: id,
-                    name: "discover_tools",
+                    name: "api",
                     // A real read-only tool call with a small, deterministic response.
-                    arguments: r#"{"op":"list","query":"no-such-long-run-fixture-tool"}"#.into(),
+                    arguments: r#"{"query":"no-such-long-run-fixture-tool"}"#.into(),
                 })
                 .collect();
             let reply = usage(responses_tool_calls(&base, MODEL, &calls));
@@ -182,8 +182,8 @@ fn root_script(children: &[ChildFixture], stages: &[ReplyStage]) -> Vec<Step> {
             0,
             root_tool(
                 "long-run-discover",
-                "discover_tools",
-                json!({"op":"details","ids":["spawn_agent"]}),
+                "api",
+                json!({"full":true,"ids":["spawn_agent"]}),
             ),
         ),
         Step::tool_output(

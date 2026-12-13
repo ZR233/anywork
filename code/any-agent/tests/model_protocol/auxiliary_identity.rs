@@ -107,7 +107,7 @@ impl ModelSession for TwoSteps {
                 tool_calls: first
                     .then(|| any_agent::model::ModelToolCall {
                         call_id: "discovery".into(),
-                        tool_id: "discover_tools".into(),
+                        tool_id: "api".into(),
                         arguments: any_agent::context::OpaquePayload::text("{}"),
                         presentation_contract: None,
                         rejection: None,

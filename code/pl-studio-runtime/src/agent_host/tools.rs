@@ -26,7 +26,7 @@ pub(crate) fn todo() -> Result<Registration, ThreadAssemblyError> {
 }
 
 pub(crate) fn discovery() -> Result<Registration, ThreadAssemblyError> {
-    Ok(any_agent::control::discover_tools::register()?)
+    Ok(any_agent::control::api::register()?)
 }
 
 pub(crate) fn session_notes(

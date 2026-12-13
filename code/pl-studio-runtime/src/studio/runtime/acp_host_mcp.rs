@@ -479,6 +479,7 @@ pub(crate) struct HostMcp {
 
 pub(super) struct HostProgram {
     owner: Option<any_agent::thread::AgentHost>,
+    mcp_enabled: bool,
     pub(super) history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
     /// The single catalog installer of this physical instance, joined before the Program closes.
     installer: Option<JoinHandle<()>>,
@@ -505,6 +506,7 @@ impl HostMcp {
                 owner: None,
                 history: None,
                 installer: None,
+                mcp_enabled: false,
             },
             observed_calls: Arc::new(AtomicU64::new(0)),
             host: Arc::new(host),
@@ -577,31 +579,25 @@ impl HostMcp {
         if let Some(resources) = &resources {
             program_owner.set_resources(resources.clone()).await?;
         }
-        // Subscribe before the first catalog build reads the member's MCP lease: a generation
-        // published during that build must still wake the installer.
-        let mcp_catalog = workspace
-            .as_deref()
-            .and_then(super::acp_workspace_tools::WorkspaceTools::mcp_catalog)
-            .map(|(catalog, _)| catalog);
+        let installer = workspace.as_ref().and_then(|workspace| {
+            super::acp_tool_catalog::AcpCatalogInstaller::subscribe(
+                workspace,
+                &self.host,
+                &program_owner,
+                &self.domain_closed,
+            )
+        });
         let registrations = program_catalog(self.host.clone(), workspace.as_ref()).await?;
+        self.program.mcp_enabled = registrations
+            .iter()
+            .any(|entry| entry.tool_id() == "refresh_mcp");
         program_owner.register_tools(registrations).await?;
         program::attach(tools, program_owner.clone(), resources)?;
-        if let (Some(workspace), Some(catalog)) = (workspace.as_ref(), mcp_catalog) {
-            let changes = catalog.changes.clone();
-            // One installer per physical instance: a replaced handle must not keep running.
-            if let Some(previous) = self.program.installer.take() {
-                previous.abort();
-            }
-            self.program.installer = Some(
-                super::acp_mcp_catalog::AcpCatalogInstaller::new(
-                    workspace.clone(),
-                    catalog,
-                    self.host.clone(),
-                    program_owner.clone(),
-                    self.domain_closed.clone(),
-                )
-                .spawn(changes),
-            );
+        if let Some(previous) = self.program.installer.take() {
+            previous.abort();
+        }
+        if let Some((installer, changes)) = installer {
+            self.program.installer = Some(tokio::spawn(installer.run(changes)));
             if let Some(member) = member {
                 member.attach_catalog_installer(
                     self.program
@@ -724,7 +720,7 @@ impl HostMcp {
                 &self.instructions.acp_host_tool(AcpHostToolSlot::PlanRead),
             );
         }
-        if self.tools.contains_key("anywork_refresh_mcp") {
+        if self.program.mcp_enabled {
             append_instruction(
                 instructions,
                 &self.instructions.acp_host_tool(AcpHostToolSlot::Mcp),
@@ -2418,13 +2414,7 @@ mod tests {
                 tools.sort_unstable();
                 assert_eq!(
                     tools,
-                    [
-                        "discover_tools",
-                        "return_control_now",
-                        "run_code",
-                        "task",
-                        "wait"
-                    ]
+                    ["api", "return_control_now", "run_code", "task", "wait"]
                 );
                 let (tool_calls, content) = match self.0.take() {
                     Some(args) => (
@@ -2477,7 +2467,7 @@ mod tests {
                 &mut registrations, binding, any_agent::tool::opaque::ToolAuthorization::unique(),
             )?;
             registrations.push(pl_tool::lua::LuaTool::new().registration()?);
-            registrations.push(any_agent::control::discover_tools::register()?);
+            registrations.push(any_agent::control::api::register()?);
             registrations.push(any_agent::control::task_control::register()?);
             registrations.push(any_agent::control::return_control_now::register()?);
             registrations.push(any_agent::control::wait::register()?);
@@ -2675,6 +2665,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acp_without_mcp_tracks_lsp_readiness_in_the_same_program_owner() -> Result<()> {
+        async fn expect_catalog(peer: &mut HttpMcp, ids: &[&str]) -> Result<()> {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let reply = peer.tool("anywork_api", json!({"group":"lsp"})).await?;
+                    let actual = reply["tools"].as_array().context("LSP catalog")?;
+                    if actual
+                        .iter()
+                        .map(|item| item["id"].as_str())
+                        .eq(ids.iter().copied().map(Some))
+                    {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .context("ACP catalog did not converge")?
+        }
+
+        with_ssh_workspace(|workspace| Box::pin(async move {
+            let lsp = workspace.fixture.runtime.thread_factory
+                .prepare_acp_lsp(&workspace.binding.workspace, &workspace.binding.execution).await?;
+            let registry = lsp.registry.clone();
+            workspace.binding.lsp = Some(Arc::new(lsp));
+            workspace.config.runtime.tool_capabilities.lsp = true;
+            workspace.config.runtime.tool_capabilities.mcp = false;
+            let mut peer = workspace.start_default().await?;
+            let status = &["lsp_status"];
+            expect_catalog(&mut peer, status).await?;
+            let configuration = workspace.root.join(".anywork/lsp/fixture.toml");
+            tokio::fs::create_dir_all(configuration.parent().unwrap()).await?;
+            let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pl-tool/tests/support/lsp_fixture.py");
+            let args = serde_json::to_string(&["-u", script.to_str().unwrap(), "{workspaceRoot}/lsp-requests.jsonl"])?;
+            tokio::fs::write(&configuration, format!(
+                "schema_version = 1\nid = 'fixture'\ncommand = 'python3'\nargs = {args}\nlanguage_ids = ['fixture']\nextensions = ['fixture']\noperations = ['hover']\n"
+            )).await?;
+            registry.refresh_workspace_configuration(&workspace.root).await;
+            expect_catalog(&mut peer, &["lsp_capabilities","lsp_query","lsp_status"]).await?;
+            tokio::fs::remove_file(&configuration).await?;
+            registry.refresh_workspace_configuration(&workspace.root).await;
+            expect_catalog(&mut peer, status).await?;
+            Ok(())
+        })).await
+    }
+
+    #[tokio::test]
     async fn lsp_tools_stay_with_their_frozen_executor_when_the_ssh_profile_rebinds() -> Result<()>
     {
         with_ssh_workspace(|fixture| Box::pin(async move {
@@ -2836,8 +2873,8 @@ LSP_FIXTURE_HOVER = '{label}'
 
                     let discovered = peer
                         .tool(
-                            "anywork_discover_tools",
-                            json!({"op":"details","ids":["view_image","show_files"]}),
+                            "anywork_api",
+                            json!({"full":true,"ids":["view_image","show_files"]}),
                         )
                         .await?;
                     let [show] = discovered["tools"]
@@ -2938,7 +2975,7 @@ return tools.transfer_file({
                 assert_eq!(
                     advertised,
                     [
-                        "anywork_discover_tools",
+                        "anywork_api",
                         "anywork_run_code",
                         "anywork_task",
                         "anywork_wait"
@@ -2956,8 +2993,8 @@ return tools.transfer_file({
                 assert!(instructions.contains("anywork_wait"));
                 let discovery = peer
                     .tool(
-                        "anywork_discover_tools",
-                        json!({"op":"details","ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
+                        "anywork_api",
+                        json!({"full":true,"ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
                     )
                     .await?;
                 assert_eq!(discovery["tools"][0]["id"], "exec");
@@ -3115,8 +3152,8 @@ return proc.wait(pid)"#});
                 let mut peer = workspace.start_default().await?;
                 let (service, tools) = workspace.services.last().context("Host MCP service")?;
                 let owner = service.program_owner().context("Program owner")?;
-                let discovered = peer.tool("anywork_discover_tools", json!({
-                    "op":"details", "ids":["list_commands"]
+                let discovered = peer.tool("anywork_api", json!({
+                    "full":true, "ids":["list_commands"]
                 })).await?;
                 assert_eq!(discovered["tools"][0]["id"], "list_commands");
 
@@ -3483,10 +3520,7 @@ return proc.wait(pid)"#;
                     .any(|tool| tool["name"] == "anywork_interaction_status")
             );
             let listed = peer
-                .tool(
-                    "anywork_discover_tools",
-                    json!({"op":"list","query":"request_user_input"}),
-                )
+                .tool("anywork_api", json!({"query":"request_user_input"}))
                 .await?;
             assert!(listed["tools"].as_array().unwrap().is_empty());
             let interaction = peer.tool("anywork_interaction_status", json!({})).await?;

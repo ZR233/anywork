@@ -1,6 +1,6 @@
 use any_agent::{
     context::OpaquePayload,
-    control::{discover_tools, task_control},
+    control::{api, task_control},
     thread::{
         AgentHost, JoinCondition, ObservationReason, ObserveRequest, ObserveTarget, SettledTarget,
         ThreadError, external::ExternalProgram, task::TaskStatus,
@@ -96,7 +96,7 @@ async fn register_gate(
         .register_tools(vec![
             gate_tool(entered, release)?,
             pl_tool::lua::LuaTool::new().registration()?,
-            discover_tools::register()?,
+            api::register()?,
         ])
         .await?;
     Ok(())
@@ -123,7 +123,7 @@ async fn external_program_tick_is_replayed_until_ack_even_after_completion() -> 
         .register_tools(vec![
             gate,
             pl_tool::lua::LuaTool::new().registration()?,
-            discover_tools::register()?,
+            api::register()?,
         ])
         .await?;
     let source = "--! wake_ms=25\nreturn tools.gate({})";

@@ -450,8 +450,8 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
 def scenario_program_park(host, directory, state, check_stale_id):
     if not (host.capabilities['waitPark'] and host.capabilities['waitTaskIds']):
         return 'ACPLIVE-L2-PARK-UNSUPPORTED'
-    discovery = host.call('anywork_discover_tools', {
-        'op': 'details', 'ids': ['exec'], 'toolSummary': 'Find the fixture workspace executor',
+    discovery = host.call('anywork_api', {
+        'full': True, 'ids': ['exec'], 'toolSummary': 'Find the fixture workspace executor',
     })
     if (discovery.get('result') or {}).get('isError'):
         raise AssertionError('fixture workspace executor discovery failed')

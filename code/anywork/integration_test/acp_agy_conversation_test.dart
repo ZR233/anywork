@@ -1016,7 +1016,7 @@ return proc.wait(pid)""";
           );
         });
         expect(
-          calls.any((call) => call.toolId == 'anywork_discover_tools'),
+          calls.any((call) => call.toolId == 'anywork_api'),
           isTrue,
         );
         evidence['programTaskId'] = program.toolCallId.value;

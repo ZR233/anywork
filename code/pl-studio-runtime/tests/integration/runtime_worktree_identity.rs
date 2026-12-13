@@ -1383,11 +1383,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
             prompt_step(
                 "eval-child-round-1",
                 0,
-                support::tool_reply(
-                    "discover_tools",
-                    "child-disc-1",
-                    serde_json::json!({"op":"list","query": "exec"}),
-                ),
+                support::tool_reply("api", "child-disc-1", serde_json::json!({"query": "exec"})),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -1395,9 +1391,9 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 "exec",
                 1,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "child-disc-2",
-                    serde_json::json!({"op":"details","ids": ["apply_patch"]}),
+                    serde_json::json!({"full":true,"ids": ["apply_patch"]}),
                 ),
             ),
             Step::tool_output(
@@ -1446,10 +1442,10 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                         &prompt,
                         step,
                         support::tool_reply(
-                            "discover_tools",
+                            "api",
                             &call,
                             serde_json::json!({
-                                "op": "details",
+                                "full":true,
                                 "ids": ["send_message", "evaluate_agent"],
                             }),
                         ),
@@ -1720,9 +1716,9 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
                 "dirty-child-report-followup",
                 2,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "dirty-discovery",
-                    serde_json::json!({"op": "details", "ids": ["close_agent"]}),
+                    serde_json::json!({"full":true, "ids": ["close_agent"]}),
                 ),
             ),
             Step::tool_output(
@@ -1959,9 +1955,9 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
                 "cold-close-child-report-followup",
                 2,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "cold-close-discovery",
-                    serde_json::json!({"op": "details", "ids": ["close_agent"]}),
+                    serde_json::json!({"full":true, "ids": ["close_agent"]}),
                 ),
             ),
             Step::tool_output(
@@ -2123,10 +2119,10 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
                 "idle-child-report-followup",
                 2,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "idle-discovery",
                     serde_json::json!({
-                        "op": "details",
+                        "full":true,
                         "ids": ["send_message", "close_agent"],
                     }),
                 ),

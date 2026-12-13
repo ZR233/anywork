@@ -29,7 +29,7 @@ impl ModelSession for ContinuingModel {
                 &request,
                 vec![ModelToolCall {
                     call_id: format!("{}:discover", request.attempt_id),
-                    tool_id: "discover_tools".into(),
+                    tool_id: "api".into(),
                     arguments: any_agent::context::OpaquePayload::text("{}"),
                     rejection: None,
                     presentation_contract: None,

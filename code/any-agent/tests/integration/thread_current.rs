@@ -858,7 +858,7 @@ impl ModelSession for SwitchingCaptureSession {
                 let mut result = output(&request.attempt_id, request.context.revision);
                 result.tool_calls = vec![ModelToolCall {
                     call_id: "first-discovery".into(),
-                    tool_id: "discover_tools".into(),
+                    tool_id: "api".into(),
                     arguments: OpaquePayload::text("{}"),
                     presentation_contract: None,
                     rejection: None,

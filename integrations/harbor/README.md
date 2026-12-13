@@ -148,7 +148,7 @@ S 组与 B 组共用固定模型、任务、工具和二进制。S 额外向宿�
 ```sh
 uv run --project integrations/harbor anywk-bench-publish \
   --input target/harbor/direct-run \
-  --note "fix #855: reduce redundant discover_tools"
+  --note "fix #855: reduce redundant api"
 ```
 
 默认输出到 `benchmarks/harbor/reports/<YYYY>/<timestamp>-<suite>-<variants>-<id>.json`（一运行一文件，无合并冲突，自动拒绝包含本机路径或凭据的字段）。提交该文件到 `main` 后，GitHub Pages 工作流会自动运行 `python3 site/build.py --out target/pages` 聚合并更新 `/benchmarks/` 可视化页面。

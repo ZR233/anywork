@@ -383,8 +383,7 @@ impl<'a> Flow<'a> {
             #[serde(rename = "nextCursor")]
             next_cursor: Option<String>,
         }
-        let candidates: Candidates =
-            self.read(label, "discover_tools", json!({"op":"list","query":query}))?;
+        let candidates: Candidates = self.read(label, "api", json!({"query":query}))?;
         require(
             candidates.next_cursor.is_none(),
             "discovery candidates were truncated; narrow the query",
@@ -407,7 +406,7 @@ impl<'a> Flow<'a> {
         )
         .context("decode discovery query arguments")?;
         require(
-            arguments == json!({"op":"list","query":query}),
+            arguments == json!({"query":query}),
             "discovery call used a different query",
         )?;
         let mut identities = std::collections::BTreeSet::new();
@@ -441,11 +440,7 @@ impl<'a> Flow<'a> {
             tools: Vec<Selected>,
             unavailable_ids: Vec<String>,
         }
-        let selected: Selection = self.read(
-            label,
-            "discover_tools",
-            json!({"op":"details","ids":missing}),
-        )?;
+        let selected: Selection = self.read(label, "api", json!({"full":true,"ids":missing}))?;
         require(
             selected.unavailable_ids.is_empty(),
             "required fixture tools were unavailable",

@@ -10,7 +10,7 @@ use crate::{RealtimeToolCall, Reply, lua, responses_tool_calls};
 /// Prepare only the model's outgoing calls. No catalog entry is synthesized.
 /// Protocol-only fixtures without a discovery declaration retain their wire data.
 pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Option<Reply>> {
-    if !lua::declarations(body).any(|tool| tool["name"] == "discover_tools") {
+    if !lua::declarations(body).any(|tool| tool["name"] == "api") {
         return Ok(None);
     }
     ensure!(
@@ -29,7 +29,7 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
         let name = item["name"].as_str().context("fixture tool name")?;
         if matches!(
             name,
-            "run_code" | "discover_tools" | "task" | "wait" | "return_control_now"
+            "run_code" | "api" | "task" | "wait" | "return_control_now"
         ) {
             continue;
         }
@@ -125,14 +125,14 @@ pub(crate) fn select_missing(body: &Value, names: &[&str], scope: &str) -> Resul
             crate::observed_tool_output(body, &id).is_none(),
             "exact selection did not make requested tools callable: {missing:?}"
         );
-        let arguments = json!({"op":"details","ids":missing}).to_string();
+        let arguments = json!({"full":true,"ids":missing}).to_string();
         let events = responses_tool_calls(
             &id,
             "fixture-model",
             &[RealtimeToolCall {
                 item_id: &id,
                 call_id: &id,
-                name: "discover_tools",
+                name: "api",
                 arguments,
             }],
         );
@@ -270,8 +270,8 @@ mod tests {
             } else {
                 json!({"type":"function","name":"run_code","parameters":{"type":"object","properties":{"input":{"type":"string"}}}})
             };
-            let body = json!({"tools":[declaration,{"name":"discover_tools"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}],"input":[
-                {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"op\":\"details\",\"ids\":[\"lsp_query\"]}"},
+            let body = json!({"tools":[declaration,{"name":"api"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}],"input":[
+                {"type":"function_call","name":"api","call_id":"select","arguments":"{\"full\":true,\"ids\":[\"lsp_query\"]}"},
                 {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"}],\"unavailableIds\":[]}"}
             ]});
             let mut business = reply("lsp_query", input.clone());
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn selection_is_exclusive_and_does_not_emit_business_calls_early() -> Result<()> {
-        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}]});
+        let body = json!({"tools":[{"name":"run_code"},{"name":"api"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}]});
         let mut business = reply("lsp_query", json!({"operation":"hover"}));
         let mut selection = prepare(&mut business, &body, "0")?.context("selection response")?;
         let calls = frames(&mut selection)
@@ -312,24 +312,24 @@ mod tests {
             .map(|frame| frame["item"].clone())
             .collect::<Vec<_>>();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0]["name"], "discover_tools");
+        assert_eq!(calls[0]["name"], "api");
         assert_eq!(
             serde_json::from_str::<Value>(calls[0]["arguments"].as_str().unwrap())?,
-            json!({"op":"details","ids":["lsp_query"]})
+            json!({"full":true,"ids":["lsp_query"]})
         );
         Ok(())
     }
 
     #[test]
     fn native_request_rejects_direct_business_declaration() {
-        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"},{"type":"custom","name":"apply_patch"}]});
+        let body = json!({"tools":[{"name":"run_code"},{"name":"api"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"},{"type":"custom","name":"apply_patch"}]});
         let mut business = reply("apply_patch", json!("*** Begin Patch"));
         assert!(prepare(&mut business, &body, "0").is_err());
     }
 
     #[test]
     fn planning_keeps_authored_program_argument_bytes() -> Result<()> {
-        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}]});
+        let body = json!({"tools":[{"name":"run_code"},{"name":"api"},{"name":"task"},{"name":"wait"},{"name":"return_control_now"}]});
         let original = crate::replay_tool_arguments();
         let mut reply = Reply::Sse(responses_tool_calls(
             "replay",
@@ -377,13 +377,13 @@ mod tests {
         .await?;
         let result = async {
             let client = reqwest::Client::new();
-            let mut body = json!({"stream":true,"tools":[{"type":"function","name":"discover_tools"},{"type":"function","name":"return_control_now"},{"type":"function","name":"run_code"},{"type":"function","name":"task"},{"type":"function","name":"wait"}],"input":[{"role":"user","content":"inspect"}]});
+            let mut body = json!({"stream":true,"tools":[{"type":"function","name":"api"},{"type":"function","name":"return_control_now"},{"type":"function","name":"run_code"},{"type":"function","name":"task"},{"type":"function","name":"wait"}],"input":[{"role":"user","content":"inspect"}]});
             let send = |body: Value| client.post(format!("{}/responses", server.base_url())).json(&body).send();
             let first = send(body.clone()).await?.error_for_status()?.text().await?;
-            ensure!(first.contains("discover_tools") && !first.contains("tools["));
+            ensure!(first.contains("api") && !first.contains("tools["));
             let id = "fixture-select-0-lsp_query";
             body["input"].as_array_mut().unwrap().extend([
-                json!({"type":"function_call","name":"discover_tools","call_id":id,"arguments":json!({"op":"details","ids":["lsp_query"]}).to_string()}),
+                json!({"type":"function_call","name":"api","call_id":id,"arguments":json!({"full":true,"ids":["lsp_query"]}).to_string()}),
                 json!({"type":"function_call_output","call_id":id,"output":json!({"tools":[{"id":"lsp_query","name":"lsp_query","call":"tools.lsp_query(args)"}],"unavailableIds":[]}).to_string()}),
             ]);
             let second = send(body.clone()).await?.error_for_status()?.text().await?;

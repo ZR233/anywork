@@ -234,18 +234,18 @@ fn check_saved(
         executions.load(Ordering::Relaxed) == 0
             && current.state.tasks.values().all(|task| matches!(
                 task.tool_id.as_str(),
-                "run_code" | "discover_tools" | "seed_background"
+                "run_code" | "api" | "seed_background"
             ))
             && current.state.deliveries.iter().all(|delivery| matches!(
                 delivery.tool_id.as_str(),
-                "run_code" | "discover_tools" | "seed_background"
+                "run_code" | "api" | "seed_background"
             )),
         "an incomplete tool call was executed or installed as a result"
     );
     ensure!(current.state.context.records.iter().any(|record| record.source == ContextSource::User && record.content.iter().any(|content| matches!(content, ContextContent::Text { text } if text.as_ref() == PROMPT))), "confirmed context lost the original input");
     ensure!(
         current.state.context.records.iter().all(|record| {
-            record.tool_calls.iter().all(|call| matches!(call.tool_id.as_str(), "run_code" | "discover_tools"))
+            record.tool_calls.iter().all(|call| matches!(call.tool_id.as_str(), "run_code" | "api"))
                 && !record.content.iter().any(|content|
                     matches!(content, ContextContent::Text { text } if text.as_ref() == commentary))
         }),
@@ -305,8 +305,8 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                     arguments: json!({"input":"--! wake_ms=-1\nreturn tools.seed_background({})"}).to_string(),
                 },
                 RealtimeToolCall {
-                    item_id: "catalog-item", call_id: "catalog-call", name: "discover_tools",
-                    arguments: r#"{"op":"details","ids":["read_file"]}"#.into(),
+                    item_id: "catalog-item", call_id: "catalog-call", name: "api",
+                    arguments: r#"{"full":true,"ids":["read_file"]}"#.into(),
                 },
             ],
         ))),
@@ -536,13 +536,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                 .filter_map(|tool| tool["name"].as_str())
                 .collect::<Vec<_>>())
             .as_deref()
-            == Some(&[
-                "discover_tools",
-                "return_control_now",
-                "run_code",
-                "task",
-                "wait"
-            ])),
+            == Some(&["api", "return_control_now", "run_code", "task", "wait"])),
         "the real request must expose exactly the Native controls"
     );
     Ok(())

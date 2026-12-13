@@ -14,14 +14,7 @@ pub(crate) fn has_native_surface(body: &Value) -> bool {
         .map(|tool| tool["name"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
     names.sort_unstable();
-    names
-        == [
-            "discover_tools",
-            "return_control_now",
-            "run_code",
-            "task",
-            "wait",
-        ]
+    names == ["api", "return_control_now", "run_code", "task", "wait"]
 }
 
 /// Control names plus the current resident SDK and committed on-demand declarations.
@@ -107,7 +100,7 @@ fn discovery_calls(body: &Value) -> impl Iterator<Item = (&str, Value)> {
         })
         .filter_map(|call| {
             let definition = call.get("function").unwrap_or(call);
-            if definition["name"] != "discover_tools" {
+            if definition["name"] != "api" {
                 return None;
             }
             Some((
@@ -210,7 +203,7 @@ mod tests {
     #[test]
     fn prose_and_search_candidates_are_not_callable_bindings() {
         let body = json!({"tools":[{"name":"run_code","description":"tools[\"invented\"](args)"}],"input":[
-            {"type":"function_call","name":"discover_tools","call_id":"search","arguments":"{\"op\":\"list\",\"query\":\"mcp\"}"},
+            {"type":"function_call","name":"api","call_id":"search","arguments":"{\"query\":\"mcp\"}"},
             {"type":"function_call_output","call_id":"search","output":"{\"candidates\":[{\"id\":\"candidate\",\"summary\":\"read\"}],\"truncated\":false}"}
         ]});
         assert_eq!(catalogue(&body), ["run_code"]);
@@ -239,7 +232,7 @@ mod tests {
     #[test]
     fn exact_selection_requires_a_committed_matching_receipt() {
         let mut body = json!({"tools":[{"type":"function","name":"run_code"}],"input":[
-            {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"op\":\"details\",\"ids\":[\"lsp_query\"]}"},
+            {"type":"function_call","name":"api","call_id":"select","arguments":"{\"full\":true,\"ids\":[\"lsp_query\"]}"},
             {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"},{\"id\":\"unrequested\",\"name\":\"unrequested\",\"call\":\"tools.unrequested(args)\"}],\"unavailableIds\":[]}"}
         ]});
         assert_eq!(catalogue(&body), ["run_code", "lsp_query"]);

@@ -87,7 +87,7 @@ async fn patch_journey(custom: bool) -> Result<()> {
             .flat_map(|request| request.body["input"].as_array().into_iter().flatten())
             .collect::<Vec<_>>();
         ensure!(
-            !calls.iter().any(|item| item["name"] == "discover_tools"),
+            !calls.iter().any(|item| item["name"] == "api"),
             "ordinary patch unexpectedly required discovery"
         );
         let call = calls
@@ -131,14 +131,7 @@ fn assert_native_catalog(body: &serde_json::Value) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     names.sort_unstable();
     ensure!(
-        names
-            == [
-                "discover_tools",
-                "return_control_now",
-                "run_code",
-                "task",
-                "wait"
-            ],
+        names == ["api", "return_control_now", "run_code", "task", "wait"],
         "unexpected Native declarations: {names:?}"
     );
     Ok(())
@@ -227,9 +220,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 "display",
                 0,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "display-select",
-                    json!({"op":"details","ids":["show_files"]}),
+                    json!({"full":true,"ids":["show_files"]}),
                 ),
             ),
             Step::tool_output(
@@ -344,9 +337,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 "again",
                 3,
                 support::tool_reply(
-                    "discover_tools",
+                    "api",
                     "archive-select",
-                    json!({"op":"details","ids":["show_files"]}),
+                    json!({"full":true,"ids":["show_files"]}),
                 ),
             ),
             Step::tool_output(

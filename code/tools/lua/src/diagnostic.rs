@@ -8,7 +8,7 @@ use pl_agent_tool::ToolDiagnostic;
 use serde::{Deserialize, Serialize};
 
 const DIAGNOSTICS: &str = "anywork.program.diagnostics";
-const RUNTIME_SUGGESTION: &str = "Check the expression at the reported line and guard optional fields before use. Use the declared tools or mcp call for business tools. Call task and discover_tools outside Lua.";
+const RUNTIME_SUGGESTION: &str = "Check the expression at the reported line and guard optional fields before use. Use the declared tools or mcp call for business tools. Call task and api outside Lua.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

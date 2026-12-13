@@ -96,9 +96,7 @@ def _parse_discover_op(arguments) -> str | None:
         except (ValueError, TypeError):
             return None
     if isinstance(arguments, dict):
-        op = arguments.get("op")
-        if op in ("list", "details"):
-            return op
+        return "details" if arguments.get("full") is True else "list"
     return None
 
 
@@ -258,7 +256,7 @@ def _discovery_metrics(root: list[dict]) -> dict:
     discover_only_infs = [
         inf
         for inf in root_main_infs
-        if inf["tools"] and all(name == "discover_tools" for name in inf["tools"])
+        if inf["tools"] and all(name == "api" for name in inf["tools"])
     ]
     discover_only_count = len(discover_only_infs)
     discover_only_ratio = _ratio(discover_only_count, len(root_main_infs))
@@ -276,7 +274,7 @@ def _discovery_metrics(root: list[dict]) -> dict:
     discover_then_run_code = 0
     tool_bearing_root = [inf for inf in root_main_infs if inf["tools"]]
     for previous, current in itertools.pairwise(tool_bearing_root):
-        if "discover_tools" in previous["tools"] and "run_code" in current["tools"]:
+        if "api" in previous["tools"] and "run_code" in current["tools"]:
             discover_then_run_code += 1
 
     return {
@@ -339,7 +337,7 @@ def extract_native_metrics(
             inferences[thread_id, inference_id] = inference
             thread_inferences[thread_id].append(inference)
 
-    # 扫描 tool completion，按 (threadId, attemptId) 归属到对应推理并核对同前缀代次重复 discover_tools
+    # 扫描 tool completion，按 (threadId, attemptId) 归属到对应推理并核对同前缀代次重复 api
     seen_discover: set[tuple[str, int, str, str]] = set()
     calls = set()
     handoffs = set()
@@ -424,7 +422,7 @@ def extract_native_metrics(
             else:
                 thread_counts["unattributedToolCalls"] += 1
 
-        if tool_name == "discover_tools":
+        if tool_name == "api":
             discover_calls += 1
             op = _parse_discover_op(payload.get("arguments"))
             if op == "list":

@@ -5,7 +5,9 @@ description: "Native 后端工具调用、交付与 Turn 控制规则"
 
 ## Native 工具与通道
 
-业务工具通过 `run_code` 执行 Lua。直接使用当前常驻参考或已知的有效调用。缺少所需参数、接口未知或该工具的接口已变化时，才用 `discover_tools`。直接调用模型工具 `discover_tools`，不要写成 Lua 的 `tools.discover_tools`。已知 ID 用 `op=details` 批量查详情，未知 ID 用 `op=list` 搜索。标记为 `awaited` 的工具直接返回结果。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
+业务工具通过 `run_code` 执行 Lua。直接使用当前常驻参考或已知的有效调用。查找新增工具、未知参数或变更后的接口时用 `api`。直接调用模型工具 `api`，不要写成 Lua 的 `tools.api`。用 `{}` 查看分组，用 `group` 或 `query` 检索，用 `ids` 批量查签名。参数为 null 或缺少约束时，在 `ids` 上加 `full=true`。除 `spawned` 外，业务调用直接返回结果。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
+
+跨文件查定义和引用时，用 `api({"group":"lsp"})` 查找语义工具。若只有 `lsp_status`，可先做其他工作，服务就绪后再查。
 
 最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。缺少调用形式时，直接按 ID 查询 `show_files` 的详情，再通过 `run_code` 调用。模型自身查看图片使用 `view_image`。
 

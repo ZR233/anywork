@@ -46,7 +46,7 @@ anywk exec --no-user-config --base-url https://example.com/v1 \
 
 临时模式使用内置设置，不读取 Studio 用户定义的 MCP、Agent、Mode 与 LSP 默认配置；标准项目和用户技能来源仍由技能参数控制。主任务与默认子任务使用临时模型，运行记录仍归属所选 home，并受同一运行锁保护。配置文件缺失或损坏不影响直连，存储恢复要求仍然有效。
 
-Native 模型请求只提供 `run_code`、`discover_tools` 和 `task`。模型在 Lua 中调用业务工具，受理回执、程序终态和独立进程结果遵循同一 Thread 执行契约。运行时收到有效事件后继续推理。
+Native 模型请求只提供 `run_code`、`api`、`task`、`wait` 和 `return_control_now`。模型在 Lua 中调用业务工具，受理回执、程序终态和独立进程结果遵循同一 Thread 执行契约。运行时收到有效事件后继续推理。
 
 用户配置模式要求配置事先存在且有效，复用桌面端的系统凭据库、环境变量引用和 ChatGPT 登录态及刷新机制；不发起交互登录。无桌面的 Linux 未提供系统凭据服务时，环境变量账号仍可运行；ChatGPT 等必须读取受保护凭据的账号明确失败。严格启动保留坏配置和恢复现场，不创建默认配置或自动重置。CLI 当前沿用产品的实际 FullAccess 权限。
 

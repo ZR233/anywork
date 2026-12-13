@@ -31,6 +31,7 @@ pub(crate) fn thread_mcp_registrations(
             .map_err(|error| any_agent::thread::ThreadError::Tool(Arc::new(error)))?;
         registrations.push(
             tool.registration(prepared)
+                .with_group(format!("mcp:{}", descriptor.server_id))
                 .with_exposure(ToolExposure::Program { parallel }),
         );
     }
@@ -47,6 +48,7 @@ pub(crate) fn thread_mcp_registrations(
             );
             registrations.push(
                 tool.registration(prepared)
+                    .with_group("mcp")
                     .with_exposure(ToolExposure::Program { parallel: true }),
             );
         }

@@ -284,11 +284,7 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
         steps.push(support::prompt_step(
             prompt,
             index,
-            support::tool_reply(
-                "discover_tools",
-                call,
-                serde_json::json!({"op":"details","ids":TOOL_IDS}),
-            ),
+            support::tool_reply("api", call, serde_json::json!({"full":true,"ids":TOOL_IDS})),
         ));
         steps.push(Step::tool_output(
             Protocol::ResponsesHttp,

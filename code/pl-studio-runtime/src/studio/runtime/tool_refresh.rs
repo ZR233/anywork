@@ -2,6 +2,7 @@
 use super::{
     StudioRuntime,
     background_task::{self, BackgroundTask},
+    catalog_sources::{CatalogSources, ServiceRevision, changed_if_subscribed},
 };
 use crate::studio::model_binding::{
     ModelKey, NativeBundleOwner, NativeModelConfiguration, model_dependency_keys,
@@ -23,9 +24,8 @@ struct SourceSubscriptions {
     executor: Option<watch::Receiver<Option<ExecutorId>>>,
     retry: watch::Receiver<u64>,
     mcp_authority: Option<watch::Receiver<u64>>,
-    mcp_catalog: Option<watch::Receiver<u64>>,
+    catalog: CatalogSources,
     skills: Option<watch::Receiver<u64>>,
-    lsp: Option<watch::Receiver<(u64, bool)>>,
     bot_config: Option<watch::Receiver<u64>>,
     members: Option<watch::Receiver<()>>,
 }
@@ -38,9 +38,8 @@ struct SourceRevision {
     executor: Option<ExecutorId>,
     retry: u64,
     mcp_authority: Option<u64>,
-    mcp_catalog: Option<u64>,
+    catalog: ServiceRevision,
     skills: Option<u64>,
-    lsp: Option<(u64, bool)>,
     bot_tools: Option<(u64, bool)>,
     child_tools: Option<(bool, bool)>,
 }
@@ -53,9 +52,8 @@ impl SourceRevision {
             && self.executor == previous.executor
             && self.retry == previous.retry
             && self.mcp_authority == previous.mcp_authority
-            && self.mcp_catalog == previous.mcp_catalog
+            && self.catalog == previous.catalog
             && self.skills == previous.skills
-            && self.lsp == previous.lsp
             && self.child_tools == previous.child_tools
             && self.bot_tools.map(|(_, enabled)| enabled)
                 == previous.bot_tools.map(|(_, enabled)| enabled)
@@ -83,9 +81,8 @@ impl SourceSubscriptions {
             executor: mark(&mut self.executor).flatten(),
             retry: *self.retry.borrow_and_update(),
             mcp_authority: mark(&mut self.mcp_authority),
-            mcp_catalog: mark(&mut self.mcp_catalog),
+            catalog: self.catalog.read_and_mark(),
             skills: mark(&mut self.skills),
-            lsp: mark(&mut self.lsp),
             bot_tools,
             child_tools: None,
         }
@@ -107,9 +104,8 @@ impl SourceSubscriptions {
             && read(&self.executor).flatten() == revision.executor
             && *self.retry.borrow() == revision.retry
             && read(&self.mcp_authority) == revision.mcp_authority
-            && read(&self.mcp_catalog) == revision.mcp_catalog
+            && self.catalog.current() == revision.catalog
             && read(&self.skills) == revision.skills
-            && read(&self.lsp) == revision.lsp
             && read(&self.bot_config) == revision.bot_tools.map(|(revision, _)| revision)
             && self
                 .members
@@ -118,12 +114,6 @@ impl SourceSubscriptions {
     }
 
     async fn changed(&mut self) -> bool {
-        async fn changed_if_subscribed<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
-            match receiver {
-                Some(updates) => updates.changed().await.is_ok(),
-                None => std::future::pending().await,
-            }
-        }
         let [model, handoff] = &mut self.models;
         tokio::select! {
             active = changed_if_subscribed(model) => active,
@@ -133,16 +123,11 @@ impl SourceSubscriptions {
             active = changed_if_subscribed(&mut self.profiles) => active,
             active = changed_if_subscribed(&mut self.executor) => active,
             active = changed_if_subscribed(&mut self.mcp_authority) => active,
-            active = changed_if_subscribed(&mut self.mcp_catalog) => active,
+            active = self.catalog.changed() => active,
             active = changed_if_subscribed(&mut self.skills) => active,
             active = changed_if_subscribed(&mut self.bot_config) => active,
             active = changed_if_subscribed(&mut self.members) => active,
-            changed = changed_if_subscribed(&mut self.lsp) => {
-                if !changed {
-                    self.lsp = None;
-                }
-                true
-            }
+
         }
     }
 }
@@ -275,9 +260,8 @@ impl StudioRuntime {
             executor,
             retry: lifetime.refresh_updates.subscribe(),
             mcp_authority: None,
-            mcp_catalog: None,
+            catalog: CatalogSources::default(),
             skills: Some(self.skills.subscribe_tool_catalog(&project.id).await),
-            lsp: None,
             bot_config,
             members: membership.as_mut().map(|signal| signal.receiver().clone()),
         };
@@ -298,12 +282,12 @@ impl StudioRuntime {
                 subscriptions.mcp_authority =
                     self.config_runtime.subscribe_mcp_authority(&mcp_scope);
             }
-            if subscriptions.mcp_catalog.is_none() {
-                subscriptions.mcp_catalog = self.thread_factory.subscribe_thread_mcp_catalog(id);
+            if subscriptions.catalog.mcp.is_none() {
+                subscriptions.catalog.mcp = self.thread_factory.subscribe_thread_mcp_catalog(id);
             }
             let snapshot = thread.snapshot_shared();
             if lsp_bundle_revision != Some(snapshot.runtime_bundle.revision) {
-                subscriptions.lsp = self
+                subscriptions.catalog.lsp = self
                     .thread_factory
                     .binding_snapshot(id)
                     .and_then(|binding| binding.lsp_lease)
