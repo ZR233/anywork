@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "runId": "7fb8f278-6c5b-4827-bb6f-efd170bb224d",
+  "recordedAt": "2026-12-13T04:10:59Z",
+  "suite": "full",
+  "taskSelection": "subset",
+  "dataset": "terminal-bench/terminal-bench@4.0.0",
+  "planHash": "a10f65517342d93ddcb8e19db9056f002fcb4bc110e84942107c9947417fb3aa",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/gpt-6.3-astra",
+  "effort": "medium",
+  "pricingTableVersion": "2026-12-12",
+  "note": "Next.js 性能单题 · Codex CLI 0.177.4 · Astra medium · 5/5。官方镜像本地合层，完整 CLI 预装。另一次安装缺件的无效对照见实验说明。",
+  "taskIds": [
+    "terminal-bench/nextjs-performance"
+  ],
+  "variants": [
+    {
+      "variant": "A",
+      "agent": "codex",
+      "version": "0.177.4",
+      "gitCommit": null,
+      "mode": null,
+      "connectionMode": "baseline",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 445031.861,
+        "p95": 445031.861
+      },
+      "tokens": {
+        "input": 1793955,
+        "cachedInput": 1759744,
+        "cacheWrite": null,
+        "output": 11395,
+        "reasoning": 2046,
+        "total": 1805350,
+        "cacheHitRate": 0.9809298449515177
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": null,
+        "knownReferenceUsd": null,
+        "baselineReportedUsd": "1.4333856000000005"
+      },
+      "diagnostics": {
+        "inferences": 53,
+        "toolCalls": 52,
+        "toolErrorCalls": null,
+        "toolErrorRate": null,
+        "discoverToolsCalls": null,
+        "discoverListCalls": null,
+        "discoverDetailsCalls": null,
+        "redundantDiscoverCalls": null,
+        "discoverOnlyInferences": null,
+        "discoverOnlyInferenceRatio": null,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": null,
+        "runCodeCalls": null,
+        "compactionCount": null
+      },
+      "tasks": [
+        {
+          "taskId": "terminal-bench/nextjs-performance",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 445031.861,
+          "tokens": {
+            "input": 1793955,
+            "cachedInput": 1759744,
+            "cacheWrite": null,
+            "output": 11395,
+            "reasoning": 2046,
+            "total": 1805350,
+            "cacheHitRate": 0.9809298449515177
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": null,
+            "knownReferenceUsd": null,
+            "baselineReportedUsd": "1.4333856000000005"
+          },
+          "diagnostics": {
+            "inferences": 53,
+            "toolCalls": 52,
+            "toolErrorCalls": null,
+            "toolErrorRate": null,
+            "discoverToolsCalls": null,
+            "discoverListCalls": null,
+            "discoverDetailsCalls": null,
+            "redundantDiscoverCalls": null,
+            "discoverOnlyInferences": null,
+            "discoverOnlyInferenceRatio": null,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": null,
+            "runCodeCalls": null,
+            "compactionCount": null
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": []
+}
