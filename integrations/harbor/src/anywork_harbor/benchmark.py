@@ -31,7 +31,7 @@ from .pricing import PricingTable
 from .render_profile import load_profile, render_profile
 
 HARBOR_COMMIT = "06d0e86a8cfbac213548e0caec533afc5d81ff31"
-DATASETS = {"dev": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2", "full": "terminal-bench/terminal-bench@4.0.0"}
+FULL_DATASET = "terminal-bench/terminal-bench@4.0.0"
 
 
 def atomic_json(path: Path, value: dict):
@@ -48,20 +48,27 @@ def digest_object(value):
     return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode())
 
 
-def install_dev_navigation(directory: Path):
-    """The pinned PostHog package has its Cargo workspace below the Git root."""
+def install_dev_navigation(directory: Path, spec: dict):
+    """Attach the same Rust tools to each arm without editing the task instructions."""
+    workspace, cargo = spec.get("workspace"), spec.get("cargoManifest")
+    if not (
+        isinstance(workspace, str) and re.fullmatch(r"(/[a-zA-Z0-9_-]+)+", workspace)
+        and isinstance(cargo, str) and re.fullmatch(r"([a-zA-Z0-9_-]+/)*Cargo\.toml", cargo)
+    ):
+        raise ValueError("开发基准的工作区与 Cargo 路径无效")
     environment = directory / "environment"
     (environment / "ra.toml").write_text(
         'schema_version = 1\nid = "ra"\ncommand = "rust-analyzer"\n'
         'extensions = ["rs"]\nlanguage_ids = ["rust"]\n'
-        '[initialization_options]\nlinkedProjects = ["rust/Cargo.toml"]\n'
+        f'[initialization_options]\nlinkedProjects = ["{cargo}"]\n'
         'checkOnSave = false\ncargo.buildScripts.enable = false\nprocMacro.enable = false\n'
     )
     with (environment / "Dockerfile").open("a") as dockerfile:
         dockerfile.write(
             "\nRUN rustup component add rust-analyzer rust-src"
-            " && echo '/.anywork/' >> /repo/posthog/.git/info/exclude\n"
-            "COPY ra.toml /repo/posthog/.anywork/lsp/ra.toml\n"
+            f" && if [ -d {workspace}/.git/info ]; then"
+            f" echo '/.anywork/' >> {workspace}/.git/info/exclude; fi\n"
+            f"COPY ra.toml {workspace}/.anywork/lsp/ra.toml\n"
         )
 
 
@@ -166,28 +173,35 @@ def binary_identity(binary: Path, build_info: Path | None = None) -> dict:
 async def dataset_tasks(manifest: dict) -> list[TaskConfig]:
     """Resolve the pinned package versions before applying any local subset."""
     suite = manifest["suite"]
-    expected = DATASETS[suite]
-    if manifest.get("dataset") != expected:
-        raise ValueError(f"{suite} 评测要求固定数据集 {expected}")
-    name, version = expected.rsplit("@", 1)
     selection = manifest.get("selection")
     if suite == "full":
-        if selection != "all":
-            raise ValueError("完整基准必须选择全部任务")
+        if manifest.get("dataset") != FULL_DATASET or selection != "all":
+            raise ValueError(f"完整基准必须选择 {FULL_DATASET} 全部任务")
+        name, version = FULL_DATASET.rsplit("@", 1)
         configs = await DatasetConfig(name=name, version=version).get_task_configs()
         return sorted(configs, key=lambda config: str(config.get_task_id()))
 
-    if not isinstance(selection, dict) or not selection or not all(
-        name and isinstance(ref, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", ref)
-        for name, ref in selection.items()
-    ):
+    if suite != "dev" or not isinstance(selection, dict) or not selection:
         raise ValueError("开发基准必须固定任务全名与包摘要")
-    configs = await DatasetConfig(
-        name=name, version=version, task_names=list(selection)
-    ).get_task_configs()
-    if len(configs) != len(selection) or {c.name: c.ref for c in configs} != selection:
-        raise ValueError("开发基准解析到的任务或包摘要与清单不一致")
-    return sorted(configs, key=lambda config: config.name)
+    configs = []
+    for task_name, spec in selection.items():
+        if not (
+            isinstance(spec, dict)
+            and re.fullmatch(r"[\w.-]+/[\w.-]+", task_name)
+            and isinstance(spec.get("dataset"), str)
+            and isinstance(spec.get("ref"), str)
+            and re.fullmatch(r"[\w.-]+/[\w.-]+@(?:v?\d[\w.-]*|sha256:[0-9a-f]{64})", spec["dataset"])
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", spec["ref"])
+        ):
+            raise ValueError("开发基准必须固定数据集版本、任务全名与包摘要")
+        name, version = spec["dataset"].rsplit("@", 1)
+        resolved = await DatasetConfig(
+            name=name, version=version, task_names=[task_name]
+        ).get_task_configs()
+        if len(resolved) != 1 or (resolved[0].name, resolved[0].ref) != (task_name, spec["ref"]):
+            raise ValueError("开发基准解析到的任务或包摘要与清单不一致")
+        configs.extend(resolved)
+    return configs
 
 
 async def resolve_task_sources(configs, suite, requested_task_ids):
@@ -205,7 +219,7 @@ async def resolve_task_sources(configs, suite, requested_task_ids):
 
 async def prepare(args) -> Path:
     suite = args.suite
-    variants = args.variants or {"smoke": ["B"], "dev": ["A", "B"], "full": ["A", "B", "C", "D"]}[suite]
+    variants = args.variants or {"smoke": ["B"], "dev": ["S", "B"], "full": ["A", "B", "C", "D"]}[suite]
     needs_anywork = any(variant != "A" for variant in variants)
     direct_requested = bool(
         getattr(args, "direct", False)
@@ -221,7 +235,7 @@ async def prepare(args) -> Path:
             raise ValueError("包含 Anywork 评测组时必须提供 --binary 或 --release")
         if direct_requested:
             if any(variant in ("C", "D") for variant in variants):
-                raise ValueError("直连模式为单模型临时账号，仅支持 A / B 组；C / D 组需使用 --base-config")
+                raise ValueError("直连模式为单模型临时账号，仅支持 A / B / S 组；C / D 组需使用 --base-config")
             provider = getattr(args, "provider", None) or "openai-compatible"
             if provider == "openai-compatible" and not getattr(args, "base_url", None):
                 raise ValueError("openai-compatible 直连模式必须提供 --base-url")
@@ -312,7 +326,7 @@ async def prepare(args) -> Path:
                 raise ValueError("离线 smoke 必须提供 --fixture-binary")
             shutil.copy2(args.fixture_binary, destination / "environment/pl-provider-fixture")
         if suite == "dev":
-            install_dev_navigation(destination)
+            install_dev_navigation(destination, manifest["selection"][config.name])
         image_inputs = freeze_images(destination)
         frozen_files = tree_hashes(destination)
         task_config = Task(destination).config.model_dump(mode="json")
@@ -320,6 +334,8 @@ async def prepare(args) -> Path:
             {
                 "id": task.name,
                 "source": config.model_dump(mode="json"),
+                "dataset": manifest["selection"][config.name]["dataset"]
+                if suite == "dev" else manifest.get("dataset"),
                 "path": str(destination),
                 "files": frozen_files,
                 "sourceContentHash": digest_object(before),
@@ -351,6 +367,9 @@ async def prepare(args) -> Path:
         )
         seed_hash = seed["seedHash"]
         shutil.copytree(args.history_seed, output / "history-seed")
+    automatic_children = (
+        suite == "dev" and base is not None and base.get("delegation", {}).get("mode") == "automatic"
+    )
     profiles = {}
     skills = []
     for index, source in enumerate(args.skill_dir):
@@ -361,7 +380,11 @@ async def prepare(args) -> Path:
     if connection_mode == "profile" and base is not None:
         for variant in variants:
             if variant != "A":
-                profile = render_profile(base, "B" if variant == "S" else variant, args.account, native_model, effort)
+                profile = render_profile(
+                    base, "B" if variant == "S" else variant, args.account, native_model, effort
+                )
+                if automatic_children and variant in ("B", "S"):
+                    profile["delegation"]["mode"] = "automatic"
                 profile_path = output / f"profile-{variant}.toml"
                 profile_path.write_text(tomlkit.dumps(profile))
                 profiles[variant] = {
@@ -398,10 +421,11 @@ async def prepare(args) -> Path:
         "harborCommit": HARBOR_COMMIT,
         "lockHash": sha256(lock.read_bytes()) if lock.exists() else args.lock_hash,
         "adapterSourceHash": adapter_source_hash(),
-        "dataset": manifest.get("dataset"),
+        "dataset": " + ".join(dict.fromkeys(t["dataset"] for t in tasks if t["dataset"])) or None,
         "taskManifestHash": sha256(args.task_manifest.read_bytes()),
         "tasks": tasks,
         "profiles": profiles,
+        "automaticChildren": automatic_children,
         "catalogHash": catalog_identity(base) if base is not None else None,
         "pricingHash": digest_object(
             {key: account["catalog"] for key, account in base["models"]["accounts"].items()}
@@ -552,10 +576,14 @@ def job_config(plan, slot, output: Path, job_name: str) -> JobConfig:
             "env": env,
             "kwargs": kwargs,
         }
-    if plan["suite"] == "dev" and plan.get("directBaseUrl"):
-        host = urlsplit(plan["directBaseUrl"]).hostname
-        if host:
-            agent["extra_allowed_hosts"] = [host]
+    if plan["suite"] == "dev":
+        endpoints = [plan.get("directBaseUrl")]
+        if slot["variant"] in plan["profiles"]:
+            profile = load_profile(Path(plan["profiles"][slot["variant"]]["path"]))
+            endpoints = [account.get("base_url") for account in profile["models"]["accounts"].values()]
+        hosts = {host for url in endpoints if url and (host := urlsplit(url).hostname)}
+        if hosts:
+            agent["extra_allowed_hosts"] = sorted(hosts)
     return JobConfig.model_validate(
         {
             "job_name": job_name,

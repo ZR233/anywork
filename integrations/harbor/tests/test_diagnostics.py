@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from anywork_harbor.artifacts import CompletionOriginal, read_and_validate_run_artifacts
 from anywork_harbor.diagnostics import (
+    _activity_ms,
     _agent_once_timing,
     aggregate_diagnostics,
     extract_baseline_metrics,
@@ -151,3 +152,28 @@ def test_agent_once_time_counts_concurrent_intervals_once():
     assert _agent_once_timing([(2, 2)])["activeAgentOnceMs"] == 0
     for invalid in [(None, 5), (2, None), (5, 4)]:
         assert all(v is None for v in _agent_once_timing([(0, 3), invalid]).values())
+
+
+def test_per_thread_cache_and_routing_do_not_merge_children(archive):
+    artifacts = read_and_validate_run_artifacts(archive)
+    for event in artifacts.events:
+        if event["type"] == "inferenceFinished":
+            event["data"]["auxiliary"] = False
+            child = event["threadId"] != "thread-root"
+            event["data"]["billing"].update(
+                modelId="other" if child else "primary", effort="high" if child else "low"
+            )
+    main, child = extract_native_metrics(artifacts)["collaboration"]["threads"]
+    assert main["routes"] == [
+        {"accountId": "fixture", "modelId": "primary", "effort": "low", "calls": 1}
+    ]
+    assert child["routes"][0]["modelId"] == "other"
+    assert main["peakInputTokens"] == main["tokens"]["input"]
+    assert child["promptGenerations"] == 1
+
+
+def test_parallel_executor_commands_count_distinct_threads_not_local_concurrency():
+    local = [("one", 1, 10), ("one", 3, 9)]
+    assert _activity_ms(local) == (15, 9, 0)
+    assert _activity_ms([*local, ("two", 4, 7), ("three", 6, 12)]) == (24, 11, 6)
+    assert _activity_ms([*local, ("two", None, 7)]) == (None, None, None)

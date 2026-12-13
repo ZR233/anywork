@@ -259,7 +259,20 @@ def _read_trial(
             result["rewardValid"] = False
             result["invalidReason"].append("soloThreadCountMismatch")
             result["artifactValidation"] = "failed"
-    if slot.get("variant") in ("B", "S"):
+    if slot.get("variant") in ("S", "B") and plan.get("automaticChildren"):
+        roots = [
+            thread for thread in (result["collaboration"] or {}).get("threads", [])
+            if thread["parentThreadId"] is None
+        ]
+        if len(roots) != 1 or not roots[0]["routes"] or any(
+            route["modelId"] != plan["nativeModel"] or route["accountId"] != plan["accountId"]
+            or (plan.get("effort") and route["effort"] != plan["effort"])
+            for route in roots[0]["routes"]
+        ):
+            result["rewardValid"] = False
+            result["invalidReason"].append("fixedModelRouteMismatch")
+            result["artifactValidation"] = "failed"
+    elif slot.get("variant") in ("B", "S"):
         is_direct = plan.get("connectionMode") == "direct"
         mismatches = [
             model
@@ -467,12 +480,28 @@ def summarize(source: Path, output: Path):
             f"{result['valid']} / {result['invalid']} | {result['costUsd']} | "
             f"{result['knownCostUsd']} | {result['actualCostUsd']} |"
         )
+    if plan["suite"] == "dev":
+        text.extend([
+            "", "## 分题实测", "",
+            "| 任务 | 组 | 有效奖励 | 解题 ms | 主线程峰值输入 | 全部输入 | 命中缓存 | 线程角色（含主线程） |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        ])
+        for r in records:
+            members = (r.get("collaboration") or {}).get("threads", [])
+            roles = ", ".join(t.get("role") or "?" for t in members) or "—"
+            peak = next((t["peakInputTokens"] for t in members if t["parentThreadId"] is None), None)
+            tokens = r.get("tokens") or {}
+            text.append(
+                f"| {r['taskId']} | {r['variant']} | {r['reward'] if r.get('rewardValid') else '—'} | "
+                f"{r.get('timing', {}).get('harborAgentMs')} | {peak} | {tokens.get('input')} | "
+                f"{tokens.get('cachedInput')} | {roles} |"
+            )
     text.extend(
         [
             "",
             "主费用指标使用 Standard；Actual 独立列出，不回退、不相加。未知值显示为 null，不作为零费用。无成功样本时，成功一次的费用不适用。",
             "延迟仅统计有效成功样本；超时按截尾单列。导出封口耗时属于关闭区间，不重复相加。",
-            "A/B 为执行框架比较，B/C/D 为策略比较；少于十个独立任务不作稳定性结论。",
+            "S/B 对照是否允许委派，A/B 对照执行框架。少于十个独立任务不作稳定性结论。",
             "全部逐次结果、模型/用途用量、阶段耗时、失败原因和复现身份见 summary.json 与 trials.csv。",
         ]
     )

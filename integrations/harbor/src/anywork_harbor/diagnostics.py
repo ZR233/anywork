@@ -121,28 +121,35 @@ def _sum_present_ints(values: list[int | None]) -> int | None:
     return sum(present) if present else None
 
 
-def _agent_once_timing(intervals: list[tuple[int | None, int | None]]) -> dict:
-    """Per caller, count elapsed time once even with three or more overlapping calls."""
-    unknown = dict.fromkeys(("sumAgentOnceMs", "activeAgentOnceMs", "parallelAgentOnceMs"))
-    if not intervals:
-        return unknown
-    changes: Counter[int] = Counter()
-    for start, end in intervals:
+def _activity_ms(intervals):
+    """Sum elapsed intervals and measure one or more / multiple distinct groups active."""
+    changes = []
+    for group, start, end in intervals:
         if start is None or end is None or end < start:
-            return unknown
-        changes[start] += 1
-        changes[end] -= 1
-    previous = min(changes)
-    count = total = active = parallel = 0
-    for timestamp, delta in sorted(changes.items()):
+            return None, None, None
+        changes.extend(((start, group, 1), (end, group, -1)))
+    if not changes:
+        return None, None, None
+    running = Counter()
+    total = active = parallel = count = 0
+    previous = min(x[0] for x in changes)
+    for timestamp, group, delta in sorted(changes, key=lambda x: x[0]):
         elapsed = timestamp - previous
         total += count * elapsed
-        if count:
+        if running:
             active += elapsed
-        if count >= 2:
+        if len(running) >= 2:
             parallel += elapsed
         count += delta
+        running[group] += delta
+        if not running[group]:
+            del running[group]
         previous = timestamp
+    return total, active, parallel
+
+
+def _agent_once_timing(intervals: list[tuple[int | None, int | None]]) -> dict:
+    total, active, parallel = _activity_ms((i, a, b) for i, (a, b) in enumerate(intervals))
     return {"sumAgentOnceMs": total, "activeAgentOnceMs": active, "parallelAgentOnceMs": parallel}
 
 
@@ -246,6 +253,8 @@ def _call_totals(counts: Counter) -> dict:
             "repeatedExecCommands",
             "explicitWaitCalls",
             "agentOnceCalls",
+            "lspQueryCalls",
+            "lspQuerySucceeded",
         )
     }
 
@@ -329,6 +338,7 @@ def extract_native_metrics(
             inference = {
                 "generation": bill.get("promptGeneration") or prefix_gen[thread_id],
                 "auxiliary": data["auxiliary"],
+                "route": (bill.get("accountId"), bill.get("modelId"), bill.get("effort")),
                 **_priced_usage(usage, bill.get("modelId"), pricing),
                 "standardUsd": std_usd,
                 "responseMs": (bill.get("timing") or {}).get("responseMillis"),
@@ -346,6 +356,7 @@ def extract_native_metrics(
     wait_times = defaultdict(list)
     once_times = defaultdict(list)
     exec_times = defaultdict(list)
+    executor_commands = []
     discover_calls = 0
     discover_list_calls = 0
     discover_details_calls = 0
@@ -399,7 +410,14 @@ def extract_native_metrics(
                     if start is not None and finish is not None and finish >= start
                     else None
                 )
+        if tool_name == "lsp_query":
+            thread_counts["lspQueryCalls"] += 1
+            thread_counts["lspQuerySucceeded"] += int(state == "succeeded")
         if tool_name == "exec":
+            if members.get(thread_id, {}).get("role") in ("executor", "worktree_executor"):
+                executor_commands.append(
+                    (thread_id, call_starts.get(key, atom.get("startedAt")), atom.get("finishedAt"))
+                )
             thread_counts["execCalls"] += 1
             exec_times[thread_id].append(payload.get("durationMs"))
             command = payload.get("command")
@@ -453,12 +471,20 @@ def extract_native_metrics(
         totals.update(counts[thread])
         exec_frequencies.update(commands[thread])
         records = thread_inferences[thread]
+        routes = Counter(r["route"] for r in records if not r["auxiliary"])
+        inputs = [r["usage"].get("inputTokens") for r in records]
         threads.append(
             {
                 "threadId": thread,
                 "role": member.get("role"),
                 "parentThreadId": member.get("parentThreadId"),
                 "inferences": len(records),
+                "routes": [
+                    {"accountId": account, "modelId": model, "effort": effort, "calls": n}
+                    for (account, model, effort), n in routes.items()
+                ],
+                "peakInputTokens": max(inputs) if inputs and None not in inputs else None,
+                "promptGenerations": len({r["generation"] for r in records}) or None,
                 **_usage_summary(records),
                 **_call_totals(counts[thread]),
                 # Summed durations can overlap. Never infer parent wait from a silent interval.
@@ -474,6 +500,7 @@ def extract_native_metrics(
         **_usage_summary(all_infs),
         "collaboration": {
             **_call_totals(totals),
+            "parallelExecutorExecMs": _activity_ms(executor_commands)[2],
             "commandsAcrossThreads": sum(n > 1 for n in exec_frequencies.values()),
             "threads": threads,
         },

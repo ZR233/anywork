@@ -1,13 +1,21 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "suite": "dev",
-  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
   "selection": {
-    "snorkel-ai/posthog-feat-personhog-writer-add": "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa"
+    "snorkel-ai/posthog-feat-personhog-writer-add": {
+      "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
+      "ref": "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa",
+      "workspace": "/repo/posthog",
+      "cargoManifest": "rust/Cargo.toml"
+    },
+    "abundant/ruby-rust-port": {
+      "dataset": "abundant/swe-marathon@2",
+      "ref": "sha256:cb84ebb6c2ec3bfd748017bc66a1b96bd7c00a5a3061b17bae6eb7e54ec74956",
+      "workspace": "/app/rj-rust",
+      "cargoManifest": "Cargo.toml"
+    }
   },
   "attempts": 1,
   "effort": "low",
-  "rewardKeys": [
-    "reward"
-  ]
+  "rewardKeys": ["reward"]
 }
