@@ -454,6 +454,21 @@ async fn configuration_journey(shell: bool) -> Result<()> {
 
         // Inspect the exact discovery receipt on the model wire as well as the real LSP exchange.
         let requests = env.root_provider.recorded();
+        let first = requests.first().context("initial provider request")?;
+        let last = requests.last().context("repaired provider request")?;
+        let notice = "LSP available for fixture";
+        ensure!(!first.body["input"].to_string().contains(notice));
+        let input = last.body["input"].to_string();
+        ensure!(
+            input.matches(notice).count() == 1,
+            "expected one LSP availability update"
+        );
+        ensure!(!input.contains("LSP available for missing"));
+        ensure!(
+            requests
+                .iter()
+                .all(|r| r.body["tools"] == first.body["tools"])
+        );
         ensure!(
             requests.iter().any(|request| {
                 pl_provider_fixture::callable_tool_names(&request.body)

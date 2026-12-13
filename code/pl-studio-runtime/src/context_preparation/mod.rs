@@ -1,4 +1,5 @@
 //! Freezes model inputs, refreshes context facts, and prepares compaction candidates.
+mod capabilities;
 mod compaction;
 mod facts;
 mod instructions;

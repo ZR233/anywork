@@ -197,6 +197,7 @@ impl StudioCompaction {
         let mut facts = current_facts(&request, mode.as_deref(), self.supports_function_calling)?;
         if self.supports_function_calling {
             super::targets::refresh(&request, &mut facts).await;
+            super::capabilities::refresh(&request, &mut facts).await;
         }
         inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
         let (previous_summary, handoff) = if request.compaction_applied {

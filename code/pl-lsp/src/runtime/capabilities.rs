@@ -1,8 +1,9 @@
 //! Read-only projections of healthy initialized servers.
 use super::request::extensions_for_language;
 use super::{
-    LanguageToolInfo, LspRuntimeRegistry, LspWorkspaceCapabilities, LspWorkspaceServerCapabilities,
-    LspWorkspaceState, workspace_key,
+    LanguageToolInfo, LspActivityKind, LspRuntimeRegistry, LspRuntimeServerState,
+    LspWorkspaceCapabilities, LspWorkspaceLease, LspWorkspaceServerCapabilities, LspWorkspaceState,
+    workspace_key,
 };
 use std::path::Path;
 impl LspRuntimeRegistry {
@@ -89,25 +90,7 @@ impl LspRuntimeRegistry {
                     .servers
                     .values()
                     .filter(|server| server.healthy())
-                    .map(|server| LspWorkspaceServerCapabilities {
-                        id: server.resolved.id.clone(),
-                        display_name: server.resolved.display_name.clone(),
-                        language_ids: server.resolved.language_ids.clone(),
-                        operations: server
-                            .resolved
-                            .operations
-                            .iter()
-                            .filter(|operation| {
-                                server
-                                    .client
-                                    .as_ref()
-                                    .is_some_and(|client| client.supports(**operation))
-                            })
-                            .map(|operation| operation.as_str().to_string())
-                            .collect(),
-                        availability: "available".into(),
-                        ready: true,
-                    })
+                    .map(server_capabilities)
                     .collect()
             })
             .unwrap_or_default();
@@ -140,4 +123,60 @@ fn available_languages(workspace: &LspWorkspaceState) -> Vec<LanguageToolInfo> {
                 })
         })
         .collect()
+}
+
+fn server_capabilities(server: &LspRuntimeServerState) -> LspWorkspaceServerCapabilities {
+    LspWorkspaceServerCapabilities {
+        id: server.resolved.id.clone(),
+        display_name: server.resolved.display_name.clone(),
+        language_ids: server.resolved.language_ids.clone(),
+        operations: server
+            .resolved
+            .operations
+            .iter()
+            .filter(|operation| {
+                server
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| client.supports(**operation))
+            })
+            .map(|operation| operation.as_str().to_string())
+            .collect(),
+        availability: "available".into(),
+        ready: true,
+    }
+}
+
+impl LspWorkspaceLease {
+    /// Read negotiated capabilities and work-done activity for this directory only.
+    /// No diagnostics scan, process startup, or request to a language server.
+    pub async fn query_providers(&self) -> Vec<(LspWorkspaceServerCapabilities, LspActivityKind)> {
+        if self.is_closed() {
+            return Vec::new();
+        }
+        let clients = {
+            let state = self.registry().state.lock().await;
+            let Some(workspace) = state.workspaces.get(self.workspace_root()) else {
+                return Vec::new();
+            };
+            workspace
+                .servers
+                .values()
+                .filter(|server| server.healthy())
+                .filter_map(|server| Some((server_capabilities(server), server.client.clone()?)))
+                .collect::<Vec<_>>()
+        };
+        let mut providers = Vec::new();
+        for (capabilities, client) in clients {
+            // Release the registry lock before touching a client's progress tracker.
+            let activity = client.runtime_status().await.activity_kind;
+            if client.is_ready() && !capabilities.operations.is_empty() {
+                providers.push((capabilities, activity));
+            }
+        }
+        if self.is_closed() {
+            return Vec::new();
+        }
+        providers
+    }
 }
