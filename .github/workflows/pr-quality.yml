@@ -1,4 +1,6 @@
 name: PR Quality Gate
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR Quality Gate #{0} @ {1}', github.event.number, github.event.pull_request.base.sha) || format('PR Quality Gate {0}', github.ref_name) }}
 
 on:
   pull_request:
@@ -23,6 +25,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     outputs:
       release_only: ${{ steps.plan.outputs.release_only }}
@@ -65,7 +68,7 @@ jobs:
           echo 'Release Please version-only change: quality checks were skipped.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prove path classification and gate rules
-        if: steps.plan.outputs.release_only != 'true'
+        if: steps.plan.outputs.release_only != 'true' && steps.plan.outputs.plan != 'report-update'
         env:
           PR_HANDOFF_TEST_SCRATCH: ${{ runner.temp }}
           PYTHONDONTWRITEBYTECODE: '1'

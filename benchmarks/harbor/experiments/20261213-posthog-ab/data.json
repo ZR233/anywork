@@ -1,0 +1,340 @@
+{
+  "task": "snorkel-ai/posthog-feat-personhog-writer-add",
+  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
+  "officialRef": "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa",
+  "image": "rust@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33",
+  "promptSha256": "792b372c614e113a152ede46ea183724751e0a3ab5812043a6e98e80d3252ee1",
+  "sourceHashes": {
+    "instruction.md": "792b372c614e113a152ede46ea183724751e0a3ab5812043a6e98e80d3252ee1",
+    "tests/test.sh": "cdefe3e9da5279f4dd48eed15ad17e2b990f16f406072bc627d7fba5dfe91ef6",
+    "tests/run_aggregate.py": "f5d7642fa79707b4bd4c247039ebe13fd9345dfb55957e72766ac92efd681e36"
+  },
+  "binaries": {
+    "anywk": "72a1ce09caefd52c83e5f36fe68fc4d084f7971adc4b217ae890d07a43cb2afd",
+    "codex": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d"
+  },
+  "planHash": "cb39996c4ddee5226e1b27a98232a0d129703493ab7f1e94a3307242d21ca320",
+  "manifestHash": "b56a7fe3898d897d30a847cb0c98c2c5226cfc2e7cebe90900ff51e45686af1a",
+  "runs": {
+    "B": {
+      "version": "6.93.0",
+      "reward": null,
+      "valid": false,
+      "elapsedSeconds": 2684.284,
+      "agentSeconds": 1874.408,
+      "verifierSeconds": 396.956,
+      "tokens": {
+        "cacheHitRate": 0.9939923618778259,
+        "cacheWrite": null,
+        "cachedInput": 54471680,
+        "input": 54800904,
+        "output": 238151,
+        "reasoning": 121707,
+        "total": 55039055
+      },
+      "uncachedInput": 329224,
+      "referenceCostUsd": "0.71137848",
+      "patchSha256": "8422a45723883dcc70befdd2e4dbeb2a85e5d7b094cb1ed0de9373ce0e9d6b2d",
+      "diagnostics": {
+        "compactionCount": 0,
+        "discoverCostShare": 0.016060607532360785,
+        "discoverDetailsCalls": 3,
+        "discoverListCalls": 1,
+        "discoverOnlyInferenceRatio": 0.01694915254237288,
+        "discoverOnlyInferences": 4,
+        "discoverThenRunCodePairs": 4,
+        "discoverToolsCalls": 4,
+        "inferences": 285,
+        "redundantDiscoverCalls": 0,
+        "runCodeCalls": 277,
+        "toolCalls": 594,
+        "toolErrorCalls": 28,
+        "toolErrorRate": 0.04713804713804714
+      },
+      "verification": {
+        "rewards": null,
+        "compile": true,
+        "exceptions": [
+          "RewardFileEmptyError"
+        ]
+      },
+      "complete": true,
+      "promptGenerations": {
+        "1": 285
+      },
+      "prefixChanges": {
+        "initial": 2,
+        "contextAppended": 283
+      },
+      "shutdownHealth": "clean",
+      "exit": 0,
+      "tools": {
+        "run_code": 277,
+        "exec": 238,
+        "skill_view": 1,
+        "workflow_transition": 5,
+        "apply_patch": 62,
+        "api": 4,
+        "spawn_agent": 1,
+        "list_agents": 1,
+        "send_message": 2,
+        "close_agent": 2,
+        "show_files": 1
+      },
+      "indexEnds": 1,
+      "lspMethods": {},
+      "lspStopCode": 0,
+      "indexEndSeconds": [
+        59.866
+      ],
+      "notice": {
+        "maxCount": 1,
+        "lastSampleAssistantCount": 236,
+        "firstStep": 24,
+        "bytes": 141,
+        "indexEndsAtFirstSampleWithNotice": 1
+      },
+      "discovery": [
+        {
+          "tool": "api",
+          "outcome": "completed",
+          "requestedIds": [
+            "spawn_agent"
+          ],
+          "returnedIds": [
+            "spawn_agent"
+          ],
+          "full": true,
+          "lifecycleDurationMs": 11
+        },
+        {
+          "tool": "api",
+          "outcome": "completed",
+          "requestedIds": [
+            "close_agent"
+          ],
+          "returnedIds": [
+            "close_agent"
+          ],
+          "full": true,
+          "lifecycleDurationMs": 19
+        },
+        {
+          "tool": "api",
+          "outcome": "completed",
+          "returnedIds": [
+            "show_files"
+          ],
+          "full": false,
+          "lifecycleDurationMs": 35
+        },
+        {
+          "tool": "api",
+          "outcome": "completed",
+          "requestedIds": [
+            "show_files"
+          ],
+          "returnedIds": [
+            "show_files"
+          ],
+          "full": true,
+          "lifecycleDurationMs": 25
+        }
+      ],
+      "threadUsage": {
+        "child": {
+          "inputTokens": 4868079,
+          "cacheReadTokens": 4745984,
+          "outputTokens": 62939,
+          "inferences": 49,
+          "cacheHitRate": 0.9749192648681339,
+          "firstNoticeStep": 1
+        },
+        "main": {
+          "inputTokens": 49932825,
+          "cacheReadTokens": 49725696,
+          "outputTokens": 175212,
+          "inferences": 236,
+          "cacheHitRate": 0.995851846956386,
+          "firstNoticeStep": 24,
+          "nearNotice": [
+            {
+              "step": 23,
+              "inputTokens": 57964,
+              "cacheReadTokens": 49024,
+              "prefix": "contextAppended"
+            },
+            {
+              "step": 24,
+              "inputTokens": 59981,
+              "cacheReadTokens": 58752,
+              "prefix": "contextAppended"
+            },
+            {
+              "step": 25,
+              "inputTokens": 62509,
+              "cacheReadTokens": 60416,
+              "prefix": "contextAppended"
+            }
+          ]
+        }
+      },
+      "verifierReplay": {
+        "seconds": 742,
+        "samePatch": true,
+        "forcedToolThinking": "disabled",
+        "metrics": {
+          "reward": 0.0,
+          "correctness": 0.0,
+          "verifier_score": 1.0,
+          "validation_score": 0.667,
+          "rubric_score": 0.8,
+          "rubric_f2p_score": 0.8,
+          "taste_patch_bloat": 0.824,
+          "taste_practice_alignment": 4.0,
+          "taste_relative_taste": 5.0,
+          "rubric_judge_ok": 1,
+          "taste_judge_ok": 1
+        },
+        "validation": {
+          "passed_stories": 2,
+          "total_stories": 3,
+          "passed_cases": 5,
+          "total_cases": 7,
+          "stories": {
+            "persist_and_read_back": {
+              "pass": true,
+              "reason": "OK",
+              "execution": "yes"
+            },
+            "converges_to_latest": {
+              "pass": true,
+              "reason": "OK",
+              "execution": "yes"
+            },
+            "resilient_to_bad_records": {
+              "pass": false,
+              "reason": "Case 0: assertion failed; Case 1: assertion failed",
+              "execution": "yes"
+            }
+          }
+        }
+      }
+    },
+    "A": {
+      "version": "0.172.0",
+      "reward": null,
+      "valid": false,
+      "elapsedSeconds": 1360.094,
+      "agentSeconds": 798.002,
+      "verifierSeconds": 353.095,
+      "tokens": {
+        "cacheHitRate": 0.9892061614548484,
+        "cacheWrite": null,
+        "cachedInput": 12517760,
+        "input": 12654349,
+        "output": 84097,
+        "reasoning": 52496,
+        "total": 12738446
+      },
+      "uncachedInput": 136589,
+      "referenceCostUsd": "0.21699966",
+      "patchSha256": "7a5e7dec859a8d9c253086f504298352415b8462a4bcb006d26098d7fd0b8534",
+      "diagnostics": {
+        "compactionCount": null,
+        "discoverCostShare": null,
+        "discoverDetailsCalls": null,
+        "discoverListCalls": null,
+        "discoverOnlyInferenceRatio": null,
+        "discoverOnlyInferences": null,
+        "discoverThenRunCodePairs": null,
+        "discoverToolsCalls": null,
+        "inferences": 89,
+        "redundantDiscoverCalls": null,
+        "runCodeCalls": null,
+        "toolCalls": 131,
+        "toolErrorCalls": null,
+        "toolErrorRate": null
+      },
+      "verification": {
+        "rewards": null,
+        "compile": true,
+        "exceptions": [
+          "RewardFileEmptyError"
+        ]
+      },
+      "modelAndEffort": [
+        [
+          "deepseek-flash",
+          "low"
+        ]
+      ],
+      "reportedUsage": {
+        "input_tokens": 12654349,
+        "cached_input_tokens": 12517760,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 84097,
+        "reasoning_output_tokens": 52496,
+        "total_tokens": 12738446
+      },
+      "tokenCountEvents": 90,
+      "compactions": 0,
+      "websocket405": 4,
+      "completedItems": {
+        "error": 2,
+        "agent_message": 22,
+        "command_execution": 117,
+        "file_change": 9
+      },
+      "commandsMentioningRustAnalyzer": 0,
+      "verifierReplay": {
+        "seconds": 606,
+        "samePatch": true,
+        "forcedToolThinking": "disabled",
+        "metrics": {
+          "reward": 0.0,
+          "correctness": 0.0,
+          "verifier_score": 1.0,
+          "validation_score": 0.667,
+          "rubric_score": 0.4,
+          "rubric_f2p_score": 0.4,
+          "taste_patch_bloat": 0.49,
+          "taste_practice_alignment": 3.0,
+          "taste_relative_taste": 3.0,
+          "rubric_judge_ok": 1,
+          "taste_judge_ok": 1
+        },
+        "validation": {
+          "passed_stories": 2,
+          "total_stories": 3,
+          "passed_cases": 5,
+          "total_cases": 7,
+          "stories": {
+            "persist_and_read_back": {
+              "pass": true,
+              "reason": "OK",
+              "execution": "yes"
+            },
+            "converges_to_latest": {
+              "pass": true,
+              "reason": "OK",
+              "execution": "yes"
+            },
+            "resilient_to_bad_records": {
+              "pass": false,
+              "reason": "Case 0: assertion failed; Case 1: assertion failed",
+              "execution": "yes"
+            }
+          }
+        }
+      }
+    }
+  },
+  "model": "openai/deepseek-flash",
+  "effort": "low",
+  "contentHash": "0e3d0c129af5aa2a551325caaf8ff1b78ecc6a8be1a5d00d93e77badfeee5556",
+  "anywkCommit": "6d70e07bd04d0cc3a0cffd7c1253812b37382be2",
+  "agentTimeoutSec": 7200.0,
+  "verifierTimeoutSec": 1800.0,
+  "localImage": "sha256:1cf5707ad482bb911c13b46b57e99f5d3cace42bbafc4950a6872b67573f8120"
+}

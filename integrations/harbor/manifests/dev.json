@@ -1,9 +1,13 @@
 {
   "schemaVersion": 1,
   "suite": "dev",
-  "dataset": "swebench_multilingual@1.0",
-  "selection": ["tokio-rs__tokio-4384"],
-  "gitCommit": "19fb29e2b4d1e24615f620541b1a91461c00f5c5",
+  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
+  "selection": {
+    "snorkel-ai/posthog-feat-personhog-writer-add": "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa"
+  },
   "attempts": 1,
-  "agentTimeoutSec": 1800
+  "effort": "low",
+  "rewardKeys": [
+    "reward"
+  ]
 }
