@@ -299,14 +299,15 @@ String? workspaceLinkPath(String value) {
   if (value.isEmpty || value.length > 8192 || value.startsWith('//')) {
     return null;
   }
-  var path = value.split('#').first;
+  // Strip URI suffixes before decoding so %3F and %23 remain filename data.
+  final suffix = value.indexOf(RegExp(r'[?#]'));
+  var path = suffix < 0 ? value : value.substring(0, suffix);
   if (path.startsWith('file:///')) {
     path = path.substring(7);
   } else if (RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:').hasMatch(path)) {
     return null;
   }
   if (path.isEmpty ||
-      path.contains('?') ||
       RegExp(r'%(2f|5c|00)', caseSensitive: false).hasMatch(path)) {
     return null;
   }
