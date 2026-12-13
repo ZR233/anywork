@@ -177,3 +177,32 @@ def test_parallel_executor_commands_count_distinct_threads_not_local_concurrency
     assert _activity_ms(local) == (15, 9, 0)
     assert _activity_ms([*local, ("two", 4, 7), ("three", 6, 12)]) == (24, 11, 6)
     assert _activity_ms([*local, ("two", None, 7)]) == (None, None, None)
+
+
+def test_executor_overlap_uses_request_times_and_excludes_auxiliary_calls(archive):
+    artifacts = read_and_validate_run_artifacts(archive)
+    for event in artifacts.events:
+        if event["type"] == "agentRegistered":
+            event["data"]["role"] = (
+                "executor" if event["threadId"] == "thread-root" else "worktree_executor"
+            )
+        if event["type"] == "inferenceFinished":
+            bill = event["data"]["billing"]
+            bill["timing"] = {"responseMillis": 3500}
+            bill["billingContext"]["startedAt"] = 100 if event["threadId"] == "thread-root" else 102
+            if event["threadId"] == "thread-root":
+                root = event["data"]
+
+    def metrics():
+        return extract_native_metrics(artifacts)["collaboration"]
+
+    assert metrics()["estimatedParallelExecutorResponseMs"] == 0
+    assert metrics()["threads"][0]["firstInputTokens"] is None
+    root["auxiliary"] = False
+    result = metrics()
+    assert result["estimatedParallelExecutorResponseMs"] == 1500
+    first = result["threads"][0]
+    assert first["firstInputTokens"] == root["billing"]["accounting"]["usage"]["inputTokens"]
+    assert first["firstCachedInputTokens"] == 0
+    del root["billing"]["timing"]
+    assert metrics()["estimatedParallelExecutorResponseMs"] is None

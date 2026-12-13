@@ -164,7 +164,11 @@ uv run --project integrations/harbor anywk-bench prepare \
 
 `prepare` 只冻结计划。按上面的 `run` 与摘要命令执行。无可靠价格时费用保留未知，批量执行会暂停后续投放。提前中止的探索实验单列。按题比较原始奖励、解题时长和全树用量，同时检查 `collaboration.threads` 的主线程峰值输入、非辅助调用路由、提示前缀代次及 LSP 工具调用。工具成功不保证语义结果非空，多个线程存在也不能证明并行写入。
 
-原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。`parallelExecutorExecMs` 只统计至少两个不同执行者的命令同时在途的时长，不含主线程，可能包含编译锁等待。命令重叠不证明交付了独立功能。按调用线程分别计算 `agent_once` 时长，`sumAgentOnceMs` 为逐次累加，`activeAgentOnceMs` 为至少一次调用进行中的总时长，`parallelAgentOnceMs` 为同时至少两次调用进行中的总时长。三者都包含派发与回收，不能等同于父线程等待时间或模型同时生成的时间。未调用、缺失时间或时间逆序时保留空值。
+原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。`parallelExecutorExecMs` 只统计至少两个不同执行者的命令同时在途的时长，不含主线程，可能包含编译锁等待。
+
+执行者可能同时生成代码，仅在落盘时短暂调用命令。`estimatedParallelExecutorResponseMs` 估算至少两个不同执行者同时等待模型响应的总时长，用非辅助请求的 `billingContext.startedAt`（整秒）与 `responseMillis` 求交叠，三方以上同时活跃只计一次。短请求存在取整误差。缺时间或无样本时返回空值。命令和模型请求的重叠均不能证明交付了独立功能，仍需核实实际产物。线程 `firstInputTokens` 和 `firstCachedInputTokens` 取最早的非辅助请求，可检查新线程启动开销。
+
+按调用线程分别计算 `agent_once` 时长，`sumAgentOnceMs` 为逐次累加，`activeAgentOnceMs` 为至少一次调用进行中的总时长，`parallelAgentOnceMs` 为同时至少两次调用进行中的总时长。三者都包含派发与回收，不能等同于父线程等待时间或模型同时生成的时间。未调用、缺失时间或时间逆序时保留空值。
 
 ### 发布历史报告与 GitHub Pages 图表
 

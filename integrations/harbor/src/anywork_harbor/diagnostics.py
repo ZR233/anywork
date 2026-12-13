@@ -13,6 +13,7 @@ from .artifacts import RunArtifacts, read_json
 from .costs import assessment_usd, decimal_text, sum_decimal
 from .pricing import PricingTable
 
+EXECUTOR_ROLES = frozenset({"executor", "worktree_executor"})
 PREFIX_RESET_REASONS = frozenset(
     {
         "initial",
@@ -339,6 +340,7 @@ def extract_native_metrics(
                 "generation": bill.get("promptGeneration") or prefix_gen[thread_id],
                 "auxiliary": data["auxiliary"],
                 "route": (bill.get("accountId"), bill.get("modelId"), bill.get("effort")),
+                "startedAt": (bill.get("billingContext") or {}).get("startedAt"),
                 **_priced_usage(usage, bill.get("modelId"), pricing),
                 "standardUsd": std_usd,
                 "responseMs": (bill.get("timing") or {}).get("responseMillis"),
@@ -414,7 +416,7 @@ def extract_native_metrics(
             thread_counts["lspQueryCalls"] += 1
             thread_counts["lspQuerySucceeded"] += int(state == "succeeded")
         if tool_name == "exec":
-            if members.get(thread_id, {}).get("role") in ("executor", "worktree_executor"):
+            if members.get(thread_id, {}).get("role") in EXECUTOR_ROLES:
                 executor_commands.append(
                     (thread_id, call_starts.get(key, atom.get("startedAt")), atom.get("finishedAt"))
                 )
@@ -467,11 +469,25 @@ def extract_native_metrics(
     totals = Counter()
     threads = []
     exec_frequencies = Counter()
+    executor_responses = []
     for thread, member in members.items():
         totals.update(counts[thread])
         exec_frequencies.update(commands[thread])
         records = thread_inferences[thread]
-        routes = Counter(r["route"] for r in records if not r["auxiliary"])
+        turns = [r for r in records if not r["auxiliary"]]
+        routes = Counter(r["route"] for r in turns)
+        first = {}
+        if turns and all(r["startedAt"] is not None for r in turns):
+            first = min(turns, key=lambda r: r["startedAt"])["usage"]
+        if member.get("role") in EXECUTOR_ROLES:
+            # Native billing freezes request start in Unix seconds. Export may flush
+            # many threads at once, so emittedAt cannot measure request overlap.
+            for r in turns:
+                start, duration = r["startedAt"], r["responseMs"]
+                if start is None or duration is None:
+                    executor_responses.append((thread, None, None))
+                else:
+                    executor_responses.append((thread, start * 1000, start * 1000 + duration))
         inputs = [r["usage"].get("inputTokens") for r in records]
         threads.append(
             {
@@ -483,6 +499,8 @@ def extract_native_metrics(
                     {"accountId": account, "modelId": model, "effort": effort, "calls": n}
                     for (account, model, effort), n in routes.items()
                 ],
+                "firstInputTokens": first.get("inputTokens"),
+                "firstCachedInputTokens": first.get("cacheReadTokens"),
                 "peakInputTokens": max(inputs) if inputs and None not in inputs else None,
                 "promptGenerations": len({r["generation"] for r in records}) or None,
                 **_usage_summary(records),
@@ -501,6 +519,7 @@ def extract_native_metrics(
         "collaboration": {
             **_call_totals(totals),
             "parallelExecutorExecMs": _activity_ms(executor_commands)[2],
+            "estimatedParallelExecutorResponseMs": _activity_ms(executor_responses)[2],
             "commandsAcrossThreads": sum(n > 1 for n in exec_frequencies.values()),
             "threads": threads,
         },
