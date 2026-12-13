@@ -1,0 +1,230 @@
+{
+  "task": "tokio-rs__axum-1730",
+  "dataset": "swebench_multilingual@1.0",
+  "officialRef": "61366953049fd63a7dff54f67193bf39f5d1cde6",
+  "image": "swebench/sweb.eval.x86_64.tokio-rs_1776_axum-1730@sha256:67c573f22265133e0eba6f3f3119330674c494a109ea9eb77e4c37d2c1f2e3ae",
+  "instructionSha256": "0c0cb713d62b1f052e6c5616c362ae572178cae725459e6199428b3f8e71e8b1",
+  "manifestHash": "285498b12b7f9ebbfc9d44e958b8d9499e6782ee23d9b9dc20a90839929a5aa6",
+  "contentHash": "d8346b36e349d2975bdb4efe51469b22d0c38178dc58a7db83592bd701030e96",
+  "sourceHashes": {
+    "instruction.md": "ff0defa27a62530d8b0eaf900b71653e18d2a326a8ae24cce1b9509e48a8ab46",
+    "tests/test.sh": "7bb86cba8341a4c252f5893145dc22fd7408b2ad4e9d594b252bf503da5cdd10",
+    "tests/config.json": "cbdd7ecf4ad088f20ad82fb602221578a75e3cd03704f5a3dec20d7a6decfdb8"
+  },
+  "model": "openai/deepseek-flash",
+  "effort": "high",
+  "mode": "mode.auto",
+  "attemptsPerCondition": 1,
+  "agentTimeoutSec": 1800,
+  "runs": {
+    "control": {
+      "gitCommit": "f75378803e1ba4daf3c05e7334bb610e3c64e817",
+      "binarySha256": "3e8ec9ff4e1f2d5ffdc9970ad0f4273e19b6da2b06480d6c09045f5dc08c8c34",
+      "planHash": "cd88daf3cc400a8a8fdf03d2361cb922d9e1a7a22caa51051df51e489083fa50",
+      "version": "6.93.0",
+      "reward": 1.0,
+      "valid": true,
+      "elapsedSeconds": 788.425,
+      "agentSeconds": 646.612,
+      "verifierSeconds": 64.941,
+      "tokens": {
+        "cacheHitRate": 0.9876070644682865,
+        "cacheWrite": null,
+        "cachedInput": 5486336,
+        "input": 5555181,
+        "output": 75666,
+        "reasoning": 66071,
+        "total": 5630847
+      },
+      "uncachedInput": 68845,
+      "referenceCostUsd": "0.144370716",
+      "patchSha256": "5db8f2ff1336de298f40ca4f29030acd3b80c199052fc20d176419471e14b8e3",
+      "verification": {
+        "result": [
+          "PASSED"
+        ],
+        "rustTests": [
+          "9 passed; 0 failed; 0 ignored; 0 measured; 262 filtered out;"
+        ],
+        "compileErrors": []
+      },
+      "complete": true,
+      "inferences": 66,
+      "promptGenerations": {
+        "1": 66
+      },
+      "prefixChanges": {
+        "initial": 1,
+        "contextAppended": 65
+      },
+      "compactions": 0,
+      "shutdownHealth": "clean",
+      "exit": 0,
+      "tools": {
+        "run_code": 65,
+        "exec": 50
+      },
+      "execWithRgOrGrep": 10,
+      "execWithRgGrepSedOrCat": 31,
+      "lspReceipts": [],
+      "indexEndSecondsFromServerStart": [
+        1.3642,
+        13.3256,
+        377.8032,
+        379.8005,
+        382.9973,
+        383.0006,
+        441.3967,
+        587.8455,
+        587.8493
+      ],
+      "lspMethods": {},
+      "lspStopCode": 0,
+      "notice": null
+    },
+    "brief": {
+      "gitCommit": "b5bfce646260d42b968ee1283089fb08cabd6b34",
+      "binarySha256": "e31a4a4933f0cf3bde22e6f67d0fa6e6ba41d5f0d978136518d63b9c076c50ec",
+      "planHash": "62eb01fc7664db808a3511865301f353ee91f964896930d0f323253d533f0a8c",
+      "version": "6.93.0",
+      "reward": 1.0,
+      "valid": true,
+      "elapsedSeconds": 906.539,
+      "agentSeconds": 762.098,
+      "verifierSeconds": 62.051,
+      "tokens": {
+        "cacheHitRate": 0.9905830682989957,
+        "cacheWrite": null,
+        "cachedInput": 9116544,
+        "input": 9203210,
+        "output": 62389,
+        "reasoning": 49972,
+        "total": 9265599
+      },
+      "uncachedInput": 86666,
+      "referenceCostUsd": "0.155565864",
+      "patchSha256": "089e80ee3db81d427ee97eb4439bd697beddb76edfc3f11372f250ab22d5d056",
+      "verification": {
+        "result": [
+          "PASSED"
+        ],
+        "rustTests": [
+          "9 passed; 0 failed; 0 ignored; 0 measured; 261 filtered out;"
+        ],
+        "compileErrors": []
+      },
+      "complete": true,
+      "inferences": 103,
+      "promptGenerations": {
+        "1": 103
+      },
+      "prefixChanges": {
+        "initial": 1,
+        "contextAppended": 102
+      },
+      "compactions": 0,
+      "shutdownHealth": "clean",
+      "exit": 0,
+      "tools": {
+        "run_code": 99,
+        "exec": 81,
+        "apply_patch": 9
+      },
+      "execWithRgOrGrep": 29,
+      "execWithRgGrepSedOrCat": 46,
+      "lspReceipts": [],
+      "indexEndSecondsFromServerStart": [
+        1.1294,
+        13.9709,
+        214.1761,
+        218.2918,
+        241.1993,
+        359.6724,
+        364.8979,
+        382.8664
+      ],
+      "lspMethods": {},
+      "lspStopCode": 0,
+      "notice": {
+        "nextAssistantStep": 7,
+        "textBytes": 35,
+        "hasApiExample": false,
+        "lastObservedAssistantCount": 103,
+        "maxNoticeCountObserved": 1
+      }
+    },
+    "guided": {
+      "gitCommit": "6d70e07bd04d0cc3a0cffd7c1253812b37382be2",
+      "binarySha256": "72a1ce09caefd52c83e5f36fe68fc4d084f7971adc4b217ae890d07a43cb2afd",
+      "planHash": "a760bae7af108a54d3a5ed896e914d13ab3fc179613a7adee9fb77c7c929c804",
+      "version": "6.93.0",
+      "reward": 1.0,
+      "valid": true,
+      "elapsedSeconds": 739.909,
+      "agentSeconds": 589.349,
+      "verifierSeconds": 73.742,
+      "tokens": {
+        "cacheHitRate": 0.989718729080437,
+        "cacheWrite": null,
+        "cachedInput": 5479168,
+        "input": 5536086,
+        "output": 68933,
+        "reasoning": 59775,
+        "total": 5605019
+      },
+      "uncachedInput": 56918,
+      "referenceCostUsd": "0.132670008",
+      "patchSha256": "bb7b862dbe19e18546225b058bbefbe5400c90b954eda5fbd3eaa1327231ecbc",
+      "verification": {
+        "result": [
+          "PASSED"
+        ],
+        "rustTests": [
+          "9 passed; 0 failed; 0 ignored; 0 measured; 261 filtered out;"
+        ],
+        "compileErrors": []
+      },
+      "complete": true,
+      "inferences": 66,
+      "promptGenerations": {
+        "1": 66
+      },
+      "prefixChanges": {
+        "initial": 1,
+        "contextAppended": 65
+      },
+      "compactions": 0,
+      "shutdownHealth": "clean",
+      "exit": 0,
+      "tools": {
+        "run_code": 61,
+        "exec": 48,
+        "apply_patch": 10,
+        "return_control_now": 1
+      },
+      "execWithRgOrGrep": 13,
+      "execWithRgGrepSedOrCat": 28,
+      "lspReceipts": [],
+      "indexEndSecondsFromServerStart": [
+        1.1291,
+        14.3359,
+        267.3442,
+        271.0311
+      ],
+      "lspMethods": {},
+      "lspStopCode": 0,
+      "notice": {
+        "nextAssistantStep": 5,
+        "textBytes": 141,
+        "hasApiExample": true,
+        "lastObservedAssistantCount": 66,
+        "maxNoticeCountObserved": 1,
+        "sampledSecondsFromServerStart": 19.838,
+        "indexEndCountAtSample": 2,
+        "lastIndexEndCountObserved": 4,
+        "lastSampleWithoutNoticeSeconds": 17.265,
+        "lastSampleWithoutNoticeIndexEnds": 2
+      }
+    }
+  }
+}
