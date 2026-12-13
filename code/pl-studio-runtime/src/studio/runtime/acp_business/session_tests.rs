@@ -276,6 +276,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         let pieces = [
             catalog.acp_host_tool(AcpHostToolSlot::RunCode),
             catalog.acp_host_tool(AcpHostToolSlot::PlanRead),
+            catalog.acp_host_tool(AcpHostToolSlot::Mcp),
             catalog.acp_host_tool(AcpHostToolSlot::PlanInteraction),
             catalog.delegation_preference(crate::DelegationPreference::Balanced),
         ];

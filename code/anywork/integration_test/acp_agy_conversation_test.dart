@@ -1015,10 +1015,7 @@ return proc.wait(pid)""";
                 call.data?['reason'] == 'conditionMet',
           );
         });
-        expect(
-          calls.any((call) => call.toolId == 'anywork_api'),
-          isTrue,
-        );
+        expect(calls.any((call) => call.toolId == 'anywork_api'), isTrue);
         evidence['programTaskId'] = program.toolCallId.value;
         expect(
           calls.where((call) => call.toolId == 'anywork_run_code'),
