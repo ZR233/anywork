@@ -13,6 +13,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
+use pl_studio_storage::agent_close::RemovalPhase;
 use pl_tool::collaboration::control::{AgentCloseResult, AgentWorktreeCleanup};
 use std::{
     path::{Path, PathBuf},
@@ -173,7 +174,7 @@ impl StudioThreadFactory {
             !record
                 .git
                 .as_ref()
-                .is_some_and(|grant| grant.removal_started),
+                .is_some_and(|grant| grant.phase != RemovalPhase::Preflight),
             "previous Git removal outcome is unresolved; refusing to replay it against a possible replacement"
         );
         let (delivery, request) = self
@@ -188,7 +189,11 @@ impl StudioThreadFactory {
             .await?;
         if let Some(grant) = &record.git {
             ensure!(
-                grant.delivery == delivery,
+                grant.delivery == delivery
+                    && grant
+                        .expected_site
+                        .as_ref()
+                        .is_none_or(|site| *site == request.expected_site),
                 "previous close grant delivery identity changed; possible replacement preserved"
             );
         }
@@ -196,7 +201,8 @@ impl StudioThreadFactory {
             delivery,
             expected_head: request.expected_head.clone(),
             expected_common_dir: request.expected_common_dir.clone(),
-            removal_started: true,
+            phase: RemovalPhase::CheckoutRequested,
+            expected_site: Some(request.expected_site.clone()),
         });
         record.changed()?;
         // The exact delete grant crosses its real transaction ACK before Git is called.
@@ -207,16 +213,19 @@ impl StudioThreadFactory {
             let retryable = match &error {
                 ChildRetirementError::BeforeRemoval(_) => true,
                 // A known command refusal can be retried only after re-proving the remaining site.
-                ChildRetirementError::Remove(error) if command_definitely_refused(error) => {
+                ChildRetirementError::Remove(error) if removal_definitely_refused(error) => {
                     matches!(manager.child_cleanup_site(&handle).await,
                         Ok((Some(current), true)) if current.head == request.expected_head)
                 }
                 ChildRetirementError::Remove(_) | ChildRetirementError::Verify(_) => false,
             };
             if retryable && let Some(grant) = &mut record.git {
-                grant.removal_started = false;
+                grant.phase = RemovalPhase::Preflight;
             }
             return Err(error.into());
+        }
+        if let Some(grant) = &mut record.git {
+            grant.phase = RemovalPhase::Complete;
         }
         record.worktree_cleanup = AgentWorktreeCleanup::Removed {
             path: binding.lease.path,
@@ -321,6 +330,7 @@ impl StudioThreadFactory {
         let request = WorktreeRetirementRequest {
             delivery_target: delivery.root.clone().into(),
             expected_head: site.head.clone(),
+            expected_site: site.site_id.clone(),
             expected_common_dir: common.clone(),
             force,
         };
@@ -405,37 +415,17 @@ async fn close_repository(
         .context("close repository common-dir cannot be resolved")
 }
 
-fn command_definitely_refused(error: &crate::agent::worktree::WorktreeError) -> bool {
-    use crate::agent::worktree::{ExecutionFailure, WorktreeError};
-    matches!(
-        error,
-        WorktreeError::GitExited { .. }
-            | WorktreeError::Execution {
-                source: ExecutionFailure::Spawn(pl_remote_helper::SpawnError {
-                    knowledge: pl_remote_helper::StartKnowledge::NotStarted,
-                    ..
-                }),
-                ..
-            }
-    )
-}
-
-/// Only a confirmed refusal before removal can release the persisted started fence. In
-/// particular a transport spawn error is not proof that the helper never spawned Git.
+/// A partial removal or transport failure never releases the persisted fence.
 pub(in crate::studio) fn removal_definitely_refused(
     error: &crate::agent::worktree::WorktreeError,
 ) -> bool {
-    use crate::agent::worktree::{ExecutionFailure, WorktreeError};
-    match error {
-        WorktreeError::GitExited { args, .. } => args.starts_with("worktree remove "),
-        WorktreeError::Execution {
-            args,
-            source:
-                ExecutionFailure::Spawn(pl_remote_helper::SpawnError {
-                    knowledge: pl_remote_helper::StartKnowledge::NotStarted,
-                    ..
-                }),
-        } => args.starts_with("worktree remove "),
-        _ => false,
-    }
+    matches!(
+        error,
+        crate::agent::worktree::WorktreeError::Embedded(
+            pl_git::Failure::Invalid(_)
+                | pl_git::Failure::Unsupported(_)
+                | pl_git::Failure::Changed
+                | pl_git::Failure::Git(_)
+        )
+    )
 }

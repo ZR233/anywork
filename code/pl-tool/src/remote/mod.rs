@@ -62,7 +62,4 @@ impl SshWorkspaceBinding {
     pub fn commands(&self) -> ExecutorCommandBackend {
         self.execution.commands(self.execution_environment.clone())
     }
-    pub fn git(&self) -> crate::execution::ExecutorExecutionBackend {
-        self.execution.git()
-    }
 }

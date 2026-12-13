@@ -236,53 +236,87 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         // occupied path, and the failed preparation must preserve its unknown content.
         let conflict = std::sync::Arc::new(std::sync::Mutex::new(None));
         let recorded = conflict.clone();
-        let failure = env.runtime.create_thread_command(
-            env.project.id.clone(),
-            pl_studio_runtime::CreateThreadRequest {
-                title: Some("Conflicting root worktree".into()),
-                input: StudioPromptInput {
-                    input_id: "input-conflicting-worktree".into(),
-                    text: "must not reach a model".into(),
-                    attachments: Vec::new(),
+        let failure = env
+            .runtime
+            .create_thread_command(
+                env.project.id.clone(),
+                pl_studio_runtime::CreateThreadRequest {
+                    title: Some("Conflicting root worktree".into()),
+                    input: StudioPromptInput {
+                        input_id: "input-conflicting-worktree".into(),
+                        text: "must not reach a model".into(),
+                        attachments: Vec::new(),
+                    },
+                    mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
+                    route: pl_studio_runtime::NewThreadModelRoute {
+                        account_id: "root-fixture".into(),
+                        model_id: support::MODEL.into(),
+                        effort: None,
+                    },
+                    service_tier: None,
+                    delegation_mode: Some(pl_studio_runtime::DelegationMode::Profile),
+                    delegation_preference: None,
+                    workspace_mode: ThreadWorkspaceMode::Worktree,
                 },
-                mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
-                route: pl_studio_runtime::NewThreadModelRoute {
-                    account_id: "root-fixture".into(),
-                    model_id: support::MODEL.into(),
-                    effort: None,
-                },
-                service_tier: None,
-                delegation_mode: Some(pl_studio_runtime::DelegationMode::Profile),
-                delegation_preference: None,
-                workspace_mode: ThreadWorkspaceMode::Worktree,
-            },
-            Some(std::sync::Arc::new(move |event| {
-                if event.stage == pl_studio_runtime::ThreadPreparationStage::CreatingWorktree {
-                    let path = event.workspace_path.expect("worktree creation path");
-                    std::fs::create_dir_all(&path).unwrap();
-                    std::fs::write(Path::new(&path).join("original.txt"), "keep original content").unwrap();
-                    *recorded.lock().unwrap() = Some(path);
-                }
-            })),
-        ).await.err().context("occupied worktree path unexpectedly accepted")?;
-        ensure!(failure.chain().any(|cause| matches!(
-            cause.downcast_ref::<pl_studio_runtime::agent::worktree::WorktreeError>(),
-            Some(pl_studio_runtime::agent::worktree::WorktreeError::GitExited { args, exit_code, .. })
-                if args.starts_with("worktree add ") && *exit_code != 0
-        )), "creation lost its typed Git failure: {failure:#}");
-        let path = conflict.lock().unwrap().clone().context("worktree creation was not reached")?;
+                Some(std::sync::Arc::new(move |event| {
+                    if event.stage == pl_studio_runtime::ThreadPreparationStage::CreatingWorktree {
+                        let path = event.workspace_path.expect("worktree creation path");
+                        std::fs::create_dir_all(&path).unwrap();
+                        std::fs::write(
+                            Path::new(&path).join("original.txt"),
+                            "keep original content",
+                        )
+                        .unwrap();
+                        *recorded.lock().unwrap() = Some(path);
+                    }
+                })),
+            )
+            .await
+            .err()
+            .context("occupied worktree path unexpectedly accepted")?;
+        ensure!(
+            failure.chain().any(|cause| matches!(
+                cause.downcast_ref::<pl_studio_runtime::agent::worktree::WorktreeError>(),
+                Some(pl_studio_runtime::agent::worktree::WorktreeError::Embedded(
+                    _
+                ))
+            )),
+            "creation lost its typed Git failure: {failure:#}"
+        );
+        let path = conflict
+            .lock()
+            .unwrap()
+            .clone()
+            .context("worktree creation was not reached")?;
         let mapped = pl_studio_runtime::studio_error_from_anyhow(failure);
-        ensure!(mapped.code == StudioErrorCode::Unavailable && mapped.retryable, "{mapped:?}");
-        ensure!(mapped.message.contains("git worktree add") && mapped.message.contains("exited with code"));
+        ensure!(
+            mapped.code == StudioErrorCode::Unavailable && mapped.retryable,
+            "{mapped:?}"
+        );
+        ensure!(mapped.message.contains("occupied target"));
         ensure!(mapped.message.len() <= 2048 && !mapped.message.contains(&path));
-        ensure!(std::fs::read_to_string(Path::new(&path).join("original.txt"))? == "keep original content");
-        let retained = env.runtime.recovery_issues().into_iter()
+        ensure!(
+            std::fs::read_to_string(Path::new(&path).join("original.txt"))?
+                == "keep original content"
+        );
+        let retained = env
+            .runtime
+            .recovery_issues()
+            .into_iter()
             .filter_map(|issue| issue.worktree)
             .find(|preview| preview.path == path)
             .context("failed creation lost its preserved ownership")?;
         ensure!(retained.state == "preserved");
-        ensure!(lease_fact(&env.home, &retained.owner_thread_id, false).await?["state"] == "preserved");
-        ensure!(env.runtime.sessions().read_thread(&retained.owner_thread_id).await.is_err());
+        ensure!(
+            lease_fact(&env.home, &retained.owner_thread_id, false).await?["state"] == "preserved"
+        );
+        ensure!(
+            env.runtime
+                .sessions()
+                .read_thread(&retained.owner_thread_id)
+                .await
+                .is_err()
+        );
 
         // A missing caller-owned attachment fails at first input admission, after
         // directory publication. The same formal session retains its workspace.
@@ -300,7 +334,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             .runtime
             .create_thread_command(
                 env.project.id.clone(),
-            pl_studio_runtime::CreateThreadRequest {
+                pl_studio_runtime::CreateThreadRequest {
                     title: Some("Rejected initial input".into()),
                     input: StudioPromptInput {
                         input_id: "input-rejected-initial".into(),
@@ -350,12 +384,24 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             .context("first input rejection lost the already published session")?;
         ensure!(!thread.archived && thread.last_user_message_at.is_none());
         let retained = lease_fact(&env.home, &thread.thread_id, false).await?;
-        ensure!(retained["state"] == "active", "unexpected lease: {retained}");
+        ensure!(
+            retained["state"] == "active",
+            "unexpected lease: {retained}"
+        );
         let id = pl_studio_runtime::ThreadId::new(&thread.thread_id)?;
-        let input = env.runtime.sessions().read_session_retry_input(id.clone()).await?
+        let input = env
+            .runtime
+            .sessions()
+            .read_session_retry_input(id.clone())
+            .await?
             .context("the rejected input was not retained")?;
         ensure!(input.content.text == "must not reach a model");
-        ensure!(input.active_start.as_ref().is_some_and(|start| start.operation_id == "input-rejected-initial"));
+        ensure!(
+            input
+                .active_start
+                .as_ref()
+                .is_some_and(|start| start.operation_id == "input-rejected-initial")
+        );
         ensure!(Path::new(&submitted_path).is_dir());
         ensure!(
             std::fs::read_to_string(Path::new(&submitted_path).join("tracked.txt"))?
@@ -368,7 +414,14 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         env.restart().await?;
         recovery_ready(&env.runtime).await?;
         ensure!(lease_fact(&env.home, &thread.thread_id, false).await? == retained);
-        ensure!(env.runtime.sessions().read_thread(&thread.thread_id).await?.workspace_path == submitted_path);
+        ensure!(
+            env.runtime
+                .sessions()
+                .read_thread(&thread.thread_id)
+                .await?
+                .workspace_path
+                == submitted_path
+        );
         ensure!(env.runtime.sessions().read_session_retry_input(id).await? == Some(input));
         ensure!(
             env.root_provider.recorded().is_empty() && env.child_provider.recorded().is_empty()

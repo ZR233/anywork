@@ -8,6 +8,7 @@ pub(in crate::studio) fn prepared_child_lease(repo: &Path, id: &str) -> Worktree
         child_id: id.into(),
     };
     WorktreeLease {
+        git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::CreateRequested,
         revision: 1,
         state: WorktreeLeaseState::Prepared,
         owner_kind: WorktreeLeaseOwnerKind::Child,

@@ -1,97 +1,36 @@
-//! Git tools with shared command and credential capabilities.
-//!
-//! This crate does not choose a workspace, resolve accounts, authorize calls,
-//! spawn processes or own product history. Hosts supply those capabilities.
+//! Public Git tools. Only the host supplies an execution target.
+use pl_agent_tool::{
+    ToolDefinition,
+    typed::{ArgumentError, decode_json, input_schema_for},
+};
+pub use pl_git::Operation;
 
-use std::{collections::BTreeMap, path::PathBuf};
-
-mod credential;
-mod error;
-mod execution;
-mod policy;
-
-pub use credential::*;
-pub use error::*;
-pub use execution::*;
-pub use policy::GitPolicy;
-
-/// Frozen repository facts, selected by the host before binding a tool.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GitWorkspaceConfig {
-    pub worktree: PathBuf,
-    pub git_binary: PathBuf,
-    pub policy: GitPolicy,
-    pub native_credentials: bool,
-    pub default_push_branch: Option<String>,
-    pub remote_url: Option<String>,
-    pub workspace_info: BTreeMap<String, serde_json::Value>,
-}
-
-impl GitWorkspaceConfig {
-    pub fn local(worktree: impl Into<PathBuf>) -> Self {
-        Self {
-            worktree: worktree.into(),
-            git_binary: PathBuf::from("git"),
-            policy: GitPolicy::default(),
-            native_credentials: false,
-            default_push_branch: None,
-            remote_url: None,
-            workspace_info: BTreeMap::new(),
+macro_rules! tools {
+    ($($kind:ident($input:ident) => $name:literal, $description:literal;)+) => {
+        #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+        pub enum GitToolKind { $($kind,)+ }
+        impl GitToolKind {
+            pub fn all()->&'static [Self]{&[$(Self::$kind,)+]}
+            pub fn name(self)->&'static str{match self{$(Self::$kind=>$name,)+}}
+            pub fn from_name(name:&str)->Option<Self>{Self::all().iter().copied().find(|k|k.name()==name)}
+            pub fn definition(self)->ToolDefinition{
+                match self{$(Self::$kind=>ToolDefinition::json(
+                    $name,const{pl_agent_tool::checked_tool_description($description)},
+                    input_schema_for::<pl_git::$input>(),
+                ).expect("valid Git declaration"),)+}
+            }
+            pub fn decode(self,raw:&str)->Result<Operation,ArgumentError>{
+                match self{$(Self::$kind=>decode_json(raw).map(Operation::$kind),)+}
+            }
         }
-    }
-
-    pub fn with_native_credentials(mut self) -> Self {
-        self.native_credentials = true;
-        self
-    }
+    };
 }
-
-/// Git's structured domain result, without host context or history metadata.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GitOutput {
-    data: serde_json::Value,
+tools! {
+    Init(Init)=>"git_init","Initialize a Git repository in this workspace without staging or committing files.";
+    Status(Status)=>"git_status","Show HEAD, index and worktree changes, untracked files and conflict stages.";
+    Diff(Diff)=>"git_diff","Show a unified diff of unstaged changes, staged changes, or two local commits.";
+    Add(Paths)=>"git_add","Stage changes and deletions for the given paths. Use . for the whole checkout.";
+    Reset(Paths)=>"git_reset","Unstage the given paths without moving HEAD or modifying working files.";
+    Commit(Commit)=>"git_commit","Commit the entire index with the given message. No automatic staging.";
+    Merge(Merge)=>"git_merge","Merge one local commit or use continue or abort alone for an ongoing merge.";
 }
-
-impl GitOutput {
-    pub fn new(data: serde_json::Value) -> Self {
-        Self { data }
-    }
-
-    pub fn command(status: i32, stdout: String, stderr: String) -> Self {
-        Self::new(serde_json::json!({
-            "status": status,
-            "stdout": stdout,
-            "stderr": stderr,
-        }))
-    }
-
-    pub fn data(&self) -> &serde_json::Value {
-        &self.data
-    }
-
-    pub fn stdout(&self) -> &str {
-        self.data["stdout"].as_str().unwrap_or_default()
-    }
-}
-
-fn command_output_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "status": {"type": "integer"},
-            "stdout": {"type": "string"},
-            "stderr": {"type": "string"},
-        },
-        "required": ["status", "stdout", "stderr"],
-        "additionalProperties": false,
-    })
-}
-
-pub mod branch;
-pub mod commit;
-pub mod diff;
-pub mod fetch;
-pub mod push;
-pub mod status;
-pub mod sync_default_branch;
-pub mod workspace_info;

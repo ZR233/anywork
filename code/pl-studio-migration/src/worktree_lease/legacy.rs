@@ -118,7 +118,7 @@ pub(super) fn normalize_historical_row<T>(
 where
     T: PersistedStudioObject,
 {
-    if !matches!(row.schema_version, 2..=4) {
+    if !matches!(row.schema_version, 2..=5) {
         return Ok(row);
     }
     ensure!(
@@ -128,11 +128,13 @@ where
     );
     let payload: serde_json::Value =
         serde_json::from_str(&row.payload_json).context("decode historical worktree lease")?;
-    let lease = if row.schema_version == 4 {
-        LeaseCurrentShape::from(
+    let mut lease = if row.schema_version == 5 {
+        payload
+    } else if row.schema_version == 4 {
+        serde_json::to_value(LeaseCurrentShape::from(
             serde_json::from_value::<LeaseV4>(payload)
                 .context("decode frozen schema 4 worktree lease")?,
-        )
+        ))?
     } else {
         ensure!(
             row.schema_version == 2 || payload.get("restoreAuthorizedAt").is_none(),
@@ -140,11 +142,12 @@ where
         );
         let legacy: LegacyLease =
             serde_json::from_value(payload).context("decode historical worktree lease fields")?;
-        legacy.upgrade()?
+        serde_json::to_value(legacy.upgrade()?)?
     };
     // Current decoding normalizes SSH paths. Do that before sealing so the persisted bytes match
     // the decoded lease without a second serialization/hash pass. Envelope checks remain below.
-    let lease = T::from_persistence_dto(serde_json::from_value(serde_json::to_value(lease)?)?)?;
+    super::add_git_phase(&mut lease)?;
+    let lease = T::from_persistence_dto(serde_json::from_value(lease)?)?;
     row.payload_json = serde_json::to_string(&lease.to_persistence_dto())?;
     row.payload_hash = content_hash(row.payload_json.as_bytes());
     row.schema_version = T::SCHEMA_VERSION;

@@ -231,24 +231,27 @@ fn git(
     if !enabled {
         return Ok(());
     }
-    let config = pl_tool::git::GitWorkspaceConfig::local(workspace.root().to_owned())
-        .with_native_credentials();
-    let backend = Arc::new(execution.git());
-    let credentials = Arc::new(pl_tool::git::NoGitCredentialProvider);
     for &kind in pl_tool::git::GitToolKind::all() {
+        let read = matches!(
+            kind,
+            pl_tool::git::GitToolKind::Status | pl_tool::git::GitToolKind::Diff
+        );
+        // Index and ref writes affect the whole checkout. A path-scoped writer
+        // cannot be granted these operations even for files under its prefix.
+        if !read
+            && (workspace.workspace().mutability()
+                == pl_tool::workspace::WorkspaceMutability::ReadOnly
+                || workspace.workspace().writable_paths().is_some())
+        {
+            continue;
+        }
         let mut metadata = HostToolMetadata::workspace(workspace.authorization());
-        metadata.parallel = kind.effect() == pl_tool::approval::ToolEffect::Read;
+        metadata.parallel = read;
         let definition = kind.definition();
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
             prepared,
-            pl_tool::git::GitTool::new(
-                kind,
-                config.clone(),
-                backend.clone(),
-                credentials.clone(),
-                definition,
-            ),
+            pl_tool::git::GitTool::new(kind, execution.clone(), definition),
         );
     }
     Ok(())

@@ -62,12 +62,31 @@ pub struct WorktreeLease {
     pub repository_root: String,
     pub path: String,
     pub base_commit: String,
+    pub git_phase: LeaseGitPhase,
+}
+
+/// A preserved legacy checkout has no proof that creation or removal completed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LeaseGitPhase {
+    CreateRequested,
+    Bound,
+    RemovalRequested { site: Option<String> },
+    Removed,
+    LegacyUnknown,
 }
 
 impl WorktreeLease {
     /// Moves the lease to `state` and bumps its revision.
     pub fn transition(&mut self, state: WorktreeLeaseState) {
         self.revision = self.revision.saturating_add(1);
+        self.git_phase = match state {
+            WorktreeLeaseState::Prepared => LeaseGitPhase::CreateRequested,
+            WorktreeLeaseState::Active => LeaseGitPhase::Bound,
+            WorktreeLeaseState::CleanupRequested => LeaseGitPhase::RemovalRequested { site: None },
+            WorktreeLeaseState::Cleaned => LeaseGitPhase::Removed,
+            WorktreeLeaseState::Preserved => self.git_phase.clone(),
+        };
         self.state = state;
     }
 }
@@ -77,7 +96,7 @@ impl PersistedStudioObject for WorktreeLease {
 
     const OWNER_KIND: &'static str = "agent";
     const OBJECT_KIND: &'static str = "worktreeLease";
-    const SCHEMA_VERSION: i64 = 5;
+    const SCHEMA_VERSION: i64 = 6;
 
     fn revision(&self) -> u64 {
         self.revision

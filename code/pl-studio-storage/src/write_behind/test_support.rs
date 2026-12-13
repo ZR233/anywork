@@ -143,6 +143,7 @@ mod write_target_tests {
         .await?;
         let (writer, acks) = writer_with_lease_ack_gate(store.clone());
         let lease = |id: &str| WorktreeLease {
+            git_phase: crate::worktree_lease::LeaseGitPhase::CreateRequested,
             revision: 1,
             state: WorktreeLeaseState::Prepared,
             owner_kind: WorktreeLeaseOwnerKind::Child,

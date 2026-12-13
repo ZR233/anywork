@@ -72,6 +72,7 @@ impl WorktreeLeaseOwner {
                     .checked_add(1)
                     .context("worktree lease revision exhausted")?;
                 confirmed.state = WorktreeLeaseState::Active;
+                confirmed.git_phase = pl_studio_storage::worktree_lease::LeaseGitPhase::Bound;
             }
             let identity = identity.clone();
             let ticket = self.record_ticket_locked(&mut state, confirmed.clone())?;

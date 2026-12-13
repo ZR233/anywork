@@ -93,13 +93,9 @@ impl ArchivePhysical {
             intent.changed()?;
             self.store.save_thread_archive(&intent).await?;
             *operation = intent;
-            let result = if deleting {
-                manager.permanently_delete(&handle).await
-            } else {
-                manager
-                    .cleanup(&handle, WorktreeCleanupPolicy::Discard)
-                    .await
-            };
+            let result = manager
+                .cleanup_with_authority(&handle, WorktreeCleanupPolicy::Discard, site.as_deref())
+                .await;
             if let Err(error) = result {
                 // A real Git refusal consumes no authority. Transport/exit uncertainty leaves
                 // removal_started durable, so restart cannot remove a replacement checkout.

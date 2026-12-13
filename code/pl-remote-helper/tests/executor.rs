@@ -926,3 +926,135 @@ async fn cancelled_directory_observations_keep_entries_and_close_releases_unread
     })
     .await;
 }
+
+#[tokio::test]
+async fn embedded_git_delivers_and_retires_a_detached_child_on_both_targets() {
+    both(embedded_git_workflow).await
+}
+
+async fn embedded_git_workflow(executor: Executor) {
+    use pl_git::{Commit, Init, Merge, Operation, Paths};
+    use pl_remote_helper::git::{Action, Response};
+    let dir = tempfile::tempdir().unwrap();
+    let root = executor.path(dir.path().to_str().unwrap()).unwrap();
+    let run = |op| executor.git(&root, op);
+    run(Action::Tool(Operation::Init(Init {
+        initial_branch: Some("main".into()),
+    })))
+    .await
+    .unwrap()
+    .unwrap();
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.path().join(".git/config"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut config,
+        b"\n[user]\n name = Test\n email = test@example.org\n",
+    )
+    .unwrap();
+    let commit = |message: &str| {
+        Action::Tool(Operation::Commit(Commit {
+            message: message.into(),
+            allow_empty: true,
+        }))
+    };
+    let Response::Tool(base) = run(commit("base")).await.unwrap().unwrap() else {
+        panic!()
+    };
+    let pool = dir.path().join(".anywork/worktrees/session");
+    std::fs::create_dir_all(&pool).unwrap();
+    let target = pool.join("child").to_str().unwrap().to_owned();
+    let child = executor.path(&target).unwrap();
+    run(Action::Create {
+        target: target.clone(),
+        base: base["commit"].as_str().unwrap().into(),
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    std::fs::write(pool.join("child/file"), "child").unwrap();
+    executor
+        .git(
+            &child,
+            Action::Tool(Operation::Add(Paths {
+                pathspec: vec!["file".into()],
+            })),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let Response::Tool(result) = executor
+        .git(&child, commit("delivery"))
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = result["commit"].as_str().unwrap().to_owned();
+    let merge: Merge =
+        serde_json::from_value(serde_json::json!({"commit":id,"no_commit":true})).unwrap();
+    let Response::Tool(result) = run(Action::Tool(Operation::Merge(merge)))
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result["status"], "fast-forward");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("file")).unwrap(),
+        "child"
+    );
+    let Response::Status(_, site) = executor.git(&child, Action::Status).await.unwrap().unwrap()
+    else {
+        panic!()
+    };
+    let remove = || Action::Remove {
+        target: target.clone(),
+        force: false,
+        expected_head: Some(id.clone()),
+        expected_site: Some(site.clone()),
+    };
+    std::fs::create_dir(pool.join("child/nested")).unwrap();
+    std::fs::create_dir(pool.join("child/nested/.git")).unwrap();
+    assert!(run(remove()).await.unwrap().is_err());
+    assert!(pool.join("child/file").exists());
+    std::fs::remove_dir_all(pool.join("child/nested")).unwrap();
+    run(remove()).await.unwrap().unwrap();
+    assert!(!pool.join("child").exists());
+    assert!(
+        matches!(run(Action::List).await.unwrap().unwrap(),Response::List(list) if list.is_empty())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_helper_process_runs_git_workflow_with_empty_path() {
+    use std::process::Stdio;
+    let home = tempfile::tempdir().unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pl-remote-helper"))
+        .arg("--serve-connection")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let executor = Executor::remote(tokio::io::join(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+        ))
+        .await
+        .unwrap();
+        embedded_git_workflow(executor.clone()).await;
+        executor.close().await.unwrap();
+        assert!(child.wait().await.unwrap().success());
+    })
+    .await
+    .expect("helper did not complete and exit");
+}

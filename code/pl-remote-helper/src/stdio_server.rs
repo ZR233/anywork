@@ -35,6 +35,7 @@ where
     let tasks = TaskTracker::new();
     let closing = CancellationToken::new();
     let processes: Processes = Default::default();
+    let git = crate::git::receipts::Receipts::default();
     let transfers = Arc::new(tokio::sync::Semaphore::new(4));
     let mut connection = h2::server::Builder::new()
         .initial_window_size(stream::WINDOW)
@@ -149,8 +150,11 @@ where
                 tasks.clone(),
                 closing.clone(),
             ));
-        } else if method == http::Method::POST && path.starts_with("/fs/") {
+        } else if method == http::Method::POST
+            && (path.starts_with("/fs/") || matches!(path.as_str(), "/git" | "/git/result"))
+        {
             tasks.spawn(filesystem(
+                git.clone(),
                 path,
                 request.into_body(),
                 response,
@@ -360,6 +364,7 @@ async fn write_file(
 }
 
 async fn filesystem(
+    git: crate::git::receipts::Receipts,
     path: String,
     input: RecvStream,
     mut response: SendResponse<Bytes>,
@@ -372,6 +377,13 @@ async fn filesystem(
         let bytes = stream::collect(input, stream::DESCRIPTOR_LIMIT)
             .await
             .map_err(|error| ExecutionError::io("filesystem descriptor", error))?;
+        if matches!(path.as_str(), "/git" | "/git/result") {
+            return Ok((
+                Some(git.handle(&path, &bytes, &executor).await?),
+                None,
+                None,
+            ));
+        }
         if path.starts_with("/fs/transfer/") {
             let result = crate::fs::transfer::transport::control(&path, &bytes, &executor).await?;
             return Ok((Some(result), None, None));

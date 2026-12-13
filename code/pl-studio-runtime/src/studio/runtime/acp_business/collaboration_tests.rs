@@ -2111,14 +2111,14 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
             arrived = entered => arrived?,
         }
         let intent = runtime.store.agent_close(child_id).await?.context("durable close intent")?;
-        assert!(intent.execution_closed && intent.git.context("exact remove grant")?.removal_started);
+        assert!(intent.execution_closed && intent.git.context("exact remove grant")?.phase == pl_studio_storage::agent_close::RemovalPhase::CheckoutRequested);
         std::fs::write(child_path.join("late-edit.txt"), "not authorized for deletion\n")?;
         release.send(()).expect("resume removal recheck");
         let interrupted = racing_close.await?;
         assert!(interrupted.error.is_some_and(|error| error.message.contains("uncommitted")));
         assert!(child_path.join("late-edit.txt").is_file());
         let blocked = runtime.store.agent_close(child_id).await?.context("retained close record")?;
-        assert!(!blocked.git.context("retryable remove grant")?.removal_started);
+        assert!(blocked.git.context("retryable remove grant")?.phase == pl_studio_storage::agent_close::RemovalPhase::Preflight);
         assert!(runtime.prompt_acp_session(parent_target, content()).await.is_err());
 
         std::fs::remove_file(child_path.join("late-edit.txt"))?;

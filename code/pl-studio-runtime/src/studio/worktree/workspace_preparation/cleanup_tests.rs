@@ -87,6 +87,7 @@ impl WorktreeBackend for CleanupIo {
     fn status<'a>(&'a self, _: &'a Path) -> GitResult<'a, WorktreeStatus> {
         async {
             Ok(WorktreeStatus {
+                site_id: "fixture".into(),
                 head: "a".repeat(40),
                 branch: Some(self.branch.clone()),
                 changed_files: vec![],
@@ -95,7 +96,14 @@ impl WorktreeBackend for CleanupIo {
         }
         .boxed()
     }
-    fn remove<'a>(&'a self, _: &'a Path, _: &'a Path, _: bool) -> GitResult<'a, ()> {
+    fn remove<'a>(
+        &'a self,
+        _: &'a Path,
+        _: &'a Path,
+        _: bool,
+        _: Option<&'a str>,
+        _: Option<&'a str>,
+    ) -> GitResult<'a, ()> {
         async {
             self.removals.fetch_add(1, Ordering::AcqRel);
             self.removed.store(true, Ordering::Release);
@@ -103,17 +111,16 @@ impl WorktreeBackend for CleanupIo {
         }
         .boxed()
     }
-    fn worktree_list<'a>(&'a self, _: &'a Path) -> GitResult<'a, String> {
+    fn worktree_list<'a>(&'a self, _: &'a Path) -> GitResult<'a, Vec<pl_git::Registration>> {
         async {
             Ok(if self.removed.load(Ordering::Acquire) {
-                String::new()
+                vec![]
             } else {
-                format!(
-                    "worktree {}\nHEAD {}\nbranch refs/heads/{}\n\n",
-                    self.path.display(),
-                    "a".repeat(40),
-                    self.branch
-                )
+                vec![pl_git::Registration {
+                    path: self.path.display().to_string(),
+                    locked: false,
+                    prunable: false,
+                }]
             })
         }
         .boxed()

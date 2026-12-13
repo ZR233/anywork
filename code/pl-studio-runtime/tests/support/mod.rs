@@ -292,6 +292,19 @@ impl Environment {
         child: Vec<Step>,
         transport: ModelTransportProfile,
     ) -> Result<Self> {
+        Self::configured(root, child, transport, false).await
+    }
+
+    pub async fn with_git(root: Vec<Step>) -> Result<Self> {
+        Self::configured(root, vec![], ModelTransportProfile::responses_http(), true).await
+    }
+
+    async fn configured(
+        root: Vec<Step>,
+        child: Vec<Step>,
+        transport: ModelTransportProfile,
+        enable_git: bool,
+    ) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let home = temp.path().join("home");
         let repo = temp.path().join("repo");
@@ -313,6 +326,7 @@ impl Environment {
         let root_provider = FixtureServer::start(root).await?;
         let child_provider = FixtureServer::start(child).await?;
         let mut config = StudioConfig::default_config()?;
+        config.runtime.tool_capabilities.git = enable_git;
         config.models.accounts.clear();
         for (account, provider) in [
             ("root-fixture", &root_provider),

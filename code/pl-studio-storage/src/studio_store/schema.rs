@@ -4,7 +4,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, State
 use sea_orm_migration::{MigrationName, MigrationTrait, MigratorTrait, SchemaManager};
 use std::{future::Future, marker::PhantomData};
 
-pub const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 28;
+pub const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 29;
 
 /// The explicit historical AgentClose codec can migrate embedded worktree ownership
 /// in the schema transaction; it is never invoked during ordinary product reads.
@@ -49,7 +49,7 @@ async fn admit<U: LegacyAgentCloseUpgrade>(db: &DatabaseConnection) -> Result<()
         );
     } else {
         ensure!(
-            (22..=28).contains(&version),
+            (22..=29).contains(&version),
             crate::migration_policy::migration_error(
                 "Studio product",
                 "preflight",
@@ -144,7 +144,29 @@ impl<U: LegacyAgentCloseUpgrade> MigratorTrait for Migrator<U> {
             Box::new(AgentCloseBinding::<U>(PhantomData)),
             Box::new(RemoveDirectoryMirrors::<U>(PhantomData)),
             Box::new(AgentEvaluationGroups),
+            Box::new(EmbeddedGit::<U>(PhantomData)),
         ]
+    }
+}
+
+struct EmbeddedGit<U>(PhantomData<U>);
+impl<U> MigrationName for EmbeddedGit<U> {
+    fn name(&self) -> &str {
+        "m20261212_000008_embedded_git"
+    }
+}
+#[sea_orm_migration::async_trait::async_trait]
+impl<U: LegacyAgentCloseUpgrade> MigrationTrait for EmbeddedGit<U> {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        U::upgrade(db)
+            .await
+            .map_err(|e| DbErr::Migration(format!("{e:#}")))?;
+        db.execute_unprepared("PRAGMA user_version=29").await?;
+        Ok(())
     }
 }
 
@@ -470,7 +492,7 @@ mod schema_upgrade_tests {
 
         migrate::<NoHistoricalCloseRows>(&db).await?;
         validate_database::<StudioProductSchema<NoHistoricalCloseRows>>(&db).await?;
-        assert_eq!(database_schema_version(&db).await?, 28);
+        assert_eq!(database_schema_version(&db).await?, 29);
         assert!(
             db.query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,

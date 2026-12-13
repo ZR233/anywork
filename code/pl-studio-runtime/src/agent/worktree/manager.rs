@@ -33,6 +33,7 @@ pub struct WorktreeRetirementRequest {
     pub delivery_target: PathBuf,
     pub expected_head: String,
     pub expected_common_dir: String,
+    pub expected_site: String,
     /// Only permits discarding dirty or not-yet-integrated content. Git locks remain binding.
     pub force: bool,
 }
@@ -127,9 +128,7 @@ impl WorktreeManager {
     pub(crate) async fn registered_worktrees(
         &self,
     ) -> Result<Vec<super::RegisteredWorktree>, WorktreeError> {
-        Ok(super::backend::registered_worktrees(
-            &self.backend.worktree_list(&self.repo_root).await?,
-        ))
+        self.backend.worktree_list(&self.repo_root).await
     }
 
     /// Absence releases a deletion association, never authorizes deleting leftover files.
@@ -289,7 +288,13 @@ impl WorktreeManager {
                     "registration does not name the existing managed checkout".into(),
                 ));
             }
-            let site = self.git_common_dir(&handle.path).await?;
+            let site = match self.git_common_dir(&handle.path).await {
+                // A redirected or bare checkout cannot establish the managed identity.
+                Err(WorktreeError::Embedded(pl_git::Failure::Unsupported(reason))) => {
+                    return Err(WorktreeError::IdentityMismatch(reason));
+                }
+                result => result?,
+            };
             let repository = self.git_common_dir(&self.repo_root).await?;
             if site.is_none() || site != repository {
                 return Err(WorktreeError::IdentityMismatch(
@@ -338,12 +343,12 @@ impl WorktreeManager {
         handle: &WorktreeHandle,
     ) -> Result<(Option<String>, bool), WorktreeError> {
         let (exists, registered) = self.inspect_identity(handle).await?;
-        let head = if exists {
-            Some(self.backend.resolve_head(&handle.path).await?)
+        let site = if exists {
+            Some(self.backend.site(&handle.path).await?.1)
         } else {
             None
         };
-        Ok((head, registered.is_some()))
+        Ok((site, registered.is_some()))
     }
 
     async fn validate_child_delivery(
@@ -403,7 +408,7 @@ impl WorktreeManager {
                 "child disappeared before removal; registration preserved".into(),
             )
         })?;
-        if site.head != request.expected_head {
+        if site.head != request.expected_head || site.site_id != request.expected_site {
             return Err(WorktreeError::IdentityMismatch(
                 "child HEAD changed after the persisted deletion grant".into(),
             ));
@@ -439,7 +444,13 @@ impl WorktreeManager {
             .await
             .map_err(ChildRetirementError::BeforeRemoval)?;
         self.backend
-            .remove(&self.repo_root, &handle.path, request.force)
+            .remove(
+                &self.repo_root,
+                &handle.path,
+                request.force,
+                Some(&request.expected_head),
+                Some(&request.expected_site),
+            )
             .await
             .map_err(ChildRetirementError::Remove)?;
         self.verify_child_retired(handle, &request.expected_common_dir)
@@ -472,26 +483,17 @@ impl WorktreeManager {
         handle: &WorktreeHandle,
         policy: WorktreeCleanupPolicy,
     ) -> Result<(), WorktreeError> {
-        self.cleanup_with_authority(handle, policy, false).await
+        self.cleanup_with_authority(handle, policy, None).await
     }
 
-    /// The permanent deletion caller durably owns the verified checkout and removal intent.
-    pub(crate) async fn permanently_delete(
-        &self,
-        handle: &WorktreeHandle,
-    ) -> Result<(), WorktreeError> {
-        self.cleanup_with_authority(handle, WorktreeCleanupPolicy::Discard, true)
-            .await
-    }
-
-    async fn cleanup_with_authority(
+    pub(crate) async fn cleanup_with_authority(
         &self,
         handle: &WorktreeHandle,
         policy: WorktreeCleanupPolicy,
-        permit_locked_checkout: bool,
+        expected_site: Option<&str>,
     ) -> Result<(), WorktreeError> {
         let (exists, registered) = self.inspect_identity(handle).await?;
-        if policy == WorktreeCleanupPolicy::Safe {
+        let observed = if policy == WorktreeCleanupPolicy::Safe {
             if !exists {
                 return Err(WorktreeError::Missing);
             }
@@ -501,18 +503,32 @@ impl WorktreeManager {
                     "cleanup refused tracked, untracked or ignored local content".into(),
                 ));
             }
-        }
-        if permit_locked_checkout && exists && registered.as_ref().is_some_and(|entry| entry.locked)
+            Some((status.head, status.site_id))
+        } else if exists {
+            Some(self.backend.site(&handle.path).await?)
+        } else {
+            None
+        };
+        if let Some(expected) = expected_site
+            && observed.as_ref().is_some_and(|(_, site)| site != expected)
         {
-            self.backend
-                .remove_locked(&self.repo_root, &handle.path)
-                .await?;
-        } else if exists || registered.is_some() {
+            return Err(WorktreeError::IdentityMismatch(
+                "replacement checkout preserved".into(),
+            ));
+        }
+        if registered.as_ref().is_some_and(|entry| entry.locked) {
+            return Err(WorktreeError::Embedded(pl_git::Failure::Invalid(
+                "locked worktree".into(),
+            )));
+        }
+        if exists || registered.is_some() {
             self.backend
                 .remove(
                     &self.repo_root,
                     &handle.path,
                     policy == WorktreeCleanupPolicy::Discard,
+                    observed.as_ref().map(|(head, _)| head.as_str()),
+                    observed.as_ref().map(|(_, site)| site.as_str()),
                 )
                 .await?;
         }
@@ -557,7 +573,7 @@ mod tests {
 
     #[derive(Debug)]
     struct ListedCheckout {
-        list: String,
+        list: Vec<pl_git::Registration>,
     }
 
     impl ListedCheckout {
@@ -627,6 +643,8 @@ mod tests {
             _repo_root: &'a Path,
             _target_path: &'a Path,
             _force: bool,
+            _: Option<&'a str>,
+            _: Option<&'a str>,
         ) -> futures::future::BoxFuture<'a, Result<(), WorktreeError>> {
             async move { Err(self.unused()) }.boxed()
         }
@@ -634,7 +652,8 @@ mod tests {
         fn worktree_list<'a>(
             &'a self,
             _repo_root: &'a Path,
-        ) -> futures::future::BoxFuture<'a, Result<String, WorktreeError>> {
+        ) -> futures::future::BoxFuture<'a, Result<Vec<pl_git::Registration>, WorktreeError>>
+        {
             let list = self.list.clone();
             async move { Ok(list) }.boxed()
         }
@@ -659,10 +678,11 @@ mod tests {
     async fn prunable_registration_diagnostic_keeps_checkout_paths_out_of_the_error() {
         let repo = PathBuf::from("/var/identity-token/repo");
         let path = repo.join(".anywork/worktrees/thread-token/session");
-        let list = format!(
-            "worktree {}\nprunable\n\nworktree /var/identity-token/other\n",
-            path.display()
-        );
+        let list = vec![pl_git::Registration {
+            path: path.display().to_string(),
+            prunable: true,
+            locked: false,
+        }];
         let manager = WorktreeManager::new(repo, Arc::new(ListedCheckout { list }));
         let error = manager
             .verify(&WorktreeHandle {

@@ -323,6 +323,15 @@ impl WorktreeLeaseOwner {
             let mut binding = expected.clone();
             binding.revision = current.revision;
             binding.state = current.state;
+            // Confirmation can advance creation to Bound without changing ownership.
+            if current.revision > expected.revision
+                && matches!(
+                    current.git_phase,
+                    pl_studio_storage::worktree_lease::LeaseGitPhase::Bound
+                )
+            {
+                binding.git_phase = current.git_phase.clone();
+            }
             anyhow::ensure!(
                 binding == *current
                     && current.revision >= expected.revision

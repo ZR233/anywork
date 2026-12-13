@@ -55,9 +55,6 @@ impl WorkspaceExecutionBinding {
     ) -> ExecutorCommandBackend {
         ExecutorCommandBackend::from_target(self.executor().clone(), self.root.clone(), environment)
     }
-    pub fn git(&self) -> crate::execution::ExecutorExecutionBackend {
-        crate::execution::ExecutorExecutionBackend::new(self.executor().clone())
-    }
     pub fn resolve_protocol_cwd(&self, cwd: Option<&Path>) -> Result<String> {
         let path = cwd
             .map(|cwd| cwd.to_str().ok_or_else(|| exec_error("cwd is not UTF-8")))

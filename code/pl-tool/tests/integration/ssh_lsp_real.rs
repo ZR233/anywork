@@ -70,16 +70,16 @@ async fn run(
     program: &str,
     args: Vec<String>,
 ) -> anyhow::Result<String> {
-    let output = host
-        .git()
-        .run(ExecutionRequest {
-            program: program.into(),
-            args,
-            cwd: host.execution.root().into(),
-            env: Default::default(),
-            timeout: Some(Duration::from_secs(60)),
-        })
-        .await?;
+    let output =
+        pl_tool::execution::ExecutorExecutionBackend::new(host.execution.executor().clone())
+            .run(ExecutionRequest {
+                program: program.into(),
+                args,
+                cwd: host.execution.root().into(),
+                env: Default::default(),
+                timeout: Some(Duration::from_secs(60)),
+            })
+            .await?;
     ensure!(
         output.status == 0,
         "{program}: exit {}; stdout={}; stderr={}",

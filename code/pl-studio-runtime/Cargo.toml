@@ -34,6 +34,7 @@ tracing-subscriber = { workspace = true }
 libc = { workspace = true }
 
 [dependencies]
+pl-git = { path = "../pl-git" }
 pl-model-openai = { workspace = true }
 pl-model-auth = { workspace = true }
 pl-acp-install = { workspace = true }

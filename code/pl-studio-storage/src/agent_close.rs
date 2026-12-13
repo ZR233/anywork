@@ -32,7 +32,18 @@ pub struct AgentCloseGitGrant {
     pub expected_head: String,
     pub expected_common_dir: String,
     /// An interrupted remove must never replay its authority against a replacement path.
-    pub removal_started: bool,
+    pub phase: RemovalPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_site: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemovalPhase {
+    Preflight,
+    LegacyUnknown,
+    CheckoutRequested,
+    Complete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +109,7 @@ impl PersistedStudioObject for AgentCloseRecord {
     type PersistenceDto = Self;
     const OWNER_KIND: &'static str = "thread";
     const OBJECT_KIND: &'static str = "agentClose";
-    const SCHEMA_VERSION: i64 = 3;
+    const SCHEMA_VERSION: i64 = 4;
 
     fn revision(&self) -> u64 {
         self.revision
