@@ -22,6 +22,24 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.94.0](https://github.com/ZR233/anywork/compare/v6.93.0...v6.94.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **agent-runtime:** discover_tools 和 anywork_discover_tools 改为 api 和 anywork_api，删除 op 及旧入口。用 group 和 query 检索，用 ids 选择签名，按需加 full=true。
+
+### Bug Fixes
+
+* **studio:** 修复 Markdown 相对图片和文件链接带查询参数时无法读取的问题 ([#883](https://github.com/ZR233/anywork/issues/883)) ([e10fd54](https://github.com/ZR233/anywork/commit/e10fd54933ffb578911504b6eb2938ac2f314491))
+
+
+### Refactoring
+
+* **agent-runtime:** 统一 api 工具发现和 MCP、LSP 动态加载 ([#888](https://github.com/ZR233/anywork/issues/888)) ([2eb6f3c](https://github.com/ZR233/anywork/commit/2eb6f3cecf68c96a184f6e3432aef49e7033d57c))
+* **runtime:** Native 和 ACP 按工具结束计时，默认 30 秒提醒并支持 idle_ms ([#887](https://github.com/ZR233/anywork/issues/887)) ([9ff5cee](https://github.com/ZR233/anywork/commit/9ff5ceea1619a8278805cb1bec7f45b41adc215f))
+* **worktree:** 内置 Git 并统一本地与远端工作树生命周期 ([#876](https://github.com/ZR233/anywork/issues/876)) ([e1adc01](https://github.com/ZR233/anywork/commit/e1adc014f690f0c7689becab0c5b3bc0d857fa59))
+
 ## [6.93.0](https://github.com/ZR233/anywork/compare/v6.92.0...v6.93.0) (2026-12-13)
 
 
