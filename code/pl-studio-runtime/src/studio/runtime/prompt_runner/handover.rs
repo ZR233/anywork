@@ -24,7 +24,17 @@ impl StudioRuntime {
     ) -> Result<Vec<ChildInteractionSummary>> {
         // Opening publishes the parent owner before cold-child preparation finishes. A composer
         // read must await that lifecycle boundary while remaining strictly read-only itself.
-        let _lifecycle_guard = self.sessions().lifecycle_lock().lock().await;
+        self.sessions()
+            .serialize_directory_change(self.session_commands.child_interactions(host_thread_id))
+            .await
+    }
+}
+
+impl super::super::SessionCommandOwner {
+    async fn child_interactions(
+        &self,
+        host_thread_id: &str,
+    ) -> Result<Vec<ChildInteractionSummary>> {
         // Listing shares the decision entry's host check: a child id cannot read the interactions of
         // its own subtree, so "main session projection, child read-only" holds for reads too.
         self.ensure_root_host(host_thread_id).await?;
@@ -59,6 +69,7 @@ impl StudioRuntime {
         let mut states = Vec::new();
         for child_id in self.child_thread_ids(host_thread_id).await? {
             if let Some(thread) = self
+                .reads
                 .session_of(&child_id)
                 .and_then(|session| session.thread(&child_id))
             {

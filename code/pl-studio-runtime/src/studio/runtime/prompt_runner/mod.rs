@@ -1,5 +1,6 @@
 //! Prompt admission, execution controls, and interaction handling for Threads.
 
+#[cfg(test)]
 mod activation;
 mod control;
 mod handover;

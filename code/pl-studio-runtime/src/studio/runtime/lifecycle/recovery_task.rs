@@ -8,27 +8,30 @@ use anyhow::Result;
 impl StudioRuntime {
     /// Starts or retries diagnostics; concurrent requests share the current scan.
     pub async fn retry_recovery(&self) -> Result<crate::StudioRecoveryStateSnapshot> {
-        let _lifecycle = self.sessions().lifecycle_lock().lock().await;
-        anyhow::ensure!(
-            self.lifecycle.runtime_state.snapshot().state.is_ready(),
-            "runtime is not ready"
-        );
-        self.start_recovery_scan().await;
-        for (_, thread) in self.session_commands.domain.table().observed_threads() {
-            if !thread.snapshot().tool_cleanup.failures.is_empty() {
-                thread.retry_tool_cleanup().await?;
-            }
-        }
-        if let Some(issues) = self.lifecycle.recovery.state().value() {
-            for issue in issues {
-                if issue.category == crate::StudioRecoveryIssueCategory::ToolCatalog
-                    && let Some(id) = &issue.thread_id
-                {
-                    self.session_commands.thread_factory.retry_tool_refresh(id);
+        self.sessions()
+            .serialize_directory_change(async {
+                anyhow::ensure!(
+                    self.lifecycle.runtime_state.snapshot().state.is_ready(),
+                    "runtime is not ready"
+                );
+                self.start_recovery_scan().await;
+                for (_, thread) in self.session_commands.domain.table().observed_threads() {
+                    if !thread.snapshot().tool_cleanup.failures.is_empty() {
+                        thread.retry_tool_cleanup().await?;
+                    }
                 }
-            }
-        }
-        Ok(self.read_recovery_state())
+                if let Some(issues) = self.lifecycle.recovery.state().value() {
+                    for issue in issues {
+                        if issue.category == crate::StudioRecoveryIssueCategory::ToolCatalog
+                            && let Some(id) = &issue.thread_id
+                        {
+                            self.session_commands.thread_factory.retry_tool_refresh(id);
+                        }
+                    }
+                }
+                Ok(self.read_recovery_state())
+            })
+            .await
     }
 
     pub fn read_recovery_state(&self) -> crate::StudioRecoveryStateSnapshot {

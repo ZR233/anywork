@@ -469,7 +469,9 @@ impl StudioRuntime {
         }
         self.statistics.calls().start().await;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
-            self.start_model_catalog_probes()
+            self.catalog
+                .models
+                .start()
                 .await
                 .map_err(|error| internal("start_model_catalogs", error))?;
             if host == crate::StudioHostKind::Cli {
@@ -478,7 +480,7 @@ impl StudioRuntime {
                 tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return check_cancelled(cancellation),
-                    result = self.await_startup_model_catalog_probes() => {
+                    result = self.catalog.models.wait_for_startup() => {
                         result.map_err(|error| internal("await_startup_model_catalogs", error))?;
                     }
                 }
@@ -519,7 +521,7 @@ impl StudioRuntime {
         // All independent cleanup runs even when one task reports an error.
         let (usage, catalogs, results, acp_cleanup, observers, sessions) = tokio::join!(
             self.accounts.account_usage.close(),
-            self.stop_model_catalog_probes(),
+            self.catalog.models.stop(),
             async { tokio::join!(self.stop_recovery_scan(), self.stop_tool_refresh(),) },
             async {
                 tokio::join!(

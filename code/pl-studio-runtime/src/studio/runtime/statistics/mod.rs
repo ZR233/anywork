@@ -58,13 +58,6 @@ impl super::StudioRuntime {
             .map_err(studio_error_from_statistics)
     }
 
-    pub(in crate::studio::runtime) fn agent_context_reading(
-        &self,
-        agent: &AgentKey,
-    ) -> Option<pl_studio_statistics::ContextObservation> {
-        self.statistics.context_reading(agent)
-    }
-
     /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
     pub async fn query_agent_cost(&self, agent: AgentKey) -> StudioResult<CostSummary> {
         self.statistics

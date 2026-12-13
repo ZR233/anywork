@@ -23,6 +23,7 @@ impl StudioStore {
         pl_studio_session::session_reads::read_catalog_member(self.product(), thread_id)
     }
 
+    #[cfg(test)]
     pub(in crate::studio) fn directory_members_for_project(
         &self,
         workspace_id: &str,

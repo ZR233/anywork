@@ -34,7 +34,64 @@ impl StudioRuntime {
         &self,
         request: UpdateAcpAccountRequest,
     ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        self.accounts.save_acp_account(request)
+    }
+
+    /// 删除一条 ACP 接入。
+    ///
+    /// 只移除本地接入并取消其所属操作；不注销官方账号、不删除官方凭据、不影响其它接入。
+    pub fn remove_acp_account(
+        &self,
+        request: RemoveAcpAccountRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts
+            .remove_acp_account(request, self.store.product().paths())
+    }
+
+    /// 当前 canonical ACP 认证快照；纯读取，不启动程序。
+    pub fn read_acp_auth_state(&self) -> AcpAuthSnapshot {
+        self.accounts.read_acp_auth_state()
+    }
+
+    pub async fn read_acp_initial_configuration(
+        &self,
+        account_id: &str,
+        expected_connection_revision: u64,
+        refresh: bool,
+    ) -> Result<crate::AcpConfigCacheState> {
+        self.accounts
+            .read_acp_initial_configuration(account_id, expected_connection_revision, refresh)
+            .await
+    }
+
+    /// 受理一次 ACP 认证操作（检查或登录）。
+    ///
+    /// 命令只校验配置连接身份与操作准入，随后立即返回受理回执；进展与终态经 `acpAuth` topic
+    /// 发布，调用方不会因人工登录而挂起。
+    pub fn start_acp_auth(&self, request: StartAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+        self.accounts.start_acp_auth(request)
+    }
+
+    /// 在原连接上继续 ACP 登录。
+    ///
+    /// 命令只校验配置连接身份与操作准入，随后立即返回受理回执；进展与终态经 `acpAuth` topic
+    /// 发布，调用方不会因人工登录而挂起。
+    pub fn continue_acp_auth(
+        &self,
+        request: ContinueAcpAuthRequest,
+    ) -> Result<AcpAuthCommandReply> {
+        self.accounts.continue_acp_auth(request)
+    }
+
+    /// 取消当前 ACP 认证操作；终态仍由 owner 在资源收尾后发布。
+    pub fn cancel_acp_auth(&self, request: CancelAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+        self.accounts.cancel_acp_auth(request)
+    }
+}
+
+impl crate::studio::runtime::AccountServices {
+    fn save_acp_account(&self, request: UpdateAcpAccountRequest) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
         let account_id = request.account.account_id;
         validate_acp_account_id(&account_id)
             .map_err(|_| invalid_settings_argument("ACP account id is invalid"))?;
@@ -85,14 +142,12 @@ impl StudioRuntime {
         )
     }
 
-    /// 删除一条 ACP 接入。
-    ///
-    /// 只移除本地接入并取消其所属操作；不注销官方账号、不删除官方凭据、不影响其它接入。
-    pub fn remove_acp_account(
+    fn remove_acp_account(
         &self,
         request: RemoveAcpAccountRequest,
+        paths: &crate::studio::paths::StudioPaths,
     ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
         validate_acp_account_id(&request.account_id)
             .map_err(|_| invalid_settings_argument("ACP account id is invalid"))?;
         let state = self
@@ -100,10 +155,8 @@ impl StudioRuntime {
             .delete_acp_definition(&request.account_id, request.expected_document_revision)?;
         self.config_runtime.with_acp_snapshot(|_, config| {
             if !config.definitions.contains_key(&request.account_id)
-                && let Err(error) = super::super::acp_accounts::config_cache::remove(
-                    self.store.product().paths(),
-                    &request.account_id,
-                )
+                && let Err(error) =
+                    super::super::acp_accounts::config_cache::remove(paths, &request.account_id)
             {
                 tracing::warn!(%error, "unable to remove the deleted ACP account's cache");
             }
@@ -117,50 +170,36 @@ impl StudioRuntime {
         )
     }
 
-    /// 当前 canonical ACP 认证快照；纯读取，不启动程序。
-    pub fn read_acp_auth_state(&self) -> AcpAuthSnapshot {
-        self.accounts.acp_accounts.read_state()
+    fn read_acp_auth_state(&self) -> AcpAuthSnapshot {
+        self.acp_accounts.read_state()
     }
 
-    pub async fn read_acp_initial_configuration(
+    async fn read_acp_initial_configuration(
         &self,
         account_id: &str,
         expected_connection_revision: u64,
         refresh: bool,
     ) -> Result<crate::AcpConfigCacheState> {
-        self.accounts
-            .acp_accounts
+        self.acp_accounts
             .initial_configuration(account_id, expected_connection_revision, refresh)
             .await
     }
 
-    /// 受理一次 ACP 认证操作（检查或登录）。
-    ///
-    /// 命令只校验配置连接身份与操作准入，随后立即返回受理回执；进展与终态经 `acpAuth` topic
-    /// 发布，调用方不会因人工登录而挂起。
-    pub fn start_acp_auth(&self, request: StartAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+    fn start_acp_auth(&self, request: StartAcpAuthRequest) -> Result<AcpAuthCommandReply> {
         self.run_acp_command(request.operation_id.clone(), || {
-            self.accounts.acp_accounts.start(request)
+            self.acp_accounts.start(request)
         })
     }
 
-    /// 在原连接上继续 ACP 登录。
-    ///
-    /// 命令只校验配置连接身份与操作准入，随后立即返回受理回执；进展与终态经 `acpAuth` topic
-    /// 发布，调用方不会因人工登录而挂起。
-    pub fn continue_acp_auth(
-        &self,
-        request: ContinueAcpAuthRequest,
-    ) -> Result<AcpAuthCommandReply> {
+    fn continue_acp_auth(&self, request: ContinueAcpAuthRequest) -> Result<AcpAuthCommandReply> {
         self.run_acp_command(request.operation_id.clone(), || {
-            self.accounts.acp_accounts.continue_auth(request)
+            self.acp_accounts.continue_auth(request)
         })
     }
 
-    /// 取消当前 ACP 认证操作；终态仍由 owner 在资源收尾后发布。
-    pub fn cancel_acp_auth(&self, request: CancelAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+    fn cancel_acp_auth(&self, request: CancelAcpAuthRequest) -> Result<AcpAuthCommandReply> {
         self.run_acp_command(request.operation_id.clone(), || {
-            self.accounts.acp_accounts.cancel(request)
+            self.acp_accounts.cancel(request)
         })
     }
 
@@ -169,10 +208,10 @@ impl StudioRuntime {
         operation_id: String,
         accept: impl FnOnce() -> Result<super::super::acp_accounts::AcpAccountAcceptance>,
     ) -> Result<AcpAuthCommandReply> {
-        Self::validate_operation_id(&operation_id)?;
+        pl_studio_session::command_receipts::validate_operation_id(&operation_id)?;
         let acceptance = accept()?;
         Ok(AcpAuthCommandReply {
-            receipt: self.command_receipt(
+            receipt: pl_studio_session::command_receipts::command_receipt(
                 operation_id,
                 acceptance.changed,
                 vec![self.resource_stamp("acp-auth", acceptance.snapshot.revision)],

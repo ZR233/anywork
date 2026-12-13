@@ -723,6 +723,7 @@ impl SessionCommandOwner {
             duplicate,
         };
         if let Some(handle) = self
+            .reads
             .session_of(&args.session_id)
             .and_then(|session| session.thread(&args.session_id))
         {

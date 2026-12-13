@@ -1,10 +1,19 @@
 //! Complete root archive workflow, sharing the original journal and durable cleanup receipts.
+use crate::{
+    archive::journal::ThreadArchiveOperation, records::DirectoryMember,
+    residency::ThreadResidencyPins, session_reads::read_catalog_members_for_project,
+};
 use any_agent::thread::AgentHost;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use pl_studio_protocol::{CommandEffectPoint, SessionDirectoryRow, StudioCommandReceipt, Thread};
+use pl_studio_protocol::{WorkspaceKind, WorkspaceRecord};
+use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectRemoval};
 use pl_studio_storage::thread_preparation::PreparationIdentity;
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use super::{SessionService, ThreadArchiveSelection};
 use crate::{
@@ -29,6 +38,8 @@ pub trait ArchiveAdmission: Send + Sync {
 /// Native/ACP resource assembly and retirement on the same generation used by Session admission.
 pub trait ArchiveGeneration: SessionGeneration {
     type ArchiveAdmission: ArchiveAdmission;
+    fn acp_roots_for_workspace(&self, workspace_id: &str) -> Vec<String>;
+    fn acp_busy<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<bool>>>;
     fn seal_archive_scope(
         &self,
         roots: &[String],
@@ -48,6 +59,7 @@ pub trait ArchiveGeneration: SessionGeneration {
 /// External resource suboperations; no directory, membership or journal decisions.
 pub trait ArchiveCommandHost: ArchiveCleanupHost {
     fn cancel_archive_title<'a>(&'a self, id: &'a str) -> BoxFuture<'a, ()>;
+    fn cancel_project_title<'a>(&'a self, id: &'a str) -> BoxFuture<'a, ()>;
     fn retire_recovery(&self, id: &str);
 }
 
@@ -65,6 +77,21 @@ pub struct StudioArchiveThreadResult {
 pub struct ArchiveThreadCommandReply {
     pub result: StudioArchiveThreadResult,
     pub receipt: StudioCommandReceipt,
+}
+
+struct ArchiveSelection<'a, A> {
+    scope: ArchiveScope,
+    workspace_id: &'a str,
+    members: Vec<DirectoryMember>,
+    seals: Vec<A>,
+}
+
+// Keep the initial residency pins alive until publication of the directory and journal.
+struct SettledArchive<A> {
+    _pins: ThreadResidencyPins,
+    _seals: Vec<A>,
+    members: Vec<DirectoryMember>,
+    journal: ThreadArchiveOperation,
 }
 
 impl<G: ArchiveGeneration> SessionService<G> {
@@ -89,79 +116,28 @@ impl<G: ArchiveGeneration> SessionService<G> {
         };
         let session = self.session_for_roots(std::slice::from_ref(&thread_id))?;
         let scope = session.seal_archive_scope(std::slice::from_ref(&thread_id))?;
-        let admitted = scope.preparation_identities(&thread.session.workspace_id);
-        let mut ids = scope.thread_ids();
-        ids.extend(
-            thread_tree
-                .iter()
-                .map(|member| member.agent.thread_id.clone()),
-        );
-        ids.sort();
-        ids.dedup();
-        // Retain the same initial residency pins through directory publication.
-        let _pins = self.residency.pin_many(ids.iter().cloned());
-        let frozen = domain
-            .freeze_archive_scope(
-                ArchiveScope::Thread(thread_id.clone()),
-                &thread_tree,
-                &admitted,
-                ArchivePurpose::Preserve,
+        let mut settled = self
+            .settle_archive(
+                ArchiveSelection {
+                    scope: ArchiveScope::Thread(thread_id),
+                    workspace_id: &thread.session.workspace_id,
+                    members: thread_tree,
+                    seals: vec![scope],
+                },
+                domain,
+                host,
+                timeout,
             )
             .await?;
-        domain.save_archive(&frozen).await?;
-        ids.extend(frozen.thread_ids());
-        ids.sort();
-        ids.dedup();
-        scope.cancel_preparations();
-        for id in &ids {
-            host.cancel_archive_title(id).await;
-        }
-        self.end_archive_tree_work(&ids, timeout).await?;
-        tokio::time::timeout(timeout, scope.drain())
-            .await
-            .context("archive preparations did not join")??;
-        let settled_tree = self
-            .select_thread_archive_scope(&thread_id)
-            .await?
-            .context("sealed archive root disappeared")?
-            .members;
-        anyhow::ensure!(
-            settled_tree
-                .iter()
-                .all(|member| ids.contains(&member.agent.thread_id)),
-            "archive member has no frozen preparation responsibility",
-        );
-        // A preparation may have durably published just before the registry seal. Preserve its
-        // original physical binding before any deletion; unpublished failures were joined above.
-        let mut archive = domain
-            .freeze_archive_scope(
-                ArchiveScope::Thread(thread_id.clone()),
-                &settled_tree,
-                &admitted,
-                ArchivePurpose::Preserve,
-            )
-            .await?;
-        let removed_thread_ids = settled_tree
+        let removed_thread_ids = settled
+            .members
             .iter()
-            .map(|thread| thread.agent.thread_id.clone())
-            .collect::<Vec<_>>();
-        // 关闭与保存不得探测或清理物理工作树；目录归档只在整棵树关闭成功后发布。
-        // Saved/Cleaned already own the durable stop/save/retirement ACKs. Reopening a cold
-        // writer on retry would recreate temp through directory projection after its cleanup ACK.
-        domain.save_archive(&archive).await?;
-        if archive.phase == ArchivePhase::Sealed {
-            self.retire_archived_thread_tree(&removed_thread_ids, host)
-                .await?;
-            domain
-                .retire_private_archive_members(&mut archive, host)
-                .await?;
-        }
-        domain.archive_save_confirmed(&mut archive).await?;
-        domain.clean_archive_temps(&mut archive, host).await?;
+            .map(|m| m.agent.thread_id.clone())
+            .collect();
         let revision = self
             .publish_thread_archive_directory(&thread.session.session_id)
             .await?;
-        domain.archive_published(&mut archive).await?;
+        domain.archive_published(&mut settled.journal).await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {
                 archived_root_id: thread.agent.thread_id,
@@ -182,7 +158,241 @@ impl<G: ArchiveGeneration> SessionService<G> {
         }))
     }
 
-    pub async fn retire_archived_thread_tree(
+    /// A project rejects active work both before sealing and after joining preparations.
+    pub async fn archive_project<V: ArchiveLeaseValidator>(
+        &self,
+        workspace_id: &str,
+        domain: &ArchiveDomain<'_, V>,
+        host: &impl ArchiveCommandHost,
+        timeout: Duration,
+    ) -> Result<Option<WorkspaceRecord>> {
+        let published = self
+            .reads
+            .directory
+            .project_snapshot()
+            .await
+            .into_iter()
+            .find(|p| p.id == workspace_id);
+        anyhow::ensure!(
+            !published
+                .as_ref()
+                .is_some_and(|p| p.kind == WorkspaceKind::Standalone),
+            "the standalone workspace cannot be archived"
+        );
+        let members = read_catalog_members_for_project(&self.reads.storage, workspace_id)?;
+        let scope = ArchiveScope::Workspace(workspace_id.to_owned());
+        let pending = domain
+            .thread_archive(&scope)
+            .await?
+            .is_some_and(|op| op.phase != ArchivePhase::Published);
+        // workspaces.toml may already be closed while catalog.toml still needs publication.
+        let Some(project) = published.or_else(|| {
+            (pending || members.iter().any(|m| !m.session.archived))
+                .then(|| {
+                    self.reads
+                        .storage
+                        .workspaces()
+                        .get(workspace_id)
+                        .map(|entry| entry.project())
+                })
+                .flatten()
+        }) else {
+            return Ok(None);
+        };
+        let mut roots = members
+            .iter()
+            .filter(|m| m.parent_thread_id.is_none())
+            .map(|m| m.agent.thread_id.clone())
+            .collect::<BTreeSet<_>>();
+        // A new ACP root has no directory association until the peer returns its ID.
+        let mut owners = BTreeMap::new();
+        for session in self.table.resident_sessions() {
+            for root in session.acp_roots_for_workspace(workspace_id) {
+                roots.insert(root.clone());
+                owners.insert(root, session.clone());
+            }
+        }
+        self.require_idle_project(&members).await?;
+        let mut seals = Vec::with_capacity(roots.len());
+        for root in roots {
+            let session = match owners.remove(&root) {
+                Some(owner) => owner,
+                None => self.session_for_roots(std::slice::from_ref(&root))?,
+            };
+            seals.push(session.seal_archive_scope(std::slice::from_ref(&root))?);
+        }
+        let mut settled = self
+            .settle_archive(
+                ArchiveSelection {
+                    scope,
+                    workspace_id,
+                    members,
+                    seals,
+                },
+                domain,
+                host,
+                timeout,
+            )
+            .await?;
+        self.reads
+            .directory
+            .commit_directory(DirectoryDelta {
+                project_removals: vec![ProjectRemoval {
+                    workspace_id: project.id.clone(),
+                    session_ids: settled
+                        .members
+                        .iter()
+                        .map(|m| m.session.session_id.clone())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
+                    closed_at: crate::unix_seconds(),
+                }],
+                ..Default::default()
+            })
+            .await?;
+        domain.archive_published(&mut settled.journal).await?;
+        Ok(Some(project))
+    }
+
+    async fn require_idle_project(&self, members: &[DirectoryMember]) -> Result<()> {
+        for member in members.iter().filter(|m| !m.session.archived) {
+            anyhow::ensure!(
+                !self.thread_is_busy(&member.agent.thread_id).await?,
+                "project has an active turn"
+            );
+        }
+        Ok(())
+    }
+
+    /// Only resident work can be busy. Pending work is pinned across eviction.
+    pub async fn thread_is_busy(&self, id: &str) -> Result<bool> {
+        let Some(owner) = self.reads.resident_for_thread(id) else {
+            return Ok(false);
+        };
+        if self
+            .reads
+            .directory
+            .directory_member(id)?
+            .is_some_and(|m| !m.is_native())
+            && let Some(busy) = owner.acp_busy(id).await?
+        {
+            return Ok(busy);
+        }
+        Ok(owner
+            .observed_thread(id)
+            .as_ref()
+            .is_some_and(archive_native_work_busy))
+    }
+
+    async fn settle_archive<V: ArchiveLeaseValidator>(
+        &self,
+        selection: ArchiveSelection<'_, G::ArchiveAdmission>,
+        domain: &ArchiveDomain<'_, V>,
+        host: &impl ArchiveCommandHost,
+        timeout: Duration,
+    ) -> Result<SettledArchive<G::ArchiveAdmission>> {
+        let ArchiveSelection {
+            scope,
+            workspace_id,
+            members,
+            seals,
+        } = selection;
+        let admitted = seals
+            .iter()
+            .flat_map(|seal| seal.preparation_identities(workspace_id))
+            .collect::<Vec<_>>();
+        let mut ids = seals
+            .iter()
+            .flat_map(ArchiveAdmission::thread_ids)
+            .collect::<BTreeSet<_>>();
+        ids.extend(members.iter().map(|m| m.agent.thread_id.clone()));
+        let pins = self.residency.pin_many(ids.iter().cloned());
+        let frozen = domain
+            .freeze_archive_scope(scope.clone(), &members, &admitted, ArchivePurpose::Preserve)
+            .await?;
+        domain.save_archive(&frozen).await?;
+        ids.extend(frozen.thread_ids());
+        for seal in &seals {
+            seal.cancel_preparations();
+        }
+        let join_error = match &scope {
+            ArchiveScope::Thread(_) => {
+                for id in &ids {
+                    host.cancel_archive_title(id).await;
+                }
+                self.end_archive_tree_work(&ids, timeout).await?;
+                "archive preparations did not join"
+            }
+            ArchiveScope::Workspace(_) => {
+                for id in &ids {
+                    host.cancel_project_title(id).await;
+                }
+                "project archive preparations did not join"
+            }
+        };
+        tokio::time::timeout(timeout, async {
+            for seal in &seals {
+                seal.drain().await?;
+            }
+            Ok::<(), ThreadAssemblyError>(())
+        })
+        .await
+        .context(join_error)??;
+        // A preparation may have published just before the seal. Include its binding in
+        // the durable freeze, without admitting any identity outside the original scope.
+        let (members, missing) = match &scope {
+            ArchiveScope::Thread(id) => (
+                self.select_thread_archive_scope(id)
+                    .await?
+                    .context("sealed archive root disappeared")?
+                    .members,
+                "archive member has no frozen preparation responsibility",
+            ),
+            ArchiveScope::Workspace(id) => (
+                read_catalog_members_for_project(&self.reads.storage, id)?,
+                "project archive member has no frozen preparation responsibility",
+            ),
+        };
+        anyhow::ensure!(
+            members.iter().all(|m| ids.contains(&m.agent.thread_id)),
+            "{missing}"
+        );
+        let project = matches!(scope, ArchiveScope::Workspace(_));
+        if project {
+            self.require_idle_project(&members).await?;
+        }
+        let mut journal = domain
+            .freeze_archive_scope(scope, &members, &admitted, ArchivePurpose::Preserve)
+            .await?;
+        domain.save_archive(&journal).await?;
+        let thread_ids = members
+            .iter()
+            .map(|m| m.agent.thread_id.clone())
+            .collect::<Vec<_>>();
+        if project {
+            for id in &thread_ids {
+                host.cancel_project_title(id).await;
+            }
+        }
+        // Saved/Cleaned already own the durable ACKs. Do not reopen a cold writer on retry.
+        if journal.phase == ArchivePhase::Sealed {
+            self.retire_archived_thread_tree(&thread_ids, host).await?;
+            domain
+                .retire_private_archive_members(&mut journal, host)
+                .await?;
+        }
+        domain.archive_save_confirmed(&mut journal).await?;
+        domain.clean_archive_temps(&mut journal, host).await?;
+        Ok(SettledArchive {
+            _seals: seals,
+            _pins: pins,
+            members,
+            journal,
+        })
+    }
+
+    async fn retire_archived_thread_tree(
         &self,
         thread_ids: &[String],
         host: &impl ArchiveCommandHost,
@@ -257,9 +467,9 @@ impl<G: ArchiveGeneration> SessionService<G> {
         }
         Ok(())
     }
-    pub async fn end_archive_tree_work(
+    async fn end_archive_tree_work(
         &self,
-        thread_ids: &[String],
+        thread_ids: &BTreeSet<String>,
         timeout: Duration,
     ) -> Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;

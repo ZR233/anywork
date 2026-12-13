@@ -19,10 +19,23 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
     ) -> Result<AcpAgentInfoSnapshot> {
+        self.session_commands
+            .reads
+            .read_acp_agent_info(target, &self.session_commands.thread_factory)
+            .await
+    }
+}
+
+impl super::super::SessionReadOwner {
+    async fn read_acp_agent_info(
+        &self,
+        target: AcpSessionTarget,
+        factory: &crate::studio::StudioThreadFactory,
+    ) -> Result<AcpAgentInfoSnapshot> {
         let stale = || projection::failure(sdk::Error::Stale);
         let session_id = SessionId::new(target.session_id.clone()).map_err(|_| stale())?;
-        let events = &self.workspaces.directory_state;
-        let member = match events.directory_member(&target.thread_id)? {
+
+        let member = match self.domain.published_member(&target.thread_id)? {
             Some(member) => Some(member),
             None => self.store.directory_member(&target.thread_id)?,
         };
@@ -39,7 +52,7 @@ impl StudioRuntime {
         } else {
             None
         };
-        let resources = if let Some(owner) = self.session_commands.domain.table().get(&session_id) {
+        let resources = if let Some(owner) = self.domain.resident_session(&session_id) {
             let resources = owner.resident_acp(&target.thread_id)?;
             if let Some(resources) = &resources {
                 ensure!(
@@ -66,9 +79,7 @@ impl StudioRuntime {
                     .map(|resources| resources.workspace_id.as_str())
             })
             .ok_or_else(|| StudioError::not_found("ACP session"))?;
-        self.lifecycle
-            .recovery
-            .ensure_member_read_access(&target.thread_id, workspace_id)?;
+        self.ensure_member_read_access(&target.thread_id, workspace_id)?;
 
         let account_id = resources
             .as_ref()
@@ -79,7 +90,7 @@ impl StudioRuntime {
             .as_ref()
             .map(|resources| resources.account_summary.clone())
             .or_else(|| {
-                self.config_runtime
+                self.config
                     .read_acp_definitions()
                     .definitions
                     .get(account_id)
@@ -150,10 +161,7 @@ impl StudioRuntime {
             })
         } else if let Some(member) = &member {
             let project = self.store.product().read_project(workspace_id).await?;
-            let root = self
-                .session_commands
-                .thread_factory
-                .acp_business_root(&target.thread_id, &member.session);
+            let root = factory.acp_business_root(&target.thread_id, &member.session);
             Some(AcpWorkspaceBindingSummary {
                 business_workspace_root: (!root.is_empty()).then_some(root),
                 is_ssh_remote: project
@@ -204,7 +212,7 @@ impl StudioRuntime {
             (_, Some(snapshot)) if snapshot.ready => ("ready", true),
             _ => ("connecting", true),
         };
-        let usage = self.agent_context_reading(&AgentKey {
+        let usage = self.statistics.context_reading(&AgentKey {
             session_id,
             agent_id: AgentId::new(target.agent_id.clone()).map_err(|_| stale())?,
         });

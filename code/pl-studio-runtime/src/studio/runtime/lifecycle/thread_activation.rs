@@ -1,14 +1,16 @@
 //! Product activation follows saved ancestry and shares the single Thread assembler.
+#[cfg(test)]
 use super::super::StudioRuntime;
 use anyhow::Result;
 
+#[cfg(test)]
 impl StudioRuntime {
     /// 激活或恢复 canonical Thread owner；真实实现属于窄交互所有者，Runtime 只组合它。
     pub(in crate::studio) async fn ensure_thread_owner(
         &self,
         id: &str,
     ) -> Result<any_agent::thread::AgentHost> {
-        self.session_commands.ensure_thread_owner(id).await
+        self.sessions().ensure_thread_owner(id).await
     }
 }
 

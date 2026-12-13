@@ -1,5 +1,6 @@
 //! Thread lifecycle transactions over the canonical directory and original removal journal.
-use anyhow::Result;
+use crate::command_receipts::{command_receipt, resource_stamp};
+use anyhow::{Context, Result, bail};
 use pl_studio_protocol::SessionDirectoryRow;
 use pl_studio_storage::{
     studio_store::directory::DirectoryDelta,
@@ -26,7 +27,7 @@ pub struct ThreadDeletePublication {
 impl<G: SessionGeneration> SessionService<G> {
     /// Merge archived descendants from catalog and the currently published directory, with the
     /// live association winning for each exact member. Does not restore a generation.
-    pub async fn select_thread_archive_scope(
+    pub(super) async fn select_thread_archive_scope(
         &self,
         root_thread_id: &str,
     ) -> Result<Option<ThreadArchiveSelection>> {
@@ -76,7 +77,7 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     /// Publish only after the original tree's stop, save and physical archive work succeeded.
-    pub async fn publish_thread_archive_directory(&self, session_id: &str) -> Result<u64> {
+    pub(super) async fn publish_thread_archive_directory(&self, session_id: &str) -> Result<u64> {
         let committed = self
             .reads
             .directory
@@ -167,4 +168,151 @@ fn next_project_root(roots: &[SessionDirectoryRow], root_id: &str) -> Option<Ses
         None => roots.first(),
     }
     .cloned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameThreadCommandReply {
+    pub thread: SessionDirectoryRow,
+    pub receipt: pl_studio_protocol::StudioCommandReceipt,
+}
+
+impl<G: SessionGeneration> SessionService<G> {
+    pub async fn apply_automatic_thread_title(
+        &self,
+        thread_id: &str,
+        expected_title: &str,
+        title: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        let _lifecycle_guard = tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            guard = self.lifecycle_lock.lock() => guard,
+        };
+        if cancellation.is_cancelled() {
+            return Ok(());
+        }
+        let Some((mut session, agent)) = self.reads.directory.directory_facts(thread_id) else {
+            return Ok(());
+        };
+        if session.archived
+            || agent.parent_agent_id.is_some()
+            || session.title != expected_title
+            || session.title == title
+        {
+            return Ok(());
+        }
+        let baseline = session.clone();
+        session.title = title.to_string();
+        session.updated_at = crate::unix_seconds();
+        self.reads
+            .directory
+            .commit_session_update(baseline, session)
+            .await?;
+        Ok(())
+    }
+}
+
+impl<G: SessionGeneration> SessionService<G> {
+    pub async fn rename_thread(
+        &self,
+        operation_id: String,
+        thread_id: &str,
+        title: String,
+        cancel_title: impl std::future::Future<Output = ()>,
+    ) -> Result<RenameThreadCommandReply> {
+        let _lifecycle_guard = self.lifecycle_lock.lock().await;
+        self.require_prompt_runtime_ready()?;
+        let (mut session, agent) = self
+            .reads
+            .directory
+            .directory_facts(thread_id)
+            .context("session is not registered in the directory")?;
+        anyhow::ensure!(
+            agent.parent_agent_id.is_none(),
+            "only root Threads can be renamed"
+        );
+        if session.archived {
+            bail!("archived Threads cannot be renamed");
+        }
+        let events = &self.reads.directory;
+        let (committed, changed) =
+            if matches!(agent.backend, pl_studio_protocol::AgentBackend::Acp { .. }) {
+                events.rename_acp_root_title(thread_id, title).await?
+            } else {
+                let baseline = session.clone();
+                // A user edit is authoritative: stop the best-effort Explorer task
+                // before publishing the canonical manual title.
+                cancel_title.await;
+                let changed = session.title != title;
+                session.title = title;
+                session.updated_at = crate::unix_seconds();
+                (
+                    events.commit_session_update(baseline, session).await?,
+                    changed,
+                )
+            };
+        let row = committed
+            .upserted
+            .iter()
+            .find(|row| row.thread_id == thread_id)
+            .ok_or_else(|| anyhow::anyhow!("thread rename result is missing its identity"))?;
+        Ok(RenameThreadCommandReply {
+            thread: row.clone(),
+            receipt: command_receipt(
+                operation_id,
+                changed,
+                vec![resource_stamp(
+                    &self.owner_epoch,
+                    "thread-directory",
+                    committed.revision,
+                )],
+                pl_studio_protocol::CommandEffectPoint::Immediate,
+                false,
+            ),
+        })
+    }
+
+    pub async fn restore_thread(&self, thread_id: &str) -> Result<SessionDirectoryRow> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let root = self
+            .reads
+            .directory
+            .directory_member(thread_id)?
+            .or(crate::session_reads::read_catalog_member(
+                &self.reads.storage,
+                thread_id,
+            )?)
+            .context("restore root is missing")?;
+        anyhow::ensure!(
+            root.parent_thread_id.is_none(),
+            "only root Threads can be restored"
+        );
+        let projects = self.reads.directory.project_snapshot().await;
+        anyhow::ensure!(
+            projects
+                .iter()
+                .any(|project| project.id == root.session.workspace_id),
+            "open the original Project before restoring its Threads"
+        );
+        if !root.session.archived {
+            return Ok(row_projection(&root.session, &root.agent));
+        }
+        // 取消归档只改变目录可见性，不检查、重建或授权重建原工作区。
+        // 归档是会话级事实：恢复只更新会话记录，成员可见性随会话派生。
+        let mut restored_session = root.session.clone();
+        let baseline = restored_session.clone();
+        restored_session.archived = false;
+        restored_session.updated_at = crate::unix_seconds();
+        self.reads
+            .directory
+            .commit_session_update(baseline, restored_session)
+            .await?;
+        let restored = self
+            .reads
+            .directory
+            .directory_member(thread_id)?
+            .context("committed restored root is missing")?;
+        Ok(row_projection(&restored.session, &restored.agent))
+    }
 }

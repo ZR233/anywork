@@ -289,8 +289,24 @@ impl StudioRuntime {
         &self,
         input: StartChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
+        self.accounts.start_chatgpt_login(input).await
+    }
+
+    pub async fn cancel_chatgpt_login(
+        &self,
+        input: CancelChatGptLoginRequest,
+    ) -> Result<ChatGptLoginCommandReply> {
+        self.accounts.cancel_chatgpt_login(input).await
+    }
+}
+
+impl crate::studio::runtime::AccountServices {
+    async fn start_chatgpt_login(
+        &self,
+        input: StartChatGptLoginRequest,
+    ) -> Result<ChatGptLoginCommandReply> {
         for id in [&input.login_id, &input.editor_id, &input.account_id] {
-            Self::validate_operation_id(id)?;
+            pl_studio_session::command_receipts::validate_operation_id(id)?;
         }
         let identity = AccountIdentity::Native {
             account_id: input.account_id.clone(),
@@ -329,7 +345,6 @@ impl StudioRuntime {
             })
             .transpose()?;
         let mut registry = self
-            .accounts
             .chatgpt_auth
             .inner
             .lock()
@@ -395,7 +410,7 @@ impl StudioRuntime {
             account: None,
             failure: None,
         };
-        let owner = self.accounts.chatgpt_auth.clone();
+        let owner = self.chatgpt_auth.clone();
         let config = self.config_runtime.clone();
         let login_id = input.login_id.clone();
         let cancel = cancellation.clone();
@@ -443,7 +458,7 @@ impl StudioRuntime {
             },
             task,
         );
-        self.accounts.chatgpt_auth.updates.send_replace(());
+        self.chatgpt_auth.updates.send_replace(());
         Ok(ChatGptLoginCommandReply {
             stamp: self.resource_stamp(
                 format!("chatgpt-login:{}", input.login_id),
@@ -453,13 +468,12 @@ impl StudioRuntime {
         })
     }
 
-    pub async fn cancel_chatgpt_login(
+    async fn cancel_chatgpt_login(
         &self,
         input: CancelChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
         {
             let mut registry = self
-                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()
@@ -479,10 +493,9 @@ impl StudioRuntime {
             operation.record = None;
             operation.claimed = true;
         }
-        self.accounts.chatgpt_auth.join(&input.login_id).await?;
+        self.chatgpt_auth.join(&input.login_id).await?;
         let snapshot = {
             let mut registry = self
-                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()
@@ -498,7 +511,7 @@ impl StudioRuntime {
             }
             operation.snapshot.clone()
         };
-        self.accounts.chatgpt_auth.updates.send_replace(());
+        self.chatgpt_auth.updates.send_replace(());
         Ok(ChatGptLoginCommandReply {
             stamp: self.resource_stamp(
                 format!("chatgpt-login:{}", input.login_id),

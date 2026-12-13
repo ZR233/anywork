@@ -14,6 +14,7 @@ pub use delete_command::{
     StudioDeleteThreadResult, deletion_reason, deletion_step,
 };
 mod lifecycle;
+pub use lifecycle::RenameThreadCommandReply;
 mod prompt;
 mod prompt_submit;
 use anyhow::{Context, Result};
@@ -99,6 +100,26 @@ impl<G: SessionGeneration> SessionReadLease<G> {
         self.sessions
             .upgrade()?
             .resident_for_thread(&self.directory, thread_id)
+    }
+
+    /// Inspect a live generation without materializing a cold one. A first ACP
+    /// association may still be pending and therefore have no published row.
+    pub fn resident_session(&self, id: &crate::SessionId) -> Option<G> {
+        self.sessions.upgrade()?.get(id)
+    }
+
+    pub fn published_member(&self, id: &str) -> Result<Option<crate::records::DirectoryMember>> {
+        self.directory.directory_member(id)
+    }
+
+    pub fn published_facts(
+        &self,
+        id: &str,
+    ) -> Option<(
+        crate::records::SessionDirectoryRecord,
+        crate::records::AgentDirectoryRecord,
+    )> {
+        self.directory.directory_facts(id)
     }
 
     pub fn directory_row(
@@ -575,8 +596,18 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     /// Serializes cleanup and commits that already own admission, including after sealing.
-    pub fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
-        &self.lifecycle_lock
+    pub async fn serialize_directory_change<F: Future>(&self, operation: F) -> F::Output {
+        let _guard = self.lifecycle_lock.lock().await;
+        operation.await
+    }
+
+    /// Shutdown waits for an existing writer even after new admission has closed.
+    pub async fn wait_for_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lifecycle_lock.lock().await
+    }
+
+    pub fn owner_epoch(&self) -> &str {
+        &self.owner_epoch
     }
 
     pub fn shutdown_committed(&self) -> bool {

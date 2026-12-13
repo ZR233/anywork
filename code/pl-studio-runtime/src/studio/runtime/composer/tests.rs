@@ -166,7 +166,7 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
                 anyhow::bail!("B closed its snapshot stream without publishing Closed")
             })
             .await??;
-            assert!(runtime.shutdown_committed());
+            assert!(runtime.sessions().shutdown_committed());
             release.send(()).expect("catalog transaction still paused");
             Ok::<_, anyhow::Error>(())
         };

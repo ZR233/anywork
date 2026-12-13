@@ -28,19 +28,31 @@ impl StudioRuntime {
         request: SetThreadModelRouteRequest,
     ) -> Result<ThreadModelRouteCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
-        let record = self.read_owned_thread(thread_id).await?;
+        self.session_commands
+            .save_thread_model_route(thread_id, request, &self.accounts)
+            .await
+    }
+}
+
+impl super::super::SessionCommandOwner {
+    async fn save_thread_model_route(
+        &self,
+        thread_id: &str,
+        request: SetThreadModelRouteRequest,
+        accounts: &super::super::AccountServices,
+    ) -> Result<ThreadModelRouteCommandReply> {
+        use super::super::command_receipts::{command_receipt, resource_stamp};
+        anyhow::ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
+        let record = self.reads.canonical().require_directory_thread(thread_id)?;
         anyhow::ensure!(
             record.parent_thread_id.is_none(),
             "child Thread model routes are frozen by their Agent Profile"
         );
-        let thread = self.ensure_thread_owner(thread_id).await?;
-        let session = self.require_session(thread_id)?;
-        let _agent = session.agent_operation(thread_id).await;
-        self.validate_prompt_owner(thread_id, &session, &thread)?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
+        let update = self.admit_native_update(thread_id).await?;
+        let thread = &update.thread;
+        anyhow::ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
         let state = thread.snapshot();
-        let settings = self.config_runtime.read()?;
+        let settings = accounts.config_runtime.read()?;
         let route_extension_id = crate::studio::model_route::MODEL_ROUTE_EXTENSION;
         let previous = state
             .extensions
@@ -60,7 +72,7 @@ impl StudioRuntime {
         let mode =
             pl_studio_session::thread_projection::saved_mode(&state)?.unwrap_or(directory_mode);
         crate::mode::saved_registered_mode(&state)?
-            .or_else(|| self.catalog.thread_modes.snapshot().mode(&mode))
+            .or_else(|| self.thread_factory.thread_modes().snapshot().mode(&mode))
             .context("current Thread Mode is unavailable")?;
         let model = validated_route(
             &settings.config,
@@ -114,7 +126,7 @@ impl StudioRuntime {
         let mut mode_default_saved = false;
         let mut warning = None;
         if update_mode_default {
-            match self
+            match accounts
                 .config_runtime
                 .update_with_effective(None, |desired, effective| {
                     let candidate = validated_route(
@@ -142,25 +154,32 @@ impl StudioRuntime {
                 }
             }
         }
-        let snapshot = self.thread_snapshot(thread_id).await?;
+        let snapshot = self.reads.thread_snapshot(thread_id).await?;
         let runtime = snapshot
             .runtime
             .context("Thread runtime snapshot is unavailable")?;
-        let mut targets =
-            vec![self.resource_stamp(format!("thread-route:{thread_id}"), route_revision)];
+        let mut targets = vec![resource_stamp(
+            self.domain.owner_epoch(),
+            format!("thread-route:{thread_id}"),
+            route_revision,
+        )];
         if mode_default_saved {
-            targets.push(self.resource_stamp("settings", confirmed_settings.revision));
+            targets.push(resource_stamp(
+                self.domain.owner_epoch(),
+                "settings",
+                confirmed_settings.revision,
+            ));
         }
         Ok(ThreadModelRouteCommandReply {
             runtime,
-            receipt: self.command_receipt(
+            receipt: command_receipt(
                 request.operation_id,
                 route_changed || default_changed,
                 targets,
                 CommandEffectPoint::NextTurn,
                 false,
             ),
-            settings: self.read_settings()?,
+            settings: accounts.read_settings()?,
             mode_default_saved,
             warning,
         })

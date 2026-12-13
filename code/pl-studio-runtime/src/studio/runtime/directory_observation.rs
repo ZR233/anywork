@@ -51,7 +51,7 @@ impl StudioRuntime {
     ) -> Result<ThreadsObservation> {
         ThreadsObservation::open(
             self.workspaces.directory_state.clone(),
-            self.session_commands.owner_epoch.clone(),
+            self.owner_epoch().to_owned(),
             query,
             window,
             self.lifecycle.observations.readers_cancellation(),
@@ -61,7 +61,7 @@ impl StudioRuntime {
     pub fn observe_thread(&self, thread_id: String) -> Result<ThreadMetadataObservation> {
         ThreadMetadataObservation::open(
             self.workspaces.directory_state.clone(),
-            self.session_commands.owner_epoch.clone(),
+            self.owner_epoch().to_owned(),
             thread_id,
             self.lifecycle.observations.readers_cancellation(),
         )

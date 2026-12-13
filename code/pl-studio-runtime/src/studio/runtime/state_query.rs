@@ -20,7 +20,7 @@ impl StudioRuntime {
                 )
             })??;
         Ok(StudioBootstrapSnapshot {
-            owner_epoch: self.session_commands.owner_epoch.clone(),
+            owner_epoch: self.owner_epoch().to_owned(),
             runtime: self.runtime_snapshot().await?,
             project_directory: events.read_project_directory().await?,
             thread_directory: events

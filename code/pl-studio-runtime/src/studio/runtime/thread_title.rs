@@ -57,41 +57,6 @@ pub(super) enum ThreadTitleCancellationCause {
     ProjectArchive,
 }
 
-impl SessionCommandOwner {
-    async fn apply_automatic_thread_title(
-        &self,
-        thread_id: &str,
-        expected_title: &str,
-        title: &str,
-        cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<()> {
-        let _lifecycle_guard = tokio::select! {
-            _ = cancellation.cancelled() => return Ok(()),
-            guard = self.domain.lifecycle_lock().lock() => guard,
-        };
-        if cancellation.is_cancelled() {
-            return Ok(());
-        }
-        let Some((mut session, agent)) = self.directory.directory_facts(thread_id) else {
-            return Ok(());
-        };
-        if session.archived
-            || agent.parent_agent_id.is_some()
-            || session.title != expected_title
-            || session.title == title
-        {
-            return Ok(());
-        }
-        let baseline = session.clone();
-        session.title = title.to_string();
-        session.updated_at = crate::studio::unix_seconds();
-        self.directory
-            .commit_session_update(baseline, session)
-            .await?;
-        Ok(())
-    }
-}
-
 impl ThreadTitleTasks {
     pub(super) async fn spawn(
         &self,
@@ -110,6 +75,7 @@ impl ThreadTitleTasks {
             match result {
                 Ok(title) => {
                     if let Err(error) = runtime
+                        .domain
                         .apply_automatic_thread_title(
                             &task_thread_id,
                             &provisional_title,
@@ -232,7 +198,7 @@ async fn wait_for_initial_turn(
     cancellation: &CancellationToken,
 ) -> Result<()> {
     loop {
-        if !runtime.thread_is_busy(thread_id).await? {
+        if !runtime.domain.thread_is_busy(thread_id).await? {
             return Ok(());
         }
         tokio::select! {
@@ -307,7 +273,7 @@ async fn generate_title(
     prompt: &str,
     cancellation: &CancellationToken,
 ) -> Result<String> {
-    let owner = runtime.ensure_thread_owner(thread_id).await?;
+    let owner = runtime.domain.ensure_thread_owner(thread_id).await?;
     let config = runtime.reads.config.read()?;
     let explorer = crate::config::system_agent_profile(
         &config.config,

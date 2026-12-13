@@ -109,7 +109,7 @@ impl StudioRuntime {
             events,
             statistics: self.statistics.clone(),
             session_id,
-            owner_epoch: self.session_commands.owner_epoch.clone(),
+            owner_epoch: self.owner_epoch().to_owned(),
             gate: ObservationGate::open(signal, state, cancellation.child_token())
                 .with_runtime_cancellation(self.lifecycle.observations.readers_cancellation()),
         }
@@ -375,7 +375,7 @@ mod tests {
         else {
             anyhow::bail!("expected the present session");
         };
-        assert_eq!(owner_epoch, runtime.session_commands.owner_epoch);
+        assert_eq!(owner_epoch, runtime.owner_epoch());
         assert_eq!(value.root_thread_id, a_member.root_thread_id);
         assert_eq!(value.session_id, a_id);
         assert!(value.cost.is_none());
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(
             deleted?,
             Some(SessionCostsFrame::Deleted {
-                owner_epoch: runtime.session_commands.owner_epoch.clone(),
+                owner_epoch: runtime.owner_epoch().to_owned(),
                 session_id: key.clone(),
             })
         );

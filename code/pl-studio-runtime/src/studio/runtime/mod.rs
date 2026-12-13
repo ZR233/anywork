@@ -152,14 +152,8 @@ pub use pl_studio_session::session_draft::{
 
 pub use pl_studio_session::session_service::ArchiveThreadCommandReply;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RenameThreadCommandReply {
-    pub thread: crate::SessionDirectoryRow,
-    pub receipt: crate::StudioCommandReceipt,
-}
-
 pub use pl_studio_session::session_service::DeleteThreadCommandReply;
+pub use pl_studio_session::session_service::RenameThreadCommandReply;
 
 pub use pl_studio_protocol::StudioResolveInteractionResponse;
 
@@ -211,9 +205,6 @@ struct AppLifecycle {
     recovery_task: background_task::BackgroundTaskSlot,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
     service_stops: lifecycle::shutdown::ServiceStopSlots,
-    /// An archive or worktree cleanup owns lifecycle admission through its real terminal commit,
-    /// independent of its caller. The shared slot retains completion for retry/shutdown.
-    thread_lifecycle_task: background_task::BackgroundTaskSlot,
     /// 退出关闭运行的共享完成句柄；反复退出只 join 同一后台任务。
     shutdown_run: lifecycle::shutdown::ShutdownRun,
     /// native 首次 close 触发的早期退出封闭所观测到的诊断；由随后同一 `execute_shutdown`
@@ -237,7 +228,7 @@ struct AccountServices {
 
 #[derive(Clone)]
 struct CatalogServices {
-    model_catalog_tasks: model_catalog::ModelCatalogTasks,
+    models: model_catalog::ModelCatalog,
     /// 本进程已发布并校验的内置资源；指令与技能目录的唯一事实源。
     builtin_resources: std::sync::Arc<crate::builtin_resources::BuiltinResources>,
     /// 由同一份指令资源构建的内置 Agent 声明目录。
@@ -336,7 +327,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioRecoveryStateSnapshot> {
         self.lifecycle.recovery.observe_recovery_state(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -349,7 +340,7 @@ impl StudioRuntime {
         crate::config::observation::observe_settings_config(
             &self.config_runtime,
             self.accounts.acp_accounts.clone(),
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -361,7 +352,7 @@ impl StudioRuntime {
     ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
         crate::config::observation::observe_model_catalog(
             &self.config_runtime,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -373,7 +364,7 @@ impl StudioRuntime {
     ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
         crate::config::observation::observe_agent_profiles(
             &self.config_runtime,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -384,7 +375,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioUpdateStateSnapshot> {
         self.updater.observe_updater(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -398,7 +389,7 @@ impl StudioRuntime {
         crate::config::observation::observe_mcp_catalog(
             &self.config_runtime,
             scope,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -411,7 +402,7 @@ impl StudioRuntime {
     ) -> crate::StudioResult<LatestObservation<crate::StudioSkillsStateSnapshot>> {
         self.catalog.skills.observe_skills(
             workspace_id,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -422,7 +413,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioLspStateSnapshot> {
         self.tools.lsp_state.observe_lsp(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -436,7 +427,7 @@ impl StudioRuntime {
         validate_scope(&thread_id, "thread_id")?;
         let observation = self.tools.lsp_state.observe_thread_lsp(
             thread_id.clone(),
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         );
@@ -453,7 +444,7 @@ impl StudioRuntime {
     ) -> crate::StudioResult<LatestObservation<crate::ThreadMcpStateSnapshot>> {
         self.session_commands.thread_factory.observe_thread_mcp(
             thread_id,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -465,7 +456,7 @@ impl StudioRuntime {
     ) -> LatestObservation<crate::mode::ThreadModeCatalogSnapshot> {
         crate::config::observation::observe_thread_mode_catalog(
             &self.config_runtime,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -476,7 +467,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioAgentDirectoryState> {
         self.workspaces.directory_state.observe_agent_directory(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -489,7 +480,7 @@ impl StudioRuntime {
     ) -> crate::StudioResult<LatestObservation<crate::StudioSessionAgentsState>> {
         self.workspaces.directory_state.observe_session_agents(
             session_id,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -503,7 +494,7 @@ impl StudioRuntime {
         validate_scope(&host_thread_id, "host_thread_id")?;
         let observation = self.workspaces.directory_state.observe_child_interactions(
             host_thread_id.clone(),
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         );
@@ -518,7 +509,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioProjectDirectoryState> {
         self.workspaces.directory_state.observe_project_directory(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -529,7 +520,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::AcpAuthSnapshot> {
         self.accounts.acp_accounts.observe_acp_auth(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -540,7 +531,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::AcpInstallSnapshot> {
         self.accounts.acp_install.observe_acp_install(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -551,7 +542,7 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::AcpLocalDetectionSnapshot> {
         self.accounts.acp_detection.observe_acp_local_detection(
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -563,7 +554,7 @@ impl StudioRuntime {
     ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
         statistics::observe_global_model_performance(
             self.statistics.global(),
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -576,7 +567,7 @@ impl StudioRuntime {
     ) -> LatestObservation<crate::BotsStateSnapshot> {
         bots_api::observe_bots(
             &self.bots,
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -589,7 +580,7 @@ impl StudioRuntime {
         super::storage::coordinator::projection::observe_persistence(
             self.store.product().thread_persistence(),
             self.workspaces.directory_state.persistence_writer().clone(),
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )
@@ -602,7 +593,7 @@ impl StudioRuntime {
         super::storage::coordinator::projection::observe_persistence_queue(
             self.store.product().thread_persistence(),
             self.statistics.calls().clone(),
-            &self.session_commands.owner_epoch,
+            self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
         )

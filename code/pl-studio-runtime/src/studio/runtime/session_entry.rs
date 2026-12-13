@@ -20,6 +20,7 @@ impl StudioRuntime {
 
     /// 归档/删除要封住的是目录里的会话代次，不是一个全局成员表。
     /// 多个根不属于同一会话时拒绝，不猜应该封哪一个。
+    #[cfg(test)]
     pub(super) fn session_for_roots(
         &self,
         roots: &[String],

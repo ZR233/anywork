@@ -19,7 +19,27 @@ impl StudioRuntime {
         &self,
         request: PatchAccountRequest,
     ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        self.accounts.patch_account(request).await
+    }
+
+    pub fn set_account_model_auto_compact(
+        &self,
+        request: SetAccountModelAutoCompactRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.set_account_model_auto_compact(request)
+    }
+
+    pub fn set_account_model_connection(
+        &self,
+        request: SetAccountModelConnectionRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.set_account_model_connection(request)
+    }
+}
+
+impl crate::studio::runtime::AccountServices {
+    async fn patch_account(&self, request: PatchAccountRequest) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
         let mut changed = false;
         let effect = if request.enabled.is_some() {
             CommandEffectPoint::Immediate
@@ -196,11 +216,11 @@ impl StudioRuntime {
         self.settings_command_reply(request.operation_id, &state, changed, effect)
     }
 
-    pub fn set_account_model_auto_compact(
+    fn set_account_model_auto_compact(
         &self,
         request: SetAccountModelAutoCompactRequest,
     ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
         let id = AccountId::new(&request.account_id)?;
         let mut changed = false;
         let state =
@@ -232,11 +252,11 @@ impl StudioRuntime {
         )
     }
 
-    pub fn set_account_model_connection(
+    fn set_account_model_connection(
         &self,
         request: SetAccountModelConnectionRequest,
     ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
         let id = AccountId::new(&request.account_id)?;
         if request.model_id.trim().is_empty() {
             return Err(invalid_settings_argument("Model id must not be empty"));

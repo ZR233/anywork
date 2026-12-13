@@ -3,15 +3,13 @@
 use std::path::Path;
 
 use crate::WorkspaceKind;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
-use crate::studio::records::{DirectoryMember, WorkspaceRecord};
+use crate::studio::records::WorkspaceRecord;
 use crate::studio::store::ProjectRow;
-use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord, ProjectRemoval};
-use crate::studio::store::thread_archive::{ArchivePhase, ArchiveScope};
+use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
 use super::super::StudioRuntime;
-use super::super::thread_title::ThreadTitleCancellationCause;
 
 /// Path identity used by local and remote project open. Local has no SSH alias.
 pub(in crate::studio::runtime) enum OpenedProject {
@@ -155,11 +153,12 @@ impl StudioRuntime {
     pub async fn open_project(&self, path: impl AsRef<Path>) -> Result<WorkspaceRecord> {
         let canonical = dunce::canonicalize(path.as_ref())?;
         anyhow::ensure!(canonical.is_dir(), "workspace path is not a directory");
-        let _guard = self.sessions().lifecycle_lock().lock().await;
-        self.workspaces
-            .commit_opened_project(OpenedProject::Local {
-                path: canonical.to_string_lossy().into_owned(),
-            })
+        self.sessions()
+            .serialize_directory_change(self.workspaces.commit_opened_project(
+                OpenedProject::Local {
+                    path: canonical.to_string_lossy().into_owned(),
+                },
+            ))
             .await
     }
 
@@ -178,13 +177,45 @@ impl StudioRuntime {
         &self,
         root: Option<std::path::PathBuf>,
     ) -> Result<WorkspaceRecord> {
-        let runtime = self.clone();
-        self.run_thread_lifecycle_operation(async move {
-            runtime.prepare_standalone_workspace_owned(root).await
-        })
-        .await
+        let workspace = self.workspaces.clone();
+        self.session_commands
+            .run_thread_lifecycle_operation(async move {
+                workspace.prepare_standalone_workspace_owned(root).await
+            })
+            .await
     }
 
+    pub async fn rename_project(&self, id: &str, name: &str) -> Result<WorkspaceRecord> {
+        self.sessions()
+            .serialize_directory_change(self.workspaces.rename_project(id, name))
+            .await
+    }
+
+    pub async fn archive_project(&self, workspace_id: &str) -> Result<Option<WorkspaceRecord>> {
+        let sessions = self.session_commands.domain.clone();
+        let host = self.archive_host();
+        let lsp = self.project_lsp();
+        let workspace_id = workspace_id.to_owned();
+        self.session_commands
+            .run_thread_lifecycle_operation(async move {
+                let archived = sessions
+                    .archive_project(
+                        &workspace_id,
+                        &host.domain(),
+                        &host,
+                        super::super::ARCHIVE_TREE_SETTLE_TIMEOUT,
+                    )
+                    .await?;
+                if let Some(project) = &archived {
+                    lsp.forget_project_lsp_probe(project).await;
+                }
+                Ok(archived)
+            })
+            .await
+    }
+}
+
+impl super::super::WorkspaceServices {
     /// The retained lifecycle worker owns this mutation through durable write and event publication,
     /// even if its original caller is cancelled between those two phases.
     async fn prepare_standalone_workspace_owned(
@@ -192,15 +223,13 @@ impl StudioRuntime {
         root: Option<std::path::PathBuf>,
     ) -> Result<WorkspaceRecord> {
         let published = self
-            .workspaces
             .directory_state
             .project_snapshot()
             .await
             .into_iter()
             .find(|project| project.kind == WorkspaceKind::Standalone);
         let canonical = published.is_none().then(|| {
-            self.store
-                .product()
+            self.storage
                 .workspaces()
                 .entries()
                 .into_iter()
@@ -245,8 +274,7 @@ impl StudioRuntime {
             // A cancelled earlier command may have durably written workspaces.toml without
             // publishing its directory event. Replay the exact canonical entry: persistence is
             // content-idempotent, while the missing in-memory projection and revision are repaired.
-            self.workspaces
-                .directory_state
+            self.directory_state
                 .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                     id: entry.id,
                     kind: entry.kind,
@@ -262,10 +290,7 @@ impl StudioRuntime {
             return Ok(project);
         }
         ensure!(
-            self.workspaces
-                .find_project_record(&path, None)
-                .await?
-                .is_none(),
+            self.find_project_record(&path, None).await?.is_none(),
             "the standalone directory already belongs to a user project"
         );
         let now = crate::studio::unix_seconds();
@@ -277,8 +302,7 @@ impl StudioRuntime {
             ssh_alias: None,
             updated_at: now,
         };
-        self.workspaces
-            .directory_state
+        self.directory_state
             .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                 id: project.id.clone(),
                 kind: project.kind,
@@ -295,15 +319,13 @@ impl StudioRuntime {
     }
 
     /// Renames the project label without changing its filesystem identity.
-    pub async fn rename_project(&self, id: &str, name: &str) -> Result<WorkspaceRecord> {
-        let _guard = self.sessions().lifecycle_lock().lock().await;
+    async fn rename_project(&self, id: &str, name: &str) -> Result<WorkspaceRecord> {
         let name = name.trim();
         anyhow::ensure!(
             !name.is_empty() && name.chars().count() <= 80,
             "project name must contain 1 to 80 characters"
         );
         let mut project = self
-            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -315,16 +337,14 @@ impl StudioRuntime {
             "the standalone workspace cannot be renamed"
         );
         let existing = self
-            .store
-            .product()
+            .storage
             .workspaces()
             .get(id)
             .context("Project directory entry not found")?;
         project.name = name.to_string();
         let now = crate::studio::unix_seconds();
         project.updated_at = now;
-        self.workspaces
-            .directory_state
+        self.directory_state
             .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                 id: project.id.clone(),
                 kind: project.kind,
@@ -338,189 +358,6 @@ impl StudioRuntime {
             }))
             .await?;
         Ok(project)
-    }
-
-    pub async fn archive_project(&self, workspace_id: &str) -> Result<Option<WorkspaceRecord>> {
-        let runtime = self.clone();
-        let workspace_id = workspace_id.to_owned();
-        self.run_thread_lifecycle_operation(async move {
-            runtime.archive_project_owned(&workspace_id).await
-        })
-        .await
-    }
-
-    /// The retained archive worker owns lifecycle admission throughout this operation.
-    async fn archive_project_owned(&self, workspace_id: &str) -> Result<Option<WorkspaceRecord>> {
-        ensure!(
-            !self
-                .workspaces
-                .directory_state
-                .project_snapshot()
-                .await
-                .iter()
-                .any(|project| project.id == workspace_id
-                    && project.kind == WorkspaceKind::Standalone),
-            "the standalone workspace cannot be archived"
-        );
-        let threads = self.load_project_archive_scope(workspace_id)?;
-        let has_pending_archive = self
-            .store
-            .thread_archive(&ArchiveScope::Workspace(workspace_id.into()))
-            .await?
-            .is_some_and(|operation| operation.phase != ArchivePhase::Published);
-        let Some(project) = self
-            .workspaces
-            .directory_state
-            .project_snapshot()
-            .await
-            .into_iter()
-            .find(|project| project.id == workspace_id)
-            .or_else(|| {
-                // workspaces.toml is written before catalog.toml. If the latter failed (including
-                // across restart), the canonical closed Project must still allow finishing its
-                // active catalog rows; absence from the open-project projection is not completion.
-                (has_pending_archive || threads.iter().any(|thread| !thread.session.archived))
-                    .then(|| {
-                        self.store
-                            .product()
-                            .workspaces()
-                            .get(workspace_id)
-                            .map(|entry| entry.project())
-                    })
-                    .flatten()
-            })
-        else {
-            return Ok(None);
-        };
-        let mut roots = threads
-            .iter()
-            .filter(|thread| thread.parent_thread_id.is_none())
-            .map(|thread| thread.agent.thread_id.clone())
-            .collect::<Vec<_>>();
-        // New ACP roots cannot publish an Agent reference until the peer returns its ID.
-        // Capture their real original owner under the same lifecycle admission boundary.
-        let mut acp_owners = std::collections::BTreeMap::new();
-        for session in self.session_commands.domain.table().resident_sessions() {
-            for root in session.acp_roots_for_workspace(workspace_id) {
-                roots.push(root.clone());
-                acp_owners.insert(root, session.clone());
-            }
-        }
-        roots.sort();
-        roots.dedup();
-        // Project archives still reject active work; they do not interrupt an active Turn.
-        for thread in &threads {
-            if !thread.session.archived && self.thread_is_busy(&thread.agent.thread_id).await? {
-                bail!("project has an active turn");
-            }
-        }
-        let mut scopes = Vec::new();
-        for root in &roots {
-            let session = match acp_owners.get(root) {
-                Some(session) => session.clone(),
-                None => self.session_for_roots(std::slice::from_ref(root))?,
-            };
-            let scope = session.seal_archive_scope(std::slice::from_ref(root))?;
-            scopes.push((session, scope));
-        }
-        let admitted = scopes
-            .iter()
-            .flat_map(|(_, scope)| scope.preparation_identities(workspace_id))
-            .collect::<Vec<_>>();
-        let mut admitted_ids = scopes
-            .iter()
-            .flat_map(|(_, scope)| scope.thread_ids())
-            .collect::<Vec<_>>();
-        admitted_ids.extend(threads.iter().map(|thread| thread.agent.thread_id.clone()));
-        let mut pipeline = super::settlement::TreeSettlementPipeline::pin(self, admitted_ids);
-        let frozen = self
-            .freeze_thread_archive(
-                ArchiveScope::Workspace(workspace_id.into()),
-                &threads,
-                &admitted,
-            )
-            .await?;
-        pipeline.extend_ids(frozen.thread_ids());
-        for (_, scope) in &scopes {
-            scope.cancel_preparations();
-        }
-        pipeline
-            .cancel_titles(self, ThreadTitleCancellationCause::ProjectArchive)
-            .await;
-        pipeline
-            .join_scopes(&scopes, "project archive preparations did not join")
-            .await?;
-        let threads = self.load_project_archive_scope(workspace_id)?;
-        pipeline.ensure_frozen(
-            threads.iter().map(|thread| thread.agent.thread_id.as_str()),
-            "project archive member has no frozen preparation responsibility",
-        )?;
-        let thread_ids = threads
-            .iter()
-            .map(|thread| thread.agent.thread_id.clone())
-            .collect::<Vec<_>>();
-        let active_threads = threads
-            .iter()
-            .filter(|thread| !thread.session.archived)
-            .collect::<Vec<_>>();
-        for thread in &active_threads {
-            match self.thread_is_busy(&thread.agent.thread_id).await {
-                Ok(false) => {}
-                Ok(true) => {
-                    bail!("project has an active turn");
-                }
-                Err(error) => {
-                    return Err(error);
-                }
-            }
-        }
-        let mut archive = self
-            .freeze_thread_archive(
-                ArchiveScope::Workspace(workspace_id.into()),
-                &threads,
-                &admitted,
-            )
-            .await?;
-        for thread_id in &thread_ids {
-            self.title_tasks
-                .cancel(thread_id, ThreadTitleCancellationCause::ProjectArchive)
-                .await;
-        }
-        // Reuse Saved/Cleaned ACKs without creating a new cold writer or rebuilding cleaned temp.
-        self.finish_sealed_archive(&mut archive, &thread_ids)
-            .await?;
-        self.workspaces
-            .directory_state
-            .commit_directory(DirectoryDelta {
-                project_removals: vec![ProjectRemoval {
-                    workspace_id: project.id.clone(),
-                    session_ids: threads
-                        .iter()
-                        .map(|member| member.session.session_id.clone())
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .collect(),
-                    closed_at: crate::studio::unix_seconds(),
-                }],
-                ..Default::default()
-            })
-            .await?;
-        self.archive_published(&mut archive).await?;
-        self.forget_project_lsp_probe(&project).await;
-        Ok(Some(project))
-    }
-
-    pub(in crate::studio::runtime) fn ensure_project_thread_admission_open(
-        &self,
-        workspace_id: &str,
-    ) -> Result<()> {
-        self.session_commands
-            .ensure_project_thread_admission_open(workspace_id)
-    }
-
-    fn load_project_archive_scope(&self, workspace_id: &str) -> Result<Vec<DirectoryMember>> {
-        let threads = self.store.directory_members_for_project(workspace_id)?;
-        Ok(threads)
     }
 }
 

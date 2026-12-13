@@ -310,9 +310,10 @@ impl StudioRuntime {
             .await
             .map_err(|error| anyhow::anyhow!(error))?;
         let canonical_path = workspace.canonical_path().to_string();
-        let _guard = self.sessions().lifecycle_lock().lock().await;
-        self.workspaces
-            .commit_remote_project(alias, canonical_path)
+        self.sessions()
+            .serialize_directory_change(
+                self.workspaces.commit_remote_project(alias, canonical_path),
+            )
             .await
     }
 }

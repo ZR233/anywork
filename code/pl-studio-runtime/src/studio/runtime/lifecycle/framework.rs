@@ -4,20 +4,7 @@ use super::super::StudioRuntime;
 use super::super::background_task;
 
 impl StudioRuntime {
-    pub(in crate::studio::runtime) fn check_thread_read_access(
-        &self,
-        thread: &crate::Thread,
-    ) -> Result<()> {
-        self.session_commands.check_thread_read_access(thread)
-    }
-
-    pub(in crate::studio::runtime) fn check_thread_execution_access(
-        &self,
-        thread: &crate::Thread,
-    ) -> Result<()> {
-        self.session_commands.check_thread_execution_access(thread)
-    }
-
+    #[cfg(test)]
     pub(in crate::studio::runtime) async fn verify_thread_execution_preparation(
         &self,
         thread: &crate::Thread,
@@ -42,8 +29,12 @@ impl StudioRuntime {
 impl StudioRuntime {
     /// A join error is diagnostic; the original task is no longer running.
     pub(super) async fn finish_thread_lifecycle(&self) -> Result<()> {
-        let lifecycle = background_task::finish(&self.lifecycle.thread_lifecycle_task).await;
-        self.lifecycle.thread_lifecycle_task.lock().await.take();
+        let lifecycle = background_task::finish(&self.session_commands.thread_lifecycle_task).await;
+        self.session_commands
+            .thread_lifecycle_task
+            .lock()
+            .await
+            .take();
         lifecycle.context("failed to join Thread lifecycle operation")
     }
 

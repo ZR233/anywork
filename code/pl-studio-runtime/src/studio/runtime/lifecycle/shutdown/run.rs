@@ -48,11 +48,6 @@ impl StudioRuntime {
         self.sessions().seal_admission();
     }
 
-    /// Whether this runtime has committed to shutdown (one-way latch).
-    pub(crate) fn shutdown_committed(&self) -> bool {
-        self.sessions().shutdown_committed()
-    }
-
     /// 订阅关机阶段进度；通道随 runtime 共享，并发 shutdown 共享同一次序列。
     pub async fn subscribe_shutdown_progress(
         &self,
@@ -197,7 +192,7 @@ impl ShutdownRun {
         let job = tokio::spawn(
             async move {
                 let guard = budget
-                    .wait(None, runtime.sessions().lifecycle_lock().lock())
+                    .wait(None, runtime.sessions().wait_for_lifecycle())
                     .await;
                 let Some(_lifecycle_guard) = guard else {
                     return StudioShutdownReport::deadline_exceeded(

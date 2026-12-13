@@ -38,7 +38,12 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
     );
 
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while runtime.thread_is_busy(first.thread_id.as_str()).await? {
+        while runtime
+            .session_commands
+            .domain
+            .thread_is_busy(first.thread_id.as_str())
+            .await?
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())

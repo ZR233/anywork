@@ -151,6 +151,10 @@ impl super::super::SessionCommandOwner {
 }
 
 impl WorkspaceRecovery {
+    pub(in crate::studio::runtime) fn lease(&self, owner: &str) -> Option<WorktreeLease> {
+        self.worktrees.get(owner)
+    }
+
     pub(in crate::studio::runtime) async fn append_worktree_recovery_issues(
         &self,
         recovery_issues: &mut Vec<StudioRecoveryIssue>,
@@ -392,24 +396,30 @@ impl StudioRuntime {
         owner_thread_id: &str,
         expected_lease_revision: u64,
     ) -> Result<()> {
-        let runtime = self.clone();
+        let workspace = self.workspaces.workspace_recovery.clone();
+        let reads = self.session_commands.reads.clone();
         let owner_thread_id = owner_thread_id.to_owned();
-        self.run_thread_lifecycle_operation(async move {
-            runtime
-                .cleanup_preserved_worktree_owned(
-                    owner_kind,
-                    &owner_thread_id,
-                    expected_lease_revision,
-                )
-                .await
-        })
-        .await
+        self.session_commands
+            .run_thread_lifecycle_operation(async move {
+                workspace
+                    .cleanup_preserved_worktree_owned(
+                        &reads,
+                        owner_kind,
+                        &owner_thread_id,
+                        expected_lease_revision,
+                    )
+                    .await
+            })
+            .await
     }
+}
 
+impl WorkspaceRecovery {
     /// The retained lifecycle worker owns admission and the owner guard through every flush/Git
     /// await. Dropping the public waiter cannot abandon an admitted cleanupRequested lease.
     async fn cleanup_preserved_worktree_owned(
         &self,
+        reads: &super::super::SessionReadOwner,
         owner_kind: StudioRecoveryWorktreeOwner,
         owner_thread_id: &str,
         expected_lease_revision: u64,
@@ -419,7 +429,7 @@ impl StudioRuntime {
         // per-Thread operation guard. Both are taken here in the same order archiving uses (lifecycle
         // first), so a cleanup can neither race a restore that revives the Thread and reuses the site
         // nor an activation that is already running in it.
-        let _operation = self
+        let _operation = reads
             .require_session(owner_thread_id)?
             .agent_operation(owner_thread_id)
             .await;
@@ -427,7 +437,6 @@ impl StudioRuntime {
         // stale, and every check below must run against the state that is true while nothing else can
         // change it.
         let lease = self
-            .workspaces
             .worktrees
             .get(owner_thread_id)
             .ok_or_else(|| anyhow::anyhow!("worktree lease does not exist"))?;
@@ -437,7 +446,7 @@ impl StudioRuntime {
         );
         // 创建中的 lease 属于进程内正在进行的创建，陈旧卡片不得删除它。
         anyhow::ensure!(
-            !self.workspaces.worktrees.is_creating(owner_thread_id),
+            !self.worktrees.is_creating(owner_thread_id),
             "worktree lease is still being created"
         );
         anyhow::ensure!(
@@ -455,14 +464,14 @@ impl StudioRuntime {
         // eligible for explicit cleanup.
         anyhow::ensure!(
             !self
-                .workspaces
-                .workspace_recovery
                 .worktree_owner_facts(&lease.owner_thread_id)
                 .await?
                 .retained,
             "worktree lease still has retained Thread ownership"
         );
-        let owner = self.find_owned_thread(&lease.owner_thread_id)?;
+        let owner = reads
+            .canonical()
+            .find_directory_thread(&lease.owner_thread_id)?;
         if let Some(owner) = &owner {
             anyhow::ensure!(
                 lease.workspace_id == owner.workspace_id
@@ -473,8 +482,7 @@ impl StudioRuntime {
             );
         }
         let project = match self
-            .workspaces
-            .directory_state
+            .directory
             .project_snapshot()
             .await
             .into_iter()
@@ -498,7 +506,7 @@ impl StudioRuntime {
             crate::studio::worktree::workspace_preparation::resolved_project_root(&project)?;
         let (repository, manager, endpoint) =
             crate::studio::worktree::workspace_preparation::repository_manager(
-                &self.workspaces.ssh_manager,
+                &self.ssh_manager,
                 project.ssh_alias.as_deref(),
                 &project_root,
             )
@@ -518,21 +526,20 @@ impl StudioRuntime {
         );
         if let Err(error) = crate::studio::worktree::workspace_preparation::cleanup_workspace(
             &self.store,
-            &self.workspaces.worktrees,
+            &self.worktrees,
             &manager,
             lease,
             crate::agent::worktree::WorktreeCleanupPolicy::Safe,
         )
         .await
         {
-            if let Some(remaining) = self.workspaces.worktrees.get(owner_thread_id) {
+            if let Some(remaining) = self.worktrees.get(owner_thread_id) {
                 self.publish_worktree_recovery(Some("safe cleanup did not complete"), &remaining)
                     .await;
             }
             return Err(error);
         }
-        self.lifecycle
-            .recovery
+        self.recovery
             .remove_issue(&worktree_issue_id(owner_thread_id));
         Ok(())
     }
@@ -693,19 +700,6 @@ impl WorkspaceRecovery {
         ));
         self.recovery
             .update_if_current(&issue_id, Some(issue), || true);
-    }
-}
-
-impl StudioRuntime {
-    pub(in crate::studio::runtime) async fn publish_worktree_recovery(
-        &self,
-        reason: Option<&str>,
-        lease: &WorktreeLease,
-    ) {
-        self.workspaces
-            .workspace_recovery
-            .publish_worktree_recovery(reason, lease)
-            .await;
     }
 }
 

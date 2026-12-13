@@ -210,23 +210,43 @@ impl StudioRuntime {
         project: &crate::studio::WorkspaceRecord,
         operation: LspOperation,
     ) -> Result<crate::studio::thread_factory::LspHostBinding> {
-        let execution = self.project_lsp_execution(project, operation).await?;
+        let execution = self
+            .project_lsp()
+            .project_lsp_execution(project, operation)
+            .await?;
         self.session_commands
             .thread_factory
             .lsp_host_binding(&execution)
     }
 
+    pub(in crate::studio::runtime) fn project_lsp(&self) -> ProjectLsp {
+        ProjectLsp {
+            registry: self.tools.lsp.clone(),
+            state: self.tools.lsp_state.clone(),
+            ssh: self.workspaces.ssh_manager.clone(),
+            factory: self.session_commands.thread_factory.clone(),
+        }
+    }
+}
+
+pub(in crate::studio::runtime) struct ProjectLsp {
+    registry: pl_lsp::runtime::LspRuntimeRegistry,
+    state: super::LspStateRuntime,
+    ssh: Arc<pl_tool::remote::SshManager>,
+    factory: crate::studio::StudioThreadFactory,
+}
+
+impl ProjectLsp {
     pub(in crate::studio::runtime) async fn forget_project_lsp_probe(
         &self,
         project: &crate::studio::WorkspaceRecord,
     ) {
-        let _command = self.tools.lsp_state.command().await;
+        let _command = self.state.command().await;
         if let Ok(execution) = self
             .project_lsp_execution(project, LspOperation::Reset)
             .await
         {
-            self.tools
-                .lsp
+            self.registry
                 .forget_workspace_probe(execution.executor(), Path::new(execution.root()))
                 .await;
         }
@@ -239,29 +259,23 @@ impl StudioRuntime {
     ) -> Result<WorkspaceExecutionBinding> {
         Ok(match &project.ssh_alias {
             Some(alias) if matches!(operation, LspOperation::Reset) => {
-                self.workspaces
-                    .ssh_manager
+                self.ssh
                     .active_workspace_binding(alias, project.path.clone())
                     .await?
                     .execution
             }
             Some(alias) => {
-                self.workspaces
-                    .ssh_manager
+                self.ssh
                     .open_workspace_binding(alias, project.path.clone())
                     .await?
                     .execution
             }
             None => {
                 let identity = self
-                    .session_commands
-                    .thread_factory
+                    .factory
                     .resolve_workspace_identity(project, Path::new(&project.path))
                     .await?;
-                WorkspaceExecutionBinding::new(
-                    self.session_commands.thread_factory.local_executor(),
-                    &identity.root,
-                )?
+                WorkspaceExecutionBinding::new(self.factory.local_executor(), &identity.root)?
             }
         })
     }

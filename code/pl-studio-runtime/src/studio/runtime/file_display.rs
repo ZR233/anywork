@@ -41,29 +41,67 @@ pub(super) fn program_display_id(call_id: &str) -> String {
     )
 }
 
+/// Borrow the original workspace and its read lease for one file operation.
+/// A display request cannot activate a session or acquire a new connection.
+struct DisplayFiles<'a> {
+    reads: &'a super::SessionReadOwner,
+    factory: &'a crate::studio::StudioThreadFactory,
+    mounts: &'a pl_remote_mount::Mounts,
+}
+
 impl StudioRuntime {
+    fn display_files(&self) -> DisplayFiles<'_> {
+        DisplayFiles {
+            reads: &self.session_commands.reads,
+            factory: &self.session_commands.thread_factory,
+            mounts: &self.workspaces.remote_mounts,
+        }
+    }
+
+    /// Reads an authoritative host-persisted ACP file display receipt as JSON.
+    pub async fn read_acp_file_display(
+        &self,
+        thread_id: String,
+        display_id: String,
+    ) -> Result<Option<String>> {
+        self.display_files()
+            .read_acp_file_display(thread_id, display_id)
+            .await
+    }
+
+    /// Saves one published item to an already confirmed device-local destination.
+    /// The observer receives cumulative staged bytes and the acknowledged pause state.
+    pub async fn download_display_file(
+        &self,
+        request: DisplayDownloadRequest,
+        pause: watch::Receiver<bool>,
+        cancel: CancellationToken,
+        progress: impl FnMut(u64, bool) + Send,
+    ) -> Result<DisplayDownloadOutcome> {
+        self.display_files()
+            .download_display_file(request, pause, cancel, progress)
+            .await
+    }
+}
+
+impl DisplayFiles<'_> {
     fn ensure_acp_display_read_access(&self, thread_id: &str) -> Result<()> {
-        let member = match self
-            .workspaces
-            .directory_state
-            .directory_member(thread_id)?
-        {
+        let member = match self.reads.domain.published_member(thread_id)? {
             Some(member) => Some(member),
-            None => self.store.directory_member(thread_id)?,
+            None => self.reads.store.directory_member(thread_id)?,
         }
         .ok_or_else(|| crate::StudioError::not_found("session"))?;
         ensure!(
             matches!(member.agent.backend, crate::AgentBackend::Acp { .. }),
             "Session is not an ACP thread"
         );
-        self.lifecycle
-            .recovery
+        self.reads
             .ensure_member_read_access(thread_id, &member.session.workspace_id)?;
         Ok(())
     }
 
     /// Reads an authoritative host-persisted ACP file display receipt as JSON.
-    pub async fn read_acp_file_display(
+    async fn read_acp_file_display(
         &self,
         thread_id: String,
         display_id: String,
@@ -83,6 +121,7 @@ impl StudioRuntime {
         use base64::Engine as _;
         let Some(encoded) = display_id.strip_prefix(PROGRAM_DISPLAY_PREFIX) else {
             return self
+                .reads
                 .store
                 .acp_file_displays()
                 .load_receipt(thread_id, display_id)
@@ -94,7 +133,7 @@ impl StudioRuntime {
         );
         let call_id =
             String::from_utf8(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?)?;
-        if let Some(session) = self.session_of(thread_id)
+        if let Some(session) = self.reads.session_of(thread_id)
             && let Some(resources) = session.resident_acp(thread_id)?
             && let Some(owner) = resources.program_owner.get()
             && let Some(delivery) =
@@ -104,10 +143,10 @@ impl StudioRuntime {
         {
             return saved_file_display_receipt(delivery.output.details()).map_err(Into::into);
         }
-        let reader = self.store.open_history_reader(thread_id).await?;
+        let reader = self.reads.store.open_history_reader(thread_id).await?;
         let delivery = crate::studio::storage::tool_task::read_by_call(
             &reader,
-            &self.store.product().session_resources(thread_id)?,
+            &self.reads.store.product().session_resources(thread_id)?,
             &call_id,
         )
         .await?
@@ -121,7 +160,7 @@ impl StudioRuntime {
 
     /// Saves one published item to an already confirmed device-local destination.
     /// The observer receives cumulative staged bytes and the acknowledged pause state.
-    pub async fn download_display_file(
+    async fn download_display_file(
         &self,
         request: DisplayDownloadRequest,
         pause: watch::Receiver<bool>,
@@ -178,7 +217,7 @@ impl StudioRuntime {
         Ok(DisplayDownloadOutcome::Saved)
     }
 
-    pub(super) async fn display_download_target(
+    async fn display_download_target(
         &self,
         thread_id: &str,
         item_id: &str,
@@ -202,11 +241,13 @@ impl StudioRuntime {
         let call_id = order::business_id("tool", item_id)
             .or_else(|| item_id.strip_prefix("call:").filter(|id| !id.is_empty()))
             .context("Invalid file display identity")?;
-        let thread = self.read_protocol_thread(thread_id).await?;
-        self.check_thread_read_access(&thread)?;
+        let thread = self.reads.read_protocol_thread(thread_id).await?;
+        self.reads
+            .ensure_member_read_access(&thread.id, &thread.workspace_id)?;
         // Inspect live and pending deliveries before History. The reliable writer commits
         // each original before releasing its pending effect.
         if let Some(handle) = self
+            .reads
             .session_of(thread_id)
             .and_then(|session| session.observed_thread(thread_id))
         {
@@ -221,7 +262,7 @@ impl StudioRuntime {
                 return deferred_target(delivery.output.details(), index);
             }
         }
-        let reader = self.store.open_history_reader(thread_id).await?;
+        let reader = self.reads.store.open_history_reader(thread_id).await?;
         let result = async {
             if let Some(event) = reader
                 .original_for_entity(
@@ -240,7 +281,7 @@ impl StudioRuntime {
                         && event.tool_name.as_deref() == Some(TOOL_SHOW_FILES),
                     "Item is not a completed file display"
                 );
-                let resources = self.store.product().session_resources(thread_id)?;
+                let resources = self.reads.store.product().session_resources(thread_id)?;
                 let details = if let Some(task) =
                     crate::studio::storage::tool_task::read_by_call(&reader, &resources, call_id)
                         .await?
@@ -285,16 +326,15 @@ impl StudioRuntime {
     }
 
     fn workspace_file_binding(&self, thread_id: &str) -> Result<DisplayFileBinding> {
-        if let Some((session, agent)) = self.workspaces.directory_state.directory_facts(thread_id)
+        if let Some((session, agent)) = self.reads.domain.published_facts(thread_id)
             && matches!(agent.backend, crate::AgentBackend::Acp { .. })
         {
             let session_id = crate::SessionId::new(session.session_id)
                 .map_err(|_| anyhow::anyhow!("Original SSH workspace is unavailable"))?;
             let owner = self
-                .session_commands
+                .reads
                 .domain
-                .table()
-                .get(&session_id)
+                .resident_session(&session_id)
                 .context("Original SSH workspace is unavailable")?;
             let resources = owner
                 .resident_acp(thread_id)?
@@ -324,8 +364,7 @@ impl StudioRuntime {
             });
         }
         let binding = self
-            .session_commands
-            .thread_factory
+            .factory
             .binding_snapshot(thread_id)
             .context("Original SSH workspace is unavailable")?;
         let _guard = binding.lifetime.qualification_guard();
@@ -354,7 +393,7 @@ impl StudioRuntime {
         } else {
             ensure!(binding.ssh_profile.is_none(), "SSH disconnected");
             ExecutorWorkspaceFileBackend::new(
-                self.session_commands.thread_factory.local_executor(),
+                self.factory.local_executor(),
                 binding
                     .workspace
                     .root()

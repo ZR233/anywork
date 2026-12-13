@@ -701,7 +701,7 @@ impl StudioRuntime {
             stage_order::MODEL_CATALOG,
             "modelCatalog",
             None,
-            |runtime| async move { runtime.stop_model_catalog_probes().await },
+            |runtime| async move { runtime.catalog.models.stop().await },
         ));
         independent.push(self.stage_branch(
             budget.clone(),

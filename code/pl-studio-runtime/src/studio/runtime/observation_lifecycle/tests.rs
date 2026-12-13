@@ -177,7 +177,7 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
     let (tools, recovery, catalogs) = tokio::join!(
         host.runtime.stop_tool_refresh(),
         host.runtime.stop_recovery_scan(),
-        host.runtime.stop_model_catalog_probes(),
+        host.runtime.catalog.models.stop(),
     );
     tools?;
     recovery?;

@@ -1,5 +1,8 @@
 //! Product Mode changes are a single idle core transaction followed by directory projection.
-use super::StudioRuntime;
+use super::{
+    StudioRuntime,
+    command_receipts::{command_receipt, resource_stamp},
+};
 use crate::instruction::INSTRUCTIONS_EXTENSION;
 use crate::mode::SavedThreadModeExt;
 use crate::mode::{MODE_EXTENSION, RegisteredThreadMode, ThreadModeId};
@@ -28,32 +31,40 @@ impl StudioRuntime {
         mode_id: ThreadModeId,
     ) -> Result<crate::ThreadModeCommandReply> {
         Self::validate_operation_id(&operation_id)?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
-        let record = self.read_owned_thread(thread_id).await?;
+        self.session_commands
+            .set_thread_mode(operation_id, thread_id, mode_id, &self.tools.rejected_tools)
+            .await
+    }
+}
+
+impl super::SessionCommandOwner {
+    async fn set_thread_mode(
+        self: &std::sync::Arc<Self>,
+        operation_id: String,
+        thread_id: &str,
+        mode_id: ThreadModeId,
+        rejected: &super::rejected_tools::RejectedToolOwners,
+    ) -> Result<crate::ThreadModeCommandReply> {
+        anyhow::ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
+        let record = self.reads.canonical().require_directory_thread(thread_id)?;
         anyhow::ensure!(
             record.parent_thread_id.is_none(),
             "only a root Thread can change mode"
         );
         let mode = self
-            .catalog
-            .thread_modes
+            .thread_factory
+            .thread_modes()
             .snapshot()
             .mode(&mode_id)
             .context("selected Thread Mode is unavailable")?;
-        let (config, settings_revision) = self.config_runtime.native_configuration()?;
+        let (config, settings_revision) = self.reads.config.native_configuration()?;
         let model = config.mode_model_route(&mode_id)?.clone();
-        let thread = self.ensure_thread_owner(thread_id).await?;
-        let session = self.require_session(thread_id)?;
-        let agent = tokio::select! {
-            biased;
-            () = self.sessions().closing() => return Err(any_agent::thread::ThreadError::Closed.into()),
-            guard = session.agent_operation(thread_id) => guard,
-        };
-        self.validate_prompt_owner(thread_id, &session, &thread)?;
-        let (gate, cancellation) = self
-            .session_commands
-            .thread_factory
-            .tool_operation(thread_id)?;
+        let super::session_command::NativeUpdate {
+            thread,
+            session,
+            permit: agent,
+        } = self.admit_native_update(thread_id).await?;
+        let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),
@@ -68,7 +79,7 @@ impl StudioRuntime {
             &config,
             model,
             changed_at,
-            self.instructions(),
+            self.thread_factory.instructions(),
         )?;
         let prepared = PreparedModeInstallation {
             application,
@@ -76,11 +87,12 @@ impl StudioRuntime {
         };
         let update = tokio::select! {
             biased;
-            () = self.sessions().closing() => return Err(any_agent::thread::ThreadError::Closed.into()),
+            () = self.domain.closing() => return Err(any_agent::thread::ThreadError::Closed.into()),
             update = self.prepare_mode_bundle(thread_id, &thread, &state, &mode_id, prepared, cancellation) => update?,
         };
-        self.validate_prompt_owner(thread_id, &session, &thread)?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
+        self.domain
+            .validate_prompt_owner(thread_id, &session, &thread)?;
+        anyhow::ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
         let operation = format!("reconfigure Mode {mode_id} for Thread {thread_id}");
         let completion = ModeCompletion {
             operation_id,
@@ -90,30 +102,27 @@ impl StudioRuntime {
             _agent: agent,
             _installation,
         };
-        self.install_thread_mode(thread, update, operation, completion)
+        self.install_thread_mode(thread, update, operation, completion, rejected)
             .await
     }
 
     async fn install_thread_mode(
-        &self,
+        self: &std::sync::Arc<Self>,
         thread: AgentHost,
         update: RuntimeBundle,
         operation: String,
         completion: ModeCompletion,
+        rejected: &super::rejected_tools::RejectedToolOwners,
     ) -> Result<crate::ThreadModeCommandReply> {
         let runtime = self.clone();
         let thread_id = completion.thread_id.clone();
-        let result = self
-            .tools
-            .rejected_tools
+        let result = rejected
             .reconfigure(thread, update, operation, move |committed| async move {
                 runtime.complete_thread_mode(committed, completion).await
             })
             .await;
         if result.is_err() {
-            self.session_commands
-                .thread_factory
-                .retry_tool_refresh(&thread_id);
+            self.thread_factory.retry_tool_refresh(&thread_id);
         }
         result
     }
@@ -132,24 +141,24 @@ impl StudioRuntime {
             application,
         } = prepared.application;
         let configuration = NativeModelConfiguration::resolve(
-            &self.config_runtime,
+            &self.reads.config,
             &candidate,
             self.store.location_resolver(thread_id),
-            &self.catalog.thread_modes,
-            self.session_commands.thread_factory.instructions().clone(),
+            self.thread_factory.thread_modes(),
+            self.thread_factory.instructions().clone(),
         )?;
-        if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
+        if self.reads.config.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());
         }
         let desired = format!("mode:{mode_id}:{}", configuration.desired()).into();
-        let session = self.require_session(thread_id)?;
+        let session = self.reads.require_session(thread_id)?;
         let mut update = configuration
             .prepare_bundle(
                 NativeBundleOwner {
                     id: thread_id,
                     session: &session,
-                    factory: &self.session_commands.thread_factory,
-                    config: &self.config_runtime,
+                    factory: &self.thread_factory,
+                    config: &self.reads.config,
                     thread,
                     snapshot: &candidate,
                     bot_tools_enabled: None,
@@ -186,24 +195,21 @@ impl StudioRuntime {
             _agent,
             _installation,
         } = completion;
-        self.session_commands
-            .thread_factory
-            .notify_lsp_binding_changed();
+        self.thread_factory.notify_lsp_binding_changed();
         // The projection owner records this committed Mode before awaiting persistence.
         let directory_commit = self
-            .workspaces
-            .directory_state
+            .directory
             .commit_observed_thread_mode(&thread_id, mode_id, changed_at)
             .await;
         let result = directory_commit
             .context("directory Mode fact is retained by write-behind for persistence retry")
-            .map(|directory_commit| self.thread_directory_stamp(directory_commit.revision))
+            .map(|directory_commit| resource_stamp(self.domain.owner_epoch(), "thread-directory",directory_commit.revision))
             .map(|directory_stamp| crate::ThreadModeCommandReply {
-                receipt: self.command_receipt(
+                receipt: command_receipt(
                     operation_id,
                     true,
                     vec![
-                        self.resource_stamp(format!("thread-state:{thread_id}"), committed.commit_sequence),
+                        resource_stamp(self.domain.owner_epoch(), format!("thread-state:{thread_id}"), committed.commit_sequence),
                         directory_stamp,
                     ],
                     crate::CommandEffectPoint::Immediate,

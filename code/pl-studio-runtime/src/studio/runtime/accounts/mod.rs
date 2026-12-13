@@ -14,7 +14,11 @@ use super::StudioRuntime;
 use anyhow::Result;
 
 impl super::AccountServices {
-    fn resource_stamp(&self, key: impl Into<String>, revision: u64) -> crate::ResourceStamp {
+    pub(super) fn resource_stamp(
+        &self,
+        key: impl Into<String>,
+        revision: u64,
+    ) -> crate::ResourceStamp {
         super::command_receipts::resource_stamp(&self.owner_epoch, key, revision)
     }
 

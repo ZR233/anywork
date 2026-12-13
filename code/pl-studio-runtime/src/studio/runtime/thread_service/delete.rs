@@ -40,7 +40,7 @@ impl StudioRuntime {
         };
         let span =
             tracing::info_span!("permanent_delete", deletion_id = %operation_id, root = %thread_id);
-        self.run_thread_lifecycle_operation(async move {
+        self.session_commands.run_thread_lifecycle_operation(async move {
             let started = std::time::Instant::now();
             match sessions.delete_thread(operation_id, thread_id.clone(), &host.archive.domain(),
                 &host, &statistics, ARCHIVE_TREE_SETTLE_TIMEOUT).await {

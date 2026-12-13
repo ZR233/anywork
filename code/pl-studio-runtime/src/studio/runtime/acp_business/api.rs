@@ -6,6 +6,7 @@ use crate::{AcpSessionReference, AgentBackend};
 use anyhow::{Context, Result, ensure};
 use pl_acp::session as sdk;
 
+mod commands;
 mod composer;
 pub use composer::PreparedAcpComposer;
 mod open;
@@ -346,20 +347,9 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
     ) -> Result<AcpSessionObservation> {
-        let resources = self.business_resources(&target)?;
-        let (observer, _) = resources
-            .session()?
-            .attach_parked()
-            .map_err(projection::failure)?
-            .context("ACP observation is already claimed")?;
-        let active_skills = resources.observe_active_skills();
-        Ok(AcpSessionObservation::new(
-            observer,
-            resources.completion.clone(),
-            resources.subscribe_workflow(),
-            resources.program_owner.clone(),
-            active_skills,
-        ))
+        self.session_commands
+            .take_started_acp_observation(target)
+            .await
     }
 
     pub async fn open_acp_session(&self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {
@@ -368,90 +358,14 @@ impl StudioRuntime {
             .await
     }
 
-    fn business_resources(
-        &self,
-        target: &AcpSessionTarget,
-    ) -> Result<Arc<AcpResources>, AcpBusinessFailure> {
-        self.session_commands.reads.business_resources(target)
-    }
-
-    async fn acp_child_publication(
-        &self,
-        target: &AcpSessionTarget,
-        resources: &AcpResources,
-    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, AcpBusinessFailure> {
-        let (_, member) = self
-            .workspaces
-            .directory_state
-            .directory_facts(&target.thread_id)
-            .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
-        if member.is_root_agent() {
-            return Ok(None);
-        }
-        let guard = resources
-            .try_hold_prompt_publication()
-            .map_err(projection::failure)?;
-        // Resolve again under the publication permit: the first lookup may predate the
-        // temporary close seal, and a committed close survives a failed publication.
-        self.business_resources(target)?;
-        self.session_commands
-            .ensure_acp_input_not_explicitly_closed(&target.thread_id)
-            .await?;
-        Ok(Some(guard))
-    }
-
     pub async fn prompt_acp_session(
         &self,
         target: AcpSessionTarget,
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        let _publication = self.acp_child_publication(&target, &resources).await?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        if !resources.association_published().await {
-            return Err(projection::failure(sdk::Error::NotReady));
-        }
-        let first = self.session_commands.acp_first_prompt_reference(&target);
-        let Some(reference) = first else {
-            return submit_acp_prompt(&resources, AcpPrompt::User(content))
-                .await
-                .map(projection::run);
-        };
-        let events = self.workspaces.directory_state.clone();
-        // The lifecycle worker owns first-input admission and its fallback label
-        // even if the caller stops waiting.
-        self.run_thread_lifecycle_operation(async move {
-            let title_prompt = content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text(text) => Some(text.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let result = submit_acp_prompt(&resources, AcpPrompt::User(content)).await;
-            if result.is_ok() {
-                record_acp_prompt_title(
-                    &resources,
-                    &events,
-                    &target,
-                    Some(reference),
-                    &title_prompt,
-                )
-                .await;
-            }
-            Ok(result.map(projection::run))
-        })
-        .await
-        .map_err(|error| {
-            if self.shutdown_committed() {
-                projection::failure(sdk::Error::Closed)
-            } else {
-                projection::preparation(&error.to_string())
-            }
-        })?
+        self.session_commands
+            .prompt_acp_session(target, content)
+            .await
     }
 
     pub async fn replace_acp_session(
@@ -460,95 +374,52 @@ impl StudioRuntime {
         run: AcpRunId,
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        let _publication = self.acp_child_publication(&target, &resources).await?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        submit_acp_prompt(&resources, AcpPrompt::Replace { content, run })
+        self.session_commands
+            .replace_acp_session(target, run, content)
             .await
-            .map(projection::run)
     }
+
     pub async fn interrupt_acp_session(
         &self,
         target: AcpSessionTarget,
         run: AcpRunId,
     ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        resources
-            .interrupt_run(sdk::RunId {
-                instance: run.instance,
-                sequence: run.sequence,
-            })
+        self.session_commands
+            .interrupt_acp_session(target, run)
             .await
-            .map_err(projection::failure)
     }
+
     pub async fn configure_acp_session(
         &self,
         target: AcpSessionTarget,
         id: SessionConfigId,
         value: SessionConfigOptionValue,
     ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        let _publication = self.acp_child_publication(&target, &resources).await?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .set_config(id, value)
+        self.session_commands
+            .configure_acp_session(target, id, value)
             .await
-            .map_err(projection::failure)
     }
+
     pub async fn set_acp_session_mode(
         &self,
         target: AcpSessionTarget,
         mode: SessionModeId,
     ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        let _publication = self.acp_child_publication(&target, &resources).await?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .set_mode(mode)
+        self.session_commands
+            .set_acp_session_mode(target, mode)
             .await
-            .map_err(projection::failure)
     }
+
     pub async fn set_acp_thread_mode(
         &self,
         target: AcpSessionTarget,
         mode_id: crate::mode::ThreadModeId,
     ) -> Result<AcpWorkflowStateSnapshot, AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        resources
-            .ensure_input_ready()
-            .map_err(projection::failure)?;
-        let snapshot = resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .snapshot()
+        self.session_commands
+            .set_acp_thread_mode(target, mode_id)
             .await
-            .map_err(projection::failure)?;
-        if snapshot.closing || !snapshot.ready || snapshot.active_run.is_some() {
-            return Err(projection::failure(sdk::Error::Busy));
-        }
-        let wp = resources
-            .workflow_plan
-            .get()
-            .ok_or_else(|| projection::preparation("ACP workflow owner is unavailable"))?;
-        let normalized = mode_id.legacy_builtin_replacement().unwrap_or(mode_id);
-        let catalog = self.catalog.thread_modes.snapshot();
-        let registered = catalog
-            .mode(&normalized)
-            .ok_or_else(|| projection::failure(sdk::Error::InvalidOption))?;
-        wp.set_mode(normalized, &registered)
-            .await
-            .map_err(|error| projection::preparation(&error.to_string()))
     }
+
     pub async fn answer_acp_permission(
         &self,
         target: AcpSessionTarget,
@@ -570,53 +441,17 @@ impl StudioRuntime {
             .answer_acp_host_interaction(target, interaction_id, answer)
             .await
     }
+
     pub async fn list_acp_sessions(
         &self,
         target: AcpSessionTarget,
         request: ListSessionsRequest,
     ) -> Result<ListSessionsResponse, AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        let events = &self.workspaces.directory_state;
-        let source = events
-            .directory_facts(&target.thread_id)
-            .and_then(|(_, agent)| {
-                let AgentBackend::Acp { reference } = agent.backend else {
-                    return None;
-                };
-                request
-                    .cwd
-                    .as_deref()
-                    .is_none_or(|cwd| cwd.to_str() == Some(reference.cwd.as_str()))
-                    .then_some(reference)
-            });
-        let mut response = resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .list(request)
+        self.session_commands
+            .list_acp_sessions(target, request)
             .await
-            .map_err(projection::failure)?;
-        let probe_root = self.store.product().paths().acp_probe_root();
-        let probe_root = dunce::simplified(&probe_root);
-        let paths = self.store.product().paths().clone();
-        let account_id = resources.account_summary.id.clone();
-        let probes = tokio::task::spawn_blocking(move || {
-            super::super::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)
-        })
-        .await
-        .map_err(|error| projection::preparation(&error.to_string()))?;
-        response.sessions.retain(|session| {
-            !dunce::simplified(&session.cwd).starts_with(probe_root)
-                && !probes.contains(session.session_id.0.as_ref())
-        });
-        if let Some(source) = source
-            && let Some(_gate) = resources.title_update_admission().await
-        {
-            events
-                .record_acp_list_titles(&target.thread_id, &source, &response.sessions)
-                .await;
-        }
-        Ok(response)
     }
+
     pub async fn acp_session_snapshot(
         &self,
         target: AcpSessionTarget,
@@ -626,93 +461,14 @@ impl StudioRuntime {
             .acp_session_snapshot(target)
             .await
     }
+
     pub async fn close_acp_session(&self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
-        let id = crate::SessionId::new(target.session_id)?;
-        let owner = self
-            .session_commands
-            .domain
-            .table()
-            .get(&id)
-            .context("ACP Session owner is missing")?;
-        let operation = owner.agent_operation(&target.thread_id).await;
-        let identity = owner
-            .acp_identity(&target.thread_id)
-            .context("ACP product identity is missing")?;
-        ensure!(
-            identity.agent_id.as_str() == target.agent_id && identity.session_id == id,
-            "ACP product identity is stale"
-        );
-        let resources = owner
-            .resident_acp(&target.thread_id)?
-            .context("ACP member is missing")?;
-        ensure!(
-            resources.instance == target.instance,
-            "ACP runtime generation is stale"
-        );
-        let is_root = identity.parent_agent_id.is_none();
-        let _seal = owner.seal_agent_operation(&target.thread_id);
-        drop(operation);
-        let (session_report, member_error) = if is_root {
-            let report =
-                tokio::time::timeout(AcpResources::CLOSE_OBSERVATION, owner.close_session())
-                    .await
-                    .map_err(|_| {
-                        crate::StudioError::new(
-                            crate::StudioErrorCode::Busy,
-                            "ACP Session is still closing",
-                            true,
-                        )
-                    })?;
-            (Some(report), None)
-        } else {
-            (None, owner.close(&target.thread_id).await.err())
-        };
-        if let Some(lease) = self.workspaces.worktrees.get(&target.thread_id)
-            && lease.state == crate::studio::worktree::worktree_lease::WorktreeLeaseState::Preserved
-        {
-            self.publish_worktree_recovery(Some("ACP worktree retained after close"), &lease)
-                .await;
-        }
-        let outcome = resources.outcome().await;
-        let errors = session_report
-            .iter()
-            .flat_map(|report| report.members.iter())
-            .flat_map(|member| member.errors.iter().map(|error| (&member.thread_id, error)))
-            .chain(
-                session_report
-                    .iter()
-                    .flat_map(|report| report.errors.iter())
-                    .chain(member_error.iter())
-                    .map(|error| (&target.thread_id, error)),
-            );
-        let mut owner_failures = Vec::new();
-        for (thread_id, failure) in errors {
-            if let Some(error) = failure.acp_close_error() {
-                return Err(error.clone().into());
-            }
-            owner_failures.push(AcpMemberCloseFailure {
-                thread_id: thread_id.clone(),
-                message: failure.to_string(),
-            });
-        }
-        // If a dependency prevented close admission, keep that original report.
-        // A member already admitted to close returns its typed local outcome.
-        if resources.cancellation.is_cancelled()
-            && owner_failures.is_empty()
-            && session_report
-                .as_ref()
-                .is_none_or(|report| report.succeeded())
-        {
-            outcome.require_complete()?;
-        }
-        let mut result = projection::close(outcome);
-        result.owner_failures = owner_failures;
-        Ok(result)
+        self.session_commands
+            .close_acp_session(target, &self.workspaces.workspace_recovery)
+            .await
     }
 }
 
-/// Resolves the current incarnation of an accepted member from the session table that owns it.
-/// Every lookup resolves again by target, so a replaced, sealed or closing owner is reported.
 fn resolve_business_resources(
     sessions: &crate::session::SessionTable,
     target: &AcpSessionTarget,

@@ -217,8 +217,8 @@ impl StudioRuntime {
             statistics: statistics.clone(),
         });
         let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
-            owner_epoch: owner_epoch.clone(),
             domain: session_service,
+            thread_lifecycle_task: Default::default(),
             reads: session_reads.clone(),
             directory: directory_state.clone(),
             store: store.clone(),
@@ -256,7 +256,6 @@ impl StudioRuntime {
                 recovery,
                 recovery_task: Default::default(),
                 service_stops: Default::default(),
-                thread_lifecycle_task: Default::default(),
                 shutdown_run: Default::default(),
                 early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             },
@@ -270,7 +269,7 @@ impl StudioRuntime {
                 acp_detection,
             },
             catalog: CatalogServices {
-                model_catalog_tasks: Default::default(),
+                models: super::super::model_catalog::ModelCatalog::new(config_runtime.clone()),
                 builtin_resources: builtin,
                 builtin_agents,
                 skills,

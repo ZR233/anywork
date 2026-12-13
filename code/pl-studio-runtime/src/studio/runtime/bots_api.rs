@@ -127,7 +127,7 @@ impl StudioRuntime {
             )?;
         }
         self.bots
-            .save_bot(request, &self.session_commands.owner_epoch)
+            .save_bot(request, self.owner_epoch())
             .await
             .map_err(bot_err)
     }
@@ -139,7 +139,7 @@ impl StudioRuntime {
                 request.operation_id,
                 request.bot_id,
                 request.expected_config_revision,
-                &self.session_commands.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -155,7 +155,7 @@ impl StudioRuntime {
                 request.operation_id,
                 request.name,
                 request.workspace_id,
-                &self.session_commands.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -167,11 +167,7 @@ impl StudioRuntime {
     ) -> Result<BotsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         self.bots
-            .cancel_registration(
-                request.operation_id,
-                request.attempt_id,
-                &self.session_commands.owner_epoch,
-            )
+            .cancel_registration(request.operation_id, request.attempt_id, self.owner_epoch())
             .await
             .map_err(bot_err)
     }
@@ -184,7 +180,7 @@ impl StudioRuntime {
                 request.bot_id,
                 request.expected_config_revision,
                 request.enabled,
-                &self.session_commands.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -196,11 +192,7 @@ impl StudioRuntime {
     ) -> Result<BotsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         self.bots
-            .retry_connection(
-                request.operation_id,
-                request.bot_id,
-                &self.session_commands.owner_epoch,
-            )
+            .retry_connection(request.operation_id, request.bot_id, self.owner_epoch())
             .await
             .map_err(bot_err)
     }
@@ -217,7 +209,7 @@ impl StudioRuntime {
                 request.expected_config_revision,
                 request.open_id,
                 request.trusted,
-                &self.session_commands.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -235,7 +227,7 @@ impl StudioRuntime {
                 request.expected_config_revision,
                 request.chat_id,
                 request.trusted,
-                &self.session_commands.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -276,7 +268,7 @@ impl StudioRuntime {
                 request.bot_id,
                 request.chat_id,
                 request.text,
-                &self.session_commands.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)

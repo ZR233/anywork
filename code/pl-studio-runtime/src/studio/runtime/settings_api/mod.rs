@@ -62,34 +62,15 @@ pub(crate) fn read_settings_config_state(
     })
 }
 
-impl StudioRuntime {
-    async fn with_chatgpt_account_claim<T>(
-        &self,
-        intent: &crate::AccountAuthenticationIntent,
-        account_id: &str,
-        save: impl FnOnce(Option<super::chatgpt_auth::LoginClaim>) -> Result<T>,
-    ) -> Result<T> {
-        let state = self
-            .accounts
-            .chatgpt_auth
-            .with_claim(intent, account_id, save)?;
-        if matches!(intent, crate::AccountAuthenticationIntent::ApiKey) {
-            self.accounts
-                .chatgpt_auth
-                .discard_account(account_id)
-                .await?;
-        }
-        Ok(state)
-    }
-
-    pub fn read_settings(&self) -> Result<SettingsStateResponse> {
+impl super::AccountServices {
+    pub(super) fn read_settings(&self) -> Result<SettingsStateResponse> {
         // 同一 Settings command 边界内取得配置与 ACP 投影：不会看到"提交已生效但身份未对齐"的中间态。
         // 外层是命令边界错误，内层是投影错误；两层都保留为命令错误，不丢弃任何一层。
         self.config_runtime
             .with_consistent_snapshot(|state, catalog| {
                 Ok(SettingsStateResponse {
                     config: project_settings_config(
-                        &self.accounts.acp_accounts,
+                        &self.acp_accounts,
                         state,
                         self.config_runtime.agents(),
                     )?,
@@ -98,6 +79,12 @@ impl StudioRuntime {
             })
             .map_err(anyhow::Error::from)
             .flatten()
+    }
+}
+
+impl StudioRuntime {
+    pub fn read_settings(&self) -> Result<SettingsStateResponse> {
+        self.accounts.read_settings()
     }
 
     /// Reads the canonical built-in account and model catalog.
@@ -153,8 +140,346 @@ impl StudioRuntime {
             | SettingsFieldUpdate::ProjectPinned { .. } => CommandEffectPoint::Immediate,
             _ => CommandEffectPoint::FutureSession,
         };
+        let (state, changed) = self.accounts.commit_settings_field(request.update)?;
+        if mark_skills_stale {
+            self.catalog.skills.mark_all_stale().await;
+        }
+        self.accounts
+            .settings_command_reply(request.operation_id, &state, changed, effect)
+    }
+
+    pub fn save_permission_settings(
+        &self,
+        request: UpdatePermissionSettingsRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.save_permission_settings(request)
+    }
+
+    pub async fn reload_settings(&self, expected_revision: u64) -> Result<SettingsStateResponse> {
+        self.config_runtime.reload_from_disk(expected_revision)?;
+        if !self.desktop_mount_enabled()? {
+            self.workspaces.remote_mounts.stop_all();
+        }
+        self.catalog.skills.mark_all_stale().await;
+        self.read_settings()
+    }
+
+    pub async fn create_account(
+        &self,
+        request: CreateAccountRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.create_account(request).await
+    }
+
+    /// Applies only the target model's enablement intent against the latest account.
+    pub fn set_account_model_enabled(
+        &self,
+        request: SetAccountModelEnabledRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.set_account_model_enabled(request)
+    }
+
+    /// `None` clears the override; explicit `Unknown` remains a distinct persisted intent.
+    pub fn set_account_billing_policy(
+        &self,
+        request: SetAccountBillingPolicyRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.set_account_billing_policy(request)
+    }
+
+    pub fn set_default_account(
+        &self,
+        request: SetDefaultAccountRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.set_default_account(request)
+    }
+
+    pub fn remove_account_model(
+        &self,
+        request: RemoveAccountModelRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.remove_account_model(request)
+    }
+
+    pub async fn remove_account(
+        &self,
+        request: RemoveAccountRequest,
+    ) -> Result<SettingsCommandReply> {
+        self.accounts.remove_account(request).await
+    }
+}
+
+impl crate::studio::runtime::AccountServices {
+    async fn with_chatgpt_account_claim<T>(
+        &self,
+        intent: &crate::AccountAuthenticationIntent,
+        account_id: &str,
+        save: impl FnOnce(Option<super::chatgpt_auth::LoginClaim>) -> Result<T>,
+    ) -> Result<T> {
+        let state = self.chatgpt_auth.with_claim(intent, account_id, save)?;
+        if matches!(intent, crate::AccountAuthenticationIntent::ApiKey) {
+            self.chatgpt_auth.discard_account(account_id).await?;
+        }
+        Ok(state)
+    }
+
+    fn save_permission_settings(
+        &self,
+        request: UpdatePermissionSettingsRequest,
+    ) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let mode = PermissionMode::from_label(&request.mode)
+            .ok_or_else(|| invalid_settings_argument("Unsupported permission mode"))?;
         let mut changed = false;
-        let update = request.update;
+        let state = self
+            .config_runtime
+            .update_with_effective(None, |config, _| {
+                let mut config = config.clone();
+                changed = config.runtime.permission_mode != mode;
+                config.runtime.permission_mode = mode;
+                Ok(config)
+            })?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            changed,
+            CommandEffectPoint::FutureSession,
+        )
+    }
+
+    async fn create_account(&self, request: CreateAccountRequest) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let authentication = request.account.authentication.clone();
+        let account_id = request.account.account_id.clone();
+        let state = self
+            .with_chatgpt_account_claim(&authentication, &account_id, |credential| {
+                Ok(self.config_runtime.update_with_credential_intents(
+                    request.expected_revision,
+                    crate::config::credential_commit::CredentialIntents::for_account(
+                        &account_id,
+                        &authentication,
+                    ),
+                    |desired, effective| {
+                        let id = AccountId::new(request.account.account_id.trim())?;
+                        if desired.models.accounts.contains_key(&id) {
+                            return Err(crate::PureError::ConfigError(
+                                "account already exists; use a field patch".into(),
+                            ));
+                        }
+                        account_edit::account_configuration(
+                            request.account,
+                            effective,
+                            credential,
+                            &self.config_runtime,
+                        )
+                        .map_err(|error| crate::PureError::ConfigError(error.to_string()))
+                    },
+                )?)
+            })
+            .await?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            true,
+            CommandEffectPoint::FutureSession,
+        )
+    }
+
+    fn set_account_model_enabled(
+        &self,
+        request: SetAccountModelEnabledRequest,
+    ) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let account_id = AccountId::new(request.account_id.clone())?;
+        let mut changed = false;
+        let state = self
+            .config_runtime
+            .update_with_effective(None, |desired, effective| {
+                let mut next = desired.clone();
+                // The effective account validates online membership. The config owner removes
+                // its non-persistent overlay before saving, without promoting discovered models.
+                let mut account = effective
+                    .models
+                    .accounts
+                    .get(&account_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        crate::PureError::ConfigError(format!("unknown account: {account_id}"))
+                    })?;
+                account.set_model_enabled(&request.model_id, request.enabled)?;
+                changed = desired.models.accounts.get(&account_id).is_some_and(|old| {
+                    old.model_enabled_overrides() != account.model_enabled_overrides()
+                });
+                next.models.accounts.insert(account_id.clone(), account);
+                Ok(next)
+            })?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            changed,
+            CommandEffectPoint::Immediate,
+        )
+    }
+
+    fn set_account_billing_policy(
+        &self,
+        request: SetAccountBillingPolicyRequest,
+    ) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let account_id = AccountId::new(request.account_id.clone())?;
+        let mut changed = false;
+        let state = self
+            .config_runtime
+            .update_with_effective(None, |desired, _| {
+                let mut next = desired.clone();
+                let account = next.models.accounts.get_mut(&account_id).ok_or_else(|| {
+                    crate::PureError::ConfigError(format!("unknown account: {account_id}"))
+                })?;
+                let value = request.billing_policy.value();
+                changed = account.billing_policy != value;
+                account.billing_policy = value;
+                Ok(next)
+            })?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            changed,
+            CommandEffectPoint::FutureSession,
+        )
+    }
+
+    fn set_default_account(
+        &self,
+        request: SetDefaultAccountRequest,
+    ) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let current = self.config_runtime.read()?;
+        let account_id = AccountId::new(request.account_id.trim())?;
+        let account = current
+            .config
+            .models
+            .accounts
+            .get(&account_id)
+            .ok_or_else(|| invalid_settings_argument("Default account does not exist"))?;
+        let models = account
+            .selectable_catalog(Some(pl_model::model::ModelType::Text))?
+            .into_iter()
+            .map(|entry| entry.model)
+            .collect::<Vec<_>>();
+        let current_route = current
+            .config
+            .mode_model_routes
+            .get(&ThreadModeId::auto())
+            .filter(|route| route.account_id == account_id);
+        let model = current_route
+            .and_then(|route| {
+                models
+                    .iter()
+                    .find(|model| model.base.slug == route.model_id)
+            })
+            .or_else(|| {
+                current
+                    .config
+                    .models
+                    .routes
+                    .values()
+                    .find(|route| route.account_id == account_id)
+                    .and_then(|route| {
+                        models
+                            .iter()
+                            .find(|model| model.base.slug == route.model_id)
+                    })
+            })
+            .or_else(|| models.first())
+            .ok_or_else(|| invalid_settings_argument("Default account has no usable models"))?;
+        let effort = current_route
+            .and_then(|route| (route.model_id == model.base.slug).then_some(route.effort.as_ref()))
+            .flatten()
+            .map(|effort| effort.as_str());
+        let route = validated_route(
+            &current.config,
+            "Default account",
+            account_id.as_str(),
+            &model.base.slug,
+            effort,
+        )?;
+        let mut next = current.config.clone();
+        next.mode_model_routes.insert(ThreadModeId::auto(), route);
+        let state = self
+            .config_runtime
+            .replace(request.expected_revision, next)?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            current.canonical_config() != state.canonical_config(),
+            CommandEffectPoint::FutureSession,
+        )
+    }
+
+    fn remove_account_model(
+        &self,
+        request: RemoveAccountModelRequest,
+    ) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let account_id = AccountId::new(request.account_id.trim())?;
+        let model_id = request.model_id.trim();
+        if model_id.is_empty() {
+            return Err(invalid_settings_argument(
+                "Model model_id must not be empty",
+            ));
+        }
+        let mut changed = false;
+        let agents = self.config_runtime.agent_catalog();
+        let state = self.config_runtime.update_with_effective(
+            request.expected_revision,
+            |desired, _effective| {
+                let mut next = desired.clone();
+                let account = next.models.accounts.get_mut(&account_id).ok_or_else(|| {
+                    crate::PureError::ConfigError(format!("account does not exist: {account_id}"))
+                })?;
+                account.remove_manual_model(model_id)?;
+                next.validate_declarations(|| crate::config::system_profile_ids(agents.as_ref()))?;
+                changed = desired != &next;
+                Ok(next)
+            },
+        )?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            changed,
+            CommandEffectPoint::FutureSession,
+        )
+    }
+
+    async fn remove_account(&self, request: RemoveAccountRequest) -> Result<SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&request.operation_id)?;
+        let current = self.config_runtime.read()?;
+        let next = crate::config_editor::remove_account(
+            &current.config,
+            &request.account_id,
+            request.replacement_account_id.as_deref(),
+            self.config_runtime.agents(),
+        )?;
+        let state = self
+            .config_runtime
+            .replace(request.expected_revision, next)?;
+        self.chatgpt_auth
+            .discard_account(&request.account_id)
+            .await?;
+        self.settings_command_reply(
+            request.operation_id,
+            &state,
+            current.canonical_config() != state.canonical_config(),
+            CommandEffectPoint::FutureSession,
+        )
+    }
+
+    fn commit_settings_field(
+        &self,
+        update: SettingsFieldUpdate,
+    ) -> Result<(crate::ConfigRuntimeSnapshot, bool)> {
+        let mut changed = false;
+
         let builtin_agents = self.config_runtime.agent_catalog();
         let state = self
             .config_runtime
@@ -398,279 +723,7 @@ impl StudioRuntime {
                 changed = desired != &config;
                 Ok(config)
             })?;
-        if mark_skills_stale {
-            self.catalog.skills.mark_all_stale().await;
-        }
-        self.settings_command_reply(request.operation_id, &state, changed, effect)
-    }
-
-    pub fn save_permission_settings(
-        &self,
-        request: UpdatePermissionSettingsRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let mode = PermissionMode::from_label(&request.mode)
-            .ok_or_else(|| invalid_settings_argument("Unsupported permission mode"))?;
-        let mut changed = false;
-        let state = self
-            .config_runtime
-            .update_with_effective(None, |config, _| {
-                let mut config = config.clone();
-                changed = config.runtime.permission_mode != mode;
-                config.runtime.permission_mode = mode;
-                Ok(config)
-            })?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            changed,
-            CommandEffectPoint::FutureSession,
-        )
-    }
-
-    pub async fn reload_settings(&self, expected_revision: u64) -> Result<SettingsStateResponse> {
-        self.config_runtime.reload_from_disk(expected_revision)?;
-        if !self.desktop_mount_enabled()? {
-            self.workspaces.remote_mounts.stop_all();
-        }
-        self.catalog.skills.mark_all_stale().await;
-        self.read_settings()
-    }
-
-    pub async fn create_account(
-        &self,
-        request: CreateAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let authentication = request.account.authentication.clone();
-        let account_id = request.account.account_id.clone();
-        let state = self
-            .with_chatgpt_account_claim(&authentication, &account_id, |credential| {
-                Ok(self.config_runtime.update_with_credential_intents(
-                    request.expected_revision,
-                    crate::config::credential_commit::CredentialIntents::for_account(
-                        &account_id,
-                        &authentication,
-                    ),
-                    |desired, effective| {
-                        let id = AccountId::new(request.account.account_id.trim())?;
-                        if desired.models.accounts.contains_key(&id) {
-                            return Err(crate::PureError::ConfigError(
-                                "account already exists; use a field patch".into(),
-                            ));
-                        }
-                        account_edit::account_configuration(
-                            request.account,
-                            effective,
-                            credential,
-                            &self.config_runtime,
-                        )
-                        .map_err(|error| crate::PureError::ConfigError(error.to_string()))
-                    },
-                )?)
-            })
-            .await?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            true,
-            CommandEffectPoint::FutureSession,
-        )
-    }
-
-    /// Applies only the target model's enablement intent against the latest account.
-    pub fn set_account_model_enabled(
-        &self,
-        request: SetAccountModelEnabledRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let account_id = AccountId::new(request.account_id.clone())?;
-        let mut changed = false;
-        let state = self
-            .config_runtime
-            .update_with_effective(None, |desired, effective| {
-                let mut next = desired.clone();
-                // The effective account validates online membership. The config owner removes
-                // its non-persistent overlay before saving, without promoting discovered models.
-                let mut account = effective
-                    .models
-                    .accounts
-                    .get(&account_id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        crate::PureError::ConfigError(format!("unknown account: {account_id}"))
-                    })?;
-                account.set_model_enabled(&request.model_id, request.enabled)?;
-                changed = desired.models.accounts.get(&account_id).is_some_and(|old| {
-                    old.model_enabled_overrides() != account.model_enabled_overrides()
-                });
-                next.models.accounts.insert(account_id.clone(), account);
-                Ok(next)
-            })?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            changed,
-            CommandEffectPoint::Immediate,
-        )
-    }
-
-    /// `None` clears the override; explicit `Unknown` remains a distinct persisted intent.
-    pub fn set_account_billing_policy(
-        &self,
-        request: SetAccountBillingPolicyRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let account_id = AccountId::new(request.account_id.clone())?;
-        let mut changed = false;
-        let state = self
-            .config_runtime
-            .update_with_effective(None, |desired, _| {
-                let mut next = desired.clone();
-                let account = next.models.accounts.get_mut(&account_id).ok_or_else(|| {
-                    crate::PureError::ConfigError(format!("unknown account: {account_id}"))
-                })?;
-                let value = request.billing_policy.value();
-                changed = account.billing_policy != value;
-                account.billing_policy = value;
-                Ok(next)
-            })?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            changed,
-            CommandEffectPoint::FutureSession,
-        )
-    }
-
-    pub fn set_default_account(
-        &self,
-        request: SetDefaultAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let current = self.config_runtime.read()?;
-        let account_id = AccountId::new(request.account_id.trim())?;
-        let account = current
-            .config
-            .models
-            .accounts
-            .get(&account_id)
-            .ok_or_else(|| invalid_settings_argument("Default account does not exist"))?;
-        let models = account
-            .selectable_catalog(Some(pl_model::model::ModelType::Text))?
-            .into_iter()
-            .map(|entry| entry.model)
-            .collect::<Vec<_>>();
-        let current_route = current
-            .config
-            .mode_model_routes
-            .get(&ThreadModeId::auto())
-            .filter(|route| route.account_id == account_id);
-        let model = current_route
-            .and_then(|route| {
-                models
-                    .iter()
-                    .find(|model| model.base.slug == route.model_id)
-            })
-            .or_else(|| {
-                current
-                    .config
-                    .models
-                    .routes
-                    .values()
-                    .find(|route| route.account_id == account_id)
-                    .and_then(|route| {
-                        models
-                            .iter()
-                            .find(|model| model.base.slug == route.model_id)
-                    })
-            })
-            .or_else(|| models.first())
-            .ok_or_else(|| invalid_settings_argument("Default account has no usable models"))?;
-        let effort = current_route
-            .and_then(|route| (route.model_id == model.base.slug).then_some(route.effort.as_ref()))
-            .flatten()
-            .map(|effort| effort.as_str());
-        let route = validated_route(
-            &current.config,
-            "Default account",
-            account_id.as_str(),
-            &model.base.slug,
-            effort,
-        )?;
-        let mut next = current.config.clone();
-        next.mode_model_routes.insert(ThreadModeId::auto(), route);
-        let state = self
-            .config_runtime
-            .replace(request.expected_revision, next)?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            current.canonical_config() != state.canonical_config(),
-            CommandEffectPoint::FutureSession,
-        )
-    }
-
-    pub fn remove_account_model(
-        &self,
-        request: RemoveAccountModelRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let account_id = AccountId::new(request.account_id.trim())?;
-        let model_id = request.model_id.trim();
-        if model_id.is_empty() {
-            return Err(invalid_settings_argument(
-                "Model model_id must not be empty",
-            ));
-        }
-        let mut changed = false;
-        let agents = self.config_runtime.agent_catalog();
-        let state = self.config_runtime.update_with_effective(
-            request.expected_revision,
-            |desired, _effective| {
-                let mut next = desired.clone();
-                let account = next.models.accounts.get_mut(&account_id).ok_or_else(|| {
-                    crate::PureError::ConfigError(format!("account does not exist: {account_id}"))
-                })?;
-                account.remove_manual_model(model_id)?;
-                next.validate_declarations(|| crate::config::system_profile_ids(agents.as_ref()))?;
-                changed = desired != &next;
-                Ok(next)
-            },
-        )?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            changed,
-            CommandEffectPoint::FutureSession,
-        )
-    }
-
-    pub async fn remove_account(
-        &self,
-        request: RemoveAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        let current = self.config_runtime.read()?;
-        let next = crate::config_editor::remove_account(
-            &current.config,
-            &request.account_id,
-            request.replacement_account_id.as_deref(),
-            self.config_runtime.agents(),
-        )?;
-        let state = self
-            .config_runtime
-            .replace(request.expected_revision, next)?;
-        self.accounts
-            .chatgpt_auth
-            .discard_account(&request.account_id)
-            .await?;
-        self.settings_command_reply(
-            request.operation_id,
-            &state,
-            current.canonical_config() != state.canonical_config(),
-            CommandEffectPoint::FutureSession,
-        )
+        Ok((state, changed))
     }
 }
 
