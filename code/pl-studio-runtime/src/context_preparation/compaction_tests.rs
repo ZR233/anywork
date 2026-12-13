@@ -1,7 +1,7 @@
 //! A source-side handoff below the target's automatic compaction threshold.
 
 use super::*;
-use crate::instruction::load_builtin_catalog;
+use crate::config::test_instructions;
 use crate::mode::SavedThreadModeExt;
 use any_agent::{
     context::{ContextContent, ContextSnapshot},
@@ -221,10 +221,10 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             "CURRENT_SESSION_FILES",
         ),
     ];
-    let instructions = Arc::new(load_builtin_catalog());
+    let instructions = test_instructions();
     let modes = crate::mode::ThreadModeManager::default();
     if with_mode {
-        let mode = crate::studio::thread::register_builtins(&modes, &instructions)?
+        let mode = crate::mode::register_builtins(&modes, &instructions)?
             .mode(&crate::mode::ThreadModeId::auto())
             .context("Auto mode")?;
         thread
@@ -391,7 +391,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     let ledger = "prior ledger marker";
     let mut reported = responses_text("source answer", "source-turn", "source");
     reported.last_mut().unwrap()["response"]["usage"]["input_tokens"] = json!(37);
-    let instructions = Arc::new(load_builtin_catalog());
+    let instructions = test_instructions();
     let options = policy(&instructions);
     let source = FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, ledger, 0, Reply::Sse(reported)),
@@ -470,7 +470,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     let target_route = resolve("target")?;
     let source_model = ThreadModel::new(pl_model::runtime::from_route(&source_route)?, None);
     let modes = crate::mode::ThreadModeManager::default();
-    let registry = crate::studio::thread::register_builtins(&modes, &instructions)?;
+    let registry = crate::mode::register_builtins(&modes, &instructions)?;
     let mode = registry
         .mode(&crate::mode::ThreadModeId::auto())
         .context("Auto mode")?;
@@ -685,7 +685,7 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
                 model,
                 None,
                 &config.models,
-                Arc::new(load_builtin_catalog()),
+                test_instructions(),
                 None,
             )))
             .await?;
@@ -960,7 +960,7 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
                     model,
                     None,
                     &config.models,
-                    Arc::new(load_builtin_catalog()),
+                    test_instructions(),
                     None,
                 )))
                 .await?;

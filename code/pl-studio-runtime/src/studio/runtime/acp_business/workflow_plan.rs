@@ -988,7 +988,7 @@ mod tests {
         WORKFLOW_FILE_NAME,
     };
     use crate::mode::ThreadModeManager;
-    use crate::studio::thread::register_builtins;
+    use crate::mode::register_builtins;
     use crate::workflow_tool::machine::{
         CompletionInput, RestartInput, TransitionInput, WorkflowOperation,
     };

@@ -83,9 +83,9 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     };
     use std::sync::Arc;
 
-    let instructions = Arc::new(crate::instruction::load_builtin_catalog());
+    let instructions = crate::config::test_instructions();
     let manager = ThreadModeManager::default();
-    let registry = crate::studio::thread::register_builtins(&manager, &instructions)?;
+    let registry = crate::mode::register_builtins(&manager, &instructions)?;
     let mode = registry
         .mode(&crate::mode::ThreadModeId::auto())
         .context("built-in auto Mode")?;

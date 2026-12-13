@@ -4634,6 +4634,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-studio-catalog"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "hex",
+ "pl-agent-tool",
+ "pl-model",
+ "pl-protocol",
+ "pl-studio-config",
+ "pl-studio-migration",
+ "pl-studio-protocol",
+ "pl-studio-session",
+ "pl-tool",
+ "pl-tool-plan",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "pl-studio-cli"
 version = "0.1.0"
 dependencies = [
@@ -4862,6 +4888,7 @@ dependencies = [
  "pl-provider-fixture",
  "pl-remote-helper",
  "pl-remote-mount",
+ "pl-studio-catalog",
  "pl-studio-config",
  "pl-studio-connectors",
  "pl-studio-mcp",

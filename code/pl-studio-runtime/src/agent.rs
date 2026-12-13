@@ -1,5 +1,4 @@
 //! Studio 产品层的 Agent 定义与物理资源实现。
 
-pub(crate) mod catalog;
-pub(crate) mod definition;
+pub use pl_studio_catalog::agent::{catalog, definition};
 pub mod worktree;

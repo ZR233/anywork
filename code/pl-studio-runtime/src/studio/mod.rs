@@ -26,7 +26,6 @@ pub(crate) mod storage;
 mod worktree;
 
 pub(crate) mod store;
-pub(crate) mod thread;
 pub(crate) mod thread_factory;
 pub(crate) mod transfer;
 

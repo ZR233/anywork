@@ -17,9 +17,9 @@ pub(crate) mod observation;
 #[cfg(feature = "config-document-migration")]
 mod schema_migration;
 
-pub use environment::BuiltinAgentIds;
 pub use environment::config_environment;
-pub(crate) use environment::thread_mode_registry;
+pub use pl_studio_catalog::agent::BuiltinAgentIds;
+pub(crate) use pl_studio_catalog::mode::thread_mode_registry;
 pub use pl_studio_config::agent_profile::{
     AgentProfileCatalog, AgentProfileDiagnostic, UserAgentProfile, resolve_profile_route,
 };

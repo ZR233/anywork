@@ -6,7 +6,8 @@
 
 ```text
 pl-studio-bridge / pl-studio-cli → pl-studio-runtime
-pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-config / pl-studio-connectors / pl-studio-migration
+pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-catalog / pl-studio-config / pl-studio-connectors / pl-studio-migration
+pl-studio-catalog → pl-studio-protocol / pl-studio-config / pl-studio-session / pl-studio-migration（current-migration，可选） / any-agent / pl-agent-tool / pl-model / pl-protocol / pl-tool / pl-tool-plan
 pl-studio-migration → pl-studio-config / pl-studio-connectors（bot，可选） / pl-studio-protocol / pl-studio-storage / any-agent / pl-model / pl-tool / sea-orm
 pl-studio-config → pl-studio-protocol / any-agent / pl-model / pl-tool
 pl-studio-runtime / pl-studio-bridge / pl-studio-cli / pl-studio-acceptance → pl-studio-storage
@@ -107,6 +108,7 @@ pl-studio-runtime → pl-remote-mount → pl-remote-helper
 | `pl-studio-protocol` | Studio 传输无关产品协议与纯状态 DTO（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`、`StudioError`、`ThreadModeId`、Workflow/Plan/RuntimeSnapshot/Skills/Updater/Workspaces DTO 等）；不依赖运行时存储、数据库或网络连接器，均不反向依赖 `pl-studio-runtime` |
 | `pl-acp-install` | 受管 Antigravity/ACP 服务端发现、准入锁、安装校验与离线准备实现，通过 `AcpInstallHost` 特征与宿主解耦，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-connectors` | 拥有 `ConnectorManager`、Bot 现役配置、注册凭据与连接代次、配对和入站准入、唯一会话 lane、发送回执及飞书协议。Runtime 装配历史兼容入口与会话/工具资源能力；连接器不反向依赖 Runtime 或 `pl-studio-migration`。 |
+| `pl-studio-catalog` | 内置 Agent 声明目录与身份校验、Agent/Mode 指令来源与统一装配、Thread 工作模式注册/编辑/内置模式与快照、工作流与计划状态机及动态工具适配，以及配置域 `AgentDefinitionCatalog` / `ThreadModeRegistry` 端口实现；不持有数据库、网络连接器或异步任务所有者，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-config` | 拥有 `ConfigStore`、`ConfigRuntime`、期望配置和版本、模型目录、Profile/MCP/账号配置及凭据读写。领域只发布快照和作用域 revision；启动维护、实际 Agent/模式注册表及 GUI 观察适配由相应 owner 提供，不反向依赖 Runtime。 |
 | `pl-studio-db-support` | 多个 SQLite 文件家族共用的路径打开选项与错误分类；不执行产品事务，不持有业务状态或写入者。 |
 | `pl-studio-session` | 应用级 `SessionService`、唯一会话表、代次 owner 与 `SessionState`、会话读写与草稿、成员与资源生命周期、ConversationStore 注册、Native 时间线与可靠交付；不依赖 Runtime、连接器或 exporter。 |

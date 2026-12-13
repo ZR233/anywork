@@ -205,7 +205,7 @@ mod tests {
             tool_result: None,
             metadata: Default::default(),
         };
-        let instructions = crate::instruction::load_builtin_catalog();
+        let instructions = crate::config::test_instructions();
         let prompt = instructions.standalone(StandalonePurpose::PermissionReview);
         let api = review_completion(&endpoint, reasoning.clone(), message.clone(), &prompt);
         assert_eq!(

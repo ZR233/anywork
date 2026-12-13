@@ -8,12 +8,11 @@
 extern crate self as pl_studio_runtime;
 
 pub(crate) use any_agent::context::content_hash as canonical_content_hash;
+pub(crate) use pl_studio_catalog::{hash, tool_json};
 pub use studio::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
 };
-mod hash;
 mod toml_schema;
-mod tool_json;
 
 mod account_usage;
 pub mod agent;
@@ -31,7 +30,7 @@ mod context_preparation;
 pub mod diagnostics;
 mod error_mapping;
 pub mod history;
-mod instruction;
+pub use pl_studio_catalog::instruction;
 pub(crate) use pl_studio_protocol::prelude as protocol;
 mod repo_source_evidence;
 mod studio;
@@ -161,18 +160,18 @@ pub use pl_studio_statistics::{
 pub type CostTimeRange = std::ops::Range<i64>;
 
 pub use pl_tool::mcp::{McpAvailabilityDescriptor, McpHealthSnapshot, McpServerDescriptor};
-pub(crate) use pl_tool::request_user_input::UserQuestionOption;
 pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};
 pub use pl_tool::todo::{TodoItem, TodoListSnapshot, TodoStatus};
 
-pub mod plan_tool;
+pub use pl_studio_catalog::plan_tool;
+#[cfg(test)]
+mod plan_tool_confirmation_tests;
 
 pub mod timeline;
 
-pub mod workflow_tool;
+pub use pl_studio_catalog::workflow_tool;
 
-pub mod mode;
-pub(crate) use pl_studio_protocol::thread_mode_id;
+pub use pl_studio_catalog::mode;
 
 mod tool_review;
 

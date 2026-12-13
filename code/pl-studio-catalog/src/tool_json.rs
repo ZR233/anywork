@@ -1,0 +1,45 @@
+//! JSON argument and receipt handling for Studio-owned tool adapters.
+
+use any_agent::{
+    context::{OpaquePayload, content_hash},
+    thread::extensions::ExtensionMutation,
+    tool::{ToolOutput, opaque::ToolError},
+};
+use serde::{Serialize, de::DeserializeOwned};
+
+pub struct JsonToolInput<'a>(&'a str);
+
+impl<'a> JsonToolInput<'a> {
+    pub fn new(input: &'a OpaquePayload) -> Result<Self, ToolError> {
+        any_agent::binding::json_input_text(input)
+            .map(Self)
+            .map_err(ToolError::new)
+    }
+
+    pub fn decode<T: DeserializeOwned>(&self) -> Result<T, ToolError> {
+        pl_agent_tool::typed::decode_json(self.0).map_err(ToolError::new)
+    }
+
+    pub fn argument_hash(&self) -> String {
+        content_hash(self.0.as_bytes())
+    }
+}
+
+pub fn json_output(value: &impl Serialize) -> Result<ToolOutput, ToolError> {
+    serde_json::to_value(value)
+        .map(ToolOutput::json)
+        .map_err(ToolError::new)
+}
+
+pub fn put_extension(
+    output: ToolOutput,
+    id: &str,
+    expected_revision: Option<u64>,
+    payload: OpaquePayload,
+) -> ToolOutput {
+    output.with_extension_mutations(vec![ExtensionMutation::Put {
+        id: id.into(),
+        expected_revision,
+        payload,
+    }])
+}
