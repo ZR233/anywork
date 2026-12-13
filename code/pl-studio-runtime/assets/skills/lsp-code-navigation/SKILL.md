@@ -6,29 +6,27 @@ category: development
 
 # Semantic code navigation with LSP
 
-Use semantic queries for code questions and edits when symbol resolution, types,
-references, dispatch or cross-file relationships matter. Do not wait for the user
-to mention LSP. Simple local reads and edits need no server setup.
+Start with the question. Prefer LSP when resolving existing symbols, types,
+dispatch or cross-file relationships. Skip probes for unrelated files, new
+symbols or languages outside the server's scope. A ready server needs no
+demonstration query.
 
 ## Workflow
 
-1. Identify the actual execution workspace (including SSH or worktree), target
-   files, language project and intended build/SDK context. Use the relevant
-   language development skill if needed; it is not a prerequisite to this skill.
-2. Discover the current host tools by the ID fragment `lsp` and inspect
-   `lsp_status`. Obtain the actual call forms and schemas through the available
-   discovery interface. Reuse a suitable healthy server; an empty server list
-   means preparation may be needed, not that LSP is unsupported.
+1. Match the workspace (including SSH or worktree), language project and build
+   context. Reuse relevant findings while the source and configuration match.
+2. Reuse known tools and healthy servers. If needed, discover tools by the ID
+   fragment `lsp` and inspect `lsp_status`. An empty server list may mean setup
+   is needed.
 3. If configuration is missing, failed or mismatched, read
    [setup](references/setup.md). Verify project loading and the installed
    execution-side server, read the `studio-config` skill and its LSP reference,
    and prepare the minimal authorized workspace configuration. If a suitable
    server is already initializing, observe it instead of restarting it.
-4. **After readiness, discover tools by the ID fragment `lsp` again.** The
-   initial catalog may contain only status. Operation names such as `hover`
-   and `definition` are not tool IDs. Inspect the advertised capabilities and
-   query schema. If the catalog lags behind readiness, continue independent
-   investigation and retry on a later model step within a bounded budget.
+4. If only status was available, discover `lsp` tools again after readiness.
+   Check the advertised capabilities and query schema. Operations like
+   `hover` are not tool IDs. If discovery lags, continue independent work
+   before retrying.
 5. Perform a meaningful query (definition, hover/type, references,
    implementation, call hierarchy or diagnostics) at the intended symbol or file.
    Verify the result against the project, build context and source. Read
