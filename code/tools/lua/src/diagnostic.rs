@@ -98,9 +98,17 @@ pub(super) fn protector(lua: &Lua, raw: bool) -> mlua::Result<Function> {
     wrap.call(handler)
 }
 
-pub(super) async fn invoke(protected: &Function, program: Function) -> mlua::Result<Value> {
-    let (ok, value): (bool, Value) = protected.call_async(program).await?;
-    match (ok, value) {
+pub(super) async fn invoke(
+    lua: &Lua,
+    protected: &Function,
+    program: Function,
+) -> mlua::Result<Value> {
+    // xpcall prepends a status flag to *all* results of the chunk or parallel branch.
+    let (ok, mut values): (bool, mlua::MultiValue) = protected.call_async(program).await?;
+    if ok && values.len() > 1 {
+        return super::result_array(lua, values).map(Value::Table);
+    }
+    match (ok, values.pop_front().unwrap_or(Value::Nil)) {
         (true, value) => Ok(value),
         (false, Value::Error(error)) => Err(*error),
         (false, _) => Err(mlua::Error::external(runtime(None, false))),

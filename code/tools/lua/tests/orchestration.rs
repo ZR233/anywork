@@ -197,6 +197,7 @@ fn input(code: &str) -> ExecInput {
 async fn forwarding_requires_full_nested_results_without_independent_output() {
     for (code, expected_count, expected_error) in [
         ("return tools.read(1)", 1, false),
+        ("return tools.read(1), tools.read(2)", 2, false),
         ("tools.read(1)", 1, false),
         ("return tools.read('absent')", 1, false),
         ("tools.read('absent'); return json.null", 0, false),
@@ -226,6 +227,25 @@ async fn forwarding_requires_full_nested_results_without_independent_output() {
         assert_eq!(result.error.is_some(), expected_error, "{code}");
         assert_eq!(result.forwarded_nested_count, expected_count, "{code}");
     }
+}
+
+#[tokio::test]
+async fn multiple_results_keep_all_observations_and_nil_positions() {
+    let code = r#"
+        local function pair()
+            return tools.read(1).value, tools.read(2).value
+        end
+        return nil, parallel({pair, function() return nil end}), pair()
+    "#;
+    let result = execute(input(code), Host::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap(),
+        json!([null, [[1, 2], null], 1, 2])
+    );
+    assert_eq!(result.forwarded_nested_count, 0);
 }
 
 #[tokio::test]
