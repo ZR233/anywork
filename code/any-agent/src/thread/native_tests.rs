@@ -890,7 +890,7 @@ async fn cancelled_and_timed_out_programs_keep_admitted_child_summaries() {
                 if cancel_parent {
                     json!({"code":"child then wait for cancel", "wakeIntervalMs":-1})
                 } else {
-                    json!({"code":"child then deadline", "wakeIntervalMs":-1, "timeoutMs":300})
+                    json!({"code":"child then deadline", "wakeIntervalMs":300, "timeoutMs":300})
                 },
             )])
             .unwrap();
@@ -1307,7 +1307,7 @@ async fn receipts_pair_once_and_second_program_completion_wakes_before_first() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn external_idle_wake_follows_progress_and_rearms_after_new_output() {
+async fn external_idle_wake_ignores_output_and_rearms_on_tool_completion() {
     use crate::thread::{
         external::ExternalProgram,
         observe::{JoinCondition, ObservationReason, ObserveRequest, ObserveTarget},
@@ -1316,6 +1316,14 @@ async fn external_idle_wake_follows_progress_and_rearms_after_new_output() {
     let host = AgentHost::start_external("idle-progress".into()).unwrap();
     let (send, mut access) = mpsc::unbounded_channel();
     let finish = CancellationToken::new();
+    let child = ChildEffect {
+        calls: Default::default(),
+        task_ids: Default::default(),
+        fail: false,
+    };
+    let child = Registration::prepare("child_effect".into(), child.definition().clone(), false)
+        .unwrap()
+        .attach(ToolHandle::new(child));
     install(
         &host,
         {
@@ -1329,14 +1337,18 @@ async fn external_idle_wake_follows_progress_and_rearms_after_new_output() {
                 }
             }
         },
-        vec![],
+        vec![child],
     )
     .await;
     let task = host
         .submit_external(
             ExternalProgram {
-                input: OpaquePayload::new("application/json", 1, r#"{"code":"held","idle":true}"#)
-                    .unwrap(),
+                input: OpaquePayload::new(
+                    "application/json",
+                    1,
+                    r#"{"code":"held","idle":true,"wakeIntervalMs":30000}"#,
+                )
+                .unwrap(),
                 client_request_id: None,
                 prompt_id: Some("quiet".into()),
             },
@@ -1346,26 +1358,40 @@ async fn external_idle_wake_follows_progress_and_rearms_after_new_output() {
         .unwrap();
     let progress = access.recv().await.unwrap();
     let mut cursor = None;
-    for chunk in ["a", "b"] {
-        tokio::time::advance(Duration::from_secs(240)).await;
-        progress
-            .report_output(crate::model::ToolProgressUpdate::append("stdout", chunk))
-            .await
-            .unwrap();
+    for round in 0..2 {
+        if round == 1 {
+            tokio::time::advance(Duration::from_secs(60)).await;
+            progress
+                .call_nested(
+                    "child_effect".into(),
+                    OpaquePayload::text("checkpoint"),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+        }
         let since = tokio::time::Instant::now();
+        for chunk in ["a", "b"] {
+            tokio::time::advance(Duration::from_secs(14)).await;
+            progress
+                .report_output(crate::model::ToolProgressUpdate::append("stdout", chunk))
+                .await
+                .unwrap();
+        }
         let query = ObserveRequest::new(JoinCondition::Any)
             .with_targets(vec![ObserveTarget::Task(task.id.clone())])
             .with_cursor(cursor)
-            .with_deadline(Some(since + Duration::from_secs(310)));
+            .with_deadline(Some(since + Duration::from_secs(35)));
         let event = host
             .observe_join(query, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(event.reason, ObservationReason::Actionable);
-        assert_eq!(since.elapsed(), Duration::from_secs(300));
+        assert_eq!(since.elapsed(), Duration::from_secs(30));
         assert!(!event.satisfied);
         assert_eq!(event.batch.events.len(), 1);
         assert_eq!(event.batch.events[0]["type"], "task_tick");
+        assert_eq!(event.batch.events[0]["reason"], "idle");
         cursor = Some(event.batch.cursor);
     }
     finish.cancel();
@@ -1401,19 +1427,20 @@ async fn idle_program_wake_does_not_repeat_without_progress_or_cancel() {
         .send(vec![call(
             "program",
             "run_code",
-            json!({"code":"held","idle":true}),
+            json!({"code":"held","idle":true,"wakeIntervalMs":30000}),
         )])
         .unwrap();
     waiting(&thread).await;
-    tokio::time::advance(Duration::from_millis(299_999)).await;
+    tokio::time::advance(Duration::from_millis(29_999)).await;
     assert_no_step(&mut steps);
     tokio::time::advance(Duration::from_millis(1)).await;
     let tick = next_step(&mut steps).await;
     let delivered = reports(&tick.request.context);
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0]["event"], "task_tick");
-    assert_eq!(delivered[0]["elapsedMs"], 300_000);
+    assert_eq!(delivered[0]["elapsedMs"], 30_000);
     assert_eq!(delivered[0]["status"], "running");
+    assert_eq!(delivered[0]["reason"], "idle");
     assert_no_step(&mut steps);
     tick.respond.send(vec![]).unwrap();
     waiting(&thread).await;
@@ -1463,6 +1490,7 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0]["event"], "task_tick");
     assert_eq!(delivered[0]["elapsedMs"], 300_000);
+    assert_eq!(delivered[0]["reason"], "periodic");
     assert_eq!(delivered[0]["status"], "running");
     assert_no_step(&mut steps);
     tick.respond.send(vec![]).unwrap();

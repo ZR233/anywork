@@ -1,6 +1,6 @@
 use super::{
     Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, ProcessCall, ProcessError,
-    ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput,
+    ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput, WakeDirective,
 };
 use mlua::{Lua, LuaSerdeExt};
 use pl_agent_tool::{InputFormat, Tool};
@@ -92,19 +92,22 @@ fn raw_source_admission_preserves_bytes_and_resolves_directives() {
     let source = "--! wake_ms=-1\r\n--! timeout_ms = 70\r\n--! max_output_bytes=1\r\nreturn [=[雪\\n\"quoted\"]=]\r\n";
     let input = ValidatedRunCodeInput::parse_source(source).unwrap();
     assert_eq!(input.code, source);
-    assert_eq!(input.wake_interval(), None);
+    assert_eq!(input.wake, Some(WakeDirective::Disabled));
     assert_eq!(input.timeout(), Some(Duration::from_millis(70)));
     assert_eq!(input.max_output_bytes, 1);
 
     let source = "return 1\n--! wake_ms=-1\n";
     let defaults = ValidatedRunCodeInput::parse_source(source).unwrap();
     assert_eq!(defaults.code, source);
-    assert_eq!(defaults.wake_interval(), None);
+    assert_eq!(defaults.wake, None);
     assert_eq!(defaults.timeout(), None);
     assert_eq!(defaults.max_output_bytes, 32_768);
 
     let explicit = ValidatedRunCodeInput::parse_source("--! wake_ms=300000\nreturn 1").unwrap();
-    assert_eq!(explicit.wake_interval(), Some(Duration::from_secs(300)));
+    assert_eq!(
+        explicit.wake,
+        Some(WakeDirective::Periodic(Duration::from_secs(300)))
+    );
     assert_eq!(explicit.timeout(), None);
 
     // Compilation belongs to the worker, not source admission.
@@ -705,9 +708,39 @@ async fn unsupported_lua_globals_report_the_authorized_call_form() {
 }
 
 #[test]
+fn idle_directive_is_exclusive_and_independent_of_deadline() {
+    let raw =
+        ValidatedRunCodeInput::parse_source("--! idle_ms=42000\n--! timeout_ms=50000\nreturn 1")
+            .unwrap();
+    let structured =
+        ValidatedRunCodeInput::parse(r#"{"code":"return 1","idleMs":42000,"timeoutMs":50000}"#)
+            .unwrap();
+    for input in [raw, structured] {
+        assert_eq!(
+            input.wake,
+            Some(WakeDirective::Idle(Duration::from_secs(42)))
+        );
+        assert_eq!(input.timeout(), Some(Duration::from_secs(50)));
+    }
+    for header in [
+        "idle_ms=0",
+        "idle_ms=-1",
+        "idle_ms=2\n--! idle_ms=3",
+        "wake_ms=-1\n--! idle_ms=3",
+        "idle_ms=3\n--! wake_ms=2",
+    ] {
+        assert!(ValidatedRunCodeInput::parse_source(&format!("--! {header}\nreturn 1")).is_err());
+    }
+    assert!(
+        ValidatedRunCodeInput::parse(r#"{"code":"return 1","idleMs":10,"wakeIntervalMs":-1}"#)
+            .is_err()
+    );
+}
+
+#[test]
 fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
     let defaults = ValidatedRunCodeInput::parse(r#"{"code":"return 1"}"#).unwrap();
-    assert_eq!(defaults.wake_interval(), None);
+    assert_eq!(defaults.wake, None);
     assert_eq!(defaults.timeout(), None);
     assert_eq!(defaults.max_output_bytes, 32_768);
     assert!(
@@ -718,7 +751,7 @@ fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
         r#"{"code":"return 1","wakeIntervalMs":-1,"timeoutMs":70,"maxOutputBytes":1}"#,
     )
     .unwrap();
-    assert_eq!(disabled.wake_interval(), None);
+    assert_eq!(disabled.wake, Some(WakeDirective::Disabled));
     assert_eq!(disabled.timeout(), Some(Duration::from_millis(70)));
     assert_eq!(disabled.max_output_bytes, 1);
 
@@ -726,7 +759,10 @@ fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
         r#"{"code":"return 1","wakeIntervalMs":1,"maxOutputBytes":16777216}"#,
     )
     .unwrap();
-    assert_eq!(custom.wake_interval(), Some(Duration::from_millis(1)));
+    assert_eq!(
+        custom.wake,
+        Some(WakeDirective::Periodic(Duration::from_millis(1)))
+    );
     assert_eq!(custom.timeout(), None);
     assert_eq!(custom.max_output_bytes, 16_777_216);
 }

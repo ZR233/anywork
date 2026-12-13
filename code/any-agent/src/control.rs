@@ -21,7 +21,7 @@ use std::time::Duration;
 pub enum ProgramWake {
     #[default]
     Disabled,
-    /// Notify once per quiet period. Real progress rearms the clock.
+    /// Notify once per interval without a nested tool completion. Output never postpones it.
     Idle(Duration),
     Periodic(Duration),
 }

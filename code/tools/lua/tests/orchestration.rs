@@ -186,6 +186,7 @@ fn input(code: &str) -> ExecInput {
     ExecInput {
         code: code.into(),
         args: Default::default(),
+        idle_ms: None,
         wake_interval_ms: None,
         timeout_ms: None,
         max_output_bytes: None,
@@ -701,6 +702,7 @@ async fn mcp_call_raw_json_passthrough_args_json_and_error_contract() {
         ExecInput {
             code: "return tools.patch_text(args.patch)".into(),
             args: serde_json::from_value(json!({"patch": "RAW_PATCH_TEXT"})).unwrap(),
+            idle_ms: None,
             wake_interval_ms: None,
             timeout_ms: None,
             max_output_bytes: None,
