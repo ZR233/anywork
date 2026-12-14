@@ -83,7 +83,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
         return chat_error(error);
     }
     if let Some(error) = error.chain().find_map(|cause| {
-        let ConfigRuntimeError::NativeModelDisabled(error) =
+        let ConfigRuntimeError::NativeModelRejected(error) =
             cause.downcast_ref::<ConfigRuntimeError>()?
         else {
             return None;
@@ -325,7 +325,7 @@ fn config_runtime_error(error: &ConfigRuntimeError) -> StudioError {
             "actualRevision": actual,
         })),
         ConfigRuntimeError::ProfileConflict(_) => StudioError::new(StudioErrorCode::StaleRevision, error.to_string(), false),
-        ConfigRuntimeError::NativeModelDisabled(error) => error.clone(),
+        ConfigRuntimeError::NativeModelRejected(error) => error.clone(),
         ConfigRuntimeError::Core(error) => pure_error(error),
         ConfigRuntimeError::BundledAgentCatalog(_) => StudioError::internal(),
         ConfigRuntimeError::ModeDefinitions(error) => StudioError::new(

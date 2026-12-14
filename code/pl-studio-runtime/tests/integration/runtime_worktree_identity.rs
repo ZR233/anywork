@@ -2315,12 +2315,14 @@ async fn automatic_dispatch_can_join_the_report_or_continue_independent_work() -
 }
 
 #[tokio::test]
-async fn incompatible_fork_does_not_reserve_a_member_before_retry() -> Result<()> {
+async fn rejected_model_pair_and_fork_leave_no_member_before_retry() -> Result<()> {
     let args = serde_json::json!({
         "profileId":"executor",
         "modelSelection":{"accountId":"child-fixture","modelId":support::MODEL},
         "taskSummary":"Test handoff", "message":"isolated child"
     });
+    let mut mismatch = args.clone();
+    mismatch["modelSelection"]["modelId"] = "other-account-only".into();
     let mut fork = args.clone();
     fork["handoff"] = serde_json::json!({"context":"fork"});
     let env = Environment::new(
@@ -2328,27 +2330,34 @@ async fn incompatible_fork_does_not_reserve_a_member_before_retry() -> Result<()
             prompt_step(
                 "isolated handoff",
                 0,
+                support::program_error_reply("spawn_agent", "mismatch", mismatch),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "mismatch",
+                "accountId and modelId from the same list_delegation_models entry",
+                1,
                 support::program_error_reply("spawn_agent", "incompatible", fork),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "incompatible",
                 "omit handoff.context",
-                1,
+                2,
                 support::program_reply("spawn_agent", "corrected", args),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "corrected",
                 "runRef",
-                2,
+                3,
                 support::program_reply("list_agents", "after-retry", serde_json::json!({})),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "after-retry",
                 "id",
-                3,
+                4,
                 support::text_reply("done", "end"),
             ),
         ],

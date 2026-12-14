@@ -28,7 +28,7 @@ pub(super) fn declaration(
     let input_schema = spawn_schema(profiles, mode, modes.keys().copied())?;
     let routing = match mode {
         DelegationMode::Automatic => {
-            "当前 Native 分发模式为 automatic（自动）。Profile 仅决定角色和工作区；modelSelection 必须指定当前具备派发资格的 Native 账号和模型，跨模型或账号请省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
+            "当前 Native 分发模式为 automatic（自动）。Profile 仅决定角色和工作区；modelSelection 的 accountId 和 modelId 须取自同一候选，跨模型或账号请省略 handoff.context，直接交接任务和证据。Native 父级单独 return 派发回执时可等报告一起接收，有独立工作可设 parallel=true 立即继续。"
         }
         DelegationMode::Profile => {
             "当前 Native 分发模式为 profile（固定）。使用 Profile 配置的路由，禁止传入 modelSelection。"
