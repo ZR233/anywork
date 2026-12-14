@@ -36,7 +36,7 @@ pub struct GlobalStatisticsProjection {
 struct PublishedProjection {
     material_version: Option<u64>,
     global: StudioModelPerformanceSnapshot,
-    native_summaries: Vec<StudioModelPerformanceSummary>,
+    native_summaries: Arc<[StudioModelPerformanceSummary]>,
 }
 
 struct PerformanceProjection {
@@ -75,7 +75,7 @@ impl GlobalStatisticsProjection {
             published: Arc::new(tokio::sync::Mutex::new(PublishedProjection {
                 material_version: None,
                 global,
-                native_summaries: Vec::new(),
+                native_summaries: Arc::default(),
             })),
             statistics,
             updates: Arc::new(tokio::sync::watch::Sender::new(())),
@@ -98,19 +98,27 @@ impl GlobalStatisticsProjection {
         self.published.lock().await.global.clone()
     }
 
+    /// One published Native snapshot for the entire candidate list, without sample history.
+    pub async fn native_model_summaries(&self) -> (i64, Arc<[StudioModelPerformanceSummary]>) {
+        let published = self.published.lock().await;
+        (
+            published.global.updated_at,
+            Arc::clone(&published.native_summaries),
+        )
+    }
+
     /// Small read projection for model selection; never clones the retained sample history.
     pub async fn model_summary(
         &self,
         account: &str,
         model: &str,
     ) -> Option<(i64, StudioModelPerformanceSummary)> {
-        let published = self.published.lock().await;
-        published
-            .native_summaries
+        let (updated_at, summaries) = self.native_model_summaries().await;
+        summaries
             .iter()
             .find(|summary| summary.account_id == account && summary.model_id == model)
             .cloned()
-            .map(|summary| (published.global.updated_at, summary))
+            .map(|summary| (updated_at, summary))
     }
 
     async fn commit_projection(
@@ -123,7 +131,7 @@ impl GlobalStatisticsProjection {
         let mut read_failed = published.global.read_failed;
         if let Some(material) = projection.performance {
             read_failed = false;
-            published.native_summaries = material.native_summaries;
+            published.native_summaries = material.native_summaries.into();
             if published.global.summaries.as_ref() != &material.summaries {
                 published.global.summaries = Arc::new(material.summaries);
                 changed = true;
@@ -471,6 +479,13 @@ mod tests {
         };
         let initial = owner.commit_projection(projection(), (false, false)).await;
         let initial = initial.expect("first projection must publish");
+        let (updated_at, native) = owner.native_model_summaries().await;
+        assert_eq!(updated_at, initial.updated_at);
+        assert_eq!(native.as_ref(), summaries.as_slice());
+        assert!(Arc::ptr_eq(
+            &native,
+            &owner.native_model_summaries().await.1
+        ));
         owner.publish_changes(Some(initial.clone()));
         let feed = owner.statistics.subscribe();
         let first = feed.next().await?.expect("first publication");

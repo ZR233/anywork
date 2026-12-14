@@ -1425,6 +1425,15 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         fixture
             .service
             .global()
+            .native_model_summaries()
+            .await
+            .1
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .service
+            .global()
             .model_summary("agy", "gemini-4-neon")
             .await
             .is_none()

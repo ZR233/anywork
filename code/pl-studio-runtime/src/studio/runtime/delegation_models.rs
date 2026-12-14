@@ -70,10 +70,13 @@ mod projection {
         _home: tempfile::TempDir,
     }
 
-    async fn projection() -> anyhow::Result<Projection> {
+    async fn projection(
+        additional: impl IntoIterator<Item = (AccountId, AccountConfig)>,
+    ) -> anyhow::Result<Projection> {
         let home = tempfile::tempdir()?;
         let mut config = StudioConfig::default_config()?;
         config.models.accounts.clear();
+        config.models.accounts.extend(additional);
         let account_id = AccountId::new("inventory")?;
         let mut models: Vec<_> = (0..13)
             .map(|index| {
@@ -147,8 +150,92 @@ mod projection {
     }
 
     #[tokio::test]
+    async fn selector_exposes_official_usd_quote_only_for_the_priced_catalog_entry()
+    -> anyhow::Result<()> {
+        use pl_model::{config::ModelCatalogId, model::BillingPolicy};
+
+        let mut bundled = AccountConfig::from_bundled_catalog(
+            pl_model::protocol::providers::openai::compatible_endpoint(
+                "Bundled",
+                "http://127.0.0.1:1",
+            ),
+            ModelCatalogId::new("zhipu")?,
+            vec![],
+        );
+        bundled.billing_policy = Some(BillingPolicy::NoCharge);
+        let model = "glm-5-turbo";
+        let free = "glm-4.7-flash";
+        bundled.set_model_enabled(model, true)?;
+        bundled.set_model_enabled(free, true)?;
+        let manual = AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint(
+                "Manual",
+                "http://127.0.0.1:1",
+            ),
+            vec![ModelDefinition::compatible(model)],
+        );
+        let projection = projection([
+            (AccountId::new("bundled")?, bundled),
+            (AccountId::new("manual")?, manual),
+        ])
+        .await?;
+        let batch = projection
+            .models
+            .get_delegation_models(GetDelegationModelsRequest {
+                models: vec![identity("bundled", model), identity("manual", model)],
+                evaluation_page: None,
+            })
+            .await?;
+        let wire = serde_json::to_value(batch)?;
+        let priced = &wire["results"][0]["detail"];
+        let unknown = &wire["results"][1]["detail"];
+        assert_eq!(priced["billingKind"], "noCharge");
+        assert_eq!(priced["officialUsdPrice"]["currency"], "USD");
+        let rates = &priced["officialUsdPrice"]["rates"];
+        assert!(rates["inputPerMtok"].is_string());
+        assert!(rates["outputPerMtok"].is_string());
+        assert!(rates["cacheReadPerMtok"].is_string());
+        assert_eq!(priced["descriptor"]["billingPolicy"]["kind"], "unknown");
+        assert!(priced["descriptor"].get("standardPricing").is_none());
+        assert!(priced["descriptor"].get("accountPricing").is_none());
+        assert_eq!(unknown["accountId"], "manual");
+        assert!(unknown.get("officialUsdPrice").is_none());
+
+        let list = projection
+            .models
+            .list_delegation_models(ListDelegationModelsRequest::default())
+            .await?;
+        let row = |account: &str, model: &str| {
+            let item = list
+                .models
+                .iter()
+                .find(|item| item.account_id == account && item.model_id == model)
+                .expect("both same-name models are eligible");
+            serde_json::to_value(item).unwrap()
+        };
+        let bundled = row("bundled", model);
+        assert_eq!(bundled["billingKind"], priced["billingKind"]);
+        assert_eq!(
+            bundled["officialUsdPerMtok"],
+            serde_json::json!({
+                "input": rates["inputPerMtok"],
+                "output": rates["outputPerMtok"],
+                "cacheRead": rates["cacheReadPerMtok"],
+            })
+        );
+        assert!(bundled.get("performance").is_none());
+        assert!(bundled.get("recentEvaluations").is_none());
+        assert!(bundled.get("descriptor").is_none());
+        let zero = row("bundled", free);
+        assert_eq!(zero["officialUsdPerMtok"]["input"], "0");
+        assert_eq!(zero["officialUsdPerMtok"]["output"], "0");
+        assert!(row("manual", model).get("officialUsdPerMtok").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn inventory_and_batch_projection_keep_identity_order_and_reject_invalid_batches() {
-        let projection = projection().await.unwrap();
+        let projection = projection([]).await.unwrap();
         let models = &projection.models;
         let inventory = models
             .list_delegation_models(ListDelegationModelsRequest::default())

@@ -111,7 +111,7 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
 `/v1/delegation-a/responses`、`/v1/delegation-b/responses`；A 另有
 `delegation-other`、十个合法目录样例和四个不可选边界。第三个官方协议账号没有凭据。
 资料与基准保持未知，不借全局内置目录补齐。A 显式订阅，B 显式不计费；两者共享型号和
-`delegation-other` 带明确标注的合成 USD 参考价，其他目录样例价格未知，不能当作零价。
+`delegation-other` 带合成的账号 USD 费率。自动选模列表和详情不披露账号费率，样例都没有官方美元价，缺价不能当作零价。
 `delegation-other` 仅声明 `max_context_window=1000000`，另有 700000 的压缩阈值，生产
 候选列表与 `minContextWindow=900000` 筛选都必须消费 1000000 的 canonical 容量。
 普通选择器不应显示已禁用、不支持文本或

@@ -226,6 +226,52 @@ async fn overlay_enables_online_and_manual_members_and_keeps_exact_price_join() 
 }
 
 #[test]
+fn every_bundled_model_has_an_official_usd_base_quote() {
+    let catalog = builtin_account_catalog().unwrap();
+    assert!(!catalog.model_catalogs.is_empty());
+    for (id, catalog) in catalog.model_catalogs {
+        for model in &catalog.models {
+            let tariffs = &model.extra.standard_tariffs;
+            let verified_at = tariffs
+                .iter()
+                .map(|t| t.source.verified_at)
+                .max()
+                .unwrap_or_default();
+            let quote = pl_model::model::official_usd_quote(tariffs, verified_at)
+                .unwrap_or_else(|reason| panic!("{id}/{}: {reason:?}", model.base.slug));
+            assert_eq!(quote.currency, "USD");
+            assert!(!quote.source.is_empty());
+        }
+    }
+}
+
+#[test]
+fn glm_turbo_usd_reference_preserves_the_local_tariff() {
+    let catalog = builtin_account_catalog().unwrap();
+    let model = catalog.model_catalogs[&ModelCatalogId::new("zhipu").unwrap()]
+        .models
+        .iter()
+        .find(|model| model.base.slug == "glm-5-turbo")
+        .unwrap();
+    let tariffs = &model.extra.standard_tariffs;
+    let currency = |reference_only| {
+        tariffs
+            .iter()
+            .filter(|t| t.reference_only == reference_only)
+            .map(|t| t.pricing.currency().unwrap().as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(currency(false), ["CNY"]);
+    assert_eq!(currency(true), ["USD"]);
+    let rates = pl_model::model::official_usd_quote(tariffs, 1_797_206_400)
+        .unwrap()
+        .rates;
+    assert_eq!(rates.input_per_mtok.to_string(), "1.2");
+    assert_eq!(rates.output_per_mtok.to_string(), "4");
+    assert_eq!(rates.cache_read_per_mtok.unwrap().to_string(), "0.24");
+}
+
+#[test]
 fn bundled_without_overlay_keeps_bundled_origin_and_manual_members() {
     let mut config = openai_provider("http://127.0.0.1:1");
     let manual = ModelDefinition::compatible("manual");
