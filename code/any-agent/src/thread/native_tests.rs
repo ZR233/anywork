@@ -1784,6 +1784,76 @@ async fn process_wait_with_idle_reminder(explicit: bool) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn later_program_can_wait_for_an_existing_process_without_an_extra_default_tick() {
+    let (thread, mut steps) = model_thread();
+    let finish = CancellationToken::new();
+    let (started, mut pid) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        move |input, context| {
+            let started = started.clone();
+            async move {
+                let input: Value = serde_json::from_str(input.content()).unwrap();
+                let tasks = context.tasks.unwrap();
+                if let Some(pid) = input["pid"].as_str() {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    let ProcessWait::Terminal(result) = tasks
+                        .wait_terminal(pid, None, Some(deadline))
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("process wait expired")
+                    };
+                    result.observed().await.unwrap();
+                } else {
+                    let receipt = tasks
+                        .spawn_nested("probe_process".into(), OpaquePayload::text("launch"))
+                        .await
+                        .unwrap();
+                    started.send(receipt.id).unwrap();
+                }
+                Ok(ToolOutput::json(json!({"output": "ok", "error": null})))
+            }
+        },
+        vec![
+            ProbeProcess {
+                started: CancellationToken::new(),
+                finish: finish.clone(),
+            }
+            .registration(),
+        ],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("launch", "run_code", json!({"code":"start"}))])
+        .unwrap();
+    let pid = pid.recv().await.unwrap();
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "observe",
+            "run_code",
+            json!({"code":"wait","pid":pid, "wakeIntervalMs":10, "defaultIdle":true}),
+        )])
+        .unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(30)).await;
+    finish.cancel();
+    let done = next_step(&mut steps).await;
+    let delivered = reports(&done.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1]["id"], "task:observe");
+    assert_eq!(delivered[1]["status"], "succeeded");
+    done.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn process_completed_before_registration_of_wait_is_observed_without_extra_notice() {
     let (thread, mut steps) = model_thread();
     let finish_process = CancellationToken::new();
