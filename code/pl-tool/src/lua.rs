@@ -64,7 +64,7 @@ impl LuaTool {
                 Some(pl_tool_lua::WakeDirective::Disabled) => ProgramWake::Disabled,
                 Some(pl_tool_lua::WakeDirective::Periodic(delay)) => ProgramWake::Periodic(delay),
                 Some(pl_tool_lua::WakeDirective::Idle(delay)) => ProgramWake::Idle(delay),
-                None => ProgramWake::Idle(std::time::Duration::from_secs(30)),
+                None => ProgramWake::DefaultIdle(std::time::Duration::from_secs(30)),
             },
             timeout: validated.timeout(),
         })
@@ -132,6 +132,7 @@ struct Host {
 struct HostResources {
     content: Vec<ContextContent>,
     has_non_text: bool,
+    receipt_wake: Option<any_agent::thread::WakeTicket>,
     has_spawned_process: bool,
 }
 
@@ -214,6 +215,14 @@ impl pl_tool_lua::ToolHost for Host {
         let Some(mut diagnostic) = outcome.diagnostic().filter(|_| !operation_failed) else {
             if let Some(observed) = observed {
                 self.retain_resources(observed.content());
+                if matches!(outcome, ToolOutcome::Succeeded)
+                    && let Some(ticket) = observed.receipt_wake()
+                {
+                    self.resources
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .receipt_wake = Some(ticket.clone());
+                }
             }
             return Ok(output);
         };
@@ -359,6 +368,7 @@ impl Tool for LuaTool {
             "nestedCallIds": nested_call_ids,
             "modelOutputBytes": result.model_output_bytes,
         });
+        let mut receipt_wake = None;
         if result.error.is_none()
             && !resources.has_non_text
             && !resources.has_spawned_process
@@ -367,6 +377,9 @@ impl Tool for LuaTool {
             && result.forwarded_nested_count == nested_call_ids.len()
         {
             details["forwardsNestedResults"] = serde_json::Value::Bool(true);
+            if nested_call_ids.len() == 1 {
+                receipt_wake = resources.receipt_wake.clone();
+            }
         }
         let selected_resources: Vec<_> = resources
             .content
@@ -386,7 +399,9 @@ impl Tool for LuaTool {
         if let Some(diagnostic) = &result.diagnostic {
             data["diagnostic"] = serde_json::to_value(diagnostic).map_err(ToolError::new)?;
         }
-        let output = ToolOutput::from_data(data, content).with_details(details);
+        let output = ToolOutput::from_data(data, content)
+            .with_details(details)
+            .with_receipt_wake(receipt_wake);
         match result.error {
             Some(error) => Err(match result.diagnostic {
                 Some(diagnostic) => ToolError::new(diagnostic.clone())
@@ -467,7 +482,7 @@ mod tests {
         use super::ProgramWake;
         assert_eq!(timing.wake, ProgramWake::Disabled);
         for (prefix, expected) in [
-            ("", ProgramWake::Idle(Duration::from_secs(30))),
+            ("", ProgramWake::DefaultIdle(Duration::from_secs(30))),
             (
                 "--! idle_ms=300000\n",
                 ProgramWake::Idle(Duration::from_secs(300)),
@@ -475,7 +490,7 @@ mod tests {
             ("--! wake_ms=-1\n", ProgramWake::Disabled),
             (
                 "--! timeout_ms=500\n",
-                ProgramWake::Idle(Duration::from_secs(30)),
+                ProgramWake::DefaultIdle(Duration::from_secs(30)),
             ),
             (
                 "--! wake_ms=10\n",

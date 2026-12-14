@@ -104,6 +104,43 @@ pub(super) struct ProcessDelivery {
 }
 
 impl ProcessDelivery {
+    /// Snapshot only the reporting Program's own live wait, never another observer's.
+    pub(super) fn is_waiting(&self, program: &str, pid: &str) -> bool {
+        self.waits.values().any(|wait| {
+            wait.caller == program && wait.target == pid && !wait.dropped.is_cancelled()
+        })
+    }
+
+    // The frame already has its own deadline. Hand just this idle reminder to the
+    // live registration. Never hide another tool's progress or a different observer.
+    pub(super) fn defer_idle(&mut self, state: &ThreadSnapshot, program: &str) -> bool {
+        let mut waits = self
+            .waits
+            .values_mut()
+            .filter(|wait| wait.caller == program && !wait.dropped.is_cancelled());
+        let Some(wait) = waits.next() else {
+            return false;
+        };
+        // A process may have been launched by a previous program. Only the current
+        // caller's own live, bounded wait can postpone its reminder.
+        if !matches!(wait.idle, WaitIdle::Bounded)
+            || waits.next().is_some()
+            || state
+                .tasks
+                .get(&wait.target)
+                .is_none_or(|task| task.status.is_terminal())
+            || state.tasks.values().any(|task| {
+                task.origin_program_id.as_deref() == Some(program)
+                    && task.id != wait.target
+                    && !task.status.is_terminal()
+            })
+        {
+            return false;
+        }
+        wait.idle = WaitIdle::Deferred;
+        true
+    }
+
     pub(super) fn pending_notices(&self) -> Vec<ProcessNotice> {
         self.pending
             .values()
@@ -119,7 +156,14 @@ impl ProcessDelivery {
     }
 }
 
+enum WaitIdle {
+    Unbounded,
+    Bounded,
+    Deferred,
+}
+
 struct ProcessWaiter {
+    idle: WaitIdle,
     caller: String,
     target: String,
     tool_id: String,
@@ -252,6 +296,7 @@ impl Owner {
 
     pub(super) fn register_process_wait(
         &mut self,
+        bounded: bool,
         caller: String,
         authority: &ExecutionAuthority,
         target: String,
@@ -282,6 +327,11 @@ impl Owner {
         self.process_delivery.waits.insert(
             token,
             ProcessWaiter {
+                idle: if bounded {
+                    WaitIdle::Bounded
+                } else {
+                    WaitIdle::Unbounded
+                },
                 caller,
                 target,
                 tool_id,
@@ -642,6 +692,13 @@ impl Owner {
         let Some(waiter) = self.process_delivery.waits.remove(&token) else {
             return Ok(());
         };
+        // This path also runs on timeout and frame cancellation. A surviving program
+        // gets a fresh idle window without extending the process or program deadline.
+        if matches!(waiter.idle, WaitIdle::Deferred)
+            && let Some(clock) = self.program_clocks.get_mut(&waiter.caller)
+        {
+            clock.tool_finished();
+        }
         if let Some(active) = self.process_delivery.observations.get_mut(&waiter.target) {
             active.waiters.remove(&token);
         }

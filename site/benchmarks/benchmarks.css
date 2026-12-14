@@ -474,6 +474,19 @@ tr.is-expanded .row-chevron {
   padding: 10px 14px 14px 28px;
 }
 
+.detail-note {
+  margin: 0 0 6px;
+  max-width: min(80ch, 100vw - 100px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.detail-rates {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
 .tasks-subtable {
   width: 100%;
   border-collapse: collapse;

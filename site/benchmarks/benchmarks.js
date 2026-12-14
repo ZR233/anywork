@@ -65,13 +65,21 @@
   }
 
   function getCostValue(costs, basis) {
-    if (!costs) {
-      return null;
+    // Only complete amounts are comparable in charts and deltas.
+    return parseDecimal(
+      basis === "standard" ? costs?.standardUsd ?? costs?.baselineReportedUsd : costs?.referenceUsd
+    );
+  }
+
+  function formatCost(costs, basis) {
+    const total = getCostValue(costs, basis);
+    if (total !== null) {
+      return formatUsd(total);
     }
-    if (basis === "standard") {
-      return parseDecimal(costs.standardUsd ?? costs.knownStandardUsd ?? costs.baselineReportedUsd);
-    }
-    return parseDecimal(costs.referenceUsd ?? costs.knownReferenceUsd);
+    const known = parseDecimal(
+      basis === "standard" ? costs?.knownStandardUsd : costs?.knownReferenceUsd
+    );
+    return known === null ? "—" : `已知 ${formatUsd(known)}`;
   }
 
   function formatPct(value, digits = 1) {
@@ -265,15 +273,15 @@
 
   function renderKpis(entries) {
     const anyworkEntries = entries.filter((e) => e.variant.variant !== "A");
-    const codexEntries = entries.filter((e) => e.variant.variant === "A");
     const latestAny = anyworkEntries[anyworkEntries.length - 1] || null;
-    const latestCodex = codexEntries[codexEntries.length - 1] || null;
+    // The same task can have independent runs with different models, effort or prices.
+    const pairedCodex = latestAny?.run.variants.find((v) => v.variant === "A");
 
     const costLabelEl = document.getElementById("kpi-cost-label");
     costLabelEl.textContent = state.costBasis === "standard" ? "Standard 费用" : "参考费用";
 
     const anyDelivery = latestAny?.variant.deliveryRate ?? null;
-    const codexDelivery = latestCodex?.variant.deliveryRate ?? null;
+    const codexDelivery = pairedCodex?.deliveryRate ?? null;
     document.getElementById("kpi-delivery").textContent = formatPct(anyDelivery);
     if (anyDelivery !== null && codexDelivery !== null) {
       const diff = (anyDelivery - codexDelivery) * 100;
@@ -293,8 +301,8 @@
     }
 
     const anyCost = latestAny ? getCostValue(latestAny.variant.costs, state.costBasis) : null;
-    const codexCost = latestCodex ? getCostValue(latestCodex.variant.costs, state.costBasis) : null;
-    document.getElementById("kpi-cost").textContent = formatUsd(anyCost);
+    const codexCost = getCostValue(pairedCodex?.costs, state.costBasis);
+    document.getElementById("kpi-cost").textContent = formatCost(latestAny?.variant.costs, state.costBasis);
     if (anyCost !== null && codexCost !== null && codexCost > 0) {
       const pct = ((anyCost - codexCost) / codexCost) * 100;
       const sign = pct > 0 ? "+" : "";
@@ -309,7 +317,7 @@
     }
 
     const anyCache = latestAny?.variant.tokens?.cacheHitRate ?? null;
-    const codexCache = latestCodex?.variant.tokens?.cacheHitRate ?? null;
+    const codexCache = pairedCodex?.tokens?.cacheHitRate ?? null;
     document.getElementById("kpi-cache").textContent = formatPct(anyCache);
     if (anyCache !== null && codexCache !== null) {
       const diff = (anyCache - codexCache) * 100;
@@ -325,7 +333,7 @@
     }
 
     const anyLat = latestAny?.variant.latencyMs?.p50 ?? null;
-    const codexLat = latestCodex?.variant.latencyMs?.p50 ?? null;
+    const codexLat = pairedCodex?.latencyMs?.p50 ?? null;
     document.getElementById("kpi-latency").textContent = formatDuration(anyLat);
     if (anyLat !== null && codexLat !== null && codexLat > 0) {
       const pct = ((anyLat - codexLat) / codexLat) * 100;
@@ -387,7 +395,8 @@
   }
 
   function renderTrendChart(runs, entries) {
-    document.getElementById("trend-count").textContent = `${runs.length} 次运行`;
+    const costHint = state.metric === "cost" ? " · 仅完整费用" : "";
+    document.getElementById("trend-count").textContent = `${runs.length} 次运行${costHint}`;
     if (!trendChart) {
       trendChart = window.echarts.init(document.getElementById("chart-trend"));
     }
@@ -886,21 +895,21 @@
     );
   }
 
-  function renderTaskSubtable(variantDetail) {
-    const tasks = variantDetail?.tasks || [];
+  function renderRunDetail(run, variant) {
+    const tasks = run.variants.find((v) => v.variant === variant)?.tasks || [];
     if (!tasks.length) {
       return '<div class="detail-inner">—</div>';
     }
     const rows = tasks
       .map((t) => {
-        const refCost = parseDecimal(t.costs?.referenceUsd ?? t.costs?.knownReferenceUsd);
         const share = t.diagnostics?.discoverCostShare;
         const redundant = t.diagnostics?.redundantDiscoverCalls;
         return `<tr>
           <td class="task-id-cell">${escapeHtml(t.taskId)}</td>
           <td class="num">${t.successes}/${t.scheduled}</td>
           <td class="num">${t.validRewardMean !== null ? t.validRewardMean.toFixed(2) : "—"}</td>
-          <td class="num">${escapeHtml(formatUsd(refCost))}</td>
+          <td class="num">${escapeHtml(formatCost(t.costs, "reference"))}</td>
+          <td class="num">${escapeHtml(t.diagnostics?.inferences ?? "—")}</td>
           <td class="num">${escapeHtml(formatTokens(t.tokens?.total))}</td>
           <td class="num">${escapeHtml(formatPct(t.tokens?.cacheHitRate))}</td>
           <td class="num">${escapeHtml(formatPct(share))}</td>
@@ -910,6 +919,8 @@
       })
       .join("");
     return `<div class="detail-inner">
+      ${run.note ? `<p class="detail-note">${escapeHtml(run.note)}</p>` : ""}
+      ${run.pricingTableVersion ? `<div class="detail-rates">参考费率表 ${escapeHtml(run.pricingTableVersion)}</div>` : ""}
       <table class="tasks-subtable">
         <thead>
           <tr>
@@ -917,6 +928,7 @@
             <th class="num">通过</th>
             <th class="num">奖励</th>
             <th class="num">参考费用</th>
+            <th class="num">模型请求</th>
             <th class="num">Token</th>
             <th class="num">缓存命中</th>
             <th class="num">工具发现占比</th>
@@ -950,7 +962,6 @@
       const commitHtml = variant.gitCommit
         ? `<a class="commit-link" href="${REPO_COMMIT_BASE}${encodeURIComponent(variant.gitCommit)}" target="_blank" rel="noopener">${escapeHtml(variant.gitCommit.slice(0, 7))}</a>`
         : "";
-      const costVal = getCostValue(variant.costs, state.costBasis);
       const suiteLabel =
         run.taskSelection === "subset" ? `${run.suite}*` : run.suite;
 
@@ -962,7 +973,7 @@
         <td class="version-cell">${escapeHtml(formatVersionLabel(variant))}${commitHtml}</td>
         <td>${escapeHtml(run.model)}${run.effort ? `/${escapeHtml(run.effort)}` : ""}</td>
         <td class="num">${escapeHtml(formatPct(variant.deliveryRate))}</td>
-        <td class="num">${escapeHtml(formatUsd(costVal))}</td>
+        <td class="num">${escapeHtml(formatCost(variant.costs, state.costBasis))}</td>
         <td class="num">${escapeHtml(formatPct(variant.tokens?.cacheHitRate))}</td>
         <td class="num">${escapeHtml(formatDuration(variant.latencyMs?.p50))}</td>
         <td class="num">${escapeHtml(formatPct(variant.diagnostics?.discoverCostShare))}</td>
@@ -984,8 +995,7 @@
           const detail = await fetchRunDetail(run.runId);
           const detailCell = tbody.querySelector(`tr[data-detail-for="${CSS.escape(key)}"] td`);
           if (detailCell) {
-            const vDetail = detail.variants.find((v) => v.variant === variant.variant);
-            detailCell.innerHTML = renderTaskSubtable(vDetail);
+            detailCell.innerHTML = renderRunDetail(detail, variant.variant);
           }
         } catch {
           const detailCell = tbody.querySelector(`tr[data-detail-for="${CSS.escape(key)}"] td`);
@@ -1003,7 +1013,7 @@
         detailTr.dataset.detailFor = key;
         const cached = state.detailCache.get(run.runId);
         const content = cached
-          ? renderTaskSubtable(cached.variants.find((v) => v.variant === variant.variant))
+          ? renderRunDetail(cached, variant.variant)
           : '<div class="detail-inner">…</div>';
         detailTr.innerHTML = `<td colspan="12">${content}</td>`;
         tbody.appendChild(detailTr);

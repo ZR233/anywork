@@ -226,6 +226,94 @@ async fn overlay_enables_online_and_manual_members_and_keeps_exact_price_join() 
 }
 
 #[test]
+fn every_bundled_model_has_an_official_usd_base_quote() {
+    let catalog = builtin_account_catalog().unwrap();
+    assert!(!catalog.model_catalogs.is_empty());
+    for (id, catalog) in catalog.model_catalogs {
+        for model in &catalog.models {
+            let tariffs = &model.extra.standard_tariffs;
+            let verified_at = tariffs
+                .iter()
+                .map(|t| t.source.verified_at)
+                .max()
+                .unwrap_or_default();
+            let quote = pl_model::model::official_usd_quote(tariffs, verified_at)
+                .unwrap_or_else(|reason| panic!("{id}/{}: {reason:?}", model.base.slug));
+            assert_eq!(quote.currency, "USD");
+            assert!(!quote.source.is_empty());
+        }
+    }
+}
+
+#[test]
+fn astra_63_has_a_sourced_guide_and_standard_base_rates() {
+    let catalog = builtin_model_catalog(&ModelCatalogId::new("openai").unwrap()).unwrap();
+    let model = catalog
+        .models
+        .iter()
+        .find(|model| model.base.slug == "gpt-6.3-astra")
+        .unwrap();
+    let guide = pl_model::model::bundled_selection_guide("openai", &model.base.slug).unwrap();
+    assert!(
+        guide
+            .sources
+            .iter()
+            .any(|source| source.url.ends_with("/gpt-6.3-astra"))
+    );
+    assert_eq!(model.base.context_window, Some(1_050_000));
+    assert_eq!(model.extra.max_output_tokens, Some(128_000));
+    let rates = pl_model::model::official_usd_quote(&model.extra.standard_tariffs, 1_797_206_400)
+        .unwrap()
+        .rates;
+    assert_eq!(rates.input_per_mtok.to_string(), "8");
+    assert_eq!(rates.output_per_mtok.to_string(), "40");
+    assert_eq!(rates.cache_read_per_mtok.unwrap().to_string(), "0.4");
+    assert!(rates.cache_write_per_mtok.is_none());
+}
+
+#[test]
+fn reference_price_never_changes_billing_or_supplies_an_official_tariff() {
+    let edit = |price: &str| {
+        serde_json::from_value::<pl_model::config::AccountModelOverride>(json!({
+            "base": {"slug":"manual"},
+            "reference_usd_per_mtok":{"input":price,"output":"1","cacheRead":"0"}
+        }))
+        .unwrap()
+    };
+    let mut model = ModelDefinition::compatible("manual");
+    let original = model.clone();
+    edit("0.03").apply(&mut model).unwrap();
+    assert_eq!(model, original);
+    assert!(edit("-0.02").apply(&mut model).is_err());
+}
+
+#[test]
+fn glm_turbo_usd_reference_preserves_the_local_tariff() {
+    let catalog = builtin_account_catalog().unwrap();
+    let model = catalog.model_catalogs[&ModelCatalogId::new("zhipu").unwrap()]
+        .models
+        .iter()
+        .find(|model| model.base.slug == "glm-5-turbo")
+        .unwrap();
+    let tariffs = &model.extra.standard_tariffs;
+    let currency = |reference_only| {
+        tariffs
+            .iter()
+            .filter(|t| t.reference_only == reference_only)
+            .map(|t| t.pricing.currency().unwrap().as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(currency(false), ["CNY"]);
+    assert_eq!(currency(true), ["USD"]);
+    let rates = pl_model::model::official_usd_quote(tariffs, 1_797_206_400)
+        .unwrap()
+        .rates;
+    assert_eq!(rates.input_per_mtok.to_string(), "1.2");
+    assert_eq!(rates.output_per_mtok.to_string(), "4");
+    assert_eq!(rates.cache_read_per_mtok.unwrap().to_string(), "0.24");
+}
+
+#[test]
 fn bundled_without_overlay_keeps_bundled_origin_and_manual_members() {
     let mut config = openai_provider("http://127.0.0.1:1");
     let manual = ModelDefinition::compatible("manual");

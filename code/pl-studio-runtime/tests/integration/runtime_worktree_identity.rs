@@ -2220,3 +2220,171 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
     report_followup.release();
     env.finish(result).await
 }
+
+#[tokio::test]
+async fn automatic_dispatch_can_join_the_report_or_continue_independent_work() -> Result<()> {
+    use pl_studio_runtime::DelegationMode;
+    for parallel in [false, true] {
+        let child = ReplyStage::new();
+        let parent = ReplyStage::new();
+        let mut args = serde_json::json!({
+            "profileId":support::EXECUTOR,
+            "modelSelection":{"accountId":"child-fixture","modelId":support::MODEL},
+            "taskSummary":"Verify the handoff", "message":"held-child"
+        });
+        if parallel {
+            args["parallel"] = true.into();
+        }
+        let env = Environment::new(
+            vec![
+                prompt_step(
+                    "handoff",
+                    0,
+                    support::program_reply("spawn_agent", "dispatch", args),
+                ),
+                Step::tool_output(
+                    Protocol::ResponsesHttp,
+                    "dispatch",
+                    "runRef",
+                    1,
+                    if parallel {
+                        gated_return_control_now_reply(&parent, "end")
+                    } else {
+                        support::text_reply("accepted", "end")
+                    },
+                ),
+            ],
+            vec![prompt_step(
+                "held-child",
+                0,
+                gated_text_reply(&child, "worker-handoff-proof", "child-response"),
+            )],
+        )
+        .await?;
+        let result = async {
+            let root = env
+                .start_with_delegation(
+                    ThreadWorkspaceMode::Local,
+                    "handoff",
+                    DelegationMode::Automatic,
+                )
+                .await?;
+            reached(&child).await?;
+            if parallel {
+                reached(&parent).await?;
+                parent.release();
+            } else {
+                // Release only after the receipt has reached the durable Inbox. A request
+                // for the receipt alone must not be able to consume the second fixture step.
+                tokio::time::timeout(support::integration_test_deadline()?, async {
+                    loop {
+                        ensure!(
+                            env.root_provider.recorded().len() == 1,
+                            "parent requested a receipt-only step"
+                        );
+                        if support::find_saved(&env.home, &root.thread.id)?.is_some_and(|s| {
+                            s.current.state.inbox.iter().any(|r| r.is_task_completion())
+                        }) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await??;
+                child.release();
+            }
+            completed_prompt(&env.runtime, &root.thread.id, "handoff").await?;
+            let requests = env.root_provider.recorded();
+            ensure!(requests.len() == 2);
+            ensure!(
+                requests[1]
+                    .body
+                    .to_string()
+                    .contains("worker-handoff-proof")
+                    != parallel
+            );
+            Ok(())
+        }
+        .await;
+        child.release();
+        parent.release();
+        env.finish(result).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_model_pair_and_fork_leave_no_member_before_retry() -> Result<()> {
+    let args = serde_json::json!({
+        "profileId":"executor",
+        "modelSelection":{"accountId":"child-fixture","modelId":support::MODEL},
+        "taskSummary":"Test handoff", "message":"isolated child"
+    });
+    let mut mismatch = args.clone();
+    mismatch["modelSelection"]["modelId"] = "other-account-only".into();
+    let mut fork = args.clone();
+    fork["handoff"] = serde_json::json!({"context":"fork"});
+    let env = Environment::new(
+        vec![
+            prompt_step(
+                "isolated handoff",
+                0,
+                support::program_error_reply("spawn_agent", "mismatch", mismatch),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "mismatch",
+                "accountId and modelId from the same list_delegation_models entry",
+                1,
+                support::program_error_reply("spawn_agent", "incompatible", fork),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "incompatible",
+                "omit handoff.context",
+                2,
+                support::program_reply("spawn_agent", "corrected", args),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "corrected",
+                "runRef",
+                3,
+                support::program_reply("list_agents", "after-retry", serde_json::json!({})),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "after-retry",
+                "id",
+                4,
+                support::text_reply("done", "end"),
+            ),
+        ],
+        vec![prompt_step(
+            "isolated child",
+            0,
+            support::text_reply("child done", "child"),
+        )],
+    )
+    .await?;
+    let result = async {
+        let root = env
+            .start_with_delegation(
+                ThreadWorkspaceMode::Local,
+                "isolated handoff",
+                pl_studio_runtime::DelegationMode::Automatic,
+            )
+            .await?;
+        completed_prompt(&env.runtime, &root.thread.id, "isolated handoff").await?;
+        let agents = support::receipt(&env.root_provider, "after-retry")?;
+        ensure!(
+            agents.as_array().is_some_and(|members| members.len() == 2),
+            "{agents}"
+        );
+        ensure!(env.child_provider.recorded().len() == 1);
+        Ok(())
+    }
+    .await;
+    env.finish(result).await
+}

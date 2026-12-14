@@ -66,6 +66,9 @@ where
         Ok(ProgramTiming {
             wake: match wake_interval {
                 None => crate::control::ProgramWake::Disabled,
+                Some(delay) if input["defaultIdle"] == true => {
+                    crate::control::ProgramWake::DefaultIdle(delay)
+                }
                 Some(delay) if input["idle"] == true => crate::control::ProgramWake::Idle(delay),
                 Some(delay) => crate::control::ProgramWake::Periodic(delay),
             },
@@ -1646,14 +1649,26 @@ impl Tool for ProbeProcess {
 
 #[tokio::test(start_paused = true)]
 async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notice() {
+    process_wait_with_idle_reminder(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_process_wait_defers_only_the_default_reminder() {
+    process_wait_with_idle_reminder(false).await;
+}
+
+async fn process_wait_with_idle_reminder(explicit: bool) {
     let (thread, mut steps) = model_thread();
     let process_started = CancellationToken::new();
     let process_finish = CancellationToken::new();
+    let resume = CancellationToken::new();
+    let release = resume.clone();
     let (started, mut pid_received) = mpsc::unbounded_channel();
     install(
         &thread,
         move |_, context| {
             let started = started.clone();
+            let resume = resume.clone();
             async move {
                 let tasks = context.tasks.unwrap();
                 let receipt = tasks
@@ -1671,6 +1686,8 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
                 };
                 assert_eq!(process.id, receipt.id);
                 assert!(!process.cancel_requested);
+                // Hold the program past expiry to check that implicit reminders resume.
+                resume.cancelled().await;
                 Ok(ToolOutput::json(
                     json!({"output": "wait expired", "error": null}),
                 ))
@@ -1692,7 +1709,7 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
         .send(vec![call(
             "waiter",
             "run_code",
-            json!({"code":"wait", "wakeIntervalMs": -1}),
+            json!({"code":"wait", "wakeIntervalMs": 10, "idle": explicit, "defaultIdle": !explicit}),
         )])
         .unwrap();
     let pid = tokio::time::timeout(Duration::from_secs(1), pid_received.recv())
@@ -1703,16 +1720,37 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
         .await
         .expect("process author started");
     waiting(&thread).await;
-    tokio::time::advance(Duration::from_millis(19)).await;
-    assert_no_step(&mut steps);
-    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::time::advance(Duration::from_millis(10)).await;
+    if !explicit {
+        tokio::task::yield_now().await;
+        assert_no_step(&mut steps);
+    }
+    let reminder = next_step(&mut steps).await;
+    let tick = &reports(&reminder.request.context)[0];
+    assert_eq!(tick["event"], "task_tick");
+    assert_eq!(tick["activeTools"][0]["pid"], pid);
+    if explicit {
+        assert_eq!(tick["activeTools"][0]["alreadyWaiting"], true);
+    } else {
+        // The first default reminder follows the timed wait plus a fresh idle interval.
+        assert!(tick["elapsedMs"].as_u64().unwrap() >= 30, "{tick}");
+        assert!(tick["activeTools"][0].get("alreadyWaiting").is_none());
+    }
+    reminder.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    release.cancel();
+    if explicit {
+        tokio::time::advance(Duration::from_millis(9)).await;
+        assert_no_step(&mut steps);
+        tokio::time::advance(Duration::from_millis(1)).await;
+    }
     let second = next_step(&mut steps).await;
     let program_delivery = reports(&second.request.context);
-    assert_eq!(program_delivery.len(), 1);
-    assert_eq!(program_delivery[0]["id"], "task:waiter");
-    assert_eq!(program_delivery[0]["status"], "succeeded");
+    assert_eq!(program_delivery.len(), 2);
+    assert_eq!(program_delivery[1]["id"], "task:waiter");
+    assert_eq!(program_delivery[1]["status"], "succeeded");
     assert!(
-        program_delivery[0]["output"]
+        program_delivery[1]["output"]
             .as_str()
             .unwrap()
             .contains("wait expired")
@@ -1735,13 +1773,83 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
     second.respond.send(vec![]).unwrap();
     let third = next_step(&mut steps).await;
     let delivered = reports(&third.request.context);
-    assert_eq!(delivered.len(), 2);
-    assert_eq!(delivered[1]["id"], pid);
-    assert_eq!(delivered[1]["kind"], "process");
-    assert_eq!(delivered[1]["status"], "succeeded");
+    assert_eq!(delivered.len(), 3);
+    assert_eq!(delivered[2]["id"], pid);
+    assert_eq!(delivered[2]["kind"], "process");
+    assert_eq!(delivered[2]["status"], "succeeded");
     third.respond.send(vec![]).unwrap();
-    assert_eq!(complete(running).await.model_steps, 3);
+    assert_eq!(complete(running).await.model_steps, 4);
     assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn later_program_can_wait_for_an_existing_process_without_an_extra_default_tick() {
+    let (thread, mut steps) = model_thread();
+    let finish = CancellationToken::new();
+    let (started, mut pid) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        move |input, context| {
+            let started = started.clone();
+            async move {
+                let input: Value = serde_json::from_str(input.content()).unwrap();
+                let tasks = context.tasks.unwrap();
+                if let Some(pid) = input["pid"].as_str() {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    let ProcessWait::Terminal(result) = tasks
+                        .wait_terminal(pid, None, Some(deadline))
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("process wait expired")
+                    };
+                    result.observed().await.unwrap();
+                } else {
+                    let receipt = tasks
+                        .spawn_nested("probe_process".into(), OpaquePayload::text("launch"))
+                        .await
+                        .unwrap();
+                    started.send(receipt.id).unwrap();
+                }
+                Ok(ToolOutput::json(json!({"output": "ok", "error": null})))
+            }
+        },
+        vec![
+            ProbeProcess {
+                started: CancellationToken::new(),
+                finish: finish.clone(),
+            }
+            .registration(),
+        ],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("launch", "run_code", json!({"code":"start"}))])
+        .unwrap();
+    let pid = pid.recv().await.unwrap();
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "observe",
+            "run_code",
+            json!({"code":"wait","pid":pid, "wakeIntervalMs":10, "defaultIdle":true}),
+        )])
+        .unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(30)).await;
+    finish.cancel();
+    let done = next_step(&mut steps).await;
+    let delivered = reports(&done.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1]["id"], "task:observe");
+    assert_eq!(delivered[1]["status"], "succeeded");
+    done.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
     thread.close().await.unwrap();
 }
 

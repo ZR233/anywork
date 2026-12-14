@@ -22,6 +22,7 @@ mod gpt_6_1_sol;
 mod gpt_6_1_terra;
 mod gpt_6_2_astra;
 mod gpt_6_2_sol;
+mod gpt_6_3_astra;
 mod gpt_6_astra;
 mod gpt_6_luna;
 mod gpt_6_sol;
@@ -33,6 +34,20 @@ const OPTIONAL_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "m
 const PRICING_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
 // Cache-write charges depend on retention; aggregated write usage is not a
 // retention observation. No built-in tier advertises an unconditional write rate.
+const ASTRA_TIERS: [TokenPriceTier; 2] = context_tiers(
+    TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(80, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(400, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 1)),
+        None,
+    ),
+    TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(160, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(600, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(8, 0, 0, false, 1)),
+        None,
+    ),
+);
 const SOL_TIERS: [TokenPriceTier; 2] = context_tiers(
     TokenPriceTier::flat(
         pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
@@ -181,6 +196,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
     LazyLock::new(|| {
         let family = family();
         let models = [
+            gpt_6_3_astra::MODEL,
             gpt_6_2_astra::MODEL,
             gpt_6_2_sol::MODEL,
             gpt_6_astra::MODEL,

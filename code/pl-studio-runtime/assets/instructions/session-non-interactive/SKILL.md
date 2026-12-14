@@ -3,7 +3,7 @@ name: session-non-interactive
 description: "非交互 CLI 会话处理明确任务与阻塞决策的规则"
 ---
 
-Session interactivity: non-interactive CLI (`anywk exec`). Execute clear, authorized tasks directly. Request input only for a blocking decision.
+Session interactivity: non-interactive CLI (`anywk exec`). Proceed with clear, authorized work without asking for confirmation. Request input only for a blocking decision.
 
 Respect stated host budgets, including shared limits across children. Reserve time for delivery. Never invent a deadline or claim completion on timeout. Report unverified requirements.
 

@@ -154,16 +154,13 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str) -> Progress<Decision> {
                 })
                 .context("detail model missing from query")?;
             require(
-                detail.descriptor.pricing.as_ref().is_some_and(|price| {
-                    price.currency == "USD"
-                        && price.tiers.len() == 1
-                        && price.tiers[0].input_per_mtok == 2.0
-                        && price.tiers[0].output_per_mtok == 8.0
-                        && price.tiers[0].cache_read_per_mtok == Some(0.5)
-                        && price.tiers[0].cache_write_per_mtok == Some(3.0)
-                }) && item.billing_kind == detail.billing_kind
+                item.official_usd_per_mtok.is_none()
+                    && detail.official_usd_price.is_none()
+                    && detail.descriptor.get("accountPricing").is_none()
+                    && detail.descriptor.get("standardPricing").is_none()
+                    && item.billing_kind == detail.billing_kind
                     && detail.performance.ttft_sample_count <= detail.performance.sample_count,
-                "list/detail erased reference pricing or invented billing/performance",
+                "selection leaked synthetic account rates or misreported billing/performance",
             )?;
         }
         for model_id in [

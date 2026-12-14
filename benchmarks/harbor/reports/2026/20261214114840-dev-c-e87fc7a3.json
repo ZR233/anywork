@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "runId": "e87fc7a3-fecd-4288-8c08-1eb589b5067f",
+  "recordedAt": "2026-12-14T11:48:40Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
+  "planHash": "123eaac39856bc9ce834a8fccdc76e5c5c7a1ef61a86f3503ef0760fc65c4e0b",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/gpt-6.3-astra",
+  "effort": "medium",
+  "pricingTableVersion": "2026-12-14-offpeak",
+  "note": "自动选模·平衡冷启动。网络中断，奖励无效。本地 Docker 分段复现 GUI 配置，无固定子模型或额外实验提示。Astra medium 独立调查、实现与测试，未派发子任务，开发未用 Flash 或 LSP 查询。开发 25 分 06 秒，34 次逻辑请求中最后一次流式读取失败，含 5 次重试共 18 分 30 秒。33 次有用量，已知缓存命中占输入 81.2%，参考费 $2.29–2.48，另 6 次费用未知。缓存缺报按全未命中展示。独立验收构建通过，行为 5/7，超大字段未裁剪，原始奖励 0。细则原判缺失，同补丁补评 0.6。Flash 验题费另计。",
+  "taskIds": [
+    "snorkel-ai/posthog-feat-personhog-writer-add"
+  ],
+  "variants": [
+    {
+      "variant": "C",
+      "agent": "anywork",
+      "version": "6.94.0",
+      "gitCommit": "57cdc9f36ac13d580e5c3f9caf2d2594cce2bbaa",
+      "mode": "mode.auto",
+      "connectionMode": "profile",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 0,
+      "invalid": 1,
+      "successes": 0,
+      "timeouts": 0,
+      "deliveryRate": 0.0,
+      "validRewardMean": null,
+      "latencyMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "tokens": {
+        "input": null,
+        "cachedInput": null,
+        "cacheWrite": null,
+        "output": null,
+        "reasoning": null,
+        "total": null,
+        "cacheHitRate": null
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": null,
+        "knownReferenceUsd": "2.4794448",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 39,
+        "toolCalls": 64,
+        "toolErrorCalls": 4,
+        "toolErrorRate": 0.0625,
+        "discoverToolsCalls": 2,
+        "discoverListCalls": 1,
+        "discoverDetailsCalls": 1,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 2,
+        "discoverOnlyInferenceRatio": 0.05128205128205128,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": 2,
+        "runCodeCalls": 31,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "snorkel-ai/posthog-feat-personhog-writer-add",
+          "scheduled": 1,
+          "valid": 0,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": null,
+          "timeouts": 0,
+          "wallMsMean": 1498839,
+          "tokens": {
+            "input": null,
+            "cachedInput": null,
+            "cacheWrite": null,
+            "output": null,
+            "reasoning": null,
+            "total": null,
+            "cacheHitRate": null
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": null,
+            "knownReferenceUsd": "2.4794448",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 39,
+            "toolCalls": 64,
+            "toolErrorCalls": 4,
+            "toolErrorRate": 0.0625,
+            "discoverToolsCalls": 2,
+            "discoverListCalls": 1,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 2,
+            "discoverOnlyInferenceRatio": 0.05128205128205128,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": 2,
+            "runCodeCalls": 31,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": []
+}

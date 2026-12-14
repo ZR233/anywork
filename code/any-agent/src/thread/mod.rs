@@ -84,7 +84,7 @@ mod types;
 mod wake;
 pub use model_calls::{ApiCallEventSink, ModelCallPort};
 pub use types::*;
-pub use wake::WakeLease;
+pub use wake::{WakeLease, WakeTicket};
 
 #[cfg(test)]
 mod native_tests;

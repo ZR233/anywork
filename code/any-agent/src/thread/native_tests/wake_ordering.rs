@@ -258,3 +258,97 @@ async fn detached_process_does_not_hold_the_turn_open() {
     finish.cancel();
     thread.close().await.unwrap();
 }
+
+async fn submit_receipt(
+    thread: &AgentHost,
+    steps: &mut mpsc::UnboundedReceiver<ModelStep>,
+    ticket: WakeTicket,
+) -> tokio::task::JoinHandle<Result<TurnCompletion, ThreadError>> {
+    install(
+        thread,
+        move |_, _| {
+            let ticket = ticket.clone();
+            async move {
+                Ok(ToolOutput::json(json!({"output":"accepted","error":null}))
+                    .with_receipt_wake(Some(ticket)))
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(thread);
+    next_step(steps)
+        .await
+        .respond
+        .send(vec![call(
+            "submit",
+            "run_code",
+            json!({"code":"submit", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    observe(thread, |s| s.wake_messages_through > 0).await;
+    running
+}
+
+#[tokio::test(start_paused = true)]
+async fn forwarded_receipt_and_follow_up_share_one_step_without_losing_the_wake() {
+    let (thread, mut steps) = model_thread();
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = submit_receipt(&thread, &mut steps, lease.ticket()).await;
+    tokio::time::advance(Duration::from_secs(1200)).await;
+    assert_no_step(&mut steps);
+    thread
+        .send_message_wake_if_active(inbox::ThreadMessage {
+            id: "follow-up".into(),
+            source_id: "worker".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::text("done"),
+            context: vec![ContextContent::Text {
+                text: r#"{"event":"done"}"#.into(),
+            }],
+        })
+        .await
+        .unwrap();
+    // Delivery does not depend on when the producer gets around to releasing its lease.
+    let next = next_step(&mut steps).await;
+    let events = reports(&next.request.context);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["id"], "task:submit");
+    assert_eq!(events[1]["event"], "done");
+    drop(lease);
+    next.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn releasing_exact_receipt_lease_alone_wakes_even_with_another_lease() {
+    let (thread, mut steps) = model_thread();
+    let unrelated = thread.acquire_wake_lease("same-label").unwrap();
+    let lease = thread.acquire_wake_lease("same-label").unwrap();
+    let running = submit_receipt(&thread, &mut steps, lease.ticket()).await;
+    assert_no_step(&mut steps);
+    lease.release();
+    let next = next_step(&mut steps).await;
+    assert_eq!(reports(&next.request.context)[0]["id"], "task:submit");
+    drop(unrelated);
+    next.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_foreign_ticket_cannot_hide_a_receipt() {
+    let (thread, mut steps) = model_thread();
+    let (other, _) = model_thread();
+    let own = thread.acquire_wake_lease("worker").unwrap();
+    let foreign = other.acquire_wake_lease("worker").unwrap();
+    let running = submit_receipt(&thread, &mut steps, foreign.ticket()).await;
+    let next = next_step(&mut steps).await;
+    assert_eq!(reports(&next.request.context)[0]["id"], "task:submit");
+    drop((own, foreign));
+    next.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+    other.close().await.unwrap();
+}

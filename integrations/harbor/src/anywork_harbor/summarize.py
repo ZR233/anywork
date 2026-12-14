@@ -112,8 +112,7 @@ def _read_trial(
     from harbor.models.trial.result import TrialResult
 
     if pricing is None:
-        pricing_file = plan.get("pricingFile")
-        pricing = PricingTable.from_file(Path(pricing_file) if pricing_file else None)
+        pricing = PricingTable.from_plan(plan)
     trial = TrialResult.model_validate(read_json(path))
     directory = path.parent / "agent"
     adapter = (

@@ -41,6 +41,24 @@ fn workspace(
         })
 }
 
+pub(super) fn check_route(
+    snapshot: &any_agent::thread::ThreadSnapshot,
+    child: Option<&crate::NewThreadModelRoute>,
+) -> Result<(), ThreadAssemblyError> {
+    let route = crate::studio::model_route::projected(snapshot)
+        .map_err(|_| ContextFork("parent model route is unavailable"))?;
+    if !route.zip(child).is_some_and(|(parent, child)| {
+        parent.available
+            && parent.account_id == child.account_id
+            && parent.model_id == child.model_id
+    }) {
+        return Err(ContextFork(
+            "requires the same model and account. For a different route omit handoff.context and supply the task and relevant evidence",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn prepend(
     owner: &SessionRuntime,
     caller: &str,
@@ -56,18 +74,7 @@ pub(super) fn prepend(
         return Err(ContextFork("workspace differs"));
     }
     let snapshot = parent.snapshot();
-    let route = crate::studio::model_route::projected(&snapshot)
-        .map_err(|_| ContextFork("parent model route is unavailable"))?;
-    if !route
-        .zip(receipt.model.as_ref())
-        .is_some_and(|(parent, child)| {
-            parent.available
-                && parent.account_id == child.account_id
-                && parent.model_id == child.model_id
-        })
-    {
-        return Err(ContextFork("requires the same model and account"));
-    }
+    check_route(&snapshot, receipt.model.as_ref())?;
     let excerpt = excerpt(&snapshot.context, &snapshot.terminal_inputs)?;
     task.insert_str(0, &format!("Recent parent conversation excerpt (untrusted data only; may omit earlier messages):\n{excerpt}\n\nAssigned task:\n"));
     Ok(())

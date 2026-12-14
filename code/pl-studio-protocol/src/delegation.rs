@@ -8,6 +8,7 @@
 
 use std::num::NonZeroU32;
 
+use pl_model::{config::ModelUsdRates, model::pricing::ModelPriceQuote};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +56,7 @@ pub struct ListDelegationModelsRequest {
     pub min_context_window: Option<u64>,
 }
 
-/// 完整目录的一行；价格、性能和评价按候选批量读取，不在索引中重复展开。
+/// 完整目录的一行；价格来源、适用区间和历史评价留在详情中。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelListItem {
@@ -78,6 +79,15 @@ pub struct DelegationModelListItem {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
     pub billing_kind: BillingKind,
+    /// 当前公开 USD 参考单价。缺失为未知，零价仍显式返回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_usd_per_mtok: Option<ModelUsdRates>,
+    /// 显式提供的选模参考价，仅在没有当前官方报价时返回。与账号实际费率独立。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_usd_per_mtok: Option<ModelUsdRates>,
+    /// 仅在本地存在同账号、同模型的 Native 样本时返回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<LocalModelPerformanceSummary>,
 }
 
 /// 一次读取的完整合格候选目录。
@@ -330,7 +340,10 @@ pub struct DelegationModelDetail {
     pub descriptor: ModelDescriptor,
     /// 当次批次时点与零 token 基线下的官方 USD 单价；缺失表示未知。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub official_usd_price: Option<pl_model::model::pricing::ModelPriceQuote>,
+    pub official_usd_price: Option<ModelPriceQuote>,
+    /// 显式提供的选模参考价，仅在没有当前官方报价时返回。与账号实际费率独立。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_usd_per_mtok: Option<ModelUsdRates>,
     /// 该模型当前是否可作为执行选择；与路由可用性来自同一次准入结果。
     pub available: bool,
     /// 不可用原因（禁用、类型不合格、缺少合法 effort 或连接、缺少凭据等）；

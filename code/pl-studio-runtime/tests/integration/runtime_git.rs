@@ -339,3 +339,66 @@ async fn clean_divergence_then_rejected_pathspec_and_tracked_deletion() -> Resul
     .await;
     env.finish(result).await
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn review_snapshots_compare_only_the_selected_working_files_without_staging() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    fs::create_dir_all(root.join("src"))?;
+    git(&root, &["init", "-q"])?;
+    git(&root, &["config", "user.name", "Fixture"])?;
+    git(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fs::write(root.join("src/tracked"), "base\n")?;
+    git(&root, &["add", "."])?;
+    git(&root, &["commit", "-qm", "base"])?;
+    fs::write(root.join("src/tracked"), "staged\n")?;
+    git(&root, &["add", "."])?;
+    fs::write(root.join("src/tracked"), "first\n")?;
+    fs::write(root.join("src/new file"), "new\n")?;
+    fs::write(root.join("outside"), "other\n")?;
+    let before = || -> Result<_> {
+        Ok((
+            git(&root, &["rev-parse", "HEAD"])?,
+            fs::read(root.join(".git/index"))?,
+            git(&root, &["count-objects", "-v"])?,
+        ))
+    };
+    let original = before()?;
+    let review = |args: &[&str]| -> Result<String> {
+        let output = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/skills/subagent-workflow/scripts/review.py"
+            ))
+            .arg(tmp.path())
+            .arg("src")
+            .args(args)
+            .current_dir(&root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let first = review(&[])?;
+    assert!(first.contains("+first") && first.contains("+new") && !first.contains("outside"));
+    let snapshot = first
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("snapshot ")
+        .unwrap();
+    fs::write(root.join("src/tracked"), "second\n")?;
+    fs::remove_file(root.join("src/new file"))?;
+    let delta = review(&["--since", snapshot])?;
+    assert!(delta.contains("-first") && delta.contains("+second") && delta.contains("-new"));
+    assert_eq!(before()?, original);
+    git(&root, &["commit", "-qm", "changed HEAD"])?;
+    assert!(review(&["--since", snapshot]).is_err());
+    Ok(())
+}

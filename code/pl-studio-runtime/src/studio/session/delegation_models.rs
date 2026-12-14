@@ -1,6 +1,6 @@
 //! Read-only candidate projections over the config, performance and evaluation owners.
 
-use std::num::NonZeroU32;
+use std::{collections::HashMap, num::NonZeroU32};
 
 use crate::{
     DelegationModelCapability as Capability, DelegationModelDetail, DelegationModelDetails,
@@ -11,7 +11,7 @@ use crate::{
 use anyhow::Result;
 use pl_model::{
     config::{AccountId, AccountModelEntry, AccountModelKey, ModelRouteConfig, ReasoningEffort},
-    model::ModelType,
+    model::{ModelType, pricing::ModelPriceQuote},
 };
 
 #[derive(Clone)]
@@ -28,7 +28,18 @@ impl DelegationModels {
     ) -> Result<DelegationModelList> {
         let filter = request;
         let (snapshot, catalog) = self.config.read_with_catalog()?;
-        let mut candidates = Vec::new();
+        let at = crate::studio::ids::unix_seconds();
+        let (updated_at, summaries) = self.statistics.global().native_model_summaries().await;
+        let performance: HashMap<_, _> = summaries
+            .iter()
+            .map(|summary| {
+                (
+                    (summary.account_id.as_str(), summary.model_id.as_str()),
+                    summary,
+                )
+            })
+            .collect();
+        let mut models = Vec::new();
         for (account_id, account) in &snapshot.config.models.accounts {
             if filter
                 .account_id
@@ -62,39 +73,38 @@ impl DelegationModels {
                 {
                     continue;
                 }
-                candidates.push((
-                    AccountModelKey {
-                        account_id: account_id.to_string(),
-                        model_id: entry.model.base.slug.clone(),
-                    },
-                    entry,
-                    account,
-                ));
+                let model_id = &entry.model.base.slug;
+                let guide = account.model_selection_guide(model_id)?;
+                let (official, reference) = selection_prices(&entry, at);
+                models.push(DelegationModelListItem {
+                    account_id: account_id.to_string(),
+                    account_name: account.name.clone(),
+                    model_id: model_id.clone(),
+                    display_name: descriptor.display_name,
+                    summary: guide
+                        .map(|value| value.summary)
+                        .or(entry.model.base.description.as_deref())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(|value| value.chars().take(240).collect()),
+                    task_suitability: guide
+                        .map(|value| value.task_suitability.to_vec())
+                        .unwrap_or_default(),
+                    context_window: entry.context.context_window,
+                    capabilities: descriptor.capabilities,
+                    reasoning_efforts: entry.model.supported_efforts(),
+                    billing_kind: billing,
+                    official_usd_per_mtok: official.map(Into::into),
+                    reference_usd_per_mtok: reference,
+                    performance: performance
+                        .get(&(account_id.as_str(), model_id.as_str()))
+                        .and_then(|summary| performance_summary(updated_at, summary)),
+                });
             }
         }
-        candidates.sort_by(|left, right| left.0.cmp(&right.0));
-        let mut models = Vec::with_capacity(candidates.len());
-        for (key, entry, account) in candidates {
-            let guide = account.model_selection_guide(&key.model_id)?;
-            let descriptor = pl_model::config::model_descriptor(&entry);
-            models.push(DelegationModelListItem {
-                account_id: key.account_id.clone(),
-                account_name: account.name.clone(),
-                model_id: key.model_id.clone(),
-                display_name: descriptor.display_name,
-                summary: guide
-                    .map(|value| value.summary)
-                    .or(entry.model.base.description.as_deref())
-                    .map(|value| value.chars().take(240).collect()),
-                task_suitability: guide
-                    .map(|value| value.task_suitability.to_vec())
-                    .unwrap_or_default(),
-                context_window: entry.context.context_window,
-                capabilities: descriptor.capabilities,
-                reasoning_efforts: entry.model.supported_efforts(),
-                billing_kind: account.billing_kind()?,
-            });
-        }
+        models.sort_by(|left, right| {
+            (&left.account_id, &left.model_id).cmp(&(&right.account_id, &right.model_id))
+        });
         Ok(DelegationModelList {
             models,
             catalog_revision: catalog.revision,
@@ -218,8 +228,7 @@ impl DelegationModels {
                 }
                 None => (Vec::new(), false, Default::default()),
             };
-        let official_usd_price =
-            pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at).ok();
+        let (official_usd_price, reference_usd_per_mtok) = selection_prices(&entry, at);
         let mut descriptor = pl_model::config::model_descriptor(&entry);
         if selection_tool {
             descriptor.standard_pricing.clear();
@@ -233,11 +242,18 @@ impl DelegationModels {
             account_name: account.name.clone(),
             descriptor,
             official_usd_price,
+            reference_usd_per_mtok,
             available: availability.is_ok(),
             unavailable_reason: availability.err().map(|error| error.to_string()),
             billing_kind: account.billing_kind()?,
             guide,
-            performance: performance_summary(&self.statistics, &key).await,
+            performance: self
+                .statistics
+                .global()
+                .model_summary(&key.account_id, &key.model_id)
+                .await
+                .and_then(|(updated_at, summary)| performance_summary(updated_at, &summary))
+                .unwrap_or_default(),
             evaluations,
             recent_evaluations,
             has_more_evaluations,
@@ -291,25 +307,28 @@ fn supports(model: &ModelCapabilitiesDto, capability: Capability) -> bool {
     }
 }
 
-async fn performance_summary(
-    owner: &crate::studio::runtime::StatisticsService,
-    key: &AccountModelKey,
-) -> LocalModelPerformanceSummary {
-    let Some((updated_at, summary)) = owner
-        .global()
-        .model_summary(&key.account_id, &key.model_id)
-        .await
-    else {
-        return Default::default();
-    };
-    if summary.sample_count == 0 {
-        return Default::default();
+fn selection_prices(
+    entry: &AccountModelEntry,
+    at: i64,
+) -> (
+    Option<ModelPriceQuote>,
+    Option<pl_model::config::ModelUsdRates>,
+) {
+    match pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at) {
+        Ok(quote) => (Some(quote), None),
+        Err(_) => (None, entry.reference_usd_per_mtok),
     }
-    LocalModelPerformanceSummary {
+}
+
+fn performance_summary(
+    updated_at: i64,
+    summary: &pl_studio_statistics::StudioModelPerformanceSummary,
+) -> Option<LocalModelPerformanceSummary> {
+    (summary.sample_count > 0).then_some(LocalModelPerformanceSummary {
         sample_count: summary.sample_count,
         tokens_per_second: Some(summary.tokens_per_second),
         average_ttft_millis: summary.average_ttft_millis,
         ttft_sample_count: summary.ttft_sample_count,
         updated_at: Some(updated_at),
-    }
+    })
 }

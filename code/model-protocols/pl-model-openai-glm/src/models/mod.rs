@@ -100,6 +100,7 @@ impl Definition {
             "glm-5.3" | "glm-5.2" => Some(("1.4", "4.4", "0.26")),
             "glm-5.3-flash" => Some(("0.15", "0.50", "0.03")),
             "glm-5" => Some(("1", "3.2", "0.2")),
+            "glm-5-turbo" => Some(("1.2", "4", "0.24")),
             "glm-4.7" | "glm-4.6" => Some(("0.6", "2.2", "0.11")),
             "glm-4.7-flash" | "glm-4.6v-flash" | "glm-4.5-flash" => Some(("0", "0", "0")),
             "glm-4.7-flashx" => Some(("0.07", "0.4", "0.01")),
@@ -114,6 +115,14 @@ impl Definition {
                 parse_decimal,
             };
             let decimal = |value| parse_decimal(value).expect("static catalog rate");
+            let (reference, verified_at) = match self.id {
+                // Z.AI publishes this model's USD rates on its provider endpoint.
+                "glm-5-turbo" => (
+                    "https://openrouter.ai/api/v1/models/z-ai/glm-5-turbo/endpoints",
+                    1_797_206_400,
+                ),
+                _ => ("https://docs.z.ai/guides/overview/pricing", 1_796_601_600),
+            };
             standard_tariffs.push(StandardTariff {
                 reference_only: true,
                 requires_cache_write_usage: false,
@@ -129,8 +138,8 @@ impl Definition {
                 ),
                 source: TariffSource {
                     kind: TariffSourceKind::Official,
-                    reference: "https://docs.z.ai/guides/overview/pricing".into(),
-                    verified_at: 1_796_601_600,
+                    reference: reference.into(),
+                    verified_at,
                     service_tier: None,
                     version: None,
                     effective_from: None,

@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -77,7 +77,42 @@ pub struct WakeLease {
     released: bool,
 }
 
+/// A non-owning reference to one live lease. Only its issuing Owner may defer
+/// a receipt on it. Dropping this ticket never releases or extends the lease.
+#[derive(Clone, Debug)]
+pub struct WakeTicket {
+    registry: Weak<WakeRegistry>,
+    id: u64,
+}
+
+impl PartialEq for WakeTicket {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.registry.ptr_eq(&other.registry)
+    }
+}
+
+impl Eq for WakeTicket {}
+
+impl WakeTicket {
+    pub(super) fn active_in(&self, registry: &Arc<WakeRegistry>) -> bool {
+        self.registry.ptr_eq(&Arc::downgrade(registry))
+            && registry
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&self.id)
+    }
+}
+
 impl WakeLease {
+    /// Identifies the work that will deliver a follow-up to this Owner.
+    pub fn ticket(&self) -> WakeTicket {
+        WakeTicket {
+            registry: Arc::downgrade(&self.registry),
+            id: self.id,
+        }
+    }
+
     /// Explicitly releases this wake lease.
     pub fn release(mut self) {
         self.release_inner();

@@ -37,6 +37,17 @@ enum AgentHostResources {
 }
 
 impl StudioAgentHost {
+    fn receipt_wake(
+        &self,
+        lease: &super::wake_leases::ChildWakeGuard,
+    ) -> Option<any_agent::thread::WakeTicket> {
+        if self.selection.mode == pl_protocol::DelegationMode::Automatic {
+            lease.ticket.clone()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn delegation(&self) -> crate::DelegationSettings {
         self.selection
     }
@@ -604,6 +615,7 @@ impl StudioAgentHost {
         };
         if let Err(error) = services.store.publish_preparation(&reservation.id).await {
             return Ok(AgentSpawnResult {
+                receipt_wake: None,
                 receipt,
                 message_error: Some(ControlError::service(super::owner::ServiceError(error))),
             });
@@ -657,6 +669,7 @@ impl StudioAgentHost {
         receipt.message_accepted = delivery.is_ok();
         receipt.run_ref = delivery.as_ref().ok().cloned();
         Ok(AgentSpawnResult {
+            receipt_wake: None,
             receipt,
             message_error: delivery.err(),
         })
@@ -798,6 +811,14 @@ impl StudioAgentHost {
             )
             .await
             .map_err(ControlError::service)?;
+        // Reject an incompatible explicit route before reserving a member or workspace.
+        // The actual child binding and the parent's current route are rechecked at handoff.
+        if request.handoff.forks_context()
+            && let Some(route) = &request.model_selection
+        {
+            let parent = owner.thread(&caller).ok_or(ControlError::Closed)?;
+            fork::check_route(&parent.snapshot(), Some(route)).map_err(ControlError::service)?;
+        }
         // The model names a member; the existing Native review preparation consumes its
         // default Thread binding, just like the Native send and close implementations.
         let review_target_thread = request
@@ -1000,6 +1021,7 @@ impl StudioAgentHost {
             && let Err(error) = services.store.publish_preparation(&id).await
         {
             return Ok(AgentSpawnResult {
+                receipt_wake: None,
                 receipt,
                 message_error: Some(ControlError::service(super::owner::ServiceError(error))),
             });
@@ -1015,6 +1037,7 @@ impl StudioAgentHost {
         };
         // The existing owner resolves only its bounded current identities.
         let lease = owner.acquire_child_wake_lease(&caller, &id);
+        let receipt_wake = self.receipt_wake(&lease);
         let delivery = match owner.adjudicate_message(&id, &message) {
             DeliveryDisposition::Receipt(sequence) => Ok(sequence),
             DeliveryDisposition::New => match owner.prepare_input_admission(&id, &child).await {
@@ -1044,6 +1067,7 @@ impl StudioAgentHost {
             self.bind_accepted_run(run_ref).await?;
         }
         Ok(AgentSpawnResult {
+            receipt_wake,
             receipt,
             message_error,
         })
@@ -1175,6 +1199,7 @@ impl AgentControlHost for StudioAgentHost {
             let run_ref = super::run_ref::acp(&resources.generation, run.instance, run.sequence);
             self.bind_accepted_run(&run_ref).await?;
             return Ok(AgentSendResult {
+                receipt_wake: None,
                 target: target_agent,
                 message_id: message.id,
                 sequence: None,
@@ -1256,10 +1281,12 @@ impl AgentControlHost for StudioAgentHost {
                 )));
             }
         };
+        let receipt_wake = self.receipt_wake(&lease);
         lease.bind_native_message(sequence);
         let run_ref = super::run_ref::native(&message.target, sequence);
         self.bind_accepted_run(&run_ref).await?;
         Ok(AgentSendResult {
+            receipt_wake,
             target: target_agent,
             message_id: message.id,
             sequence: Some(sequence),
@@ -1862,6 +1889,7 @@ pub(crate) mod archive_tests {
             cancellation: Default::default(),
         };
         let request = AgentSpawn {
+            parallel: false,
             handoff: Default::default(),
             profile_id: "fixture".into(),
             acp_config: Vec::new(),
@@ -1905,6 +1933,7 @@ pub(crate) mod archive_tests {
             cancellation: Default::default(),
         };
         let request = AgentSpawn {
+            parallel: false,
             handoff: Default::default(),
             profile_id: "acp-profile".into(),
             acp_config: Vec::new(),
@@ -1991,6 +2020,7 @@ pub(crate) mod archive_tests {
             cancellation: Default::default(),
         };
         let request = AgentSpawn {
+            parallel: false,
             handoff: Default::default(),
             profile_id: "fixture".into(),
             model_selection: None,

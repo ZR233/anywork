@@ -13,7 +13,9 @@ pub(super) struct ProgramClock {
 
 impl ProgramClock {
     pub(super) fn tool_finished(&mut self) {
-        if let crate::control::ProgramWake::Idle(delay) = self.wake {
+        if let crate::control::ProgramWake::Idle(delay)
+        | crate::control::ProgramWake::DefaultIdle(delay) = self.wake
+        {
             // A paused clock advances again only when the interaction resumes.
             let now = self.paused_at.unwrap_or_else(tokio::time::Instant::now);
             self.next_tick = now.checked_add(delay);
@@ -267,6 +269,12 @@ impl Owner {
             if let Some(next) = clock.next_tick
                 && next <= now
             {
+                if matches!(clock.wake, crate::control::ProgramWake::DefaultIdle(_))
+                    && self.process_delivery.defer_idle(&self.state, id)
+                {
+                    clock.next_tick = None;
+                    continue;
+                }
                 clock.tick_pending = true;
                 let Some(interval) = clock.wake.interval() else {
                     clock.next_tick = None;
@@ -340,6 +348,9 @@ impl Owner {
                     let mut entry = serde_json::json!({"name": task.tool_id, "id": task.id});
                     if task.kind == task::TaskKind::Process {
                         entry["pid"] = serde_json::json!(task.id);
+                        if self.process_delivery.is_waiting(id, &task.id) {
+                            entry["alreadyWaiting"] = true.into();
+                        }
                     }
                     entry
                 })
@@ -354,7 +365,7 @@ impl Owner {
                     "event": "task_tick", "id": id, "status": program.status, "elapsedMs": elapsed,
                     "output": output, "activeTools": active_tools,
                     "reason": match clock.wake {
-                        crate::control::ProgramWake::Idle(_) => "idle",
+                        crate::control::ProgramWake::Idle(_) | crate::control::ProgramWake::DefaultIdle(_) => "idle",
                         crate::control::ProgramWake::Periodic(_) => "periodic",
                         crate::control::ProgramWake::Disabled => unreachable!("disabled clock cannot tick"),
                     },
@@ -410,7 +421,15 @@ impl Owner {
 
     pub(super) fn ready_for_step(&self) -> bool {
         self.has_pending_immediate_inputs(false)
-            || inbox::has_pending_wake(&self.state)
+            || (inbox::has_pending_wake(&self.state)
+                && !self
+                    .active
+                    .as_ref()
+                    .and_then(|run| run.deferred_receipt.as_ref())
+                    .is_some_and(|(seq, ticket)| {
+                        *seq == self.state.wake_messages_through
+                            && ticket.active_in(&self.wake_registry)
+                    }))
             || self.program_clocks.values().any(|clock| clock.tick_pending)
     }
 

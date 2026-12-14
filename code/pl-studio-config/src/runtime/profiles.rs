@@ -147,7 +147,7 @@ impl ConfigRuntime {
                     "Native model is disabled",
                 ),
             };
-            return Err(ConfigRuntimeError::NativeModelDisabled(
+            return Err(ConfigRuntimeError::NativeModelRejected(
                 pl_studio_protocol::StudioError::new(
                     pl_studio_protocol::StudioErrorCode::Unavailable,
                     message,
@@ -156,7 +156,24 @@ impl ConfigRuntime {
                 .with_reason(reason, serde_json::json!({})),
             ));
         }
-        let route = crate::delegation::resolve_current_child_route(&snapshot.config, &profile)?;
+        let route = crate::delegation::resolve_current_child_route(&snapshot.config, &profile)
+            .map_err(|error| {
+                // Only diagnose a bad pair on failure, against the same snapshot. Keep
+                // credential, endpoint and other configuration errors private.
+                if mode == crate::DelegationMode::Automatic
+                    && snapshot.config.models
+                        .validate_model_selection(&selector.account_id, &selector.model_id)
+                        .is_err()
+                {
+                    ConfigRuntimeError::NativeModelRejected(
+                        pl_studio_protocol::StudioError::invalid_argument(
+                            "Unavailable modelSelection. Copy accountId and modelId from the same list_delegation_models entry.",
+                        ),
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
         Ok(ResolvedAgentProfile {
             config: snapshot.config,
             revision: snapshot.revision,

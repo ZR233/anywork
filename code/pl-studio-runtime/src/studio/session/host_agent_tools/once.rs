@@ -60,6 +60,7 @@ impl Input {
         let title = self.task.trim().chars().take(80).collect::<String>();
         self.handoff.require_findings();
         Ok(AgentSpawn {
+            parallel: false,
             profile_id: PROFILE.into(),
             task_summary: title.try_into()?,
             message: format!(

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 fn native_model_rejection(error: &pl_studio_config::ConfigRuntimeError) -> String {
     match error {
-        pl_studio_config::ConfigRuntimeError::NativeModelDisabled(error) => {
+        pl_studio_config::ConfigRuntimeError::NativeModelRejected(error) => {
             format!(": {}", error.message)
         }
         _ => String::new(),

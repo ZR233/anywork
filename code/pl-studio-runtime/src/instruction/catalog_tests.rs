@@ -83,6 +83,24 @@ fn renders_base_and_standalone_from_the_validated_catalog_only() {
 }
 
 #[test]
+fn automatic_delegation_keeps_the_same_workflow_before_each_model_preference() {
+    use crate::DelegationPreference::{Balanced, Economy, Fast};
+
+    let catalog = load_builtin_catalog();
+    let body = |name| catalog.document(name).unwrap().body.as_ref();
+    for (preference, goal) in [
+        (Economy, "delegation-economy"),
+        (Balanced, "delegation-balanced"),
+        (Fast, "delegation-fast"),
+    ] {
+        assert_eq!(
+            catalog.delegation_preference(preference),
+            [body("delegation-common"), body(goal)].join("\n\n"),
+        );
+    }
+}
+
+#[test]
 fn role_guidance_follows_applicable_slots_in_order() {
     let catalog = load_builtin_catalog();
     let root = BuiltinRoleKey::RootMain.as_str();

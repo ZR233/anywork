@@ -252,6 +252,7 @@ pub(in crate::thread) enum LoopEvent {
         reply: oneshot::Sender<Result<(), ThreadError>>,
     },
     RegisterProcessWait {
+        bounded: bool,
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
         target: String,

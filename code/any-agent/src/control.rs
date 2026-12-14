@@ -21,6 +21,8 @@ use std::time::Duration;
 pub enum ProgramWake {
     #[default]
     Disabled,
+    /// An implicit idle reminder may wait for an explicitly bounded process observation.
+    DefaultIdle(Duration),
     /// Notify once per interval without a nested tool completion. Output never postpones it.
     Idle(Duration),
     Periodic(Duration),
@@ -30,14 +32,14 @@ impl ProgramWake {
     pub(crate) fn first(self) -> Option<Duration> {
         match self {
             Self::Disabled => None,
-            Self::Idle(delay) | Self::Periodic(delay) => Some(delay),
+            Self::DefaultIdle(delay) | Self::Idle(delay) | Self::Periodic(delay) => Some(delay),
         }
     }
 
     pub(crate) fn interval(self) -> Option<Duration> {
         match self {
             Self::Periodic(delay) => Some(delay),
-            Self::Disabled | Self::Idle(_) => None,
+            Self::Disabled | Self::DefaultIdle(_) | Self::Idle(_) => None,
         }
     }
 }

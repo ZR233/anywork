@@ -416,6 +416,16 @@ impl Environment {
         mode: ThreadWorkspaceMode,
         prompt: &str,
     ) -> Result<pl_studio_runtime::StudioStartNewThreadResponse> {
+        self.start_with_delegation(mode, prompt, pl_studio_runtime::DelegationMode::Profile)
+            .await
+    }
+
+    pub async fn start_with_delegation(
+        &self,
+        mode: ThreadWorkspaceMode,
+        prompt: &str,
+        delegation: pl_studio_runtime::DelegationMode,
+    ) -> Result<pl_studio_runtime::StudioStartNewThreadResponse> {
         Box::pin(self.runtime.create_thread_command(
             self.project.id.clone(),
             CreateThreadRequest {
@@ -432,7 +442,7 @@ impl Environment {
                     effort: None,
                 },
                 service_tier: None,
-                delegation_mode: Some(pl_studio_runtime::DelegationMode::Profile),
+                delegation_mode: Some(delegation),
                 delegation_preference: None,
                 workspace_mode: mode,
             },
