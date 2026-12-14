@@ -65,13 +65,21 @@
   }
 
   function getCostValue(costs, basis) {
-    if (!costs) {
-      return null;
+    // Only complete amounts are comparable in charts and deltas.
+    return parseDecimal(
+      basis === "standard" ? costs?.standardUsd ?? costs?.baselineReportedUsd : costs?.referenceUsd
+    );
+  }
+
+  function formatCost(costs, basis) {
+    const total = getCostValue(costs, basis);
+    if (total !== null) {
+      return formatUsd(total);
     }
-    if (basis === "standard") {
-      return parseDecimal(costs.standardUsd ?? costs.knownStandardUsd ?? costs.baselineReportedUsd);
-    }
-    return parseDecimal(costs.referenceUsd ?? costs.knownReferenceUsd);
+    const known = parseDecimal(
+      basis === "standard" ? costs?.knownStandardUsd : costs?.knownReferenceUsd
+    );
+    return known === null ? "—" : `已知 ${formatUsd(known)}`;
   }
 
   function formatPct(value, digits = 1) {
@@ -294,7 +302,7 @@
 
     const anyCost = latestAny ? getCostValue(latestAny.variant.costs, state.costBasis) : null;
     const codexCost = getCostValue(pairedCodex?.costs, state.costBasis);
-    document.getElementById("kpi-cost").textContent = formatUsd(anyCost);
+    document.getElementById("kpi-cost").textContent = formatCost(latestAny?.variant.costs, state.costBasis);
     if (anyCost !== null && codexCost !== null && codexCost > 0) {
       const pct = ((anyCost - codexCost) / codexCost) * 100;
       const sign = pct > 0 ? "+" : "";
@@ -387,7 +395,8 @@
   }
 
   function renderTrendChart(runs, entries) {
-    document.getElementById("trend-count").textContent = `${runs.length} 次运行`;
+    const costHint = state.metric === "cost" ? " · 仅完整费用" : "";
+    document.getElementById("trend-count").textContent = `${runs.length} 次运行${costHint}`;
     if (!trendChart) {
       trendChart = window.echarts.init(document.getElementById("chart-trend"));
     }
@@ -893,14 +902,13 @@
     }
     const rows = tasks
       .map((t) => {
-        const refCost = parseDecimal(t.costs?.referenceUsd ?? t.costs?.knownReferenceUsd);
         const share = t.diagnostics?.discoverCostShare;
         const redundant = t.diagnostics?.redundantDiscoverCalls;
         return `<tr>
           <td class="task-id-cell">${escapeHtml(t.taskId)}</td>
           <td class="num">${t.successes}/${t.scheduled}</td>
           <td class="num">${t.validRewardMean !== null ? t.validRewardMean.toFixed(2) : "—"}</td>
-          <td class="num">${escapeHtml(formatUsd(refCost))}</td>
+          <td class="num">${escapeHtml(formatCost(t.costs, "reference"))}</td>
           <td class="num">${escapeHtml(t.diagnostics?.inferences ?? "—")}</td>
           <td class="num">${escapeHtml(formatTokens(t.tokens?.total))}</td>
           <td class="num">${escapeHtml(formatPct(t.tokens?.cacheHitRate))}</td>
@@ -954,7 +962,6 @@
       const commitHtml = variant.gitCommit
         ? `<a class="commit-link" href="${REPO_COMMIT_BASE}${encodeURIComponent(variant.gitCommit)}" target="_blank" rel="noopener">${escapeHtml(variant.gitCommit.slice(0, 7))}</a>`
         : "";
-      const costVal = getCostValue(variant.costs, state.costBasis);
       const suiteLabel =
         run.taskSelection === "subset" ? `${run.suite}*` : run.suite;
 
@@ -966,7 +973,7 @@
         <td class="version-cell">${escapeHtml(formatVersionLabel(variant))}${commitHtml}</td>
         <td>${escapeHtml(run.model)}${run.effort ? `/${escapeHtml(run.effort)}` : ""}</td>
         <td class="num">${escapeHtml(formatPct(variant.deliveryRate))}</td>
-        <td class="num">${escapeHtml(formatUsd(costVal))}</td>
+        <td class="num">${escapeHtml(formatCost(variant.costs, state.costBasis))}</td>
         <td class="num">${escapeHtml(formatPct(variant.tokens?.cacheHitRate))}</td>
         <td class="num">${escapeHtml(formatDuration(variant.latencyMs?.p50))}</td>
         <td class="num">${escapeHtml(formatPct(variant.diagnostics?.discoverCostShare))}</td>
