@@ -45,7 +45,11 @@ async fn native_model_preparation_allows_other_admission_and_rejects_a_stale_rou
         let owner = runtime.ensure_thread_owner(&a).await?;
         let before =
             crate::studio::model_route::saved(&owner.snapshot())?.context("saved route")?;
-        let (reached, release) = runtime.thread_factory.model_preparation_pause.arm(&a);
+        let (reached, release) = runtime
+            .session_commands
+            .thread_factory
+            .model_preparation_pause
+            .arm(&a);
         let prompt = runtime
             .sessions()
             .submit_prompt(submission(&a, "stale-route", true));
@@ -162,7 +166,7 @@ async fn native_catalog_write_allows_other_admission_and_shutdown_then_rolls_bac
                 anyhow::bail!("B closed its snapshot stream without publishing Closed")
             })
             .await??;
-            assert!(runtime.shutdown_committed());
+            assert!(runtime.sessions().shutdown_committed());
             release.send(()).expect("catalog transaction still paused");
             Ok::<_, anyhow::Error>(())
         };

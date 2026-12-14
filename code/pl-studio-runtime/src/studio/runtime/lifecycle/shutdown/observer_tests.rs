@@ -31,6 +31,7 @@ impl PausedProjection {
         let (closing, notified) = oneshot::channel();
         let (resume, released) = oneshot::channel();
         let observer = runtime
+            .lifecycle
             .observations
             .start(|cancel| async move {
                 let closing_token = cancel.clone();
@@ -56,9 +57,9 @@ impl PausedProjection {
 async fn runtime_with_fresh_observer(root: &std::path::Path) -> Result<StudioRuntime> {
     let host = BotArchiveTestHost::new(root).await?;
     let mut runtime = host.runtime.as_ref().clone();
-    runtime.observations.request_close();
-    assert!(runtime.observations.close(None).await.is_clean());
-    runtime.observations = Arc::new(RuntimeObservationOwner::new());
+    runtime.lifecycle.observations.request_close();
+    assert!(runtime.lifecycle.observations.close(None).await.is_clean());
+    runtime.lifecycle.observations = Arc::new(RuntimeObservationOwner::new());
     Ok(runtime)
 }
 
@@ -67,17 +68,18 @@ async fn assert_original_refresh_finished(
     original: &Arc<pl_lifecycle::Managed<ObserverTask>>,
 ) {
     let cached = runtime
+        .lifecycle
         .observations
         .start(|_| async { panic!("shutdown must not replace the original watcher") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(original, &cached));
-    assert!(runtime.observations.close(None).await.is_clean());
+    assert!(runtime.lifecycle.observations.close(None).await.is_clean());
 }
 
 async fn assert_no_service_started(runtime: &StudioRuntime) {
-    assert!(runtime.service_stops.lsp.lock().await.is_none());
-    assert!(runtime.service_stops.ssh.lock().await.is_none());
+    assert!(runtime.lifecycle.service_stops.lsp.lock().await.is_none());
+    assert!(runtime.lifecycle.service_stops.ssh.lock().await.is_none());
 }
 
 fn stage<'a>(report: &'a StageReport, name: &str) -> &'a StageOutcome {
@@ -120,8 +122,8 @@ async fn paused_refresh_blocks_lsp_and_ssh_until_same_projection_ack() -> Result
     assert_original_refresh_finished(&fixture.runtime, &fixture.observer).await;
     // 整体关闭已经完成；重复 join 原 retained job，不从 Ready 的夹具重复执行 Stop 命令。
     for slot in [
-        &fixture.runtime.service_stops.lsp,
-        &fixture.runtime.service_stops.ssh,
+        &fixture.runtime.lifecycle.service_stops.lsp,
+        &fixture.runtime.lifecycle.service_stops.ssh,
     ] {
         let job = slot
             .lock()
@@ -162,6 +164,7 @@ async fn projection_timeout_keeps_services_and_original_resource_for_strict_retr
     assert_no_service_started(&fixture.runtime).await;
     let pending = fixture
         .runtime
+        .lifecycle
         .observations
         .close(Some(tokio::time::Instant::from_std(deadline)))
         .await;
@@ -187,21 +190,13 @@ async fn startup_dispose_waits_for_projection_before_stopping_services() -> Resu
     dispose.await?;
     assert_original_refresh_finished(&fixture.runtime, &fixture.observer).await;
     for slot in [
-        &fixture.runtime.service_stops.lsp,
-        &fixture.runtime.service_stops.ssh,
+        &fixture.runtime.lifecycle.service_stops.lsp,
+        &fixture.runtime.lifecycle.service_stops.ssh,
     ] {
         let job = slot.lock().await.clone().context("retained stop job")?;
         assert!(job.join().await.is_ok());
     }
-    assert!(
-        fixture
-            .runtime
-            .agent_facility
-            .persistence
-            .lock()
-            .await
-            .is_none()
-    );
+    assert!(fixture.runtime.lifecycle.persistence.lock().await.is_none());
     Ok(())
 }
 
@@ -211,6 +206,7 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     let temp = tempfile::tempdir()?;
     let runtime = runtime_with_fresh_observer(temp.path()).await?;
     let original = runtime
+        .lifecycle
         .observations
         .start(|cancel| async move {
             Ok(ObserverTask::new(
@@ -263,6 +259,7 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     };
     assert!(Arc::ptr_eq(a, b));
     let cached = runtime
+        .lifecycle
         .observations
         .start(|_| async { panic!("must not restart") })
         .await
@@ -270,9 +267,14 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     assert!(Arc::ptr_eq(&original, &cached));
     assert_no_service_started(&runtime).await;
     // Explicit test teardown is not a successful production dependency ACK.
-    runtime.external_runtimes.lsp.shutdown().await?;
-    runtime.ssh_manager.shutdown().await?;
-    runtime.thread_factory.local_executor().close().await?;
+    runtime.tools.lsp.shutdown().await?;
+    runtime.workspaces.ssh_manager.shutdown().await?;
+    runtime
+        .session_commands
+        .thread_factory
+        .local_executor()
+        .close()
+        .await?;
     Ok(())
 }
 
@@ -282,10 +284,10 @@ async fn released_lifecycle_join_error_preserves_diagnostic_and_allows_independe
     let temp = tempfile::tempdir()?;
     let runtime = runtime_with_fresh_observer(temp.path()).await?;
     assert!(
-        runtime.agent_facility.persistence.lock().await.is_some(),
+        runtime.lifecycle.persistence.lock().await.is_some(),
         "fixture must own the real write-behind persistence writer"
     );
-    let writer = runtime.agent_facility.directory_state.persistence_writer();
+    let writer = runtime.workspaces.directory_state.persistence_writer();
     writer.flush().await?;
     // Hold SQLite's real writer lock, so the 42 accepted, distinct directory
     // mutations cannot become durable before the shutdown fixture observes them.
@@ -327,12 +329,14 @@ async fn released_lifecycle_join_error_preserves_diagnostic_and_allows_independe
 
     // Inject a completed, failed lifecycle owner through the production framework stage.
     let task = tokio::spawn(async { panic!("injected framework producer failure") });
-    *runtime.thread_lifecycle_task.lock().await =
+    *runtime.session_commands.thread_lifecycle_task.lock().await =
         Some(crate::studio::runtime::background_task::BackgroundTask::new(task));
     assert!(
-        crate::studio::runtime::background_task::finish(&runtime.thread_lifecycle_task)
-            .await
-            .is_err(),
+        crate::studio::runtime::background_task::finish(
+            &runtime.session_commands.thread_lifecycle_task
+        )
+        .await
+        .is_err(),
         "the producer failure must be settled before shutdown starts"
     );
 
@@ -382,7 +386,7 @@ async fn released_lifecycle_join_error_preserves_diagnostic_and_allows_independe
         matches!(report.persistence, crate::StudioPendingPersistence::Drained),
         "real persistence facts must report drained after both write stages complete"
     );
-    assert!(runtime.agent_facility.persistence.lock().await.is_none());
+    assert!(runtime.lifecycle.persistence.lock().await.is_none());
 
     // Keep the lifecycle diagnostic in its stage outcome while cleaning temporary fixture owners.
     runtime.flush_persistence().await?;
@@ -561,6 +565,7 @@ async fn exit_retains_the_instance_lock_until_the_original_writer_confirms() -> 
     // Exit waiting can time out just before the owned attempt posts its
     // report. A strict retry is admitted after that original attempt ends.
     let attempt = runtime
+        .lifecycle
         .shutdown_run
         .current_attempt()
         .context("original shutdown attempt")?;

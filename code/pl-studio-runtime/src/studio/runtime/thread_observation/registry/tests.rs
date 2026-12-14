@@ -363,7 +363,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         let parent = runtime.ensure_thread_owner(&root.id).await?;
         let session = runtime.require_session(&root.id)?;
         let (caller, _, _) = runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .agent_execution_identity(&root.id)
             .context("parent execution identity")?;
@@ -398,7 +398,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
             spawned.message_error
         );
         let child = runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .member_identity(
                 &caller.session_id,
@@ -552,7 +552,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 });
                 if index == 0 {
                     // The cold feed below opens this session's real history and manifest.
-                    runtime.agent_facility.directory_state.commit_directory(entry).await?;
+                    runtime.workspaces.directory_state.commit_directory(entry).await?;
                 } else {
                     cold_rows.push(row_projection(&session, &agent));
                     seed.session_upserts.append(&mut entry.session_upserts);
@@ -578,15 +578,15 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 identity.clone(),
                 crate::studio::unix_seconds(),
             )?;
-            runtime.agent_facility.directory_state.commit_directory(entry).await?;
+            runtime.workspaces.directory_state.commit_directory(entry).await?;
 
             let target = identity.thread_id.as_str();
-            let mut pins = vec![runtime.session_service.residency().pin_many([target.to_owned()])];
+            let mut pins = vec![runtime.session_commands.domain.residency().pin_many([target.to_owned()])];
             let owner = runtime.ensure_thread_owner(target).await?;
             let mut owners = vec![owner.clone()];
             for _ in 1..active {
                 let other = runtime.create_thread(&other_project.id, "Other observation").await?;
-                pins.push(runtime.session_service.residency().pin_many([other.id.clone()]));
+                pins.push(runtime.session_commands.domain.residency().pin_many([other.id.clone()]));
                 owners.push(runtime.ensure_thread_owner(&other.id).await?);
             }
             for host in &owners {
@@ -606,7 +606,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             // thousands of physical manifests. Keep them Native so the measured owner
             // update still sees the full historical directory at each scale.
             runtime.store.product().catalog().apply_delta(seed, crate::studio::unix_seconds()).await?;
-            runtime.agent_facility.directory_state.apply_thread_delta(cold_rows, vec![]).await?;
+            runtime.workspaces.directory_state.apply_thread_delta(cold_rows, vec![]).await?;
             runtime.thread_observations.synchronize(None).await?;
             let feed = runtime.open_conversation_feed(target, 8).await?;
             let expected_owner_revision = owner.snapshot_shared().observation_revision;
@@ -662,7 +662,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             assert_eq!(owner.snapshot_shared().observation_revision, expected_owner_revision);
             assert_eq!(passes(), others_before, "history={history}, active={active}");
             assert_eq!(target_passes(), target_before, "display must not run reliable handoff");
-            assert_eq!(runtime.session_service.table().observed_threads().len(), active);
+            assert_eq!(runtime.session_commands.domain.table().observed_threads().len(), active);
             eprintln!(
                 "ledger observation history={history} active={active} unrelated_passes=0 elapsed_us={}",
                 started.elapsed().as_micros()
@@ -681,7 +681,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                         assert!(close.is_closed());
                     }
                 }
-                assert_eq!(runtime.session_service.table().observed_threads().len(), active);
+                assert_eq!(runtime.session_commands.domain.table().observed_threads().len(), active);
                 assert!(runtime.thread_observations.observations_for_test(Some("cold-0")).is_empty());
             }
             drop(pins);
@@ -786,7 +786,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     let preparing = conversation.initialize_projection_for_test(Arc::new({
         let release = release.clone();
         let fail = fail.clone();
-        let sessions = runtime.session_service.table().clone();
+        let sessions = runtime.session_commands.domain.table().clone();
         let store = runtime.store.clone();
         let thread = thread.clone();
         move || {

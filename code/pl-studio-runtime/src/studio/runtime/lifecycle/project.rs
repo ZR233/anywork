@@ -75,11 +75,12 @@ impl StudioRuntime {
             })?)
             .into());
         }
-        let target = self.project_skills_target(workspace_id).await?;
+        let target = self.workspaces.project_skills_target(workspace_id).await?;
         let settings = self.config_runtime.read()?.config.skills;
-        let fingerprint = target.fingerprint(&self.skills.fingerprint(&settings)?);
-        let _activation_command = self.activation.command_lock.lock().await;
+        let fingerprint = target.fingerprint(&self.catalog.skills.fingerprint(&settings)?);
+        let _activation_command = self.workspaces.activation.command_lock.lock().await;
         if self
+            .workspaces
             .activation
             .applied
             .read()
@@ -91,9 +92,10 @@ impl StudioRuntime {
         {
             return Ok(());
         }
-        self.discover_project_skills(workspace_id, target, &settings)
+        self.catalog
+            .discover_project_skills(workspace_id, target, &settings)
             .await?;
-        *self.activation.applied.write().await = Some(super::super::ProjectActivation {
+        *self.workspaces.activation.applied.write().await = Some(super::super::ProjectActivation {
             workspace_id: workspace_id.to_string(),
             fingerprint,
         });
@@ -101,31 +103,25 @@ impl StudioRuntime {
     }
 
     pub async fn discover_skills(&self, workspace_id: &str) -> Result<SkillsStateSnapshot> {
-        let target = self.project_skills_target(workspace_id).await?;
+        let target = self.workspaces.project_skills_target(workspace_id).await?;
         let settings = self.config_runtime.read()?.config.skills;
-        self.discover_project_skills(workspace_id, target, &settings)
+        self.catalog
+            .discover_project_skills(workspace_id, target, &settings)
             .await
     }
 
-    async fn project_skills_target(&self, workspace_id: &str) -> Result<ProjectSkillsTarget> {
-        let project = self.project_record(workspace_id).await?;
-        if let Some(alias) = project.ssh_alias {
-            let host = self
-                .ssh_manager
-                .open_workspace_binding(&alias, project.path)
-                .await?;
-            let root = PathBuf::from(host.files().canonical_path());
-            let remote = Some(RemoteProjectSkills {
-                alias,
-                files: Arc::new(host.files().clone()),
-            });
-            Ok(ProjectSkillsTarget { root, remote })
-        } else {
-            let root = resolve_workspace_root(Path::new(&project.path))?;
-            Ok(ProjectSkillsTarget { root, remote: None })
-        }
+    pub async fn search_skills(
+        &self,
+        workspace_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<SkillSearchResult> {
+        self.workspaces.project_record(workspace_id).await?;
+        self.catalog.skills.search(workspace_id, query, limit).await
     }
+}
 
+impl super::super::CatalogServices {
     async fn discover_project_skills(
         &self,
         workspace_id: &str,
@@ -151,23 +147,33 @@ impl StudioRuntime {
             }
         }
     }
+}
 
-    pub async fn search_skills(
-        &self,
-        workspace_id: &str,
-        query: &str,
-        limit: usize,
-    ) -> Result<SkillSearchResult> {
-        self.project_record(workspace_id).await?;
-        self.skills.search(workspace_id, query, limit).await
+impl super::super::WorkspaceServices {
+    async fn project_skills_target(&self, workspace_id: &str) -> Result<ProjectSkillsTarget> {
+        let project = self.project_record(workspace_id).await?;
+        if let Some(alias) = project.ssh_alias {
+            let host = self
+                .ssh_manager
+                .open_workspace_binding(&alias, project.path)
+                .await?;
+            let root = PathBuf::from(host.files().canonical_path());
+            let remote = Some(RemoteProjectSkills {
+                alias,
+                files: Arc::new(host.files().clone()),
+            });
+            Ok(ProjectSkillsTarget { root, remote })
+        } else {
+            let root = resolve_workspace_root(Path::new(&project.path))?;
+            Ok(ProjectSkillsTarget { root, remote: None })
+        }
     }
 
     pub(in crate::studio::runtime) async fn project_record(
         &self,
         workspace_id: &str,
     ) -> Result<crate::WorkspaceRecord> {
-        self.agent_facility
-            .directory_state
+        self.directory_state
             .project_snapshot()
             .await
             .into_iter()

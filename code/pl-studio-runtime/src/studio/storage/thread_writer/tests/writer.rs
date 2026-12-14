@@ -708,7 +708,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         current_writer::{CurrentSource, CurrentWriter},
     };
     use crate::history::{HistoryLimits, HistoryStore};
-    use crate::thread_assembler::ClosePurpose;
+    use crate::session::ClosePurpose;
     use any_agent::thread::AgentHost;
 
     let directory = tempfile::tempdir()?;

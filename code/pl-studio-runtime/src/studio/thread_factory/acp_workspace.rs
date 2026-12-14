@@ -42,7 +42,7 @@ impl StudioThreadFactory {
         &self,
         lease: &crate::studio::worktree::worktree_lease::WorktreeLease,
         usage: &crate::studio::WorkspaceUsageLease,
-        admission: &impl crate::thread_assembler::WorkspaceBindingAdmission,
+        admission: &impl crate::session::WorkspaceBindingAdmission,
     ) -> Result<()> {
         self.confirm_worktree_binding(lease, usage, admission).await
     }

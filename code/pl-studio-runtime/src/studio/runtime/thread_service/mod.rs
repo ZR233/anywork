@@ -9,20 +9,13 @@ mod archive_worktrees;
 mod delete;
 mod projects;
 
-mod settlement;
 mod threads;
 
 use anyhow::{Context, Result};
 
 use super::{StudioRuntime, StudioStartNewThreadRequest, StudioStartNewThreadResponse};
 
-impl StudioRuntime {
-    pub(in crate::studio::runtime) async fn thread_lifecycle_admission(
-        &self,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        self.session_commands.thread_lifecycle_admission().await
-    }
-
+impl super::SessionCommandOwner {
     pub(in crate::studio::runtime) fn run_thread_lifecycle_operation<T: Send + 'static>(
         &self,
         operation: impl std::future::Future<Output = Result<T>> + Send + 'static,
@@ -33,7 +26,7 @@ impl StudioRuntime {
         // do not also inline the worker. This remains the same awaited, supervised operation.
         let operation = Box::pin(operation);
         async move {
-            let lifecycle = self.thread_lifecycle_admission().await?;
+            let lifecycle = self.domain.thread_lifecycle_admission().await?;
             // Lifecycle admission also serializes slot replacement. Observe the previous completion
             // before replacing it; cancellation while joining leaves that same future retained.
             let joined = super::background_task::finish(&self.thread_lifecycle_task).await;
@@ -54,7 +47,9 @@ impl StudioRuntime {
                 .context("Thread lifecycle worker stopped without a conclusion")?
         }
     }
+}
 
+impl StudioRuntime {
     /// Creates a root Thread and accepts its first Turn from the shared API request.
     pub async fn create_thread_command(
         &self,
@@ -67,7 +62,7 @@ impl StudioRuntime {
                 "mode must be an available mode.* id",
             ))
         })?;
-        self.start_new_thread(StudioStartNewThreadRequest {
+        Box::pin(self.start_new_thread(StudioStartNewThreadRequest {
             workspace_id,
             title: request.title,
             input: request.input,
@@ -79,7 +74,7 @@ impl StudioRuntime {
             workspace_mode: request.workspace_mode,
             options: super::StudioSubmitPromptOptions::default(),
             preparation_observer,
-        })
+        }))
         .await
     }
 }
@@ -92,23 +87,3 @@ mod delete_tests;
 mod process_close_tests;
 #[cfg(test)]
 pub(super) mod test_support;
-
-impl super::SessionCommandOwner {
-    pub(in crate::studio::runtime) async fn thread_lifecycle_admission(
-        &self,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        // A bot operation can be awaited by shutdown while it is still queued for this lock.
-        // The existing one-way latch wakes that unadmitted operation instead of creating a
-        // lifecycle -> bot join -> lifecycle cycle. No accepted worker is cancelled here.
-        let guard = tokio::select! {
-            biased;
-            () = self.shutdown_latch.committed() => anyhow::bail!("Studio runtime is closing"),
-            guard = self.lifecycle_lock.clone().lock_owned() => guard,
-        };
-        anyhow::ensure!(
-            !self.shutdown_latch.is_committed(),
-            "Studio runtime is closing"
-        );
-        Ok(guard)
-    }
-}

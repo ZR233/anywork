@@ -289,8 +289,24 @@ impl StudioRuntime {
         &self,
         input: StartChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
+        self.accounts.start_chatgpt_login(input).await
+    }
+
+    pub async fn cancel_chatgpt_login(
+        &self,
+        input: CancelChatGptLoginRequest,
+    ) -> Result<ChatGptLoginCommandReply> {
+        self.accounts.cancel_chatgpt_login(input).await
+    }
+}
+
+impl crate::studio::runtime::AccountServices {
+    async fn start_chatgpt_login(
+        &self,
+        input: StartChatGptLoginRequest,
+    ) -> Result<ChatGptLoginCommandReply> {
         for id in [&input.login_id, &input.editor_id, &input.account_id] {
-            Self::validate_operation_id(id)?;
+            pl_studio_session::command_receipts::validate_operation_id(id)?;
         }
         let identity = AccountIdentity::Native {
             account_id: input.account_id.clone(),
@@ -452,7 +468,7 @@ impl StudioRuntime {
         })
     }
 
-    pub async fn cancel_chatgpt_login(
+    async fn cancel_chatgpt_login(
         &self,
         input: CancelChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
@@ -635,7 +651,7 @@ mod tests {
             })
             .unwrap();
         let cancellation = CancellationToken::new();
-        let mut registry = runtime.chatgpt_auth.inner.lock().unwrap();
+        let mut registry = runtime.accounts.chatgpt_auth.inner.lock().unwrap();
         let generation = registry.allocate_id().expect("login identity");
         retain_login(
             &mut registry,
@@ -761,12 +777,14 @@ mod tests {
         };
         // A failure returned by the save callback must release the claim without
         // consuming the authorized login. Durable recovery is tested by the Config owner.
-        let failed = runtime
-            .chatgpt_auth
-            .with_claim(&input.authentication, account_id, |claim| {
-                assert!(claim.is_some());
-                anyhow::bail!("injected settings save failure")
-            });
+        let failed =
+            runtime
+                .accounts
+                .chatgpt_auth
+                .with_claim(&input.authentication, account_id, |claim| {
+                    assert!(claim.is_some());
+                    anyhow::bail!("injected settings save failure")
+                });
         let failed: anyhow::Result<()> = failed;
         assert!(
             failed
@@ -776,6 +794,7 @@ mod tests {
         );
         assert!(
             !runtime
+                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()
@@ -786,6 +805,7 @@ mod tests {
         );
         assert!(
             runtime
+                .accounts
                 .chatgpt_auth
                 .inner
                 .lock()

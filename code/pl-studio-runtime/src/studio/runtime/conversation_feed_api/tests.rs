@@ -336,6 +336,7 @@ async fn cold_checkpoint_activation_reuses_dirty_worktree_with_account_bound_req
         "the saved model call must restore as paused"
     );
     let binding = runtime
+        .session_commands
         .thread_factory
         .binding_snapshot(&saved.thread_id)
         .context("active tool workspace binding")?;
@@ -438,7 +439,13 @@ fn assert_rejected_before_publication(runtime: &StudioRuntime, thread_id: &str) 
         }),
         "saved data failure was reported as a Repository problem for {thread_id}"
     );
-    assert!(runtime.thread_factory.binding_snapshot(thread_id).is_none());
+    assert!(
+        runtime
+            .session_commands
+            .thread_factory
+            .binding_snapshot(thread_id)
+            .is_none()
+    );
     assert!(
         runtime
             .session_of(thread_id)
@@ -575,13 +582,13 @@ async fn cold_checkpoint_workspace_check_keeps_data_errors_and_existing_diagnost
     assert_rejected_before_publication(&runtime, id);
     assert_frozen_identity_storage_error(failure);
     let lease = runtime
-        .agent_facility
+        .workspaces
         .worktrees
         .get(id)
         .context("original worktree lease")?;
     let failure = crate::studio::worktree::workspace_preparation::manager_from_lease(
         &runtime.store,
-        &runtime.ssh_manager,
+        &runtime.workspaces.ssh_manager,
         &lease,
         None,
     )
@@ -763,7 +770,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
     let root = runtime.ensure_thread_owner(&saved.thread_id).await?;
     let owner = runtime.require_session(&saved.thread_id)?;
     let (caller, _, _) = runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .agent_execution_identity(&saved.thread_id)
         .context("root execution identity")?;
@@ -783,13 +790,13 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
     assert!(spawn.receipt.message_accepted, "{:?}", spawn.message_error);
     let agent = crate::AgentId::new(spawn.receipt.agent_id)?;
     let child = runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .member_identity(&caller.session_id, &agent)
         .context("child execution identity")?;
     let id = child.thread_id.as_str();
     let lease = runtime
-        .agent_facility
+        .workspaces
         .worktrees
         .get(id)
         .context("child worktree lease")?;

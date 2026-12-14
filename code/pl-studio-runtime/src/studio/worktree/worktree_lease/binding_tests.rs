@@ -242,7 +242,7 @@ async fn hydrated_active_binding_surfaces_a_real_revision_conflict_without_an_ac
     ));
     assert!(!crate::studio::thread_factory::is_workspace_preparation_failure(&failure));
     let wrapped = anyhow::Error::new(
-        crate::thread_assembler::ThreadAssemblyError::ChildWorkspacePreparation {
+        crate::session::ThreadAssemblyError::ChildWorkspacePreparation {
             source: failure.reallocate_into_boxed_dyn_error_without_backtrace(),
         },
     );

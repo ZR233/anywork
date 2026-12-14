@@ -18,17 +18,33 @@ use pl_studio_session::thread_projection;
 impl StudioRuntime {
     /// Reads the current Native Agent identity and frozen instructions without activating it.
     pub async fn read_thread_agent_info(&self, thread_id: &str) -> Result<NativeAgentInfoSnapshot> {
+        self.session_commands
+            .reads
+            .read_thread_agent_info(
+                thread_id,
+                &self.session_commands.thread_factory,
+                &self.tools.lsp_state,
+            )
+            .await
+    }
+}
+
+impl super::SessionReadOwner {
+    async fn read_thread_agent_info(
+        &self,
+        thread_id: &str,
+        factory: &crate::studio::StudioThreadFactory,
+        lsp: &super::lsp::LspStateRuntime,
+    ) -> Result<NativeAgentInfoSnapshot> {
         let thread = self
             .read_protocol_thread(thread_id)
             .await
             .map_err(|error| {
                 if matches!(
-                    error.downcast_ref::<crate::thread_assembler::ThreadAssemblyError>(),
-                    Some(
-                        crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
-                            backend: crate::AgentBackendKind::Acp,
-                        }
-                    )
+                    error.downcast_ref::<crate::session::ThreadAssemblyError>(),
+                    Some(crate::session::ThreadAssemblyError::UnsupportedBackend {
+                        backend: crate::AgentBackendKind::Acp,
+                    })
                 ) {
                     crate::StudioError::invalid_argument(
                         "Native agent info does not support ACP sessions",
@@ -38,7 +54,7 @@ impl StudioRuntime {
                     error
                 }
             })?;
-        self.check_thread_read_access(&thread)?;
+        self.ensure_member_read_access(&thread.id, &thread.workspace_id)?;
         let resident = || {
             self.session_of(thread_id)
                 .and_then(|session| session.observed_thread(thread_id))
@@ -72,11 +88,11 @@ impl StudioRuntime {
             None
         };
         let mut info = project_agent_info(&thread, cut.as_ref(), project_root)?;
-        if let Ok((config, _)) = self.config_runtime.read_with_catalog() {
+        if let Ok((config, _)) = self.config.read_with_catalog() {
             model_route::annotate_availability(info.model_route.as_mut(), &thread, &config.config)?;
         }
         if cut.is_some_and(|cut| cut.origin == NativePromptOrigin::Resident) {
-            info.active_mcp_servers = self
+            info.active_mcp_servers = factory
                 .read_thread_mcp(thread_id)
                 .await?
                 .servers
@@ -84,9 +100,7 @@ impl StudioRuntime {
                 .filter(|server| server.lifecycle == crate::ThreadMcpLifecycleKind::Available)
                 .map(|server| server.id)
                 .collect();
-            info.active_lsp_servers = self
-                .external_runtimes
-                .lsp_state
+            info.active_lsp_servers = lsp
                 .read_thread(thread_id)
                 .servers
                 .into_iter()

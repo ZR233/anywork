@@ -6,8 +6,8 @@ use any_agent::thread::AgentHost;
 use tokio_util::sync::CancellationToken;
 
 use super::{acp_workspace_tools::WorkspaceTools, catalog_sources::CatalogSources};
+use crate::session::StudioAgentHost;
 use crate::studio::thread_factory::mcp::ThreadMcpOwner;
-use crate::thread_assembler::StudioAgentHost;
 
 /// Retry delays after a failed catalog build or install, in order.
 ///

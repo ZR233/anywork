@@ -6,6 +6,6 @@ pub(in crate::studio::runtime) use pl_studio_session::composer_staging::{
 impl StudioRuntime {
     /// Cancels a Composer operation already registered by this runtime.
     pub fn cancel_composer_operation(&self, operation_id: &str) -> bool {
-        self.composer_staging.cancel(operation_id)
+        self.session_commands.composer_staging.cancel(operation_id)
     }
 }

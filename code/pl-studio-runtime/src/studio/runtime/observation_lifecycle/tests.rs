@@ -177,7 +177,7 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
     let (tools, recovery, catalogs) = tokio::join!(
         host.runtime.stop_tool_refresh(),
         host.runtime.stop_recovery_scan(),
-        host.runtime.stop_model_catalog_probes(),
+        host.runtime.catalog.models.stop(),
     );
     tools?;
     recovery?;
@@ -189,22 +189,26 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
         .await
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     let runtime = Arc::downgrade(&host.runtime);
-    let owner = Arc::downgrade(&host.runtime.observations);
-    let scoped = host.runtime.observations.clone();
+    let owner = Arc::downgrade(&host.runtime.lifecycle.observations);
+    let scoped = host.runtime.lifecycle.observations.clone();
     let resource = scoped
         .start(|_| async { panic!("already started") })
         .await
         .unwrap();
     let writer = host
         .runtime
-        .agent_facility
+        .lifecycle
         .persistence
         .lock()
         .await
         .clone()
         .unwrap();
     let store = host.runtime.store.clone();
-    let executor = host.runtime.thread_factory.local_executor();
+    let executor = host
+        .runtime
+        .session_commands
+        .thread_factory
+        .local_executor();
     drop(host);
     assert!(
         runtime.upgrade().is_none(),

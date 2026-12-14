@@ -7,8 +7,8 @@ use crate::{
 use anyhow::Result;
 
 impl StudioRuntime {
-    fn delegation_models(&self) -> crate::thread_assembler::delegation_models::DelegationModels {
-        crate::thread_assembler::delegation_models::DelegationModels {
+    fn delegation_models(&self) -> crate::session::delegation_models::DelegationModels {
+        crate::session::delegation_models::DelegationModels {
             config: self.config_runtime.clone(),
             store: self.store.clone(),
             statistics: self.statistics.clone(),
@@ -46,8 +46,8 @@ impl StudioRuntime {
 #[cfg(test)]
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
+    use crate::session::delegation_models::DelegationModels;
     use crate::studio::{StudioDirectoryState, StudioStore};
-    use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
         DelegationModelResult, GetDelegationModelRequest, GetDelegationModelsRequest,
         ListDelegationModelsRequest, StudioError, StudioErrorCode,

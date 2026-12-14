@@ -228,6 +228,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             .read_acp_initial_configuration("generic", revision, false)
             .await?;
         let error = runtime
+            .accounts
             .acp_accounts
             .start(crate::StartAcpAuthRequest {
                 operation_id: "no-generic-usage".into(),
@@ -245,7 +246,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         // leave that operation and its protocol calls alone.
         let joined = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
-                let state = runtime.acp_accounts.read_state();
+                let state = runtime.accounts.acp_accounts.read_state();
                 if state.accounts.iter().any(|account| {
                     account.active_operation.is_none()
                         && matches!(
@@ -259,7 +260,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             }
         })
         .await;
-        let state = runtime.acp_accounts.read_state();
+        let state = runtime.accounts.acp_accounts.read_state();
         let verified = matches!(
             state.accounts[0].state,
             crate::AcpAuthState::Verified { server: None, .. }
@@ -312,7 +313,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         // serialization, deduplication, cancellation and publication are real.
         let (sender, mut commands) = tokio::sync::mpsc::channel(1);
         let operation = {
-            let mut registry = runtime.acp_accounts.inner.lock();
+            let mut registry = runtime.accounts.acp_accounts.inner.lock();
             let slot = registry
                 .slots
                 .get_mut("account")
@@ -362,10 +363,19 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 ..request.clone()
             },
         ] {
-            assert!(runtime.acp_accounts.continue_auth(invalid).is_err());
+            assert!(
+                runtime
+                    .accounts
+                    .acp_accounts
+                    .continue_auth(invalid)
+                    .is_err()
+            );
             assert!(commands.try_recv().is_err());
         }
-        let accepted = runtime.acp_accounts.continue_auth(request.clone())?;
+        let accepted = runtime
+            .accounts
+            .acp_accounts
+            .continue_auth(request.clone())?;
         assert!(accepted.changed);
         assert!(matches!(&accepted.snapshot.accounts[0].state,
             AcpAuthState::Authenticating { operation_id, .. } if operation_id == "flow"));
@@ -381,10 +391,17 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         assert!(
             matches!(commands.try_recv(), Ok(pl_acp::auth::AuthCommand::Authenticate { method_id }) if method_id == "browser")
         );
-        assert!(!runtime.acp_accounts.continue_auth(request.clone())?.changed);
+        assert!(
+            !runtime
+                .accounts
+                .acp_accounts
+                .continue_auth(request.clone())?
+                .changed
+        );
         assert!(commands.try_recv().is_err());
         assert!(
             runtime
+                .accounts
                 .acp_accounts
                 .continue_auth(ContinueAcpAuthRequest {
                     operation_id: "other-click".into(),
@@ -392,13 +409,16 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 })
                 .is_err()
         );
-        runtime.acp_accounts.cancel(crate::CancelAcpAuthRequest {
-            operation_id: "cancel".into(),
-            account_id: "account".into(),
-            target_operation_id: "flow".into(),
-        })?;
+        runtime
+            .accounts
+            .acp_accounts
+            .cancel(crate::CancelAcpAuthRequest {
+                operation_id: "cancel".into(),
+                account_id: "account".into(),
+                target_operation_id: "flow".into(),
+            })?;
         assert!(operation.cancel.is_cancelled());
-        runtime.acp_accounts.inner.complete_operation(
+        runtime.accounts.acp_accounts.inner.complete_operation(
             "account",
             1,
             operation.connection_revision,
@@ -410,12 +430,13 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             None,
         );
         assert!(matches!(
-            runtime.acp_accounts.inner.lock().slots["account"].state,
+            runtime.accounts.acp_accounts.inner.lock().slots["account"].state,
             AcpAuthState::Cancelled
         ));
         // 终态与释放槽位同事务提交：活动操作投影随之清空。
         assert_eq!(
             runtime
+                .accounts
                 .acp_accounts
                 .inner
                 .lock()
@@ -453,7 +474,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         .await?;
         let (sender, _commands) = tokio::sync::mpsc::channel(1);
         let operation = {
-            let mut registry = runtime.acp_accounts.inner.lock();
+            let mut registry = runtime.accounts.acp_accounts.inner.lock();
             let slot = registry
                 .slots
                 .get_mut("account")
@@ -480,7 +501,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             let _ = cancel_seen.send(());
             let _ = finishing.await;
         }));
-        let mut first_wait = Box::pin(runtime.acp_accounts.cancel_and_join());
+        let mut first_wait = Box::pin(runtime.accounts.acp_accounts.cancel_and_join());
         tokio::select! {
             biased;
             result = &mut first_wait => panic!("unfinished task joined: {result:?}"),
@@ -491,12 +512,12 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         drop(first_wait);
         assert!(!operation.join.completion().unwrap().is_finished());
         finish.send(()).expect("owned task is still waiting");
-        runtime.acp_accounts.cancel_and_join().await?;
+        runtime.accounts.acp_accounts.cancel_and_join().await?;
         assert!(matches!(
             operation.join.completion().unwrap().try_join(),
             Some(Ok(_))
         ));
-        runtime.acp_accounts.inner.complete_operation(
+        runtime.accounts.acp_accounts.inner.complete_operation(
             "account",
             1,
             operation.connection_revision,
@@ -508,7 +529,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             None,
         );
         assert!(matches!(
-            runtime.acp_accounts.read_state().accounts[0].state,
+            runtime.accounts.acp_accounts.read_state().accounts[0].state,
             AcpAuthState::Cancelled
         ));
         runtime.shutdown_runtime().await?;

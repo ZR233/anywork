@@ -4,9 +4,9 @@ use super::{
     UsagePurpose, UsageTarget, VerifiedBindingWrite, WorkspaceEndpoint, WorkspaceUsageLease,
     WorktreeLeaseOwner, lock_state,
 };
+use crate::session::ThreadAssemblyError;
 use crate::studio::session_data_error::SessionDataError;
 use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
-use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::{Context, Result, ensure};
 
 impl WorktreeLeaseOwner {

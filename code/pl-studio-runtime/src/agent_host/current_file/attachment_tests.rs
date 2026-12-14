@@ -681,7 +681,7 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
         needed_bytes.as_ref()
     );
     store
-        .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .close_current(epoch, crate::session::ClosePurpose::Preserve)
         .await?;
     Ok(())
 }

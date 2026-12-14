@@ -57,7 +57,7 @@ mod tests {
         core.close().await?;
         let final_current = core.capture_current(CancellationToken::new()).await?;
         store
-            .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+            .close_current(epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         let saved = store
             .load_current()
@@ -281,7 +281,7 @@ mod tests {
         }));
         let captures_before_close = captures.load(Ordering::Relaxed);
         store
-            .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+            .close_current(epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         assert!(
             step.await?.is_err(),
@@ -333,10 +333,7 @@ mod tests {
             "paused restore opens no model session"
         );
         store
-            .close_current(
-                restored_epoch,
-                crate::thread_assembler::ClosePurpose::Preserve,
-            )
+            .close_current(restored_epoch, crate::session::ClosePurpose::Preserve)
             .await?;
         Ok(())
     }
@@ -400,10 +397,7 @@ mod tests {
         .await?;
         observed(&writer, |state| state.dirty).await;
         store
-            .close_current(
-                new.runtime_epoch(),
-                crate::thread_assembler::ClosePurpose::Preserve,
-            )
+            .close_current(new.runtime_epoch(), crate::session::ClosePurpose::Preserve)
             .await?;
         assert!(!store.current_save_state()?.observer_registered);
         assert!(

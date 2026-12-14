@@ -103,7 +103,8 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
         let pid = fixture.pid("pid")?;
         let first_owner = fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(first.target.session_id.clone())?)
             .expect("first session is resident");
@@ -160,7 +161,8 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
         .await?;
         let owner = fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(anchor.target.session_id.clone())?)
             .expect("anchor session is resident");
@@ -246,7 +248,11 @@ async fn repair_retirement_releases_historical_owners_without_another_open() -> 
                 .read_acp_definitions()
                 .definitions["business-peer"]
                 .clone();
-            let account = fixture.runtime.acp_accounts.connection(&entry.definition)?;
+            let account = fixture
+                .runtime
+                .accounts
+                .acp_accounts
+                .connection(&entry.definition)?;
             let weak = Arc::downgrade(&account);
             drop(account);
             if generation == 4 {
@@ -317,7 +323,7 @@ fn pending_account(
         failure: Mutex::new(None),
         initialized_at: Mutex::new(None),
         launch_now: tokio::sync::Notify::new(),
-        retirement_wake: runtime.acp_accounts.inner.retirement_wake.clone(),
+        retirement_wake: runtime.accounts.acp_accounts.inner.retirement_wake.clone(),
         issue: Mutex::new(None),
         retry: tokio::sync::Notify::new(),
         member_close_changed: tokio::sync::Notify::new(),
@@ -341,6 +347,7 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
         assert!(!account.join.completion().unwrap().is_finished());
         fixture
             .runtime
+            .accounts
             .acp_accounts
             .inner
             .lock()
@@ -348,6 +355,7 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
             .push(account.clone());
         fixture
             .runtime
+            .accounts
             .acp_accounts
             .inner
             .retirement_wake
@@ -360,7 +368,14 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
         })
         .await?;
         assert_eq!(
-            fixture.runtime.acp_accounts.inner.lock().retiring.len(),
+            fixture
+                .runtime
+                .accounts
+                .acp_accounts
+                .inner
+                .lock()
+                .retiring
+                .len(),
             1,
             "even settled flags cannot discard a pending join"
         );
@@ -383,6 +398,7 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
             let weak = Arc::downgrade(&account);
             fixture
                 .runtime
+                .accounts
                 .acp_accounts
                 .inner
                 .lock()
@@ -390,13 +406,14 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
                 .push(account);
             fixture
                 .runtime
+                .accounts
                 .acp_accounts
                 .inner
                 .retirement_wake
                 .notify_one();
             release.send(()).unwrap();
             wait_retired(&fixture.runtime, &weak).await;
-            let registry = fixture.runtime.acp_accounts.inner.lock();
+            let registry = fixture.runtime.accounts.acp_accounts.inner.lock();
             let issue = registry
                 .retirement_issue
                 .as_ref()
@@ -425,6 +442,7 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
     assert!(
         fixture
             .runtime
+            .accounts
             .acp_accounts
             .inner
             .retirement_join
@@ -664,8 +682,16 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
             .save_acp_definition(&definition, Some(entry.document_revision))?;
         request_fixture_configuration(&fixture.runtime).await?;
         marker(&fixture.home.path().join("initializing")).await;
-        let one = fixture.runtime.acp_accounts.connection(&definition)?;
-        let two = fixture.runtime.acp_accounts.connection(&definition)?;
+        let one = fixture
+            .runtime
+            .accounts
+            .acp_accounts
+            .connection(&definition)?;
+        let two = fixture
+            .runtime
+            .accounts
+            .acp_accounts
+            .connection(&definition)?;
         assert!(Arc::ptr_eq(&one, &two));
         let waiter = tokio::spawn(async move { two.prepared().await });
         tokio::task::yield_now().await;
@@ -809,7 +835,11 @@ async fn acp_different_accounts_keep_remote_ids_and_retirement_isolated() -> Res
             .read_acp_definitions()
             .definitions["business-peer"]
             .clone();
-        let first_owner = fixture.runtime.acp_accounts.connection(&entry.definition)?;
+        let first_owner = fixture
+            .runtime
+            .accounts
+            .acp_accounts
+            .connection(&entry.definition)?;
         let other_root = fixture.home.path().join("other-peer");
         std::fs::create_dir(&other_root)?;
         std::fs::write(other_root.join("mode"), "replay")?;
@@ -911,6 +941,7 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
         assert!(
             fixture
                 .runtime
+                .accounts
                 .acp_accounts
                 .inner
                 .lock()
@@ -962,6 +993,7 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
         assert!(
             fixture
                 .runtime
+                .accounts
                 .acp_accounts
                 .inner
                 .lock()
@@ -1005,13 +1037,15 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
             if !stable {
                 // Inject the observed stop boundary before a delayed physical exit.
                 // Cleanup crossing 60 seconds must not reset this short-lived instance.
-                let account = fixture.runtime.acp_accounts.inner.lock().slots["business-peer"]
-                    .connection
-                    .as_ref()
-                    .expect("ready account")
-                    .clone();
+                let account =
+                    fixture.runtime.accounts.acp_accounts.inner.lock().slots["business-peer"]
+                        .connection
+                        .as_ref()
+                        .expect("ready account")
+                        .clone();
                 fixture
                     .runtime
+                    .accounts
                     .acp_accounts
                     .inner
                     .connection_state(&account, AcpConnectionState::Stopping);
@@ -1125,8 +1159,8 @@ async fn invalid_enabled_command_is_blocked_without_retry_or_command_ledger_grow
         tokio::time::advance(Duration::from_secs(120)).await;
         tokio::time::resume();
         assert!(!fixture.home.path().join("spawns").exists());
-        assert!(fixture.runtime.acp_accounts.inner.lock().accepted.is_empty());
-        assert!(fixture.runtime.acp_accounts.inner.lock().slots["business-peer"].lifecycle.retry_at.is_none());
+        assert!(fixture.runtime.accounts.acp_accounts.inner.lock().accepted.is_empty());
+        assert!(fixture.runtime.accounts.acp_accounts.inner.lock().slots["business-peer"].lifecycle.retry_at.is_none());
         Ok(())
     }).await
 }
@@ -1142,6 +1176,7 @@ async fn exit_reports_acp_cleanup_failure_after_the_active_connection_retires() 
     let weak = Arc::downgrade(&account);
     fixture
         .runtime
+        .accounts
         .acp_accounts
         .inner
         .lock()
@@ -1388,6 +1423,7 @@ async fn business_open_wakes_retrying_backoff_immediately() -> Result<()> {
         // Force a long retry backoff after the process dies by seeding prior attempts.
         fixture
             .runtime
+            .accounts
             .acp_accounts
             .inner
             .lock()
@@ -1407,7 +1443,7 @@ async fn business_open_wakes_retrying_backoff_immediately() -> Result<()> {
         })
         .await;
         assert!(
-            fixture.runtime.acp_accounts.inner.lock().slots["business-peer"]
+            fixture.runtime.accounts.acp_accounts.inner.lock().slots["business-peer"]
                 .lifecycle
                 .retry_at
                 .is_some_and(
@@ -1500,7 +1536,8 @@ async fn account_resumes_after_unobserved_program_close() -> Result<()> {
         let target = open.target.clone();
         let owner = fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("Session owner")?;
@@ -1584,14 +1621,14 @@ async fn account_resumes_after_unobserved_program_close() -> Result<()> {
 
 #[tokio::test]
 async fn preserve_close_upgrades_to_deletion_in_the_same_program_join() -> Result<()> {
-    use crate::thread_assembler::ClosePurpose;
+    use crate::session::ClosePurpose;
 
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
-        let owner = fixture.runtime.session_service.table().get(&crate::SessionId::new(open.target.session_id.clone())?)
+        let owner = fixture.runtime.session_commands.domain.table().get(&crate::SessionId::new(open.target.session_id.clone())?)
             .context("Session owner")?;
         let member = owner.resident_acp(&open.target.thread_id)?.context("resident ACP")?;
         let history = member.program_history_for_test().context("real History writer")?;
@@ -1638,7 +1675,7 @@ async fn recover_interleaved_with_session_close(already_admitted: bool) -> Resul
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
         let target = open.target;
-        let session = fixture.runtime.session_service.table().get(&crate::SessionId::new(target.session_id)?)
+        let session = fixture.runtime.session_commands.domain.table().get(&crate::SessionId::new(target.session_id)?)
             .context("Session owner")?;
         let member = session.resident_acp(&target.thread_id)?.context("ACP member")?;
         let ProgramClosePause { resource, entered, release } = pause_program_close(&member)?;

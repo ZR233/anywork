@@ -1,5 +1,5 @@
 //! Owns the one in-flight first input per Thread until publication actually ends.
-use super::DraftStart;
+use super::{DraftStart, DraftStartState};
 use crate::composer_staging::AttachmentStaging;
 use anyhow::{Context, Result, ensure};
 use pl_protocol::ThreadId;
@@ -12,7 +12,7 @@ use std::{
 #[derive(Clone, Default)]
 pub struct RunningStarts(Arc<Mutex<std::collections::HashMap<ThreadId, Arc<DraftStart>>>>);
 
-pub(super) type StartOutcome = Result<Box<dyn std::any::Any + Send + Sync>, Arc<anyhow::Error>>;
+pub(super) type StartOutcome = Result<Box<DraftStartState>, Arc<anyhow::Error>>;
 
 fn shared_start_error(error: Arc<anyhow::Error>) -> anyhow::Error {
     if let Some(error) = error.downcast_ref::<AcpBusinessFailure>() {
@@ -131,11 +131,11 @@ impl RunningStarts {
 }
 
 impl StartClaim {
-    pub async fn run<T: Clone + Send + Sync + 'static>(
+    pub(crate) async fn run(
         self,
         staging: &AttachmentStaging,
-        command: impl Future<Output = Result<T>> + Send + 'static,
-    ) -> Result<T> {
+        command: impl Future<Output = Result<DraftStartState>> + Send + 'static,
+    ) -> Result<DraftStartState> {
         match self {
             StartClaim::New(owner) => {
                 staging
@@ -144,9 +144,7 @@ impl StartClaim {
                     .spawn_publication(Box::pin(async move {
                         match command.await {
                             Ok(value) => {
-                                let shared: Box<dyn std::any::Any + Send + Sync> =
-                                    Box::new(value.clone());
-                                let _ = owner.start.outcome.set(Ok(shared));
+                                let _ = owner.start.outcome.set(Ok(Box::new(value.clone())));
                                 Ok(value)
                             }
                             Err(error) => {
@@ -165,10 +163,7 @@ impl StartClaim {
                     .get()
                     .context("first input owner stopped before returning its result")?
                 {
-                    Ok(value) => value
-                        .downcast_ref::<T>()
-                        .cloned()
-                        .context("first input result type changed"),
+                    Ok(value) => Ok((**value).clone()),
                     Err(error) => Err(shared_start_error(error.clone())),
                 }
             }

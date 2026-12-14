@@ -5,6 +5,8 @@ pub use archive_command::{
     StudioArchiveThreadResult, archive_native_work_busy,
 };
 mod continuation;
+mod first_input;
+pub use first_input::FirstInputEvidence;
 mod delete_command;
 pub(crate) use delete_command::unresolved_removal;
 pub use delete_command::{
@@ -12,6 +14,7 @@ pub use delete_command::{
     StudioDeleteThreadResult, deletion_reason, deletion_step,
 };
 mod lifecycle;
+pub use lifecycle::RenameThreadCommandReply;
 mod prompt;
 mod prompt_submit;
 use anyhow::{Context, Result};
@@ -97,6 +100,26 @@ impl<G: SessionGeneration> SessionReadLease<G> {
         self.sessions
             .upgrade()?
             .resident_for_thread(&self.directory, thread_id)
+    }
+
+    /// Inspect a live generation without materializing a cold one. A first ACP
+    /// association may still be pending and therefore have no published row.
+    pub fn resident_session(&self, id: &crate::SessionId) -> Option<G> {
+        self.sessions.upgrade()?.get(id)
+    }
+
+    pub fn published_member(&self, id: &str) -> Result<Option<crate::records::DirectoryMember>> {
+        self.directory.directory_member(id)
+    }
+
+    pub fn published_facts(
+        &self,
+        id: &str,
+    ) -> Option<(
+        crate::records::SessionDirectoryRecord,
+        crate::records::AgentDirectoryRecord,
+    )> {
+        self.directory.directory_facts(id)
     }
 
     pub fn directory_row(
@@ -203,6 +226,7 @@ pub struct SessionService<G: SessionGeneration> {
     residency: ThreadResidency,
     drafts: SessionDraftService,
     draft_workspaces: Arc<dyn DraftWorkspaceHost>,
+    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
     shutdown: ShutdownLatch,
     native: Arc<dyn NativeSessionHost<G>>,
     prompt_host: Arc<dyn NativePromptHost>,
@@ -258,6 +282,7 @@ impl<G: SessionGeneration> SessionService<G> {
             table,
             conversations,
             residency: ThreadResidency::new(),
+            lifecycle_lock: Default::default(),
             drafts,
             draft_workspaces,
             shutdown,
@@ -520,6 +545,8 @@ impl<G: SessionGeneration> SessionService<G> {
     /// Seal Session creation and all current generation execution gates before awaiting
     /// Runtime lifecycle work. Does not cancel preparations or close reliable writers.
     pub fn seal_admission(&self) {
+        self.shutdown.arm();
+        self.drafts.composer_staging.close();
         self.table.seal_admission();
     }
 
@@ -552,6 +579,43 @@ impl<G: SessionGeneration> SessionService<G> {
     #[doc(hidden)]
     pub fn residency(&self) -> &ThreadResidency {
         &self.residency
+    }
+
+    /// Abort queued admissions when the host seals the session table.
+    pub async fn thread_lifecycle_admission(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        // A bot operation can be awaited by shutdown while it is still queued for this lock.
+        // The existing one-way latch wakes that unadmitted operation instead of creating a
+        // lifecycle -> bot join -> lifecycle cycle. No accepted worker is cancelled here.
+        let guard = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            guard = self.lifecycle_lock.clone().lock_owned() => guard,
+        };
+        anyhow::ensure!(!self.shutdown.is_committed(), "Studio runtime is closing");
+        Ok(guard)
+    }
+
+    /// Serializes cleanup and commits that already own admission, including after sealing.
+    pub async fn serialize_directory_change<F: Future>(&self, operation: F) -> F::Output {
+        let _guard = self.lifecycle_lock.lock().await;
+        operation.await
+    }
+
+    /// Shutdown waits for an existing writer even after new admission has closed.
+    pub async fn wait_for_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lifecycle_lock.lock().await
+    }
+
+    pub fn owner_epoch(&self) -> &str {
+        &self.owner_epoch
+    }
+
+    pub fn shutdown_committed(&self) -> bool {
+        self.shutdown.is_committed()
+    }
+
+    pub async fn closing(&self) {
+        self.shutdown.committed().await
     }
 
     #[doc(hidden)]
@@ -602,16 +666,6 @@ impl<G: SessionGeneration> SessionService<G> {
     pub fn forget_deleted_persistence(&self, id: &str) -> Result<()> {
         self.conversations
             .forget_deleted(self.reads.storage.thread_persistence(), id)
-    }
-
-    #[doc(hidden)]
-    pub async fn run_draft_command<T: Send + 'static>(
-        &self,
-        command: impl Future<Output = Result<T>> + Send + 'static,
-    ) -> Result<T> {
-        self.drafts
-            .run_command(self.shutdown.committed(), command)
-            .await
     }
 
     #[doc(hidden)]

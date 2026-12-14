@@ -22,8 +22,8 @@ impl StudioRuntime {
         ArchivePhysical {
             store: self.store.clone(),
             bindings: self.archive_bindings(),
-            ssh_manager: self.ssh_manager.clone(),
-            recovery: self.recovery.clone(),
+            ssh_manager: self.workspaces.ssh_manager.clone(),
+            recovery: self.lifecycle.recovery.clone(),
             title_tasks: self.title_tasks.clone(),
         }
     }
@@ -82,7 +82,7 @@ impl ArchiveCleanupHost for ArchivePhysical {
 
 use crate::{
     session::SessionRuntime,
-    thread_assembler::{ArchiveScopeSeal, ThreadAssemblyError},
+    session::{ArchiveScopeSeal, ThreadAssemblyError},
 };
 use any_agent::thread::AgentHost;
 use pl_studio_session::session_service::{ArchiveAdmission, ArchiveCommandHost, ArchiveGeneration};
@@ -108,6 +108,23 @@ impl ArchiveAdmission for RuntimeArchiveAdmission {
 }
 impl ArchiveGeneration for SessionRuntime {
     type ArchiveAdmission = RuntimeArchiveAdmission;
+    fn acp_roots_for_workspace(&self, workspace_id: &str) -> Vec<String> {
+        SessionRuntime::acp_roots_for_workspace(self, workspace_id)
+    }
+    fn acp_busy<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<bool>>> {
+        Box::pin(async move {
+            let Some(acp) = self.resident_acp(id)? else {
+                return Ok(None);
+            };
+            let Ok(session) = acp.session() else {
+                return Ok(Some(false));
+            };
+            let snapshot = session.snapshot().await?;
+            Ok(Some(
+                snapshot.active_run.is_some() || snapshot.config_pending,
+            ))
+        })
+    }
     fn seal_archive_scope(
         &self,
         roots: &[String],
@@ -139,6 +156,12 @@ impl ArchiveCommandHost for ArchivePhysical {
         Box::pin(self.title_tasks.cancel(
             id,
             super::super::thread_title::ThreadTitleCancellationCause::ThreadArchive,
+        ))
+    }
+    fn cancel_project_title<'a>(&'a self, id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.title_tasks.cancel(
+            id,
+            super::super::thread_title::ThreadTitleCancellationCause::ProjectArchive,
         ))
     }
     fn retire_recovery(&self, id: &str) {

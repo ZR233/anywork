@@ -335,7 +335,7 @@ where
             elapsed: Duration::ZERO,
         };
     }
-    let owner = runtime.shutdown_run.clone();
+    let owner = runtime.lifecycle.shutdown_run.clone();
     let job = ShutdownRun::start_stage(runtime, order, make);
     let outcome = join_service_outcome(budget, order, stage, job.clone(), limit).await;
     if let StageStatus::ServiceFailure(failure) = &outcome.status

@@ -158,7 +158,7 @@ async fn agent_info_native_child_uses_frozen_route_and_distinguishes_write_permi
         thread.role = "frozen-worker".into();
         let (_, agent) = crate::studio::records::directory_facts_from_thread(&thread);
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_directory(DirectoryDelta {
                 agent_upserts: vec![agent],

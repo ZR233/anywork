@@ -1,10 +1,10 @@
 //! Resolve outside the canonical admission mutex; no business workspace preparation precedes it.
 use super::{StudioThreadFactory, errors::resource_error};
+use crate::session::ThreadAssemblyError;
 use crate::studio::{
     WorkspaceRecord,
     worktree::worktree_lease::{WorkspaceIdentity, WorkspaceUsageLease, WorktreeLease},
 };
-use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::Result;
 use std::path::Path;
 
@@ -13,7 +13,7 @@ impl StudioThreadFactory {
         &self,
         verified: &WorktreeLease,
         usage: &WorkspaceUsageLease,
-        preparation: &impl crate::thread_assembler::WorkspaceBindingAdmission,
+        preparation: &impl crate::session::WorkspaceBindingAdmission,
     ) -> Result<()> {
         let write = preparation.with_binding_admission(&verified.owner_thread_id, || {
             self.services

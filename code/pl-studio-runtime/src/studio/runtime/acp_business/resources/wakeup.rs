@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::super::AcpWorkflowPlanOwner;
-use super::super::api::{AcpPrompt, submit_acp_prompt};
+use super::super::projection;
 use super::AcpResources;
 use super::continuation::{
     ContinuationContext, ContinuationReadiness, ParkRegistration, ParkSubmission,
@@ -36,26 +36,54 @@ impl AcpResources {
         self: &Arc<Self>,
     ) {
         self.start_wakeup_driver(|resources, request| async move {
-            let prompt = match request {
-                WakeupRequest::Interaction {
-                    content,
-                    park: None,
-                } => AcpPrompt::InteractionWakeup(Box::new(content)),
-                WakeupRequest::Interaction {
-                    content,
-                    park: Some(registration),
+            match request {
+                WakeupRequest::Interaction { content, park } => {
+                    resources.submit_wakeup(content, park.as_deref()).await
                 }
-                | WakeupRequest::Park {
+                WakeupRequest::Park {
                     content,
                     registration,
-                } => AcpPrompt::ParkWakeup {
-                    content: Box::new(content),
-                    registration,
-                },
-            };
-            submit_acp_prompt(&resources, prompt).await
+                } => resources.submit_wakeup(content, Some(&registration)).await,
+            }
         })
         .await;
+    }
+
+    async fn submit_wakeup(
+        &self,
+        content: schema::ContentBlock,
+        park: Option<&ParkRegistration>,
+    ) -> Result<RunId, AcpBusinessFailure> {
+        use pl_acp::session as sdk;
+        let session = self
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?;
+        let _publication = self
+            .try_hold_prompt_publication()
+            .map_err(projection::failure)?;
+        let _admission = self
+            .hold_business_prompt_admission()
+            .await
+            .map_err(projection::failure)?;
+        self.ensure_input_ready().map_err(projection::failure)?;
+        if let Some(registration) = park
+            && !self.continuation.is_claimed(registration)
+        {
+            return Err(projection::failure(sdk::Error::Stale));
+        }
+        self.ensure_report_slot(session)
+            .map_err(projection::failure)?;
+        let request = self
+            .has_parent_report_delivery()
+            .then(|| self.cancellation.child_token());
+        let _cancel_unsent = request.clone().map(|token| token.drop_guard());
+        session
+            .submit_host_prompt(
+                vec![content],
+                request.as_ref().unwrap_or(&self.cancellation),
+            )
+            .await
+            .map_err(projection::failure)
     }
 
     async fn start_wakeup_driver<F>(
@@ -566,7 +594,8 @@ mod tests {
             opened.completion.wait().await?;
             let target = opened.target.clone();
             let owner = runtime
-                .session_service
+                .session_commands
+                .domain
                 .table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("Session owner")?;
@@ -655,7 +684,7 @@ mod tests {
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
             let target = opened.target.clone();
-            let resources = runtime.session_service.table()
+            let resources = runtime.session_commands.domain.table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
@@ -671,7 +700,7 @@ mod tests {
                         schema::ContentBlock::Text(text)
                             if text.text == "Call anywork_interaction_status with interactionId `late-approval`."
                     ));
-                    submit_acp_prompt(&resources, AcpPrompt::InteractionWakeup(Box::new(content)))
+                    resources.submit_wakeup(content, None)
                         .await
                 })
                 .await;
@@ -847,7 +876,7 @@ mod tests {
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
             let target = opened.target;
-            let resources = runtime.session_service.table()
+            let resources = runtime.session_commands.domain.table()
                 .get(&SessionId::new(target.session_id.clone())?)
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
@@ -892,10 +921,7 @@ mod tests {
                                 tokio::fs::rename(&plan_file, saved).await.unwrap();
                                 tokio::fs::create_dir(plan_file).await.unwrap();
                             }
-                            let result = submit_acp_prompt(
-                                &resources,
-                                AcpPrompt::InteractionWakeup(Box::new(content)),
-                            )
+                            let result = resources.submit_wakeup(content, None)
                             .await;
                             if first {
                                 assert!(matches!(

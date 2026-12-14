@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-use crate::thread_assembler::host_workspace_tools::HostToolDomain as OperationDomain;
+use crate::session::host_workspace_tools::HostToolDomain as OperationDomain;
 
 #[derive(Debug, thiserror::Error)]
 #[error("tool permission denied: {0}")]
@@ -16,7 +16,7 @@ struct WorkspacePermissionDenied(&'static str);
 
 pub(in crate::studio) struct WorkspaceTools {
     pub(super) binding: PreparedAcpWorkspace,
-    pub(super) commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    pub(super) commands: crate::session::host_workspace_tools::CommandProcesses,
     workspace_authorization: any_agent::tool::opaque::ToolAuthorization,
     capabilities: pl_tool::workspace::ToolCapabilityConfig,
     permission_mode: crate::approval::PermissionMode,
@@ -162,15 +162,15 @@ impl WorkspaceTools {
     pub(super) async fn registrations(
         self: &Arc<Self>,
     ) -> Result<Vec<any_agent::tool::opaque::Registration>> {
-        use crate::thread_assembler::{StudioCommandBinding, host_workspace_tools as family};
+        use crate::session::{StudioCommandBinding, host_workspace_tools as family};
         use pl_tool::execution_domain::ThreadExecutionDomains;
         let workspace = &self.binding.workspace;
         let mut registrations = Vec::new();
         // Stable handles: a hot reinstall must not revoke grants an in-flight Program already
         // froze. Only a real tool/domain change creates a new identity.
         let policy = |name: &str, domain| self.policy(name, domain);
-        let mut sink = crate::thread_assembler::WorkspaceRegistrationSink::new(&mut registrations)
-            .with_policy(&policy);
+        let mut sink =
+            crate::session::WorkspaceRegistrationSink::new(&mut registrations).with_policy(&policy);
         let execution = self.binding.execution.clone();
         let remote = self.binding.remote.as_ref();
         let lease = family::workspace_lease(
@@ -227,7 +227,7 @@ impl WorkspaceTools {
             .await?;
         }
         if self.capabilities.workspace_files {
-            let registration = crate::thread_assembler::show_files_tool(
+            let registration = crate::session::show_files_tool(
                 resources.files,
                 workspace,
                 Arc::new(pl_studio_session::MediaHost(self.binding.store.clone())),
@@ -241,7 +241,7 @@ impl WorkspaceTools {
         }
         if let Some((catalog, lease)) = self.mcp_catalog() {
             let media = Arc::new(pl_studio_session::MediaHost(self.binding.store.clone()));
-            registrations.extend(crate::thread_assembler::mcp::thread_mcp_registrations(
+            registrations.extend(crate::session::mcp::thread_mcp_registrations(
                 &lease, &media,
             )?);
             registrations.extend(
@@ -295,7 +295,7 @@ impl WorkspaceTools {
             return Ok(ExecutionGrant::default());
         }
         if self.binding.remote.is_some() {
-            return crate::thread_assembler::authorize_remote_workspace(
+            return crate::session::authorize_remote_workspace(
                 name,
                 input,
                 self.permission_mode,
@@ -303,7 +303,7 @@ impl WorkspaceTools {
             )
             .await;
         }
-        if crate::thread_assembler::execution_routes_authorize(name, input)? {
+        if crate::session::execution_routes_authorize(name, input)? {
             return Ok(ExecutionGrant::default());
         }
         let may_escape = self

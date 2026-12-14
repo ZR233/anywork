@@ -42,7 +42,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
         return error.clone();
     }
     if let Some(error) = error.chain().find_map(|cause| {
-        use crate::thread_assembler::ThreadAssemblyError;
+        use crate::session::ThreadAssemblyError;
         cause
             .downcast_ref::<ThreadAssemblyError>()?
             .acp_close_error()
@@ -108,7 +108,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     // A malformed product interaction identity is a caller mistake, not a runtime failure: it must
     // stay a typed rejection on every entry that decodes one, including the decision path.
     if error
-        .downcast_ref::<crate::thread_assembler::InteractionKeyError>()
+        .downcast_ref::<crate::session::InteractionKeyError>()
         .is_some()
     {
         return StudioError::invalid_argument(
@@ -690,7 +690,7 @@ mod typed_mapping_tests {
 
     #[test]
     fn nested_io_keeps_storage_classification_without_overriding_domain_errors() {
-        use crate::thread_assembler::ThreadAssemblyError;
+        use crate::session::ThreadAssemblyError;
 
         let private = "private-workspace-path";
         for (failure, code, retryable) in [

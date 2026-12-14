@@ -73,36 +73,51 @@ fn can_launch(filename: &str) -> bool {
 
 impl StudioRuntime {
     pub fn desktop_mount_enabled(&self) -> Result<bool> {
+        self.display_files().desktop_mount_enabled()
+    }
+
+    pub fn set_desktop_mount_enabled(&self, enabled: bool) -> Result<()> {
+        self.display_files().set_desktop_mount_enabled(enabled)
+    }
+
+    pub async fn desktop_file(&self, request: DesktopFileRequest) -> Result<DesktopFileResult> {
+        self.display_files().desktop_file(request).await
+    }
+}
+
+impl DisplayFiles<'_> {
+    fn desktop_mount_enabled(&self) -> Result<bool> {
         Ok(self
-            .config_runtime
+            .reads
+            .config
             .read()?
             .config
             .runtime
             .remote_mount_enabled
             .unwrap_or(true))
     }
-    pub fn set_desktop_mount_enabled(&self, enabled: bool) -> Result<()> {
-        let snapshot = self.config_runtime.read()?;
-        self.config_runtime.update(snapshot.revision, |current| {
+    fn set_desktop_mount_enabled(&self, enabled: bool) -> Result<()> {
+        let snapshot = self.reads.config.read()?;
+        self.reads.config.update(snapshot.revision, |current| {
             let mut next = current.clone();
             next.runtime.remote_mount_enabled = (!enabled).then_some(false);
             Ok(next)
         })?;
         if !enabled {
-            self.remote_mounts.stop_all()
+            self.mounts.stop_all()
         }
         Ok(())
     }
 
-    pub async fn desktop_file(&self, request: DesktopFileRequest) -> Result<DesktopFileResult> {
+    async fn desktop_file(&self, request: DesktopFileRequest) -> Result<DesktopFileResult> {
         use DesktopAction::*;
         let id = &request.thread_id;
         let member = self
-            .agent_facility
-            .directory_state
-            .directory_member(id)?
+            .reads
+            .domain
+            .published_member(id)?
             .context("Session unavailable")?;
-        self.recovery
+        self.reads
             .ensure_member_read_access(id, &member.session.workspace_id)?;
         let binding = self.workspace_file_binding(id)?;
         let files = &binding.files;
@@ -130,9 +145,9 @@ impl StudioRuntime {
         };
         if matches!(request.action, Status | Unmount) {
             if request.action == Unmount {
-                self.remote_mounts.unmount(executor, &root)
+                self.mounts.unmount(executor, &root)
             }
-            result.path = self.remote_mounts.mounted(executor, &root);
+            result.path = self.mounts.mounted(executor, &root);
             return Ok(result);
         }
         let canonical_root = executor.fs().canonicalize(&root).await?;
@@ -143,7 +158,7 @@ impl StudioRuntime {
                 remote && enabled && binding.full_root,
                 "Network drive unavailable for this workspace"
             );
-            self.remote_mounts
+            self.mounts
                 .mount(executor.clone(), canonical_root, id.clone(), active, retry)
                 .await
         };
@@ -204,7 +219,7 @@ impl StudioRuntime {
                 (binding.active)() && !executor.is_closed(),
                 "Workspace expired"
             );
-            self.recovery
+            self.reads
                 .ensure_member_read_access(id, &member.session.workspace_id)?;
             Ok(())
         };
@@ -251,6 +266,7 @@ impl StudioRuntime {
                 ensure!(request.action != Reveal, "No network directory available");
                 check()?;
                 let dir = self
+                    .reads
                     .store
                     .product()
                     .paths()

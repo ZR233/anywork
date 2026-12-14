@@ -16,7 +16,7 @@ pub(crate) type ConversationLanes =
 use std::time::Duration;
 
 impl pl_studio_connectors::native_turn::NativeConversation for ComposedAgentSession {
-    type Tools = crate::thread_assembler::StudioThreadTools;
+    type Tools = crate::session::StudioThreadTools;
 
     async fn configure(
         &mut self,

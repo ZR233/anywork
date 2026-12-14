@@ -50,14 +50,13 @@ impl SessionDraftService {
     pub fn new(
         store: StudioStorage,
         directory: StudioDirectoryState,
-        draft_start: RunningStarts,
         composer_staging: AttachmentStaging,
     ) -> Self {
         Self {
             store,
             directory,
             draft_lock: Arc::new(tokio::sync::Mutex::new(())),
-            draft_start,
+            draft_start: RunningStarts::default(),
             composer_staging,
         }
     }

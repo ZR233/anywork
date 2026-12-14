@@ -55,7 +55,8 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         assert_eq!(ready.capabilities.as_ref().unwrap().system_prompt, append);
         assert!(ready.latest_turn_host_state.is_none());
         let owner = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("live ACP owner")?;
@@ -467,11 +468,11 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
                 .contains(&*fixture.home.path().to_string_lossy())
         );
         assert!(
-            fixture
-                .runtime
-                .store
-                .directory_members_for_project(&fixture.workspace.id)?
-                .is_empty(),
+            pl_studio_session::session_reads::read_catalog_members_for_project(
+                fixture.runtime.store.product(),
+                &fixture.workspace.id
+            )?
+            .is_empty(),
             "failed launch must not invent a product association"
         );
     }
@@ -618,24 +619,26 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     assert!(fixture.business_sessions()?.is_empty());
     assert!(
         runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&original.session_id)
             .is_none()
     );
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .worktrees
             .get(original.thread_id.as_str())
             .is_none()
     );
     for project in [&fixture.workspace, &other] {
         assert!(
-            runtime
-                .store
-                .directory_members_for_project(&project.id)?
-                .is_empty()
+            pl_studio_session::session_reads::read_catalog_members_for_project(
+                runtime.store.product(),
+                &project.id
+            )?
+            .is_empty()
         );
     }
     let calls = std::fs::read_to_string(fixture.home.path().join("probe-calls"))?;
@@ -791,6 +794,35 @@ async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> 
     Ok(())
 }
 
+// AcpSettled records local admission. Wait for this run's completion before
+// asserting what the peer received.
+async fn wait_for_first_prompt(
+    runtime: &crate::StudioRuntime,
+    target: &AcpSessionTarget,
+    receipt: &AcpComposerReceipt,
+) -> Result<()> {
+    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let AcpSessionEvent::Completed { completed } = observer
+                .recv()
+                .await
+                .context("first input observation ended")?
+            {
+                anyhow::ensure!(completed.run == receipt.run, "unexpected first input run");
+                anyhow::ensure!(
+                    completed.result.is_ok(),
+                    "first input failed: {:?}",
+                    completed.result
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -855,7 +887,7 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
     assert!(!fixture.home.path().join("business-calls").exists());
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(request.thread_id.as_str())
             .is_none()
@@ -882,21 +914,7 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
     assert_eq!(saved.thread_id, target.thread_id);
     assert_eq!(runtime.submit_session_draft(request, None).await?, outcome);
 
-    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
-    timeout(Duration::from_secs(15), async {
-        loop {
-            if let AcpSessionEvent::Completed { completed } = observer
-                .recv()
-                .await
-                .context("first input observation ended")?
-            {
-                assert_eq!(completed.run, receipt.run);
-                assert!(completed.result.is_ok());
-                return Ok::<_, anyhow::Error>(());
-            }
-        }
-    })
-    .await??;
+    wait_for_first_prompt(runtime, target, receipt).await?;
     let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
     assert_eq!(
         calls.lines().filter(|call| *call == "session/new").count(),
@@ -1069,7 +1087,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         let task_id =
             tokio::fs::read_to_string(fixture.home.path().join("program-task-id")).await?;
         let owner = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("published ACP session")?;
@@ -1197,7 +1216,7 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
         assert!(
             fixture
                 .runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .directory_facts(draft.identity.thread_id.as_str())
                 .is_none()
@@ -1407,7 +1426,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
             Some(crate::DraftStartState::BackendRejected { .. })
         ));
         let sentinel = runtime
-            .agent_facility
+            .workspaces
             .worktrees
             .get(request.thread_id.as_str())
             .map(|lease| {
@@ -1710,10 +1729,10 @@ async fn concurrent_direct_rejection_is_shared_until_explicit_retry() -> Result<
         let retry = timeout(limit, runtime.start_acp_thread(request("same input")))
             .await
             .context("explicit ACP retry timed out")??;
-        anyhow::ensure!(
-            matches!(retry, crate::DraftStartState::AcpSettled { .. }),
-            "expected ACP retry to settle, got {retry:?}"
-        );
+        let crate::DraftStartState::AcpSettled { target, receipt } = retry else {
+            anyhow::bail!("expected ACP retry to settle, got {retry:?}");
+        };
+        wait_for_first_prompt(runtime, &target, &receipt).await?;
         let after = count_calls()?;
         anyhow::ensure!(
             after == (2, 1),
@@ -2017,7 +2036,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert!(
         fixture
             .runtime
-            .agent_facility
+            .workspaces
             .worktrees
             .get(id.as_str())
             .is_none()
@@ -2096,13 +2115,13 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert_eq!(fixture.business_sessions()?.len(), 1);
     let committed_lease = fixture
         .runtime
-        .agent_facility
+        .workspaces
         .worktrees
         .get(&original.thread_id)
         .context("committed worktree lease")?;
     let (_, member) = fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .directory_facts(&original.thread_id)
         .context("committed ACP member")?;
@@ -2320,8 +2339,8 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
                         )
                         .await?;
                     let thread = draft.identity.thread_id.as_str();
-                    let events = &runtime.agent_facility.directory_state;
-                    let worktrees = &runtime.agent_facility.worktrees;
+                    let events = &runtime.workspaces.directory_state;
+                    let worktrees = &runtime.workspaces.worktrees;
                     assert!(events.directory_facts(thread).is_none());
                     assert!(worktrees.get(thread).is_none());
                     let state = runtime
@@ -2384,6 +2403,7 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
         let mut updates = owner.subscribe();
         let binding = || {
             runtime
+                .session_commands
                 .thread_factory
                 .binding_snapshot(&record.id)
                 .context("native tool binding")
@@ -2396,7 +2416,11 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
             .executor()
             .id();
         for _ in 0..2 {
-            runtime.ssh_manager.disconnect_server(alias).await?;
+            runtime
+                .workspaces
+                .ssh_manager
+                .disconnect_server(alias)
+                .await?;
             tokio::time::timeout(std::time::Duration::from_secs(15), async {
                 while updates.next().await.is_some() {
                     if binding()?.workspace_unavailable {
@@ -2413,8 +2437,12 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
                 )
             })??;
 
-            runtime.ssh_manager.connect_server(alias).await?;
-            let mut current = runtime.ssh_manager.subscribe_executor(alias).await;
+            runtime.workspaces.ssh_manager.connect_server(alias).await?;
+            let mut current = runtime
+                .workspaces
+                .ssh_manager
+                .subscribe_executor(alias)
+                .await;
             let next = (*current.borrow_and_update()).context("reconnected executor")?;
             assert_ne!(next, executor);
             tokio::time::timeout(std::time::Duration::from_secs(15), async {
@@ -2610,7 +2638,8 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert_ne!(target.agent_id, target.thread_id);
     let owner = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&crate::SessionId::new(target.session_id.clone())?)
         .unwrap();
@@ -2620,7 +2649,7 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     );
     let (session, agent) = fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .directory_facts(&target.thread_id)
         .unwrap();
@@ -2782,7 +2811,7 @@ async fn auth_failure_preserves_real_guidance_and_no_phantom_catalog() -> Result
     assert!(
         fixture
             .runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(&open.target.thread_id)
             .is_none()
@@ -2972,7 +3001,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
 
         let owner = fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("owner")?;
@@ -3310,7 +3340,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
     assert!(snapshot.observation_gap.is_none());
     let (_, agent) = fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .directory_facts(&open.target.thread_id)
         .unwrap();
@@ -3477,7 +3507,8 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
     let owner_id = crate::SessionId::new(original.target.session_id.clone())?;
     let owner = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&owner_id)
         .context("Session owner")?;
@@ -3590,7 +3621,8 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
         &owner.0,
         &fixture
             .runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&owner_id)
             .unwrap()
@@ -3653,7 +3685,8 @@ async fn cancelling_close_waiter_keeps_original_preparation_join_and_worker_tree
     });
     let owner = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&crate::SessionId::new(open.target.session_id.clone())?)
         .unwrap();
@@ -3716,7 +3749,8 @@ async fn catalog_write_failure_retains_original_successful_reference_for_cleanup
     assert_eq!(error.kind, AcpBusinessFailureKind::Publication);
     let owner = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&crate::SessionId::new(open.target.session_id.clone())?)
         .unwrap();
@@ -3739,7 +3773,7 @@ async fn catalog_write_failure_retains_original_successful_reference_for_cleanup
     );
     let (_, agent) = fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .directory_facts(&open.target.thread_id)
         .unwrap();
@@ -3817,7 +3851,7 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             // The existing writer's independent archive field must survive the old cold baseline.
             let (base, _) = fixture
                 .runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .directory_facts(&first.target.thread_id)
                 .unwrap();
@@ -3825,7 +3859,7 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             archived.archived = true;
             fixture
                 .runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .commit_session_update(base, archived)
                 .await?;
@@ -3848,7 +3882,7 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             second.completion.wait().await?;
             let member = fixture
                 .runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .directory_member(&first.target.thread_id)?
                 .unwrap();
@@ -3907,13 +3941,13 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
         .await
         .unwrap_err();
     assert!(matches!(
-        error.downcast_ref::<crate::thread_assembler::ThreadAssemblyError>(),
-        Some(crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend { .. })
+        error.downcast_ref::<crate::session::ThreadAssemblyError>(),
+        Some(crate::session::ThreadAssemblyError::UnsupportedBackend { .. })
     ));
     assert!(
         fixture
             .runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .thread_snapshot(&target.thread_id)
             .is_err()
@@ -3942,7 +3976,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
     };
     fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(native_delta)
         .await?;
@@ -4113,16 +4147,16 @@ impl std::fmt::Debug for ColdNativeLeaf {
     }
 }
 
-impl crate::thread_assembler::StudioActivationFactory for ColdNativeLeaf {
+impl crate::session::StudioActivationFactory for ColdNativeLeaf {
     async fn prepare_execution(
         &self,
-        identity: &crate::thread_assembler::ThreadActivation,
+        identity: &crate::session::ThreadActivation,
     ) -> Result<
         (
             Option<crate::DelegationSettings>,
             Option<any_agent::thread::current::ThreadCurrent>,
         ),
-        crate::thread_assembler::ThreadAssemblyError,
+        crate::session::ThreadAssemblyError,
     > {
         assert!(
             identity.parent_id().is_some(),
@@ -4133,11 +4167,8 @@ impl crate::thread_assembler::StudioActivationFactory for ColdNativeLeaf {
 
     async fn prepare(
         &self,
-        request: crate::thread_assembler::ThreadPreparation,
-    ) -> Result<
-        crate::thread_assembler::StudioThreadSpec,
-        crate::thread_assembler::ThreadAssemblyError,
-    > {
+        request: crate::session::ThreadPreparation,
+    ) -> Result<crate::session::StudioThreadSpec, crate::session::ThreadAssemblyError> {
         let mut spec = crate::test_support::archive_test_spec(
             request.identity.id().into(),
             request.identity.parent_id().map(str::to_owned),
@@ -4149,12 +4180,10 @@ impl crate::thread_assembler::StudioActivationFactory for ColdNativeLeaf {
             self.thread.clone(),
         )
         .await
-        .map_err(
-            |error| crate::thread_assembler::ThreadAssemblyError::Resource {
-                operation: "open native child history",
-                source: error.into_boxed_dyn_error(),
-            },
-        )?;
+        .map_err(|error| crate::session::ThreadAssemblyError::Resource {
+            operation: "open native child history",
+            source: error.into_boxed_dyn_error(),
+        })?;
         spec.history_sink = Some(persistence.binding());
         Ok(spec)
     }
@@ -4195,7 +4224,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     };
     fixture
         .runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(crate::studio::store::directory::DirectoryDelta {
             agent_upserts: vec![child.clone()],
@@ -4216,8 +4245,8 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     let (physical, _) =
         crate::studio::worktree::workspace_preparation::root_session_workspace_root(
             &fixture.runtime.store,
-            &fixture.runtime.agent_facility.worktrees,
-            &fixture.runtime.ssh_manager,
+            &fixture.runtime.workspaces.worktrees,
+            &fixture.runtime.workspaces.ssh_manager,
             &root,
             &fixture.workspace,
             PathBuf::from(&root.session.workspace_path),
@@ -4226,11 +4255,13 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     assert_eq!(physical, dunce::canonicalize(&fixture.workspace.path)?);
     let usage = fixture
         .runtime
+        .session_commands
         .thread_factory
         .reserve_workspace_use(&child.thread_id, &fixture.workspace)
         .await?;
     fixture
         .runtime
+        .session_commands
         .thread_factory
         .assign_workspace_use(&usage, &fixture.workspace, &physical)
         .await?;
@@ -4242,7 +4273,8 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     };
     let owner = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .materialize(&root_identity.session_id)?;
     owner.retain_directory_identity(&root_identity)?;
@@ -4250,6 +4282,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
         .activate(
             fixture
                 .runtime
+                .session_commands
                 .thread_factory
                 .activation(&child.thread_id)?,
             ColdNativeLeaf {
@@ -4257,7 +4290,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
                 store: fixture.runtime.store.clone(),
                 thread: fixture
                     .runtime
-                    .agent_facility
+                    .workspaces
                     .directory_state
                     .thread_snapshot(&child.thread_id)?
                     .unwrap(),
@@ -4471,7 +4504,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             }
         };
         let owner = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("ACP session owner")?;
@@ -4718,7 +4752,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
         opened.completion.wait().await?;
         let original = opened.target.clone();
         let owner = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(original.session_id.clone())?)
             .context("original ACP owner")?;
@@ -4836,7 +4871,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
             }
         }
         let reopened_resources = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&crate::SessionId::new(reopened.target.session_id.clone())?)
             .context("reopened ACP owner")?
@@ -4931,7 +4967,8 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     // Mutate ACP workflow (triage -> simple -> planning) and Plan (save a non-blocking draft).
     let owner1 = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&crate::SessionId::new(target1.session_id.clone())?)
         .context("owner1")?;
@@ -5101,7 +5138,8 @@ async fn first_acp_observation_subscribes_when_the_program_owner_is_ready() -> R
     Fixture::ready(&mut open).await?;
     let session = fixture
         .runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&crate::SessionId::new(open.target.session_id.clone())?)
         .context("Studio session")?;

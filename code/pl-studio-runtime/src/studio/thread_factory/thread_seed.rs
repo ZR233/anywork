@@ -3,7 +3,7 @@ use super::{errors::resource_error, thread_tools::PreparedThreadTools};
 use crate::{
     agent::definition::ResolvedAgentDefinition,
     instruction::{InstructionAssembler, InstructionAssemblyRequest, ModeInstructionProfile},
-    thread_assembler::ThreadAssemblyError,
+    session::ThreadAssemblyError,
 };
 use any_agent::context::{ContextRecord, OpaquePayload};
 use std::path::Path;

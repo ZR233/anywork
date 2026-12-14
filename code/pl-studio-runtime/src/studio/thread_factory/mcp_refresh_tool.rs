@@ -9,7 +9,7 @@ use pl_agent_tool::typed::TypedTool;
 use pl_tool::binding::{ToolCallPolicy, prepare_json_tool, prepare_registration};
 
 use super::{StudioThreadFactory, mcp::ThreadMcpOwner};
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -125,7 +125,7 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         let id = target.thread_id.clone();
         // Test the ACP row before the Native row, even within the same clock tick.
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .record_user_message(&id, native.created_at + 1);
         let source = connector(&fixture);
@@ -741,7 +741,7 @@ async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Re
             role: crate::config::ROOT_AGENT_ROUTE_KEY,
         });
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_directory(delta)
             .await?;

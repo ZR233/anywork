@@ -5,6 +5,7 @@ use super::{
 };
 use crate::AgentWorkspaceAssignmentSnapshot;
 use crate::agent::worktree::WorktreeError;
+use crate::session::ThreadAssemblyError;
 use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
 use crate::studio::{
     WorkspaceRecord,
@@ -14,7 +15,6 @@ use crate::studio::{
         worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity, WorktreeLeaseState},
     },
 };
-use crate::thread_assembler::ThreadAssemblyError;
 use any_agent::context::OpaquePayload;
 use any_agent::thread::ThreadSnapshot;
 use anyhow::{Context, Result, ensure};

@@ -6,11 +6,11 @@ use crate::{
     agent::worktree::{
         ExecutorWorktreeBackend, WorktreeBackend, WorktreeError, WorktreeHandle, WorktreeManager,
     },
+    session::ThreadAssemblyError,
     studio::{
         ThreadRecord, WorkspaceRecord,
         worktree::worktree_lease::{WorktreeLease, WorktreeLeaseState},
     },
-    thread_assembler::ThreadAssemblyError,
 };
 use std::{
     path::{Path, PathBuf},

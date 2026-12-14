@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::thread_assembler::StudioThreadSpec;
+use crate::session::StudioThreadSpec;
 
 pub(crate) mod storage {
     pub(crate) use crate::studio::storage::thread_writer::storage_fault_tests::{

@@ -217,7 +217,7 @@ impl StudioRuntime {
                         runtime.dispose_startup().await?;
                         return Err(error);
                     }
-                    runtime.startup_recovery = backup.as_ref().map(StartupBackup::report);
+                    runtime.lifecycle.startup_recovery = backup.as_ref().map(StartupBackup::report);
                     if let Some(mut completed) = backup.take() {
                         let completion =
                             tokio::task::spawn_blocking(move || completed.complete()).await;
@@ -231,7 +231,7 @@ impl StudioRuntime {
                             return Err(error);
                         }
                     }
-                    runtime.instance_lock = RuntimeLockOwner::new(Some(lock));
+                    runtime.lifecycle.instance_lock = RuntimeLockOwner::new(Some(lock));
                     if let Err(error) = check_cancelled(&cancellation) {
                         runtime.dispose_startup().await?;
                         return Err(error);
@@ -409,18 +409,22 @@ impl StudioRuntime {
         host: crate::StudioHostKind,
         purpose: StartupPurpose,
     ) -> Result<(), StudioStartupError> {
-        self.runtime_state
+        self.lifecycle
+            .runtime_state
             .apply(crate::studio::StudioRuntimeCommand::BeginInitialize {
-                expected_revision: self.runtime_state.snapshot().revision,
+                expected_revision: self.lifecycle.runtime_state.snapshot().revision,
                 at: crate::studio::unix_seconds(),
             })
             .map_err(|error| internal("begin_initialize", error))?;
         observer(StudioStartupStage::ReadingProjects);
         let (usage, directory, leases, ssh) = tokio::join!(
-            timed_step("prepare_account_usage", self.account_usage.load_cache()),
+            timed_step(
+                "prepare_account_usage",
+                self.accounts.account_usage.load_cache()
+            ),
             timed_step(
                 "prepare_directories",
-                self.agent_facility.directory_state.initialize_directories()
+                self.workspaces.directory_state.initialize_directories()
             ),
             timed_step(
                 "prepare_resource_ownership",
@@ -436,6 +440,7 @@ impl StudioRuntime {
         }
         match leases {
             Ok(leases) => self
+                .session_commands
                 .thread_factory
                 .restore_workspace_admission(leases)
                 .await
@@ -464,7 +469,9 @@ impl StudioRuntime {
         }
         self.statistics.calls().start().await;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
-            self.start_model_catalog_probes()
+            self.catalog
+                .models
+                .start()
                 .await
                 .map_err(|error| internal("start_model_catalogs", error))?;
             if host == crate::StudioHostKind::Cli {
@@ -473,7 +480,7 @@ impl StudioRuntime {
                 tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return check_cancelled(cancellation),
-                    result = self.await_startup_model_catalog_probes() => {
+                    result = self.catalog.models.wait_for_startup() => {
                         result.map_err(|error| internal("await_startup_model_catalogs", error))?;
                     }
                 }
@@ -481,16 +488,18 @@ impl StudioRuntime {
         }
         self.start_tool_refresh().await;
         if host != crate::StudioHostKind::Cli {
-            self.acp_install
+            self.accounts
+                .acp_install
                 .start_background_check(host != crate::StudioHostKind::Test);
         }
         self.start_lsp_state_watcher()
             .await
             .map_err(|error| observer_start_error("start_lsp_state", error))?;
         check_cancelled(cancellation)?;
-        self.runtime_state
+        self.lifecycle
+            .runtime_state
             .apply(crate::studio::StudioRuntimeCommand::FinishInitialize {
-                expected_revision: self.runtime_state.snapshot().revision,
+                expected_revision: self.lifecycle.runtime_state.snapshot().revision,
                 at: crate::studio::unix_seconds(),
             })
             .map_err(|error| internal("finish_initialize", error))?;
@@ -511,16 +520,16 @@ impl StudioRuntime {
         self.broadcast_cancel().await;
         // All independent cleanup runs even when one task reports an error.
         let (usage, catalogs, results, acp_cleanup, observers, sessions) = tokio::join!(
-            self.account_usage.close(),
-            self.stop_model_catalog_probes(),
+            self.accounts.account_usage.close(),
+            self.catalog.models.stop(),
             async { tokio::join!(self.stop_recovery_scan(), self.stop_tool_refresh(),) },
             async {
                 tokio::join!(
-                    self.acp_accounts.cancel_and_join(),
-                    self.acp_install.cancel_and_join(),
+                    self.accounts.acp_accounts.cancel_and_join(),
+                    self.accounts.acp_install.cancel_and_join(),
                 )
             },
-            self.observations.close(None),
+            self.lifecycle.observations.close(None),
             async {
                 // Startup rollback has not published an installed runtime. It
                 // still uses the same original lifecycle, Session and delivery owners.
@@ -570,12 +579,12 @@ impl StudioRuntime {
         };
         // Clone (never `take`) the retained writer first, then stop it, and only drop the retained
         // owner once the writer actually stopped; a failed stop keeps the owner out of circulation.
-        let writer = self.agent_facility.persistence.lock().await.clone();
+        let writer = self.lifecycle.persistence.lock().await.clone();
         let persistence = match writer {
             Some(writer) if sessions.is_ok() => {
                 let result = writer.shutdown().await;
                 if result.is_ok() {
-                    self.agent_facility.persistence.lock().await.take();
+                    self.lifecycle.persistence.lock().await.take();
                 }
                 result.map_err(anyhow::Error::from)
             }
@@ -608,7 +617,7 @@ impl StudioRuntime {
         #[cfg(feature = "bot")]
         bots.map_err(|error| environment("close_bots", anyhow::Error::from(error.studio_error())))?;
         storage.map_err(|error| environment("close_storage", error))?;
-        self.instance_lock.release();
+        self.lifecycle.instance_lock.release();
         Ok(())
     }
 }

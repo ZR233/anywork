@@ -12,8 +12,8 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Duration, Instant};
 
 use super::{AcpCloseOutcome, AcpResources};
+use crate::session::{ClosePurpose, ThreadAssemblyError};
 use crate::studio::runtime::acp_host_mcp::{HostProgram, HostTransport, HostTransportCloseError};
-use crate::thread_assembler::{ClosePurpose, ThreadAssemblyError};
 use crate::{StudioError, StudioErrorCode as Kind};
 
 #[derive(Debug, Clone)]

@@ -4,18 +4,7 @@ use anyhow::Result;
 
 use crate::studio::ThreadRecord;
 
-use super::super::{SessionCommandOwner, StudioRuntime};
-
-impl SessionCommandOwner {
-    pub(in crate::studio::runtime) fn validate_prompt_owner(
-        &self,
-        id: &str,
-        session: &crate::session::SessionRuntime,
-        thread: &any_agent::thread::AgentHost,
-    ) -> Result<()> {
-        self.domain.validate_prompt_owner(id, session, thread)
-    }
-}
+use super::super::StudioRuntime;
 
 impl StudioRuntime {
     pub(in crate::studio::runtime) fn validate_prompt_owner(
@@ -25,6 +14,7 @@ impl StudioRuntime {
         thread: &any_agent::thread::AgentHost,
     ) -> Result<()> {
         self.session_commands
+            .domain
             .validate_prompt_owner(id, session, thread)
     }
 
@@ -33,10 +23,16 @@ impl StudioRuntime {
         &self,
         thread_id: &str,
     ) -> Result<ThreadRecord> {
-        self.session_commands.read_owned_thread(thread_id).await
+        self.session_commands
+            .reads
+            .canonical()
+            .require_directory_thread(thread_id)
     }
 
     pub(crate) fn find_owned_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
-        self.session_commands.find_owned_thread(thread_id)
+        self.session_commands
+            .reads
+            .canonical()
+            .find_directory_thread(thread_id)
     }
 }

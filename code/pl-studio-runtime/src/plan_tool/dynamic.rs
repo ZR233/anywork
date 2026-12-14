@@ -3,7 +3,7 @@
 pub use super::types::PLAN_EXTENSION;
 use super::types::{AgentSessionPlanState, PLAN_PAYLOAD_FORMAT as FORMAT, PLAN_PAYLOAD_VERSION};
 use crate::plan_tool::state::AgentSessionPlanOptions;
-use crate::thread_assembler::ThreadAssemblyError;
+use crate::session::ThreadAssemblyError;
 use crate::tool_json::{JsonToolInput, json_output, put_extension};
 use crate::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion, UserQuestionOption};
 use any_agent::{

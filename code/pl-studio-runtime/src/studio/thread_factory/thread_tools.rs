@@ -3,10 +3,10 @@ use super::StudioThreadFactory;
 use super::errors::resource_error;
 use super::mcp::ThreadMcpPreparation;
 use super::tool_bindings::ToolBinding;
-use crate::studio::WorkspaceRecord;
-use crate::thread_assembler::{
+use crate::session::{
     StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools, ThreadAssemblyError,
 };
+use crate::studio::WorkspaceRecord;
 use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::{
     execution_domain::{
@@ -21,8 +21,8 @@ pub(in crate::studio) fn bind_native_transfer(
     binding: crate::studio::transfer::TransferBinding,
     authorization: any_agent::tool::opaque::ToolAuthorization,
 ) -> Result<(), ThreadAssemblyError> {
-    crate::thread_assembler::host_workspace_tools::transfer(
-        &mut crate::thread_assembler::WorkspaceRegistrationSink::new(registrations),
+    crate::session::host_workspace_tools::transfer(
+        &mut crate::session::WorkspaceRegistrationSink::new(registrations),
         binding,
         authorization,
     )
@@ -41,7 +41,7 @@ pub(super) struct ThreadToolAssembly<'a> {
 }
 
 pub(super) struct PreparedThreadTools {
-    pub binding_guard: Option<crate::thread_assembler::ThreadPreparationGuard>,
+    pub binding_guard: Option<crate::session::ThreadPreparationGuard>,
     pub catalog: Option<Arc<pl_tool::skill::FrozenSkillCatalog>>,
     pub tools: StudioThreadTools,
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
@@ -187,11 +187,9 @@ impl StudioThreadFactory {
         let factory = self.clone();
         let identity = binding.lifetime.clone();
         let guard_id = id.clone();
-        tools.binding_guard = Some(crate::thread_assembler::ThreadPreparationGuard::new(
-            move || {
-                factory.forget_tool_binding_if_current(&guard_id, &identity);
-            },
-        ));
+        tools.binding_guard = Some(crate::session::ThreadPreparationGuard::new(move || {
+            factory.forget_tool_binding_if_current(&guard_id, &identity);
+        }));
         let scope = self
             .resource_scope(&id)
             .ok_or(ThreadAssemblyError::Closed)?;
@@ -303,7 +301,7 @@ impl StudioThreadFactory {
             .map_err(|error| resource_error("resolve host session transfer scratch", error))?;
         let mut capabilities = config.runtime.tool_capabilities.clone();
         capabilities.ask_user &= thread_id == root_thread_id;
-        let workspace_lease = crate::thread_assembler::host_workspace_tools::workspace_lease(
+        let workspace_lease = crate::session::host_workspace_tools::workspace_lease(
             &workspace,
             &execution,
             crate::studio::worktree::worktree_lease::workspace_execution_key(&identity),
@@ -503,12 +501,12 @@ impl StudioThreadFactory {
             } else {
                 None
             };
-        let approval = crate::thread_assembler::StudioApprovalOptions {
+        let approval = crate::session::StudioApprovalOptions {
             mode: config.runtime.permission_mode,
             host: if remote.is_some() {
-                crate::thread_assembler::ApprovalHost::Remote
+                crate::session::ApprovalHost::Remote
             } else {
-                crate::thread_assembler::ApprovalHost::Local
+                crate::session::ApprovalHost::Local
             },
             workspace: workspace.clone(),
             reviewer,

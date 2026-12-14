@@ -1,14 +1,16 @@
 //! Product activation follows saved ancestry and shares the single Thread assembler.
+#[cfg(test)]
 use super::super::StudioRuntime;
 use anyhow::Result;
 
+#[cfg(test)]
 impl StudioRuntime {
     /// 激活或恢复 canonical Thread owner；真实实现属于窄交互所有者，Runtime 只组合它。
     pub(in crate::studio) async fn ensure_thread_owner(
         &self,
         id: &str,
     ) -> Result<any_agent::thread::AgentHost> {
-        self.session_commands.ensure_thread_owner(id).await
+        self.sessions().ensure_thread_owner(id).await
     }
 }
 
@@ -19,7 +21,7 @@ pub(in crate::studio::runtime) struct NativeActivationAdapter {
     pub(in crate::studio::runtime) factory: crate::studio::thread_factory::StudioThreadFactory,
     pub(in crate::studio::runtime) recovery: std::sync::Arc<super::WorkspaceRecovery>,
     pub(in crate::studio::runtime) observations:
-        crate::studio::session_runtime::native_delivery::ThreadObservations,
+        crate::session::native_delivery::ThreadObservations,
 }
 
 impl pl_studio_session::session_service::NativeSessionHost<crate::session::SessionRuntime>
@@ -41,10 +43,10 @@ impl pl_studio_session::session_service::NativeSessionHost<crate::session::Sessi
     fn activate(
         &self,
         generation: crate::session::SessionRuntime,
-        identity: crate::thread_assembler::ThreadActivation,
+        identity: crate::session::ThreadActivation,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<any_agent::thread::AgentHost, crate::thread_assembler::ThreadAssemblyError>,
+        Result<any_agent::thread::AgentHost, crate::session::ThreadAssemblyError>,
     > {
         Box::pin(async move { generation.activate(identity, self.factory.clone()).await })
     }
@@ -74,7 +76,7 @@ impl pl_studio_session::session_service::NativeSessionHost<crate::session::Sessi
 #[cfg(test)]
 mod future_sizes {
     use super::*;
-    use crate::thread_assembler::ThreadActivation;
+    use crate::session::ThreadActivation;
 
     fn check<Input, F: std::future::Future + Send>(name: &str, _: impl FnOnce(Input) -> F) {
         let bytes = std::mem::size_of::<F>();
@@ -104,6 +106,7 @@ mod future_sizes {
                 &'static anyhow::Error,
             )| {
                 runtime
+                    .workspaces
                     .workspace_recovery
                     .publish_session_workspace_issue(thread, error)
             },
@@ -117,11 +120,14 @@ mod future_sizes {
         check(
             "workspace verification",
             |(runtime, thread): (&'static StudioRuntime, &'static crate::Thread)| {
-                runtime.thread_factory.verify_execution_workspace(
-                    thread,
-                    None,
-                    crate::studio::thread_factory::ExecutionWorkspaceCheck::Prepare,
-                )
+                runtime
+                    .session_commands
+                    .thread_factory
+                    .verify_execution_workspace(
+                        thread,
+                        None,
+                        crate::studio::thread_factory::ExecutionWorkspaceCheck::Prepare,
+                    )
             },
         );
         check(
@@ -132,7 +138,7 @@ mod future_sizes {
             )| {
                 session.activate(
                     ThreadActivation::native_test("size", None),
-                    runtime.thread_factory.clone(),
+                    runtime.session_commands.thread_factory.clone(),
                 )
             },
         );

@@ -1,7 +1,7 @@
 //! Publication retries consume the durable deletion transaction after directory removal.
 use super::*;
+use crate::session::test_support::CorruptCurrentAfterLoad;
 use crate::studio::thread_factory::mcp::tests::install_failed_watcher;
-use crate::thread_assembler::test_support::CorruptCurrentAfterLoad;
 use std::sync::Arc;
 
 async fn publication_retry(restart: bool) -> Result<()> {
@@ -28,7 +28,7 @@ async fn publication_retry(restart: bool) -> Result<()> {
     assert!(runtime.store.read_thread(&root.id).await?.is_none());
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .agent_execution_identity(&root.id)
             .is_none()
@@ -51,7 +51,7 @@ async fn publication_retry(restart: bool) -> Result<()> {
         assert!(runtime.store.read_thread(&root.id).await?.is_none());
         assert!(
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .agent_execution_identity(&root.id)
                 .is_none()
@@ -111,28 +111,26 @@ impl std::fmt::Debug for FailedRestoreFactory {
     }
 }
 
-impl crate::thread_assembler::StudioActivationFactory for FailedRestoreFactory {
+impl crate::session::StudioActivationFactory for FailedRestoreFactory {
     async fn prepare_execution(
         &self,
-        identity: &crate::thread_assembler::ThreadActivation,
+        identity: &crate::session::ThreadActivation,
     ) -> std::result::Result<
         (
             Option<crate::DelegationSettings>,
             Option<any_agent::thread::current::ThreadCurrent>,
         ),
-        crate::thread_assembler::ThreadAssemblyError,
+        crate::session::ThreadAssemblyError,
     > {
         self.native.prepare_execution(identity).await
     }
 
     async fn prepare(
         &self,
-        request: crate::thread_assembler::ThreadPreparation,
-    ) -> std::result::Result<
-        crate::thread_assembler::StudioThreadSpec,
-        crate::thread_assembler::ThreadAssemblyError,
-    > {
-        use crate::thread_assembler::ThreadAssemblyError;
+        request: crate::session::ThreadPreparation,
+    ) -> std::result::Result<crate::session::StudioThreadSpec, crate::session::ThreadAssemblyError>
+    {
+        use crate::session::ThreadAssemblyError;
         let id = request.identity.id().to_owned();
         let expected = request
             .current
@@ -175,7 +173,7 @@ impl crate::thread_assembler::StudioActivationFactory for FailedRestoreFactory {
 #[tokio::test]
 async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        use crate::thread_assembler::ThreadAssemblyError;
+        use crate::session::ThreadAssemblyError;
 
         let temp = tempfile::tempdir()?;
         let home = temp.path().join("home");
@@ -188,9 +186,13 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             .create_thread_with_id("s2-failed-cold-root", &project.id, "failed cold restore")
             .await?;
         runtime.ensure_thread_owner(&root.id).await?.flush().await?;
-        let identity = runtime.thread_factory.activation(&root.id)?;
+        let identity = runtime
+            .session_commands
+            .thread_factory
+            .activation(&root.id)?;
         let session = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&identity.agent.session_id)
             .context("real typed Session")?;
@@ -210,7 +212,7 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             .activate(
                 identity.clone(),
                 CorruptCurrentAfterLoad::with_pending_model_input(
-                    runtime.thread_factory.clone(),
+                    runtime.session_commands.thread_factory.clone(),
                     &runtime.store,
                     &root.id,
                 )
@@ -229,7 +231,7 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             .activate(
                 identity,
                 FailedRestoreFactory {
-                    native: runtime.thread_factory.clone(),
+                    native: runtime.session_commands.thread_factory.clone(),
                     store: runtime.store.clone(),
                 },
             )
@@ -248,6 +250,7 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
         assert!(session.observed_thread(&root.id).is_none());
         assert!(session.s2_has_failed_preparation(&root.id));
         let scope = runtime
+            .session_commands
             .thread_factory
             .resource_scope(&root.id)
             .context("retained failed Native scope")?;

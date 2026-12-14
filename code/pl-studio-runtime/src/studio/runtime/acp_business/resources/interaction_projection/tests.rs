@@ -26,7 +26,8 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
         AcpTransportFixture::ready(&mut open).await?;
         let target = open.target.clone();
         let session = runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .get(&SessionId::new(target.session_id.clone())?)
             .context("ACP session owner")?;

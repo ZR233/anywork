@@ -85,7 +85,7 @@ impl CloseFactoryFixture {
         &self,
         id: &str,
         root: &std::path::Path,
-    ) -> Result<crate::thread_assembler::WorkspacePreparationOwner> {
+    ) -> Result<crate::session::WorkspacePreparationOwner> {
         use crate::studio::worktree::worktree_lease::WorkspaceEndpoint;
         let usage = self
             .worktrees
@@ -97,7 +97,7 @@ impl CloseFactoryFixture {
         let files = root.join(pl_tool::workspace::SessionFiles::new(id).root());
         tokio::fs::create_dir_all(files.join("scratch")).await?;
         tokio::fs::write(files.join("scratch/prepared"), b"unpublished owned file").await?;
-        let preparation = crate::thread_assembler::child_resources::new_workspace_preparation();
+        let preparation = crate::session::child_resources::new_workspace_preparation();
         preparation.retain(&usage);
         Ok(preparation)
     }
@@ -106,10 +106,7 @@ impl CloseFactoryFixture {
         self.worktrees.ensure_thread_workspace_idle(id).is_err()
     }
 
-    pub(crate) async fn install(
-        &self,
-        owner: &crate::thread_assembler::SessionRuntime,
-    ) -> Result<()> {
+    pub(crate) async fn install(&self, owner: &crate::session::SessionRuntime) -> Result<()> {
         let calls = crate::studio::storage::calls::CallsStore::open(
             &self.store.product().paths().calls_database(),
         )

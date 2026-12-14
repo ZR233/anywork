@@ -9,7 +9,7 @@ use super::{
     errors::{resource_error, workspace_error},
     thread_tools::{PreparedThreadTools, ThreadToolAssembly},
 };
-use crate::thread_assembler::{StudioThreadSpec, ThreadAssemblyError};
+use crate::session::{StudioThreadSpec, ThreadAssemblyError};
 use any_agent::{
     context::{OpaquePayload, ResourceAccess},
     tool::opaque::Registration,
@@ -35,7 +35,7 @@ pub(super) struct NativeToolBinding<'a> {
 
 /// Spec fields that remain role-owned after the shared finish has bound the model.
 pub(super) struct NativeSpecParts {
-    pub preparation_guard: Option<crate::thread_assembler::ThreadPreparationGuard>,
+    pub preparation_guard: Option<crate::session::ThreadPreparationGuard>,
     pub agent_controls: Vec<Registration>,
     pub max_model_steps: any_agent::thread::ModelStepLimit,
     pub id: String,
@@ -61,7 +61,7 @@ impl StudioThreadFactory {
         &self,
         thread_id: &str,
         project: &crate::studio::WorkspaceRecord,
-        owner: &crate::thread_assembler::WorkspacePreparationOwner,
+        owner: &crate::session::WorkspacePreparationOwner,
     ) -> Result<crate::studio::WorkspaceUsageLease, ThreadAssemblyError> {
         let usage = self
             .reserve_workspace_use(thread_id, project)
@@ -262,7 +262,7 @@ impl StudioThreadFactory {
         &self,
         lease: &crate::studio::worktree::worktree_lease::WorktreeLease,
         usage: &crate::studio::WorkspaceUsageLease,
-        owner: &impl crate::thread_assembler::WorkspaceBindingAdmission,
+        owner: &impl crate::session::WorkspaceBindingAdmission,
         context: &'static str,
     ) -> Result<(), ThreadAssemblyError> {
         self.confirm_worktree_binding(lease, usage, owner)

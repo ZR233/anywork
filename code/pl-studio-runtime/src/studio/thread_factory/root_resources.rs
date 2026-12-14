@@ -8,8 +8,8 @@ use crate::mode::SavedThreadModeExt;
 use crate::{
     agent::definition::{AgentRootEntry, ResolvedAgentDefinition, VerifiedAgentIdentity},
     instruction::ModeInstructionProfile,
+    session::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
     studio::session_data_error::SessionDataError,
-    thread_assembler::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
 };
 use pl_tool::workspace::{AgentWorkspace, ToolWorkspace};
 use std::collections::BTreeMap;

@@ -15,9 +15,9 @@ use anyhow::Result;
 
 use crate::config::ConfigRuntime;
 use crate::session::SessionRuntime;
+use crate::session::native_delivery::ConversationSource;
 use crate::studio::StudioStore;
 use crate::studio::runtime::StatisticsService;
-use crate::studio::session_runtime::native_delivery::ConversationSource;
 use crate::{StudioThreadDirectoryPage, ThreadDirectoryQuery};
 use pl_studio_session::session_reads::SessionReads;
 use pl_studio_storage::resource_store::FileResourceStore;
@@ -55,6 +55,14 @@ impl SessionReadOwner {
     }
 
     /// Returns an already resident session owner; a cold session is not materialized.
+    pub(in crate::studio::runtime) fn require_session(
+        &self,
+        id: &str,
+    ) -> Result<SessionRuntime, crate::session::ThreadAssemblyError> {
+        self.session_of(id)
+            .ok_or_else(|| crate::session::ThreadAssemblyError::Identity(id.to_owned()))
+    }
+
     pub(crate) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
         self.domain.resident_for_thread(thread_id)
     }

@@ -1,4 +1,4 @@
-use super::super::StudioRuntime;
+use super::super::AccountServices;
 use crate::protocol::*;
 use anyhow::Result;
 use pl_model::config::AccountId;
@@ -13,10 +13,10 @@ thread_local! {
 }
 
 pub(super) fn read(
-    runtime: &StudioRuntime,
+    service: &AccountServices,
     target: &AccountObservationTarget,
 ) -> Result<AccountDomainFrame> {
-    read_changed(runtime, target, None, &[]).map(|frame| {
+    read_changed(service, target, None, &[]).map(|frame| {
         frame
             .expect("a query without a previous revision always returns a frame")
             .0
@@ -24,7 +24,7 @@ pub(super) fn read(
 }
 
 pub(super) fn read_changed(
-    runtime: &StudioRuntime,
+    service: &AccountServices,
     target: &AccountObservationTarget,
     previous: Option<Option<u64>>,
     cancellation: &[&CancellationToken],
@@ -33,15 +33,15 @@ pub(super) fn read_changed(
     // the source revision used by existing command receipts and clients.
     let frame = match target {
         AccountObservationTarget::ChatGptLogin { login_id } => {
-            let snapshot = runtime.chatgpt_auth.read(login_id)?;
+            let snapshot = service.chatgpt_auth.read(login_id)?;
             AccountDomainFrame::ChatGptLogin {
-                stamp: runtime
+                stamp: service
                     .resource_stamp(format!("chatgpt-login:{login_id}"), snapshot.revision),
                 snapshot,
             }
         }
         AccountObservationTarget::Summaries => {
-            return runtime
+            return service
                 .config_runtime
                 .with_observed_snapshot(cancellation, |config, _| {
                     if previous == Some(Some(config.revision)) {
@@ -103,8 +103,7 @@ pub(super) fn read_changed(
                             },
                         });
                     }
-                    for account in runtime
-                        .acp_accounts
+                    for account in service.acp_accounts
                         .settings_view(config.revision, &config.acp)?
                     {
                         let supports_usage = config
@@ -149,7 +148,7 @@ pub(super) fn read_changed(
                         });
                     }
                     let frame = AccountDomainFrame::Summaries {
-                        stamp: runtime.resource_stamp("settings", config.revision),
+                        stamp: service.resource_stamp("settings", config.revision),
                         accounts,
                         acp_diagnostics: config
                             .acp
@@ -170,7 +169,7 @@ pub(super) fn read_changed(
                 });
         }
         AccountObservationTarget::Detail { identity } => {
-            return runtime.config_runtime.with_account_projection(
+            return service.config_runtime.with_account_projection(
                 identity,
                 cancellation,
                 |config, _, revisions| {
@@ -197,13 +196,13 @@ pub(super) fn read_changed(
                                 })
                                 .transpose()?
                         }
-                        AccountIdentity::Acp { account_id } => runtime
+                        AccountIdentity::Acp { account_id } => service
                             .acp_accounts
                             .account_settings_view(config.revision, &config.acp, account_id)?
                             .map(AccountDetail::Acp),
                     };
                     let frame = AccountDomainFrame::Detail {
-                        stamp: runtime.resource_stamp("settings", config.revision),
+                        stamp: service.resource_stamp("settings", config.revision),
                         identity: identity.clone(),
                         account,
                     };
@@ -216,7 +215,7 @@ pub(super) fn read_changed(
             let identity = AccountIdentity::Native {
                 account_id: account_id.clone(),
             };
-            return runtime.config_runtime.with_account_projection(
+            return service.config_runtime.with_account_projection(
                 &identity,
                 cancellation,
                 |config, catalog, revisions| {
@@ -241,7 +240,7 @@ pub(super) fn read_changed(
                         })
                         .transpose()?;
                     let frame = AccountDomainFrame::Models {
-                        stamp: runtime.resource_stamp("model-catalog", catalog.revision),
+                        stamp: service.resource_stamp("model-catalog", catalog.revision),
                         account_id: account_id.clone(),
                         catalog: value,
                     };
@@ -250,30 +249,30 @@ pub(super) fn read_changed(
             );
         }
         AccountObservationTarget::Usage => {
-            let (revision, accounts) = runtime.account_usage.observations();
+            let (revision, accounts) = service.account_usage.observations();
             AccountDomainFrame::Usage {
-                stamp: runtime.resource_stamp("account-usage", revision),
+                stamp: service.resource_stamp("account-usage", revision),
                 accounts,
             }
         }
         AccountObservationTarget::AcpAuth => {
-            let snapshot = runtime.acp_accounts.read_state();
+            let snapshot = service.acp_accounts.read_state();
             AccountDomainFrame::AcpAuth {
-                stamp: runtime.resource_stamp("acp-auth", snapshot.revision),
+                stamp: service.resource_stamp("acp-auth", snapshot.revision),
                 snapshot,
             }
         }
         AccountObservationTarget::AcpInstall => {
-            let snapshot = runtime.acp_install.read_state();
+            let snapshot = service.acp_install.read_state();
             AccountDomainFrame::AcpInstall {
-                stamp: runtime.resource_stamp("acp-install", snapshot.revision),
+                stamp: service.resource_stamp("acp-install", snapshot.revision),
                 snapshot,
             }
         }
         AccountObservationTarget::AcpLocalDetection => {
-            let snapshot = runtime.read_acp_local_detection_state();
+            let snapshot = service.acp_detection.read_state();
             AccountDomainFrame::AcpLocalDetection {
-                stamp: runtime.resource_stamp("acp-local-detection", snapshot.revision),
+                stamp: service.resource_stamp("acp-local-detection", snapshot.revision),
                 snapshot,
             }
         }

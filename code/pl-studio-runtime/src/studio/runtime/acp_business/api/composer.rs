@@ -187,7 +187,7 @@ impl SessionCommandOwner {
         target: AcpSessionTarget,
         operation_id: String,
     ) -> Result<PreparedAcpComposer, AcpBusinessFailure> {
-        if self.shutdown_latch.is_committed() {
+        if self.domain.shutdown_committed() {
             return Err(projection::failure(sdk::Error::Closed));
         }
         let resources = self.business_resources(&target)?;
@@ -273,7 +273,7 @@ impl SessionCommandOwner {
                 "ACP composer text exceeds the submission budget"
             );
             ensure!(
-                !self.shutdown_latch.is_committed(),
+                !self.domain.shutdown_committed(),
                 projection::failure(sdk::Error::Closed)
             );
             let resources = self.business_resources(&target)?;
@@ -292,7 +292,7 @@ impl SessionCommandOwner {
             let fingerprint = tokio::select! {
                 biased;
                 () = cancelled => return Err(projection::failure(sdk::Error::Cancelled).into()),
-                () = self.shutdown_latch.committed() => return Err(projection::failure(sdk::Error::Closed).into()),
+                () = self.domain.closing() => return Err(projection::failure(sdk::Error::Closed).into()),
                 () = resources.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
                 fingerprint = async {
                     #[cfg(test)]
@@ -347,7 +347,7 @@ impl SessionCommandOwner {
             tokio::pin!(preparation);
             tokio::select! {
                 biased;
-                _ = self.shutdown_latch.committed() => { admission.cancel(); preparation.await }
+                _ = self.domain.closing() => { admission.cancel(); preparation.await }
                 _ = closing.cancelled() => { admission.cancel(); preparation.await }
                 result = &mut preparation => result,
             }
@@ -526,7 +526,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     "ACP prompt capabilities changed before publication"
                 );
                 ensure!(!cancellation.is_cancelled(), projection::failure(sdk::Error::Cancelled));
-                ensure!(!studio.shutdown_latch.is_committed(), projection::failure(sdk::Error::Closed));
+                ensure!(!studio.domain.shutdown_committed(), projection::failure(sdk::Error::Closed));
 
                 let mut content = Vec::with_capacity(parts.len() + 1);
                 if !text.is_empty() {
@@ -573,7 +573,7 @@ impl ComposerChannel for AcpChannel<'_> {
                         "ACP prompt capabilities changed before publication"
                     );
                     studio.business_resources(&target)?;
-                    if studio.shutdown_latch.is_committed() {
+                    if studio.domain.shutdown_committed() {
                         admission.cancel();
                     }
                     if expected_active_run.is_some() {

@@ -81,7 +81,7 @@ impl ConnectorTurnResources {
         directory: std::path::PathBuf,
         history_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
         resources: pl_studio_storage::resource_store::FileResourceStore,
-        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+        commands: crate::session::host_workspace_tools::CommandProcesses,
     ) -> Result<crate::connectors::session::ResidentSession> {
         self.ensure_open()?;
         pl_studio_migration::history::prepare_isolated_history(
@@ -127,7 +127,7 @@ impl StudioRuntime {
             )?;
         }
         self.bots
-            .save_bot(request, &self.owner_epoch)
+            .save_bot(request, self.owner_epoch())
             .await
             .map_err(bot_err)
     }
@@ -139,7 +139,7 @@ impl StudioRuntime {
                 request.operation_id,
                 request.bot_id,
                 request.expected_config_revision,
-                &self.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -155,7 +155,7 @@ impl StudioRuntime {
                 request.operation_id,
                 request.name,
                 request.workspace_id,
-                &self.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -167,7 +167,7 @@ impl StudioRuntime {
     ) -> Result<BotsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         self.bots
-            .cancel_registration(request.operation_id, request.attempt_id, &self.owner_epoch)
+            .cancel_registration(request.operation_id, request.attempt_id, self.owner_epoch())
             .await
             .map_err(bot_err)
     }
@@ -180,7 +180,7 @@ impl StudioRuntime {
                 request.bot_id,
                 request.expected_config_revision,
                 request.enabled,
-                &self.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -192,7 +192,7 @@ impl StudioRuntime {
     ) -> Result<BotsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         self.bots
-            .retry_connection(request.operation_id, request.bot_id, &self.owner_epoch)
+            .retry_connection(request.operation_id, request.bot_id, self.owner_epoch())
             .await
             .map_err(bot_err)
     }
@@ -209,7 +209,7 @@ impl StudioRuntime {
                 request.expected_config_revision,
                 request.open_id,
                 request.trusted,
-                &self.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -227,7 +227,7 @@ impl StudioRuntime {
                 request.expected_config_revision,
                 request.chat_id,
                 request.trusted,
-                &self.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)
@@ -268,7 +268,7 @@ impl StudioRuntime {
                 request.bot_id,
                 request.chat_id,
                 request.text,
-                &self.owner_epoch,
+                self.owner_epoch(),
             )
             .await
             .map_err(bot_err)

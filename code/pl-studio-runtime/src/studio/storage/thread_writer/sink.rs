@@ -54,7 +54,7 @@ impl NativeHistoryProjection for NativeProjection {
             if !native_recipient {
                 return Ok(None);
             }
-            crate::studio::session_runtime::native_terminal::obligation_event(
+            crate::session::native_terminal::obligation_event(
                 original,
                 state,
                 finish,
