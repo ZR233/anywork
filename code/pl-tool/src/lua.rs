@@ -64,7 +64,7 @@ impl LuaTool {
                 Some(pl_tool_lua::WakeDirective::Disabled) => ProgramWake::Disabled,
                 Some(pl_tool_lua::WakeDirective::Periodic(delay)) => ProgramWake::Periodic(delay),
                 Some(pl_tool_lua::WakeDirective::Idle(delay)) => ProgramWake::Idle(delay),
-                None => ProgramWake::Idle(std::time::Duration::from_secs(30)),
+                None => ProgramWake::DefaultIdle(std::time::Duration::from_secs(30)),
             },
             timeout: validated.timeout(),
         })
@@ -482,7 +482,7 @@ mod tests {
         use super::ProgramWake;
         assert_eq!(timing.wake, ProgramWake::Disabled);
         for (prefix, expected) in [
-            ("", ProgramWake::Idle(Duration::from_secs(30))),
+            ("", ProgramWake::DefaultIdle(Duration::from_secs(30))),
             (
                 "--! idle_ms=300000\n",
                 ProgramWake::Idle(Duration::from_secs(300)),
@@ -490,7 +490,7 @@ mod tests {
             ("--! wake_ms=-1\n", ProgramWake::Disabled),
             (
                 "--! timeout_ms=500\n",
-                ProgramWake::Idle(Duration::from_secs(30)),
+                ProgramWake::DefaultIdle(Duration::from_secs(30)),
             ),
             (
                 "--! wake_ms=10\n",

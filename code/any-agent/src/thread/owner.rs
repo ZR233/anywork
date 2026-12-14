@@ -1027,6 +1027,7 @@ impl Owner {
                 let _ = reply.send(self.authorize_process_read(&caller, &executor, &tool_id));
             }
             LoopEvent::RegisterProcessWait {
+                bounded,
                 caller,
                 executor,
                 target,
@@ -1035,6 +1036,7 @@ impl Owner {
                 reply,
             } => {
                 let _ = reply.send(self.register_process_wait(
+                    bounded,
                     caller,
                     &executor,
                     target,

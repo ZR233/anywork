@@ -111,6 +111,27 @@ impl ProcessDelivery {
         })
     }
 
+    // The frame already has its own deadline. Hand just this idle reminder to the
+    // live registration. Never hide another tool's progress or a different observer.
+    pub(super) fn defer_idle(&mut self, state: &ThreadSnapshot, program: &str) -> bool {
+        let mut tools = state.tasks.values().filter(|task| {
+            task.origin_program_id.as_deref() == Some(program) && !task.status.is_terminal()
+        });
+        let Some(process) = tools.next() else {
+            return false;
+        };
+        if process.kind != task::TaskKind::Process || tools.next().is_some() {
+            return false;
+        }
+        let Some(wait) = self.waits.values_mut().find(|w| {
+            w.bounded && w.caller == program && w.target == process.id && !w.dropped.is_cancelled()
+        }) else {
+            return false;
+        };
+        wait.deferred_idle = true;
+        true
+    }
+
     pub(super) fn pending_notices(&self) -> Vec<ProcessNotice> {
         self.pending
             .values()
@@ -127,6 +148,8 @@ impl ProcessDelivery {
 }
 
 struct ProcessWaiter {
+    bounded: bool,
+    deferred_idle: bool,
     caller: String,
     target: String,
     tool_id: String,
@@ -259,6 +282,7 @@ impl Owner {
 
     pub(super) fn register_process_wait(
         &mut self,
+        bounded: bool,
         caller: String,
         authority: &ExecutionAuthority,
         target: String,
@@ -289,6 +313,8 @@ impl Owner {
         self.process_delivery.waits.insert(
             token,
             ProcessWaiter {
+                bounded,
+                deferred_idle: false,
                 caller,
                 target,
                 tool_id,
@@ -649,6 +675,13 @@ impl Owner {
         let Some(waiter) = self.process_delivery.waits.remove(&token) else {
             return Ok(());
         };
+        // This path also runs on timeout and frame cancellation. A surviving program
+        // gets a fresh idle window without extending the process or program deadline.
+        if waiter.deferred_idle
+            && let Some(clock) = self.program_clocks.get_mut(&waiter.caller)
+        {
+            clock.tool_finished();
+        }
         if let Some(active) = self.process_delivery.observations.get_mut(&waiter.target) {
             active.waiters.remove(&token);
         }

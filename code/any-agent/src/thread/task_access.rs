@@ -927,6 +927,7 @@ impl TaskAccess {
         let (reply, response) = oneshot::channel();
         commands
             .send(handle::LoopEvent::RegisterProcessWait {
+                bounded: deadline.is_some(),
                 caller: self.caller.clone(),
                 executor: self.executor.clone(),
                 target: id.to_owned(),

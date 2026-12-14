@@ -66,6 +66,9 @@ where
         Ok(ProgramTiming {
             wake: match wake_interval {
                 None => crate::control::ProgramWake::Disabled,
+                Some(delay) if input["defaultIdle"] == true => {
+                    crate::control::ProgramWake::DefaultIdle(delay)
+                }
                 Some(delay) if input["idle"] == true => crate::control::ProgramWake::Idle(delay),
                 Some(delay) => crate::control::ProgramWake::Periodic(delay),
             },
@@ -1646,14 +1649,26 @@ impl Tool for ProbeProcess {
 
 #[tokio::test(start_paused = true)]
 async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notice() {
+    process_wait_with_idle_reminder(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_process_wait_defers_only_the_default_reminder() {
+    process_wait_with_idle_reminder(false).await;
+}
+
+async fn process_wait_with_idle_reminder(explicit: bool) {
     let (thread, mut steps) = model_thread();
     let process_started = CancellationToken::new();
     let process_finish = CancellationToken::new();
+    let resume = CancellationToken::new();
+    let release = resume.clone();
     let (started, mut pid_received) = mpsc::unbounded_channel();
     install(
         &thread,
         move |_, context| {
             let started = started.clone();
+            let resume = resume.clone();
             async move {
                 let tasks = context.tasks.unwrap();
                 let receipt = tasks
@@ -1671,6 +1686,8 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
                 };
                 assert_eq!(process.id, receipt.id);
                 assert!(!process.cancel_requested);
+                // Hold the program past expiry to check that implicit reminders resume.
+                resume.cancelled().await;
                 Ok(ToolOutput::json(
                     json!({"output": "wait expired", "error": null}),
                 ))
@@ -1692,7 +1709,7 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
         .send(vec![call(
             "waiter",
             "run_code",
-            json!({"code":"wait", "wakeIntervalMs": 10, "idle": true}),
+            json!({"code":"wait", "wakeIntervalMs": 10, "idle": explicit, "defaultIdle": !explicit}),
         )])
         .unwrap();
     let pid = tokio::time::timeout(Duration::from_secs(1), pid_received.recv())
@@ -1704,16 +1721,29 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
         .expect("process author started");
     waiting(&thread).await;
     tokio::time::advance(Duration::from_millis(10)).await;
+    if !explicit {
+        tokio::task::yield_now().await;
+        assert_no_step(&mut steps);
+    }
     let reminder = next_step(&mut steps).await;
     let tick = &reports(&reminder.request.context)[0];
     assert_eq!(tick["event"], "task_tick");
     assert_eq!(tick["activeTools"][0]["pid"], pid);
-    assert_eq!(tick["activeTools"][0]["alreadyWaiting"], true);
+    if explicit {
+        assert_eq!(tick["activeTools"][0]["alreadyWaiting"], true);
+    } else {
+        // The first default reminder follows the timed wait plus a fresh idle interval.
+        assert!(tick["elapsedMs"].as_u64().unwrap() >= 30, "{tick}");
+        assert!(tick["activeTools"][0].get("alreadyWaiting").is_none());
+    }
     reminder.respond.send(vec![]).unwrap();
     waiting(&thread).await;
-    tokio::time::advance(Duration::from_millis(9)).await;
-    assert_no_step(&mut steps);
-    tokio::time::advance(Duration::from_millis(1)).await;
+    release.cancel();
+    if explicit {
+        tokio::time::advance(Duration::from_millis(9)).await;
+        assert_no_step(&mut steps);
+        tokio::time::advance(Duration::from_millis(1)).await;
+    }
     let second = next_step(&mut steps).await;
     let program_delivery = reports(&second.request.context);
     assert_eq!(program_delivery.len(), 2);
