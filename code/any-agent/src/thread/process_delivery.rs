@@ -104,6 +104,13 @@ pub(super) struct ProcessDelivery {
 }
 
 impl ProcessDelivery {
+    /// Snapshot only the reporting Program's own live wait, never another observer's.
+    pub(super) fn is_waiting(&self, program: &str, pid: &str) -> bool {
+        self.waits.values().any(|wait| {
+            wait.caller == program && wait.target == pid && !wait.dropped.is_cancelled()
+        })
+    }
+
     pub(super) fn pending_notices(&self) -> Vec<ProcessNotice> {
         self.pending
             .values()

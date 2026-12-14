@@ -811,6 +811,14 @@ impl StudioAgentHost {
             )
             .await
             .map_err(ControlError::service)?;
+        // Reject an incompatible explicit route before reserving a member or workspace.
+        // The actual child binding and the parent's current route are rechecked at handoff.
+        if request.handoff.forks_context()
+            && let Some(route) = &request.model_selection
+        {
+            let parent = owner.thread(&caller).ok_or(ControlError::Closed)?;
+            fork::check_route(&parent.snapshot(), Some(route)).map_err(ControlError::service)?;
+        }
         // The model names a member; the existing Native review preparation consumes its
         // default Thread binding, just like the Native send and close implementations.
         let review_target_thread = request

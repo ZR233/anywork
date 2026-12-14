@@ -2220,3 +2220,96 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
     report_followup.release();
     env.finish(result).await
 }
+
+#[tokio::test]
+async fn automatic_dispatch_can_join_the_report_or_continue_independent_work() -> Result<()> {
+    use pl_studio_runtime::DelegationMode;
+    for parallel in [false, true] {
+        let child = ReplyStage::new();
+        let parent = ReplyStage::new();
+        let mut args = serde_json::json!({
+            "profileId":support::EXECUTOR,
+            "modelSelection":{"accountId":"child-fixture","modelId":support::MODEL},
+            "taskSummary":"Verify the handoff", "message":"held-child"
+        });
+        if parallel {
+            args["parallel"] = true.into();
+        }
+        let env = Environment::new(
+            vec![
+                prompt_step(
+                    "handoff",
+                    0,
+                    support::program_reply("spawn_agent", "dispatch", args),
+                ),
+                Step::tool_output(
+                    Protocol::ResponsesHttp,
+                    "dispatch",
+                    "runRef",
+                    1,
+                    if parallel {
+                        gated_return_control_now_reply(&parent, "end")
+                    } else {
+                        support::text_reply("accepted", "end")
+                    },
+                ),
+            ],
+            vec![prompt_step(
+                "held-child",
+                0,
+                gated_text_reply(&child, "worker-handoff-proof", "child-response"),
+            )],
+        )
+        .await?;
+        let result = async {
+            let root = env
+                .start_with_delegation(
+                    ThreadWorkspaceMode::Local,
+                    "handoff",
+                    DelegationMode::Automatic,
+                )
+                .await?;
+            reached(&child).await?;
+            if parallel {
+                reached(&parent).await?;
+                parent.release();
+            } else {
+                // Release only after the receipt has reached the durable Inbox. A request
+                // for the receipt alone must not be able to consume the second fixture step.
+                tokio::time::timeout(support::integration_test_deadline()?, async {
+                    loop {
+                        ensure!(
+                            env.root_provider.recorded().len() == 1,
+                            "parent requested a receipt-only step"
+                        );
+                        if support::find_saved(&env.home, &root.thread.id)?.is_some_and(|s| {
+                            s.current.state.inbox.iter().any(|r| r.is_task_completion())
+                        }) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await??;
+                child.release();
+            }
+            completed_prompt(&env.runtime, &root.thread.id, "handoff").await?;
+            let requests = env.root_provider.recorded();
+            ensure!(requests.len() == 2);
+            ensure!(
+                requests[1]
+                    .body
+                    .to_string()
+                    .contains("worker-handoff-proof")
+                    != parallel
+            );
+            Ok(())
+        }
+        .await;
+        child.release();
+        parent.release();
+        env.finish(result).await?;
+    }
+    Ok(())
+}

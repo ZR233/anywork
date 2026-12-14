@@ -340,6 +340,9 @@ impl Owner {
                     let mut entry = serde_json::json!({"name": task.tool_id, "id": task.id});
                     if task.kind == task::TaskKind::Process {
                         entry["pid"] = serde_json::json!(task.id);
+                        if self.process_delivery.is_waiting(id, &task.id) {
+                            entry["alreadyWaiting"] = true.into();
+                        }
                     }
                     entry
                 })

@@ -882,7 +882,8 @@ impl Owner {
             target,
             call_id: id.clone(),
             tool_id: call.call.tool_id,
-            output: output.clone(),
+            // Keep scheduling state out of delivery history, including the live copy.
+            output: output.clone().with_receipt_wake(None),
             delivered_context,
             outcome: outcome.clone(),
             cancellation_cause,

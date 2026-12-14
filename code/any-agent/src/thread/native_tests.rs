@@ -1692,7 +1692,7 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
         .send(vec![call(
             "waiter",
             "run_code",
-            json!({"code":"wait", "wakeIntervalMs": -1}),
+            json!({"code":"wait", "wakeIntervalMs": 10, "idle": true}),
         )])
         .unwrap();
     let pid = tokio::time::timeout(Duration::from_secs(1), pid_received.recv())
@@ -1703,16 +1703,24 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
         .await
         .expect("process author started");
     waiting(&thread).await;
-    tokio::time::advance(Duration::from_millis(19)).await;
+    tokio::time::advance(Duration::from_millis(10)).await;
+    let reminder = next_step(&mut steps).await;
+    let tick = &reports(&reminder.request.context)[0];
+    assert_eq!(tick["event"], "task_tick");
+    assert_eq!(tick["activeTools"][0]["pid"], pid);
+    assert_eq!(tick["activeTools"][0]["alreadyWaiting"], true);
+    reminder.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(9)).await;
     assert_no_step(&mut steps);
     tokio::time::advance(Duration::from_millis(1)).await;
     let second = next_step(&mut steps).await;
     let program_delivery = reports(&second.request.context);
-    assert_eq!(program_delivery.len(), 1);
-    assert_eq!(program_delivery[0]["id"], "task:waiter");
-    assert_eq!(program_delivery[0]["status"], "succeeded");
+    assert_eq!(program_delivery.len(), 2);
+    assert_eq!(program_delivery[1]["id"], "task:waiter");
+    assert_eq!(program_delivery[1]["status"], "succeeded");
     assert!(
-        program_delivery[0]["output"]
+        program_delivery[1]["output"]
             .as_str()
             .unwrap()
             .contains("wait expired")
@@ -1735,12 +1743,12 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
     second.respond.send(vec![]).unwrap();
     let third = next_step(&mut steps).await;
     let delivered = reports(&third.request.context);
-    assert_eq!(delivered.len(), 2);
-    assert_eq!(delivered[1]["id"], pid);
-    assert_eq!(delivered[1]["kind"], "process");
-    assert_eq!(delivered[1]["status"], "succeeded");
+    assert_eq!(delivered.len(), 3);
+    assert_eq!(delivered[2]["id"], pid);
+    assert_eq!(delivered[2]["kind"], "process");
+    assert_eq!(delivered[2]["status"], "succeeded");
     third.respond.send(vec![]).unwrap();
-    assert_eq!(complete(running).await.model_steps, 3);
+    assert_eq!(complete(running).await.model_steps, 4);
     assert_no_step(&mut steps);
     thread.close().await.unwrap();
 }

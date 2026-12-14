@@ -9,7 +9,7 @@ const REPORT_BYTES: usize = 6144;
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentHandoff {
-    /// Fork the recent visible text for a native child on the same workspace, account and model.
+    /// Omit for a different model or account. Fork requires the same Native workspace, account and model.
     #[serde(default)]
     context: ContextMode,
     /// At most 8 observations, 8192 JSON bytes total. Reuse accessible sources.
