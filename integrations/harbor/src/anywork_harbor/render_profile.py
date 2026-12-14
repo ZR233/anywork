@@ -7,6 +7,10 @@ from pathlib import Path
 import tomlkit
 
 from .artifacts import validate_billing_policy
+from .costs import decimal_text
+from .pricing import PricingTable
+
+CONFIG_SCHEMA_VERSION = 37
 
 
 def load_profile(path: Path) -> dict:
@@ -16,8 +20,11 @@ def load_profile(path: Path) -> dict:
 
 
 def validate_profile(config: dict) -> None:
-    if type(config.get("schema_version")) is not int or config["schema_version"] != 37:
-        raise ValueError("评测仅接受当前原生配置 schema_version=37")
+    if (
+        type(config.get("schema_version")) is not int
+        or config["schema_version"] != CONFIG_SCHEMA_VERSION
+    ):
+        raise ValueError(f"评测仅接受当前原生配置 schema_version={CONFIG_SCHEMA_VERSION}")
     accounts = config["models"]["accounts"]
     if not accounts:
         raise ValueError("必须提供原生账号")
@@ -37,6 +44,32 @@ def validate_profile(config: dict) -> None:
         for model in account["catalog"]["models"]:
             if not isinstance(model.get("base", {}).get("slug"), str) or not model["base"]["slug"]:
                 raise ValueError("当前显式模型必须包含 base.slug")
+
+
+def freeze_selection_references(config: dict, pricing: PricingTable) -> None:
+    """只修改即将冻结的副本。保留已有简介，账号实际费率不进入选模参考。"""
+    descriptions = PricingTable.from_file()
+    for account in config["models"]["accounts"].values():
+        for model in account["catalog"]["models"]:
+            base = model["base"]
+            rate = pricing.exact(base["slug"])
+            # A custom comparison table can omit summaries. Never fill its missing prices.
+            if not (base.get("description") or "").strip():
+                guide = (
+                    rate
+                    if rate and rate.summary
+                    else descriptions and descriptions.exact(base["slug"])
+                )
+                if guide and guide.summary:
+                    base["description"] = guide.summary
+            if rate is None:
+                continue
+            model["reference_usd_per_mtok"] = {
+                "input": decimal_text(rate.input_per_1m),
+                "output": decimal_text(rate.output_per_1m),
+                "cacheRead": decimal_text(rate.cached_input_per_1m),
+                "cacheWrite": decimal_text(rate.cache_write_per_1m),
+            }
 
 
 def render_profile(
@@ -73,11 +106,16 @@ def main(argv=None):
     parser.add_argument("--account", required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--effort")
+    parser.add_argument("--pricing-file", type=Path, help="自动分发使用的参考价表与选模简介")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     config = render_profile(
         load_profile(args.base_config), args.variant, args.account, args.model, args.effort
     )
+    if config["delegation"]["mode"] == "automatic" and (
+        pricing := PricingTable.from_file(args.pricing_file)
+    ):
+        freeze_selection_references(config, pricing)
     with args.output.open("x") as output:
         output.write(tomlkit.dumps(config))
     return 0

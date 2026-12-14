@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import RFC_4122, UUID
 
 from .artifacts import read_and_validate_run_artifacts, read_json, safe_file, sha256
-from .render_profile import load_profile
+from .render_profile import CONFIG_SCHEMA_VERSION, load_profile
 
 
 def tree_hashes(root: Path) -> dict:
@@ -130,8 +130,8 @@ def validate_seed(
         raise ValueError("种子根目录无效")
     seed = read_json(safe_file(directory, "seed.json"))
     digest = seed.pop("seedHash")
-    if seed.get("configSchemaVersion") != 36:
-        raise ValueError("种子主配置版本不是当前 v36")
+    if seed.get("configSchemaVersion") != CONFIG_SCHEMA_VERSION:
+        raise ValueError(f"种子主配置版本不是当前 v{CONFIG_SCHEMA_VERSION}")
     if seed.get("schemaVersion") != 1 or digest != sha256(
         json.dumps(seed, sort_keys=True).encode()
     ):
@@ -329,7 +329,7 @@ def freeze(home: Path, artifacts: Path, development_manifest: Path, output: Path
         seed = {
             "schemaVersion": 1,
             "build": run.manifest["build"],
-            "configSchemaVersion": 36,
+            "configSchemaVersion": CONFIG_SCHEMA_VERSION,
             "developmentTaskIds": ids,
             "developmentManifestSha256": sha256(development_manifest.read_bytes()),
             "catalogHash": catalog_identity(load_profile(home / "config.toml")),

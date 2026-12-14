@@ -71,6 +71,8 @@ pub enum AccountModelOrigin {
 /// 唯一有效目录中的一条成员，携带来源供投影与 GUI 区分。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountModelEntry {
+    /// Public reference supplied by this exact account declaration, never a billing tariff.
+    pub reference_usd_per_mtok: Option<super::ModelUsdRates>,
     pub billing_policy: crate::model::BillingPolicy,
     pub billing_policy_explicit: bool,
     pub model: ModelDefinition,
@@ -104,6 +106,7 @@ impl AccountModelEntry {
         Self {
             billing_policy: crate::model::BillingPolicy::Unknown,
             billing_policy_explicit: false,
+            reference_usd_per_mtok: None,
             context: model.resolve_context(None, default_policy),
             model,
             origin,
@@ -755,6 +758,7 @@ impl AccountConfig {
                 AccountModelEntry::new(member, AccountModelOrigin::Manual)
             });
             model.apply(&mut entry.model)?;
+            entry.reference_usd_per_mtok = model.reference_usd_per_mtok;
             entry.origin = AccountModelOrigin::Manual;
             local.insert(model.base.slug.clone(), entry);
         }
@@ -823,10 +827,9 @@ impl AccountConfig {
             } else {
                 AccountModelOrigin::Online
             };
-            entries.insert(
-                model.base.slug.clone(),
-                AccountModelEntry::new(model, origin),
-            );
+            let mut entry = AccountModelEntry::new(model, origin);
+            entry.reference_usd_per_mtok = declared.and_then(|entry| entry.reference_usd_per_mtok);
+            entries.insert(entry.model.base.slug.clone(), entry);
         }
         let mut entries = self.restrict_authentication_transport(entries.into_values().collect());
         if !online_priorities.is_empty() {

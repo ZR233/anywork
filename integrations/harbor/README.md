@@ -162,6 +162,10 @@ uv run --project integrations/harbor anywk-bench prepare \
   --variants S B --cost-stop-usd 5 --output /evaluation/sb
 ```
 
+自动选模时，`prepare` 和 `anywk-render-profile` 按完整型号从项目参考价表或指定的 `--pricing-file` 读取比较价。在冻结副本中，`reference_usd_per_mtok` 与模型的 `base`、`extra` 同级。参考单价仅供模型比较，账号私有费率不会转入这个字段。简介优先用 `base.description`，缺失时依次查选用表和项目表中同一型号的可选 `summary`。即使无价也可提供简介。自动选模不剥离供应商前缀，不猜版本或用项目表填补定制表缺价。
+
+计划内保留参考表副本与摘要。以项目默认表为例，Astra 6.3 使用标准短上下文、30 分钟缓存写入的参考价。固定比较价不追踪长上下文、时段和缓存保留期变化。需要不同口径时通过 `--pricing-file` 指定，重建计划后执行。
+
 `prepare` 只冻结计划。按上面的 `run` 与摘要命令执行。无可靠价格时费用保留未知，批量执行会暂停后续投放。提前中止的探索实验单列。按题比较原始奖励、解题时长和全树用量，同时检查 `collaboration.threads` 的主线程峰值输入、非辅助调用路由、提示前缀代次及 LSP 工具调用。工具成功不保证语义结果非空，多个线程存在也不能证明并行写入。
 
 原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。`parallelExecutorExecMs` 只统计至少两个不同执行者的命令同时在途的时长，不含主线程，可能包含编译锁等待。

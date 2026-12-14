@@ -75,6 +75,7 @@ impl DelegationModels {
                 }
                 let model_id = &entry.model.base.slug;
                 let guide = account.model_selection_guide(model_id)?;
+                let (official, reference) = selection_prices(&entry, at);
                 models.push(DelegationModelListItem {
                     account_id: account_id.to_string(),
                     account_name: account.name.clone(),
@@ -83,6 +84,8 @@ impl DelegationModels {
                     summary: guide
                         .map(|value| value.summary)
                         .or(entry.model.base.description.as_deref())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
                         .map(|value| value.chars().take(240).collect()),
                     task_suitability: guide
                         .map(|value| value.task_suitability.to_vec())
@@ -91,7 +94,8 @@ impl DelegationModels {
                     capabilities: descriptor.capabilities,
                     reasoning_efforts: entry.model.supported_efforts(),
                     billing_kind: billing,
-                    official_usd_per_mtok: official_usd_price(&entry, at).map(Into::into),
+                    official_usd_per_mtok: official.map(Into::into),
+                    reference_usd_per_mtok: reference,
                     performance: performance
                         .get(&(account_id.as_str(), model_id.as_str()))
                         .and_then(|summary| performance_summary(updated_at, summary)),
@@ -224,7 +228,7 @@ impl DelegationModels {
                 }
                 None => (Vec::new(), false, Default::default()),
             };
-        let official_usd_price = official_usd_price(&entry, at);
+        let (official_usd_price, reference_usd_per_mtok) = selection_prices(&entry, at);
         let mut descriptor = pl_model::config::model_descriptor(&entry);
         if selection_tool {
             descriptor.standard_pricing.clear();
@@ -238,6 +242,7 @@ impl DelegationModels {
             account_name: account.name.clone(),
             descriptor,
             official_usd_price,
+            reference_usd_per_mtok,
             available: availability.is_ok(),
             unavailable_reason: availability.err().map(|error| error.to_string()),
             billing_kind: account.billing_kind()?,
@@ -302,8 +307,17 @@ fn supports(model: &ModelCapabilitiesDto, capability: Capability) -> bool {
     }
 }
 
-fn official_usd_price(entry: &AccountModelEntry, at: i64) -> Option<ModelPriceQuote> {
-    pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at).ok()
+fn selection_prices(
+    entry: &AccountModelEntry,
+    at: i64,
+) -> (
+    Option<ModelPriceQuote>,
+    Option<pl_model::config::ModelUsdRates>,
+) {
+    match pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at) {
+        Ok(quote) => (Some(quote), None),
+        Err(_) => (None, entry.reference_usd_per_mtok),
+    }
 }
 
 fn performance_summary(

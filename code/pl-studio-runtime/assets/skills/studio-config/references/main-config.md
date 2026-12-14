@@ -246,8 +246,22 @@ Neither changes official standard pricing. Subscription, authentication and a
 model listing alone do not establish included coverage or a zero charge.
 
 Official catalog prices are a list of independently sourced currency tables.
-Delegation compares only the resolved official USD unit rates at the current
-time with zero tokens for tier matching, not a zero-token total charge.
+Delegation prefers the current official USD unit rates at the base tier
+(zero tokens for tier matching). For a manual entry in an explicit catalog,
+the first candidate list can include a short `base.description` and, when
+official USD rates are unavailable, a public comparison price. Both are
+visible to the deciding model. Keep private account rates out of these fields.
+Merge the relevant fields into the existing model entry. This example uses
+illustrative nonnegative decimal strings in USD per million tokens.
+
+```toml
+[[models.accounts.example.catalog.models]]
+base = { slug = "example-small", description = "Lightweight model for search and summarization." }
+reference_usd_per_mtok = { input = "0.20", output = "0.80", cacheRead = "0.02" }
+```
+
+Omit `cacheRead` and `cacheWrite` when unknown. Without both `input` and
+`output`, omit the whole price field. Reference prices only inform selection.
 The priority remains no-charge, subscription, then metered; comparing USD prices
 does not change the account's billing category or actual-charge currency.
 Do not write `extra.standard_tariff` or `extra.standard_tariffs`: these are not
@@ -292,7 +306,7 @@ Save through the existing settings flow and inspect the effective and inferred
 policies; a saved policy is not proof of a provider's actual settlement.
 
 The built-in OpenAI template recommends `gpt-6.2-sol` with `medium` effort for new
-selections. `gpt-6.2-astra` and `gpt-6.2-sol` both default to `medium` and support
+selections. `gpt-6.3-astra`, `gpt-6.2-astra` and `gpt-6.2-sol` default to `medium` and support
 `low`, `medium`, `high`, `xhigh` and `max`; `none` and `minimal` are not supported.
 Their automatic compaction threshold follows the current model catalog. Use the account's
 model settings to override that threshold; restoring automatic mode uses the

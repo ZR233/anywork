@@ -1,12 +1,22 @@
 {
   "schemaVersion": 1,
-  "version": "2026-12-12",
-  "updatedAt": "2026-12-12",
+  "version": "2026-12-14",
+  "updatedAt": "2026-12-14",
   "currency": "USD",
   "unit": "per_1m_tokens",
   "models": [
     {
+      "match": "gpt-6.3-astra",
+      "summary": "OpenAI 旗舰推理模型，擅长复杂编码、视觉设计和跨来源研究。",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "input": "8",
+      "cachedInput": "0.4",
+      "cacheWrite": "10",
+      "output": "40"
+    },
+    {
       "match": "deepseek-flash",
+      "summary": "DeepSeek 快速多模态推理模型，适合低成本、高并发的编码、摘要和图片辅助任务。",
       "input": "0.3",
       "cachedInput": "0.006",
       "cacheWrite": "0.3",

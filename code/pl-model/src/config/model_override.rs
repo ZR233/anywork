@@ -1,10 +1,14 @@
 //! A user's sparse edit. Bundled and observed data only enter the resolved ModelDefinition.
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
     Result,
-    model::{ModelDefinition, ModelTransportProfile, TariffSource, TariffSourceKind},
+    model::{
+        Decimal, ModelDefinition, ModelTransportProfile, TariffSource, TariffSourceKind,
+        decimal_string, pricing::ModelPriceQuote,
+    },
     protocol::WireApi,
 };
 
@@ -12,8 +16,48 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub struct AccountModelOverride {
     pub base: ModelBaseOverride,
+    /// Public comparison only. Never materialize these rates into the provider profile or ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_usd_per_mtok: Option<ModelUsdRates>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,
+}
+
+/// 选模时用于比较的美元基础单价，单位为每百万 token。沿用详情的精确十进制字符串。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelUsdRates {
+    #[serde(with = "decimal_string")]
+    #[schemars(with = "String")]
+    pub input: Decimal,
+    #[serde(with = "decimal_string")]
+    #[schemars(with = "String")]
+    pub output: Decimal,
+    #[serde(
+        default,
+        with = "decimal_string::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub cache_read: Option<Decimal>,
+    #[serde(
+        default,
+        with = "decimal_string::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub cache_write: Option<Decimal>,
+}
+
+impl From<ModelPriceQuote> for ModelUsdRates {
+    fn from(quote: ModelPriceQuote) -> Self {
+        Self {
+            input: quote.rates.input_per_mtok,
+            output: quote.rates.output_per_mtok,
+            cache_read: quote.rates.cache_read_per_mtok,
+            cache_write: quote.rates.cache_write_per_mtok,
+        }
+    }
 }
 
 /// Only the identity is required in a declaration. All remaining keys, including
@@ -28,6 +72,7 @@ pub struct ModelBaseOverride {
 impl From<ModelDefinition> for AccountModelOverride {
     fn from(model: ModelDefinition) -> Self {
         Self {
+            reference_usd_per_mtok: None,
             base: serde_json::from_value(json!(model.base))
                 .expect("CodexModel serializes as an object with slug"),
             extra: {
@@ -45,6 +90,21 @@ impl AccountModelOverride {
     /// Apply exactly the declared keys, including false, empty arrays and values equal to
     /// the protocol defaults. Serializing this edit always preserves its original field set.
     pub fn apply(&self, model: &mut ModelDefinition) -> Result<()> {
+        if let Some(rates) = &self.reference_usd_per_mtok
+            && [
+                Some(rates.input),
+                Some(rates.output),
+                rates.cache_read,
+                rates.cache_write,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|rate| rate < Decimal::ZERO)
+        {
+            return Err(crate::PureError::ConfigError(
+                "negative model reference price".into(),
+            ));
+        }
         if !self.base.fields.is_empty() {
             let mut base = serde_json::to_value(&model.base)?;
             if self.base.fields.contains_key("truncation_policy") {

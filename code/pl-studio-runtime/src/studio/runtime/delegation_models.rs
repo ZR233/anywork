@@ -234,6 +234,63 @@ mod projection {
     }
 
     #[tokio::test]
+    async fn configured_comparison_rates_and_summary_reach_only_the_declared_candidate()
+    -> anyhow::Result<()> {
+        use pl_model::config::AccountModelCatalogConfig;
+        let rates = serde_json::json!({"input": "0.15", "output": "0.6", "cacheRead": "0.003"});
+        let mut model = ModelDefinition::compatible("model-00");
+        model.base.description = Some("  Lightweight model for text search.  ".into());
+        let mut account = AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint(
+                "Compare",
+                "http://127.0.0.1:1",
+            ),
+            vec![model],
+        );
+        let AccountModelCatalogConfig::Explicit { models, .. } = &mut account.catalog else {
+            unreachable!()
+        };
+        models[0].reference_usd_per_mtok = Some(serde_json::from_value(rates.clone())?);
+        let projection = projection([(AccountId::new("compare")?, account)]).await?;
+        let list = projection
+            .models
+            .list_delegation_models(Default::default())
+            .await?;
+        let entry = list
+            .models
+            .iter()
+            .find(|m| m.account_id == "compare")
+            .unwrap();
+        assert_eq!(
+            entry.summary.as_deref(),
+            Some("Lightweight model for text search.")
+        );
+        let row = serde_json::to_value(entry)?;
+        assert_eq!(row["referenceUsdPerMtok"], rates);
+        assert!(row.get("officialUsdPerMtok").is_none());
+        assert_eq!(row["billingKind"], "unknown");
+        assert!(
+            list.models
+                .iter()
+                .filter(|m| m.account_id != "compare")
+                .all(|m| m.reference_usd_per_mtok.is_none())
+        );
+        let detail = projection
+            .models
+            .get_delegation_models(GetDelegationModelsRequest {
+                models: vec![identity("compare", "model-00")],
+                evaluation_page: None,
+            })
+            .await?;
+        let wire = serde_json::to_value(detail)?;
+        let item = &wire["results"][0]["detail"];
+        assert_eq!(item["referenceUsdPerMtok"], rates);
+        assert!(item.get("officialUsdPrice").is_none());
+        assert!(item["descriptor"].get("accountPricing").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn inventory_and_batch_projection_keep_identity_order_and_reject_invalid_batches() {
         let projection = projection([]).await.unwrap();
         let models = &projection.models;

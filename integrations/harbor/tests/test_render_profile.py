@@ -1,10 +1,17 @@
 import copy
+import json
 from pathlib import Path
 
 import pytest
 import tomlkit
 
-from anywork_harbor.render_profile import load_profile, main, render_profile
+from anywork_harbor.pricing import PricingTable
+from anywork_harbor.render_profile import (
+    freeze_selection_references,
+    load_profile,
+    main,
+    render_profile,
+)
 
 PROFILE = Path(__file__).resolve().parents[1] / "profiles/fixture.toml"
 
@@ -153,3 +160,63 @@ def test_render_cli_writes_v36_current_model_definition(tmp_path):
                 str(output),
             ]
         )
+
+
+def test_selection_uses_exact_reference_and_keeps_description_and_private_pricing():
+    config = load_profile(PROFILE)
+    models = config["models"]["accounts"]["fixture"]["catalog"]["models"]
+    template = models.pop()
+    for slug in (
+        "gpt-6.3-astra",
+        "deepseek-flash",
+        "deepseek-flash-vendor",
+        "other/deepseek-flash",
+    ):
+        model = copy.deepcopy(template)
+        model["base"]["slug"] = slug
+        models.append(model)
+    models[0]["base"]["description"] = "Existing account description"
+    original = copy.deepcopy(config)
+    freeze_selection_references(config, PricingTable.from_file())
+    astra, flash, suffix, alias = models
+    assert astra["base"]["description"] == "Existing account description"
+    assert astra["reference_usd_per_mtok"]["input"] == "8"
+    assert astra["reference_usd_per_mtok"]["output"] == "40"
+    assert flash["base"]["description"].strip()
+    assert flash["reference_usd_per_mtok"]["cacheRead"] == "0.006"
+    assert all(model["extra"] == template["extra"] for model in models)
+    assert [suffix, alias] == original["models"]["accounts"]["fixture"]["catalog"]["models"][2:]
+
+
+def test_summary_is_independent_of_custom_rates_and_missing_price_stays_unknown(tmp_path):
+    config = load_profile(PROFILE)
+    model = config["models"]["accounts"]["fixture"]["catalog"]["models"][0]
+    model["base"]["slug"] = "deepseek-flash"
+    source = {
+        "schemaVersion": 1,
+        "version": "test",
+        "currency": "USD",
+        "unit": "per_1m_tokens",
+        "models": [],
+    }
+    path = tmp_path / "test.json"
+    path.write_text(json.dumps(source))
+    freeze_selection_references(config, PricingTable.from_file(path))
+    assert model["base"]["description"]
+    assert "reference_usd_per_mtok" not in model
+    source["models"].append(
+        {
+            "match": "deepseek-flash",
+            "input": "0",
+            "output": "0",
+            "cachedInput": "0",
+            "cacheWrite": "0",
+        }
+    )
+    path.write_text(json.dumps(source))
+    freeze_selection_references(config, PricingTable.from_file(path))
+    assert set(model["reference_usd_per_mtok"].values()) == {"0"}
+    source["models"][0]["input"] = "-1"
+    path.write_text(json.dumps(source))
+    with pytest.raises(ValueError, match="不能为负"):
+        PricingTable.from_file(path)

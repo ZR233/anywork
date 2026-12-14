@@ -27,8 +27,8 @@ from .artifacts import read_json, sha256
 from .costs import decimal_text, decimal_value, sum_decimal
 from .errors import ERROR_POLICY
 from .history_seed import catalog_identity, tree_hashes, validate_seed
-from .pricing import PricingTable
-from .render_profile import load_profile, render_profile
+from .pricing import DEFAULT_PRICING_PATH, PricingTable
+from .render_profile import freeze_selection_references, load_profile, render_profile
 
 HARBOR_COMMIT = "06d0e86a8cfbac213548e0caec533afc5d81ff31"
 FULL_DATASET = "terminal-bench/terminal-bench@4.0.0"
@@ -292,8 +292,12 @@ async def prepare(args) -> Path:
     env_names = list(dict.fromkeys([*args.env_name, *([args.api_key_env] if getattr(args, "api_key_env", None) else [])]))
 
     pricing_file = getattr(args, "pricing_file", None)
-    pricing_table = PricingTable.from_file(pricing_file)
-    pricing_path_str = str(pricing_file.resolve()) if pricing_file is not None else None
+    pricing_source = pricing_file or DEFAULT_PRICING_PATH
+    pricing_path = None
+    if pricing_file is not None or pricing_source.is_file():
+        pricing_path = output / "reference-rates.json"
+        shutil.copyfile(pricing_source, pricing_path)
+    pricing_table = PricingTable.from_file(pricing_path) if pricing_path else None
 
     manifest = read_json(args.task_manifest)
     effort = args.effort or manifest.get("effort")
@@ -356,20 +360,11 @@ async def prepare(args) -> Path:
         raise ValueError("D 组必须提供具有真实提交的二进制构建声明")
     if "D" in variants and args.history_seed is None:
         raise ValueError("D 组必须提供专用开发集冻结种子")
-    seed_hash = None
-    if args.history_seed:
-        seed = validate_seed(
-            args.history_seed,
-            config=args.base_config,
-            expected_version=identity["version"],
-            expected_commit=identity["gitCommit"],
-            excluded_tasks=[task["id"] for task in tasks],
-        )
-        seed_hash = seed["seedHash"]
-        shutil.copytree(args.history_seed, output / "history-seed")
     automatic_children = (
         suite == "dev" and base is not None and base.get("delegation", {}).get("mode") == "automatic"
     )
+    if base is not None and pricing_table and (automatic_children or set(variants) & {"C", "D"}):
+        freeze_selection_references(base, pricing_table)
     profiles = {}
     skills = []
     for index, source in enumerate(args.skill_dir):
@@ -391,6 +386,17 @@ async def prepare(args) -> Path:
                     "path": str(profile_path),
                     "sha256": sha256(profile_path.read_bytes()),
                 }
+    seed_hash = None
+    if args.history_seed:
+        seed = validate_seed(
+            args.history_seed,
+            config=Path(profiles["D"]["path"]) if "D" in profiles else args.base_config,
+            expected_version=identity["version"],
+            expected_commit=identity["gitCommit"],
+            excluded_tasks=[task["id"] for task in tasks],
+        )
+        seed_hash = seed["seedHash"]
+        shutil.copytree(args.history_seed, output / "history-seed")
     if not math.isfinite(args.pass_threshold):
         raise ValueError("奖励阈值必须是有限数值")
     attempts = args.attempts or manifest.get("attempts", 1)
@@ -433,7 +439,8 @@ async def prepare(args) -> Path:
         if base is not None
         else None,
         "pricingTableVersion": pricing_table.version if pricing_table is not None else None,
-        "pricingFile": pricing_path_str,
+        "pricingFile": str(pricing_path) if pricing_path else None,
+        "pricingFileSha256": sha256(pricing_path.read_bytes()) if pricing_path else None,
         "variants": variants,
         "model": args.model,
         "nativeModel": native_model,
@@ -487,6 +494,8 @@ def validate_plan(path: Path) -> dict:
         raise ValueError("Harbor 身份已改变")
     if plan["adapterSourceHash"] != adapter_source_hash():
         raise ValueError("适配器源码已改变，必须重新冻结计划")
+    if plan.get("pricingFile"):
+        PricingTable.from_plan(plan)
     for profile in plan["profiles"].values():
         if sha256(Path(profile["path"]).read_bytes()) != profile["sha256"]:
             raise ValueError("原生配置已改变")

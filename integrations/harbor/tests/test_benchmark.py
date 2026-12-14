@@ -18,6 +18,7 @@ from anywork_harbor.benchmark import (
     main,
     resolve_task_sources,
     run_plan,
+    validate_plan,
 )
 from anywork_harbor.costs import summarize_costs
 from anywork_harbor.errors import ERROR_POLICY
@@ -344,10 +345,17 @@ def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypat
     binary.chmod(0o700)
     config = tmp_path / "base.toml"
     config.write_text((ROOT / "profiles/fixture.toml").read_text() + '\n[delegation]\nmode = "automatic"\n')
+    pricing = tmp_path / "rates.json"
+    pricing.write_text(json.dumps({
+        "schemaVersion": 1, "version": "test", "currency": "USD", "unit": "per_1m_tokens",
+        "models": [{"match": "vendor/harbor-fixture", "summary": "Test model", "input": "2",
+                    "output": "4", "cachedInput": "0.1", "cacheWrite": "0"}],
+    }))
     output = tmp_path / "plan"
     main([
         "prepare", "--suite", "dev", "--task-manifest", str(ROOT / "manifests/dev.json"),
         "--binary", str(binary), "--base-config", str(config), "--account", "fixture",
+        "--pricing-file", str(pricing),
         "--model", "vendor/harbor-fixture", "--skip-model-parsing",
         "--cost-stop-usd", "1", "--output", str(output),
     ])
@@ -361,6 +369,18 @@ def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypat
     profile = load_profile(output / "profile-B.toml")
     assert profile["delegation"]["mode"] == "automatic"
     assert profile["mode_model_routes"]["mode.auto"]["effort"] == "low"
+    frozen = profile["models"]["accounts"]["fixture"]["catalog"]["models"][0]
+    assert frozen["base"]["description"] == "Test model"
+    assert frozen["reference_usd_per_mtok"] == {
+        "input": "2", "output": "4", "cacheRead": "0.1", "cacheWrite": "0",
+    }
+    assert "reference_usd_per_mtok" not in config.read_text()
+    pricing.write_text("{}")
+    assert validate_plan(output / "plan.json") == plan
+    assert Path(plan["pricingFile"]).parent == output
+    Path(plan["pricingFile"]).write_text("{}")
+    with pytest.raises(ValueError, match="冻结的参考单价表已改变"):
+        validate_plan(output / "plan.json")
     for slot in plan["slots"]:
         agent, = job_config(plan, slot, tmp_path, "test").agents
         assert agent.kwargs["no_subagents"] == (slot["variant"] == "S")

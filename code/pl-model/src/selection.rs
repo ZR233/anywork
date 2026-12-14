@@ -34,6 +34,25 @@ const OPENAI_MODELS_DOC: &str = "https://developers.openai.com/api/docs/models";
 static BUNDLED_SELECTION_GUIDES: &[BundledSelectionGuide] = &[
     BundledSelectionGuide {
         catalogs: &["openai"],
+        model_id: "gpt-6.3-astra",
+        guide: ModelSelectionGuide {
+            summary: "OpenAI 旗舰推理模型，擅长复杂编码、视觉设计和跨来源研究。",
+            task_suitability: &[
+                AgentTaskCategory::Reasoning,
+                AgentTaskCategory::Coding,
+                AgentTaskCategory::Multimodal,
+            ],
+            limitations: &["输入超过 272,000 token 时，整个请求适用长上下文费率"],
+            sources: &[ModelSelectionSource {
+                kind: ModelSelectionSourceKind::Official,
+                url: "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                verified_at: 1_797_206_400,
+                measurement: None,
+            }],
+        },
+    },
+    BundledSelectionGuide {
+        catalogs: &["openai"],
         model_id: "gpt-6.2-astra",
         guide: ModelSelectionGuide {
             summary: "OpenAI 复杂推理、编码与专业工作的旗舰型号，适合高难度、长流程任务，以及需要结合图像与文档的分析。",

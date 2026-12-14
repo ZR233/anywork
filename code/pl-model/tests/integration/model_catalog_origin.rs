@@ -246,6 +246,48 @@ fn every_bundled_model_has_an_official_usd_base_quote() {
 }
 
 #[test]
+fn astra_63_has_a_sourced_guide_and_standard_base_rates() {
+    let catalog = builtin_model_catalog(&ModelCatalogId::new("openai").unwrap()).unwrap();
+    let model = catalog
+        .models
+        .iter()
+        .find(|model| model.base.slug == "gpt-6.3-astra")
+        .unwrap();
+    let guide = pl_model::model::bundled_selection_guide("openai", &model.base.slug).unwrap();
+    assert!(
+        guide
+            .sources
+            .iter()
+            .any(|source| source.url.ends_with("/gpt-6.3-astra"))
+    );
+    assert_eq!(model.base.context_window, Some(1_050_000));
+    assert_eq!(model.extra.max_output_tokens, Some(128_000));
+    let rates = pl_model::model::official_usd_quote(&model.extra.standard_tariffs, 1_797_206_400)
+        .unwrap()
+        .rates;
+    assert_eq!(rates.input_per_mtok.to_string(), "8");
+    assert_eq!(rates.output_per_mtok.to_string(), "40");
+    assert_eq!(rates.cache_read_per_mtok.unwrap().to_string(), "0.4");
+    assert!(rates.cache_write_per_mtok.is_none());
+}
+
+#[test]
+fn reference_price_never_changes_billing_or_supplies_an_official_tariff() {
+    let edit = |price: &str| {
+        serde_json::from_value::<pl_model::config::AccountModelOverride>(json!({
+            "base": {"slug":"manual"},
+            "reference_usd_per_mtok":{"input":price,"output":"1","cacheRead":"0"}
+        }))
+        .unwrap()
+    };
+    let mut model = ModelDefinition::compatible("manual");
+    let original = model.clone();
+    edit("0.03").apply(&mut model).unwrap();
+    assert_eq!(model, original);
+    assert!(edit("-0.02").apply(&mut model).is_err());
+}
+
+#[test]
 fn glm_turbo_usd_reference_preserves_the_local_tariff() {
     let catalog = builtin_account_catalog().unwrap();
     let model = catalog.model_catalogs[&ModelCatalogId::new("zhipu").unwrap()]

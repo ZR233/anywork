@@ -6,13 +6,15 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from pathlib import Path
 
-from .artifacts import read_json
+from .artifacts import decode_json, sha256
 from .costs import decimal_text, decimal_value
 
 MILLION = Decimal(1000000)
-DEFAULT_PRICING_PATH = (
-    Path(__file__).resolve().parents[4] / "benchmarks/harbor/pricing/reference-rates.json"
-)
+DEFAULT_PRICING_PATH = Path(__file__).with_name("reference-rates.json")
+if not DEFAULT_PRICING_PATH.is_file():
+    DEFAULT_PRICING_PATH = (
+        Path(__file__).resolve().parents[4] / "benchmarks/harbor/pricing/reference-rates.json"
+    )
 
 
 @dataclass(frozen=True)
@@ -22,21 +24,37 @@ class ModelRate:
     cached_input_per_1m: Decimal
     cache_write_per_1m: Decimal
     output_per_1m: Decimal
+    summary: str | None = None
 
 
 class PricingTable:
     def __init__(self, version: str, rates: list[ModelRate]):
         self.version = version
         self._rates = rates
+        self._exact = {rate.match: rate for rate in rates}
+        if len({rate.match.lower() for rate in rates}) != len(rates):
+            raise ValueError("参考单价表含重复型号")
 
     @classmethod
-    def from_file(cls, path: Path | None = None) -> PricingTable | None:
+    def from_plan(cls, plan: dict) -> PricingTable | None:
+        path = plan.get("pricingFile")
+        return cls.from_file(
+            Path(path) if path else None, expected_hash=plan.get("pricingFileSha256")
+        )
+
+    @classmethod
+    def from_file(
+        cls, path: Path | None = None, *, expected_hash: str | None = None
+    ) -> PricingTable | None:
         target = path or DEFAULT_PRICING_PATH
         if not target.is_file():
             if path is not None:
                 raise FileNotFoundError(f"参考单价表不存在：{target}")
             return None
-        payload = read_json(target)
+        data = target.read_bytes()
+        if expected_hash is not None and sha256(data) != expected_hash:
+            raise ValueError("冻结的参考单价表已改变")
+        payload = decode_json(data)
         if (
             payload.get("schemaVersion") != 1
             or payload.get("currency") != "USD"
@@ -48,16 +66,32 @@ class PricingTable:
             raise ValueError("参考单价表缺少 version")
         rates: list[ModelRate] = []
         for entry in payload.get("models", []):
+            if not isinstance(entry.get("match"), str) or not entry["match"].strip():
+                raise ValueError("参考价缺少型号")
+            summary = entry.get("summary")
+            if summary is not None and (not isinstance(summary, str) or not summary.strip()):
+                raise ValueError("模型简介必须是非空文本")
+            amounts = {
+                key: decimal_value(str(entry[key]))
+                for key in ("input", "output", "cachedInput", "cacheWrite")
+            }
+            if any(value < 0 for value in amounts.values()):
+                raise ValueError("参考单价不能为负")
             rates.append(
                 ModelRate(
-                    match=str(entry["match"]).strip().lower(),
-                    input_per_1m=decimal_value(str(entry["input"])),
-                    cached_input_per_1m=decimal_value(str(entry["cachedInput"])),
-                    cache_write_per_1m=decimal_value(str(entry["cacheWrite"])),
-                    output_per_1m=decimal_value(str(entry["output"])),
+                    match=entry["match"].strip(),
+                    summary=summary.strip() if summary else None,
+                    input_per_1m=amounts["input"],
+                    cached_input_per_1m=amounts["cachedInput"],
+                    cache_write_per_1m=amounts["cacheWrite"],
+                    output_per_1m=amounts["output"],
                 )
             )
         return cls(version=version.strip(), rates=rates)
+
+    def exact(self, model_id: str) -> ModelRate | None:
+        """候选资料只认精确型号。供应商前缀和版本回退仅用于报告统计。"""
+        return self._exact.get(model_id)
 
     def lookup(self, model_id: str | None) -> ModelRate | None:
         if not isinstance(model_id, str) or not model_id.strip():
@@ -69,9 +103,9 @@ class PricingTable:
         best: ModelRate | None = None
         for candidate in candidates:
             for rate in self._rates:
-                if candidate == rate.match:
+                if candidate == rate.match.lower():
                     return rate
-                if candidate.startswith(rate.match):
+                if candidate.startswith(rate.match.lower()):
                     boundary = candidate[len(rate.match)]
                     if boundary in ("-", ".", ":", "@") and (
                         best is None or len(rate.match) > len(best.match)

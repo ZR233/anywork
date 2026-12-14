@@ -108,8 +108,7 @@ def build_history_report(
     state = read_json(source / "checkpoint.json")
     if state["planHash"] != plan["hash"]:
         raise ValueError("检查点与计划身份不一致")
-    pricing_path = pricing_file or (Path(plan["pricingFile"]) if plan.get("pricingFile") else None)
-    pricing = PricingTable.from_file(pricing_path)
+    pricing = PricingTable.from_file(pricing_file) if pricing_file else PricingTable.from_plan(plan)
     records = list(state["slots"].values())
     for record in records:
         if record.get("trialResultPath"):
