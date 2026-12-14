@@ -391,7 +391,12 @@ mod tests {
             assert_eq!(base.matches("## Turn 控制").count(), 1);
             assert!(base.contains("进度文本不会触发下一 Step"));
             assert!(base.contains("在当前 Step 发起实际需要的工具调用"));
-            assert!(base.contains("直接结束本次模型响应，不发出任何工具调用"));
+            let waiting = base
+                .lines()
+                .find(|line| line.contains("**自动等待**"))
+                .expect("native automatic wait instructions");
+            assert!(waiting.contains("结束本次响应，无需工具调用"));
+            assert!(waiting.contains("结果到达后自动继续推理"));
             assert!(base.contains("`return_control_now` 不是等待"));
             assert!(!base.contains("`end_turn`"));
         }
