@@ -245,7 +245,7 @@ impl PendingNativeDelivery {
         );
         match (&self.kind, &self.source) {
             (
-                PendingNativeDeliveryKind::ParentReport,
+                PendingNativeDeliveryKind::ParentReport | PendingNativeDeliveryKind::ReviewDecision,
                 PendingNativeDeliverySource::Terminal {
                     child_id,
                     terminal_sequence,
@@ -253,44 +253,24 @@ impl PendingNativeDelivery {
             ) => {
                 let report: ParentReportIdentity =
                     serde_json::from_str(self.message.payload.content())?;
-                ensure!(
-                    !child_id.is_empty()
-                        && *terminal_sequence > 0
-                        && crate::studio::agent_close::terminal_report_matches(
-                            &self.message,
-                            child_id,
-                            *terminal_sequence,
-                        )
-                        && self.message.source_id == format!("studio.child:{child_id}")
-                        && report.child_id == *child_id
-                        && report.commit_sequence == *terminal_sequence,
-                    "parent report pending identity mismatch"
-                );
-            }
-            (
-                PendingNativeDeliveryKind::ReviewDecision,
-                PendingNativeDeliverySource::Terminal {
-                    child_id,
-                    terminal_sequence,
-                },
-            ) => {
-                let report: ParentReportIdentity =
-                    serde_json::from_str(self.message.payload.content())?;
-                ensure!(
-                    !child_id.is_empty()
-                        && *terminal_sequence > 0
-                        && crate::studio::agent_close::terminal_report_matches(
-                            &self.message,
-                            child_id,
-                            *terminal_sequence,
-                        )
-                        && self.message.source_id == format!("studio.child:{child_id}")
-                        && report.child_id == *child_id
-                        && report.commit_sequence == *terminal_sequence
-                        && report.review.is_some()
-                        && !self.wake,
-                    "review decision pending identity mismatch"
-                );
+                let matches_report = !child_id.is_empty()
+                    && *terminal_sequence > 0
+                    && crate::studio::agent_close::terminal_report_matches(
+                        &self.message,
+                        child_id,
+                        *terminal_sequence,
+                    )
+                    && self.message.source_id == format!("studio.child:{child_id}")
+                    && report.child_id == *child_id
+                    && report.commit_sequence == *terminal_sequence;
+                if self.is_review_decision() {
+                    ensure!(
+                        matches_report && report.review.is_some() && !self.wake,
+                        "review decision pending identity mismatch"
+                    );
+                } else {
+                    ensure!(matches_report, "parent report pending identity mismatch");
+                }
             }
             (
                 PendingNativeDeliveryKind::ReviewException,

@@ -1019,11 +1019,23 @@ impl StudioThreadFactory {
                 remote_binding.clone(),
             )
             .map_err(|error| resource_error("resolve Thread MCP servers", error))?;
-        match preparation {
+        let existing = match preparation {
             CatalogPreparation::Initial => {
                 self.shutdown_thread_mcp(thread_id)
                     .await
                     .map_err(|error| resource_error("close previous member MCP", error))?;
+                None
+            }
+            CatalogPreparation::Refresh { .. } => self.mcp_owner(thread_id),
+        };
+        let owner = match existing {
+            Some(owner) => {
+                // Adopt desired inputs under command_lock in prepare_required. Updating
+                // here could associate an in-flight reconnect with the wrong generation.
+                owner.request_settings_reconcile(settings_revision);
+                owner
+            }
+            None => {
                 let resources = self
                     .resource_scope(thread_id)
                     .ok_or(ThreadAssemblyError::Closed)?;
@@ -1040,105 +1052,54 @@ impl StudioThreadFactory {
                     resolved.servers.clone(),
                 );
                 self.publish_mcp_owner(&owner, &resources.mcp, settings_revision);
-
-                match owner
-                    .prepare_required(
-                        resolved.servers,
-                        Some(resolved.authorization.clone()),
-                        remote_binding,
-                        cancellation,
-                    )
-                    .await
-                {
-                    Ok(lease) => {
-                        self.ensure_mcp_authorization(&owner, &resolved.authorization)
-                            .map_err(|error| {
-                                resource_error("check Thread MCP authorization", error)
-                            })?;
-                        Ok(lease)
-                    }
-                    Err(setup) => {
-                        if let Err(cleanup) = self.shutdown_thread_mcp(thread_id).await {
-                            return Err(ThreadAssemblyError::Cleanup {
-                                id: thread_id.into(),
-                                setup: Box::new(setup),
-                                cleanup: Box::new(resource_error(
-                                    "close failed member MCP",
-                                    cleanup,
-                                )),
-                            });
-                        }
-                        Err(setup)
-                    }
-                }
+                owner
             }
-            CatalogPreparation::Refresh { .. } => {
-                let existing = self.mcp_owner(thread_id);
-                let owner = match existing {
-                    Some(owner) => {
-                        owner.request_settings_reconcile(settings_revision);
-                        // Desired inputs are adopted under command_lock in prepare_required.
-                        // Updating them here can make an in-flight reconnect mistake the
-                        // old worker generation for the newly committed configuration.
-                        owner
-                    }
-                    None => {
-                        let resources = self
-                            .resource_scope(thread_id)
-                            .ok_or(ThreadAssemblyError::Closed)?;
-                        let owner = ThreadMcpOwner::new(
-                            OwnerMembership::native(
-                                thread_id.to_owned(),
-                                lifetime.clone(),
-                                self.mcp_index.observation(thread_id),
-                            ),
-                            scope,
-                            workspace.root().to_path_buf(),
-                            remote_binding.clone(),
-                            McpRuntime::new(self.services.mcp_connector.clone()).handle(),
-                            resolved.servers.clone(),
-                        );
-                        self.publish_mcp_owner(&owner, &resources.mcp, settings_revision);
-                        owner
-                    }
-                };
-                if owner.cancellation().is_cancelled() || cancellation.is_cancelled() {
-                    return Err(any_agent::thread::ThreadError::Cancelled.into());
-                }
-                if owner.matches_servers(&resolved.servers)
-                    && owner.matches_remote(remote_binding.as_ref())
-                {
-                    owner.preparation_error()?;
-                    let lease = self
-                        .acquire_mcp_owner_lease(&owner)
-                        .await
-                        .map_err(|error| {
-                            resource_error("acquire refreshed Thread MCP lease", error)
-                        })?;
-                    tracing::debug!(target: "thread_preparation", thread_id,
-                        stage = "mcp_current_lease", tools = lease.tools().len(), "completed");
-                    return Ok(lease);
-                }
-                match owner
-                    .prepare_required(
-                        resolved.servers,
-                        Some(resolved.authorization.clone()),
-                        remote_binding,
-                        cancellation,
-                    )
+        };
+        if matches!(preparation, CatalogPreparation::Refresh { .. }) {
+            if owner.cancellation().is_cancelled() || cancellation.is_cancelled() {
+                return Err(any_agent::thread::ThreadError::Cancelled.into());
+            }
+            if owner.matches_servers(&resolved.servers)
+                && owner.matches_remote(remote_binding.as_ref())
+            {
+                owner.preparation_error()?;
+                let lease = self
+                    .acquire_mcp_owner_lease(&owner)
                     .await
-                {
-                    Ok(lease) => {
-                        self.ensure_mcp_authorization(&owner, &resolved.authorization)
-                            .map_err(|error| {
-                                resource_error("check Thread MCP authorization", error)
-                            })?;
-                        Ok(lease)
-                    }
-                    Err(error) => Err(error),
-                }
+                    .map_err(|error| resource_error("acquire refreshed Thread MCP lease", error))?;
+                tracing::debug!(target: "thread_preparation", thread_id,
+                        stage = "mcp_current_lease", tools = lease.tools().len(), "completed");
+                return Ok(lease);
             }
         }
+
+        let lease = match owner
+            .prepare_required(
+                resolved.servers,
+                Some(resolved.authorization.clone()),
+                remote_binding,
+                cancellation,
+            )
+            .await
+        {
+            Ok(lease) => lease,
+            Err(setup) => {
+                // Refresh retains the owner for reconciliation after a failed attempt.
+                if matches!(preparation, CatalogPreparation::Initial)
+                    && let Err(cleanup) = self.shutdown_thread_mcp(thread_id).await
+                {
+                    return Err(ThreadAssemblyError::Cleanup {
+                        id: thread_id.into(),
+                        setup: Box::new(setup),
+                        cleanup: Box::new(resource_error("close failed member MCP", cleanup)),
+                    });
+                }
+                return Err(setup);
+            }
+        };
+        self.ensure_mcp_authorization(&owner, &resolved.authorization)
+            .map_err(|error| resource_error("check Thread MCP authorization", error))?;
+        Ok(lease)
     }
 
     pub(crate) fn subscribe_thread_mcp(

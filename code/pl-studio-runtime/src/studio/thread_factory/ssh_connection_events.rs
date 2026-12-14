@@ -19,7 +19,6 @@ pub(super) async fn run_ssh_connection_observer(
     cancel: CancellationToken,
 ) {
     let mut had_ready = matches!(&*rx.borrow(), SshConnectionState::Ready { .. });
-    let mut disconnected_after_ready = false;
     let observer_id = uuid::Uuid::new_v4().simple().to_string();
     let mut incident_ordinal: u64 = 0;
     let mut event_ordinal: u64 = 0;
@@ -29,98 +28,66 @@ pub(super) async fn run_ssh_connection_observer(
         tokio::select! {
             () = cancel.cancelled() => break,
             changed = rx.changed() => {
-                if changed.is_err() {
+                if changed.is_err() || cancel.is_cancelled() {
                     break;
-                }
-                if cancel.is_cancelled() {
-                    break;
-                }
-                let state = rx.borrow_and_update().clone();
-                match state {
-                    SshConnectionState::Ready { .. } => {
-                        if disconnected_after_ready {
-                            event_ordinal += 1;
-                            let entity_id = format!("conn:ssh:{observer_id}:{incident_ordinal}");
-                            let mut data = serde_json::Map::new();
-                            data.insert("state".into(), serde_json::json!("reconnected"));
-                            data.insert("scope".into(), serde_json::json!("ssh"));
-                            data.insert("target".into(), serde_json::json!(ssh_alias));
-                            if let Some(started) = disconnected_at.take() {
-                                let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                                data.insert("durationMs".into(), serde_json::json!(ms));
-                            }
-                            append_ssh_event(
-                                &history,
-                                &resources,
-                                &observer_id,
-                                event_ordinal,
-                                entity_id,
-                                HistoryEventKind::ConnectionReconnected,
-                                serde_json::Value::Object(data),
-                            )
-                            .await;
-                            disconnected_after_ready = false;
-                        }
-                        had_ready = true;
-                    }
-                    SshConnectionState::Disconnected => {
-                        if had_ready && !disconnected_after_ready {
-                            incident_ordinal += 1;
-                            event_ordinal += 1;
-                            disconnected_at = Some(std::time::Instant::now());
-                            let entity_id = format!("conn:ssh:{observer_id}:{incident_ordinal}");
-                            let data = serde_json::json!({
-                                "state": "disconnected",
-                                "scope": "ssh",
-                                "target": ssh_alias,
-                                "recoverable": true,
-                                "reasonKind": "sshDisconnected",
-                            });
-                            append_ssh_event(
-                                &history,
-                                &resources,
-                                &observer_id,
-                                event_ordinal,
-                                entity_id,
-                                HistoryEventKind::ConnectionDisconnected,
-                                data,
-                            )
-                            .await;
-                            disconnected_after_ready = true;
-                        }
-                    }
-                    SshConnectionState::Failed { code, message } => {
-                        if had_ready && !disconnected_after_ready {
-                            incident_ordinal += 1;
-                            event_ordinal += 1;
-                            disconnected_at = Some(std::time::Instant::now());
-                            let entity_id = format!("conn:ssh:{observer_id}:{incident_ordinal}");
-                            let data = serde_json::json!({
-                                "state": "disconnected",
-                                "scope": "ssh",
-                                "target": ssh_alias,
-                                "recoverable": true,
-                                "reasonKind": if code == "sshDisconnected" { "sshDisconnected" } else { "sshConnectionFailed" },
-                                "code": code,
-                                "reason": message,
-                            });
-                            append_ssh_event(
-                                &history,
-                                &resources,
-                                &observer_id,
-                                event_ordinal,
-                                entity_id,
-                                HistoryEventKind::ConnectionDisconnected,
-                                data,
-                            )
-                            .await;
-                            disconnected_after_ready = true;
-                        }
-                    }
-                    SshConnectionState::Connecting | SshConnectionState::Closing => {}
                 }
             }
         }
+        let state = rx.borrow_and_update().clone();
+        let (kind, data) = match state {
+            SshConnectionState::Ready { .. } => {
+                had_ready = true;
+                let Some(started) = disconnected_at.take() else {
+                    continue;
+                };
+                let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                (
+                    HistoryEventKind::ConnectionReconnected,
+                    serde_json::json!({
+                        "state": "reconnected",
+                        "scope": "ssh",
+                        "target": ssh_alias,
+                        "durationMs": ms,
+                    }),
+                )
+            }
+            SshConnectionState::Disconnected | SshConnectionState::Failed { .. } => {
+                // Only the first loss after Ready opens an incident. Subsequent failures
+                // keep its original cause and start time until the next Ready.
+                if !had_ready || disconnected_at.is_some() {
+                    continue;
+                }
+                incident_ordinal += 1;
+                disconnected_at = Some(std::time::Instant::now());
+                let mut data = serde_json::json!({
+                    "state": "disconnected",
+                    "scope": "ssh",
+                    "target": ssh_alias,
+                    "recoverable": true,
+                    "reasonKind": "sshDisconnected",
+                });
+                if let SshConnectionState::Failed { code, message } = state {
+                    if code != "sshDisconnected" {
+                        data["reasonKind"] = serde_json::json!("sshConnectionFailed");
+                    }
+                    data["code"] = serde_json::json!(code);
+                    data["reason"] = serde_json::json!(message);
+                }
+                (HistoryEventKind::ConnectionDisconnected, data)
+            }
+            SshConnectionState::Connecting | SshConnectionState::Closing => continue,
+        };
+        event_ordinal += 1;
+        append_ssh_event(
+            &history,
+            &resources,
+            &observer_id,
+            event_ordinal,
+            format!("conn:ssh:{observer_id}:{incident_ordinal}"),
+            kind,
+            data,
+        )
+        .await;
     }
 }
 

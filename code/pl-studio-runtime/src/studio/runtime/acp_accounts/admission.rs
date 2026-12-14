@@ -623,69 +623,40 @@ impl AcpAccountInner {
                 false,
             ));
         }
-        let replay = match registry
-            .accepted
-            .check_or_replay(&request.operation_id, &intent)
-        {
-            Ok(LedgerCheck::Fresh) => None,
-            Ok(LedgerCheck::Replay(recorded)) => Some(recorded),
-            Err(error) => return Err(ledger_rejection(error)),
-        };
-        if let Some(recorded) = replay {
-            let Some(slot) = registry.slots.get(&request.account_id) else {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            };
-            if slot.retired {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            }
-            if slot.revision != recorded.connection_revision {
-                return Err(acp_error(
-                    StudioErrorCode::StaleRevision,
-                    "ACP 接入的连接身份已变化，请重新检查",
-                    false,
-                ));
-            }
-            // 同一意图重试：返回当前 canonical 快照，不再产生任何副作用。
-            let snapshot = registry.snapshot();
-            drop(registry);
-            return Ok(AcpAccountAcceptance {
-                snapshot,
-                changed: false,
-            });
-        }
-        if !background && let Err(error) = registry.accepted.ensure_capacity() {
-            return Err(ledger_rejection(error));
+        let replay = matches!(
+            registry
+                .accepted
+                .check_or_replay(&request.operation_id, &intent)
+                .map_err(ledger_rejection)?,
+            LedgerCheck::Replay(_)
+        );
+        if !replay && !background {
+            registry
+                .accepted
+                .ensure_capacity()
+                .map_err(ledger_rejection)?;
         }
 
         let (connection_revision, busy) = {
-            let Some(slot) = registry.slots.get(&request.account_id) else {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            };
-            if slot.retired {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            }
-            if slot.identity != identity || slot.revision != request.expected_connection_revision {
+            let slot = registry
+                .slots
+                .get(&request.account_id)
+                .filter(|slot| !slot.retired)
+                .ok_or_else(|| acp_error(StudioErrorCode::NotFound, "ACP 接入不存在", false))?;
+            // The ledger already matched the entire intent, including its connection revision.
+            if slot.revision != intent.connection_revision || (!replay && slot.identity != identity)
+            {
                 return Err(acp_error(
                     StudioErrorCode::StaleRevision,
                     "ACP 接入的连接身份已变化，请重新检查",
                     false,
                 ));
+            }
+            if replay {
+                return Ok(AcpAccountAcceptance {
+                    snapshot: registry.snapshot(),
+                    changed: false,
+                });
             }
             if let Some(force) = configuration_refresh
                 && (slot.operation.is_some()

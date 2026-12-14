@@ -90,25 +90,13 @@ mod tests {
     }
 
     fn observation_assignment() -> SessionAssignment {
-        use futures::FutureExt;
-        SessionAssignment::observation(
-            |_, _, _| {},
-            |_, _| async { Ok(()) }.boxed(),
-            None,
-            |_, _, _| async { Ok(()) }.boxed(),
-            |_| async { Ok(()) }.boxed(),
-        )
+        SessionAssignment::Observation(Arc::new(
+            crate::session::observation::ObservationCallbacks::default(),
+        ))
     }
 
     fn install_observation(session: &SessionRuntime) -> Result<(), ThreadAssemblyError> {
-        use futures::FutureExt;
-        session.observe_assembly(
-            |_, _, _| {},
-            |_, _| async { Ok(()) }.boxed(),
-            None,
-            |_, _, _| async { Ok(()) }.boxed(),
-            |_| async { Ok(()) }.boxed(),
-        )
+        session.observe_assembly(Default::default())
     }
 
     #[test]

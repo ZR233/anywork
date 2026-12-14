@@ -485,17 +485,6 @@ impl crate::studio::runtime::AccountServices {
             .config_runtime
             .update_with_effective(None, |desired, effective| {
                 let mut config = desired.clone();
-                let route_validation_config = if matches!(
-                    &update,
-                    SettingsFieldUpdate::ModeModel { .. }
-                        | SettingsFieldUpdate::ModeReasoningEffort { .. }
-                        | SettingsFieldUpdate::RoleModel { .. }
-                        | SettingsFieldUpdate::RoleReasoningEffort { .. }
-                ) {
-                    effective
-                } else {
-                    &config
-                };
                 match update {
                     SettingsFieldUpdate::DelegationMode { value } => {
                         config.delegation.mode = value;
@@ -616,106 +605,32 @@ impl crate::studio::runtime::AccountServices {
                         mode_id,
                         account_id,
                         model_id,
-                    } => {
-                        let mode = ThreadModeId::new(mode_id.trim().to_string())
-                            .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
-                        let effort = config
-                            .mode_model_routes
-                            .get(&mode)
-                            .filter(|route| {
-                                route.account_id.as_str() == account_id.trim()
-                                    && route.model_id == model_id.trim()
-                            })
-                            .and_then(|route| route.effort.as_ref().map(|value| value.as_str()));
-                        let route = validated_route(
-                            route_validation_config,
-                            &format!("Thread Mode {mode}"),
-                            &account_id,
-                            &model_id,
-                            effort,
-                        )
-                        .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
-                        config.mode_model_routes.insert(mode, route);
+                    } => RouteEdit::Model {
+                        account_id,
+                        model_id,
                     }
+                    .apply_mode(&mut config, effective, &mode_id)?,
                     SettingsFieldUpdate::ModeReasoningEffort { mode_id, effort } => {
-                        let mode = ThreadModeId::new(mode_id.trim().to_string())
-                            .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
-                        let current =
-                            config
-                                .mode_model_routes
-                                .get(&mode)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    crate::PureError::ConfigError(format!(
-                                        "Thread Mode {mode} has no model route"
-                                    ))
-                                })?;
-                        let route = validated_route(
-                            route_validation_config,
-                            &format!("Thread Mode {mode}"),
-                            current.account_id.as_str(),
-                            &current.model_id,
-                            effort.as_deref(),
-                        )
-                        .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
-                        config.mode_model_routes.insert(mode, route);
+                        RouteEdit::Effort(effort).apply_mode(&mut config, effective, &mode_id)?
                     }
                     SettingsFieldUpdate::RoleModel {
                         role,
                         account_id,
                         model_id,
-                    } => {
-                        let role_key = role.trim();
-                        if role_key == crate::config::ROOT_AGENT_ROUTE_KEY {
-                            return Err(crate::PureError::ConfigError(
-                                "planner is a root identity, not a configurable child model role"
-                                    .to_string(),
-                            ));
-                        }
-                        let role_id = crate::AgentRoleId::new(role_key.to_string())?;
-                        let current = crate::config::effective_system_profile_route(
-                            &config,
-                            role_key,
-                            builtin_agents.as_ref(),
-                        )?;
-                        let effort = (current.account_id.as_str() == account_id.trim()
-                            && current.model_id == model_id.trim())
-                        .then(|| current.effort.as_ref().map(|value| value.as_str()))
-                        .flatten();
-                        let route = validated_route(
-                            route_validation_config,
-                            &format!("role {role_key}"),
-                            &account_id,
-                            &model_id,
-                            effort,
-                        )
-                        .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
-                        config.models.routes.insert(role_id, route);
+                    } => RouteEdit::Model {
+                        account_id,
+                        model_id,
                     }
-                    SettingsFieldUpdate::RoleReasoningEffort { role, effort } => {
-                        let role_key = role.trim();
-                        if role_key == crate::config::ROOT_AGENT_ROUTE_KEY {
-                            return Err(crate::PureError::ConfigError(
-                                "planner is a root identity, not a configurable child model role"
-                                    .to_string(),
-                            ));
-                        }
-                        let role_id = crate::AgentRoleId::new(role_key.to_string())?;
-                        let current = crate::config::effective_system_profile_route(
-                            &config,
-                            role_key,
-                            builtin_agents.as_ref(),
-                        )?;
-                        let route = validated_route(
-                            route_validation_config,
-                            &format!("role {role_key}"),
-                            current.account_id.as_str(),
-                            &current.model_id,
-                            effort.as_deref(),
-                        )
-                        .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
-                        config.models.routes.insert(role_id, route);
-                    }
+                    .apply_role(
+                        &mut config,
+                        effective,
+                        &role,
+                        builtin_agents.as_ref(),
+                    )?,
+                    SettingsFieldUpdate::RoleReasoningEffort { role, effort } => RouteEdit::Effort(
+                        effort,
+                    )
+                    .apply_role(&mut config, effective, &role, builtin_agents.as_ref())?,
                 }
                 config.validate_declarations(|| {
                     crate::config::system_profile_ids(builtin_agents.as_ref())
@@ -764,6 +679,90 @@ fn update_web_search_location(
     update(location);
     if location.is_empty() {
         config.web_search.location = None;
+    }
+}
+
+enum RouteEdit {
+    Model {
+        account_id: String,
+        model_id: String,
+    },
+    Effort(Option<String>),
+}
+
+impl RouteEdit {
+    fn apply_mode(
+        self,
+        config: &mut crate::StudioConfig,
+        effective: &crate::StudioConfig,
+        id: &str,
+    ) -> crate::Result<()> {
+        let mode = ThreadModeId::new(id.trim().to_string())
+            .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
+        let route = self.resolve(
+            effective,
+            &format!("Thread Mode {mode}"),
+            config.mode_model_routes.get(&mode),
+        )?;
+        config.mode_model_routes.insert(mode, route);
+        Ok(())
+    }
+
+    fn apply_role(
+        self,
+        config: &mut crate::StudioConfig,
+        effective: &crate::StudioConfig,
+        role: &str,
+        builtin_agents: &dyn crate::config::AgentDefinitionCatalog,
+    ) -> crate::Result<()> {
+        let key = role.trim();
+        if key == crate::config::ROOT_AGENT_ROUTE_KEY {
+            return Err(crate::PureError::ConfigError(
+                "planner is a root identity, not a configurable child model role".to_string(),
+            ));
+        }
+        let id = crate::AgentRoleId::new(key.to_string())?;
+        let current = crate::config::effective_system_profile_route(config, key, builtin_agents)?;
+        let route = self.resolve(effective, &format!("role {key}"), Some(&current))?;
+        config.models.routes.insert(id, route);
+        Ok(())
+    }
+
+    // Keep the desired route's effort only for the same account and model.
+    // Validate against the effective catalog from this configuration transaction.
+    fn resolve(
+        self,
+        effective: &crate::StudioConfig,
+        subject: &str,
+        current: Option<&ModelRouteConfig>,
+    ) -> crate::Result<ModelRouteConfig> {
+        let (account, model, effort) = match &self {
+            Self::Model {
+                account_id,
+                model_id,
+            } => {
+                let effort = current
+                    .filter(|route| {
+                        route.account_id.as_str() == account_id.trim()
+                            && route.model_id == model_id.trim()
+                    })
+                    .and_then(|route| route.effort.as_ref())
+                    .map(|value| value.as_str());
+                (account_id.as_str(), model_id.as_str(), effort)
+            }
+            Self::Effort(effort) => {
+                let route = current.ok_or_else(|| {
+                    crate::PureError::ConfigError(format!("{subject} has no model route"))
+                })?;
+                (
+                    route.account_id.as_str(),
+                    route.model_id.as_str(),
+                    effort.as_deref(),
+                )
+            }
+        };
+        validated_route(effective, subject, account, model, effort)
+            .map_err(|error| crate::PureError::ConfigError(error.to_string()))
     }
 }
 

@@ -44,10 +44,6 @@ pub(crate) enum ParentReportAcknowledgement {
     Proven,
 }
 
-/// Current terminal fact published by the existing observation owner. No storage callback.
-#[cfg(test)]
-pub(crate) type CurrentTurnLookup = dyn Fn(&str) -> Option<Arc<crate::Turn>> + Send + Sync;
-
 /// Outcome of matching a delivery against the current owner's accepted identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DeliveryDisposition {
@@ -59,147 +55,44 @@ pub(crate) enum DeliveryDisposition {
     New,
 }
 #[cfg(test)]
-#[derive(Clone)]
-pub(crate) struct ObservationCallbacks {
-    observe: Arc<Observe>,
-    drain: Arc<Drain>,
-    current_turn: Option<Arc<CurrentTurnLookup>>,
-    before_close: Arc<BeforeClose>,
-    synchronize: Arc<Synchronize>,
+pub(super) struct ObservationCallbacks {
+    pub(super) observe: Arc<Observe>,
+    pub(super) drain: Arc<Drain>,
+    pub(super) before_close: Arc<BeforeClose>,
+    pub(super) synchronize: Arc<Synchronize>,
 }
+
+#[cfg(test)]
+impl Default for ObservationCallbacks {
+    fn default() -> Self {
+        Self {
+            observe: Arc::new(|_, _, _| {}),
+            drain: Arc::new(|_, _| Box::pin(async { Ok(()) })),
+            before_close: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
+            synchronize: Arc::new(|_| Box::pin(async { Ok(()) })),
+        }
+    }
+}
+
 #[cfg(test)]
 impl std::fmt::Debug for ObservationCallbacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ObservationCallbacks")
     }
 }
-#[cfg(test)]
-impl ObservationCallbacks {
-    pub(crate) fn from_callbacks(
-        observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
-        + Send
-        + Sync
-        + 'static,
-        drain: impl Fn(
-            String,
-            ClosePurpose,
-        ) -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-        current_turn: Option<Arc<CurrentTurnLookup>>,
-        before_close: impl Fn(
-            String,
-            AgentHost,
-            ClosePurpose,
-        )
-            -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-        synchronize: impl Fn(
-            String,
-        )
-            -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self {
-            observe: Arc::new(observe),
-            drain: Arc::new(drain),
-            current_turn,
-            before_close: Arc::new(before_close),
-            synchronize: Arc::new(synchronize),
-        }
-    }
-}
 impl super::SessionAssignment {
     pub(crate) fn native_delivery(delivery: WeakNativeDelivery) -> Self {
         Self::Observation(Arc::new(delivery))
     }
-
-    #[cfg(test)]
-    pub(crate) fn observation(
-        observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
-        + Send
-        + Sync
-        + 'static,
-        drain: impl Fn(
-            String,
-            ClosePurpose,
-        ) -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-        current_turn: Option<Arc<CurrentTurnLookup>>,
-        before_close: impl Fn(
-            String,
-            AgentHost,
-            ClosePurpose,
-        )
-            -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-        synchronize: impl Fn(
-            String,
-        )
-            -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self::Observation(Arc::new(ObservationCallbacks::from_callbacks(
-            observe,
-            drain,
-            current_turn,
-            before_close,
-            synchronize,
-        )))
-    }
 }
+
 impl SessionRuntime {
     #[cfg(test)]
-    pub(crate) fn observe_assembly(
+    pub(super) fn observe_assembly(
         &self,
-        observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
-        + Send
-        + Sync
-        + 'static,
-        drain: impl Fn(
-            String,
-            ClosePurpose,
-        ) -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-        current_turn: Option<Arc<CurrentTurnLookup>>,
-        before_close: impl Fn(
-            String,
-            AgentHost,
-            ClosePurpose,
-        )
-            -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
-        synchronize: impl Fn(
-            String,
-        )
-            -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
-        + Send
-        + Sync
-        + 'static,
+        callbacks: ObservationCallbacks,
     ) -> Result<(), ThreadAssemblyError> {
-        self.0
-            .install_observer_for_test(Arc::new(ObservationCallbacks::from_callbacks(
-                observe,
-                drain,
-                current_turn,
-                before_close,
-                synchronize,
-            )))
+        self.0.install_observer_for_test(Arc::new(callbacks))
     }
 
     pub(crate) fn publish_observation(&self, id: &str, thread: &AgentHost) {
@@ -386,7 +279,7 @@ impl NativeAssemblyObserver for ObservationCallbacks {
         Some((self.before_close)(id.to_owned(), thread.clone(), purpose))
     }
 
-    fn current_turn(&self, id: &str) -> Option<Arc<crate::Turn>> {
-        self.current_turn.as_ref()?(id)
+    fn current_turn(&self, _id: &str) -> Option<Arc<crate::Turn>> {
+        None
     }
 }

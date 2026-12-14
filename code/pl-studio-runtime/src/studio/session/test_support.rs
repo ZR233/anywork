@@ -338,8 +338,8 @@ impl Fixture {
         let fail_drain_after_writer = Arc::new(AtomicBool::new(false));
         let late_drain_fault = fail_drain_after_writer.clone();
         owner.set_child_factory(ResourceIo(closes.clone()))?;
-        owner.observe_assembly(
-            move |id, thread, _| {
+        owner.observe_assembly(crate::session::observation::ObservationCallbacks {
+            observe: Arc::new(move |id, thread, _| {
                 let projection = spawn_live_projection_for_thread(observing.clone(), &id);
                 let channel = observing
                     .product()
@@ -356,8 +356,8 @@ impl Fixture {
                         })),
                     },
                 );
-            },
-            move |id, _purpose| {
+            }),
+            drain: Arc::new(move |id, _purpose| {
                 let owners = draining.clone();
                 let fault = drain_fault.clone();
                 let late_fault = late_drain_fault.clone();
@@ -370,14 +370,13 @@ impl Fixture {
                     let fail_after_writer = id == "parent" && late_fault.load(Ordering::SeqCst);
                     drain(owners, id, fail_after_writer).await
                 })
-            },
-            None,
-            |_, _, _| Box::pin(async { Ok(()) }),
-            move |id| {
+            }),
+            synchronize: Arc::new(move |id| {
                 let owners = syncing.clone();
                 Box::pin(async move { barrier(owners, id).await })
-            },
-        )?;
+            }),
+            ..Default::default()
+        })?;
         Ok(Self {
             owner,
             store,

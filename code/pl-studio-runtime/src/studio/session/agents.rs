@@ -1961,17 +1961,14 @@ pub(crate) mod archive_tests {
         let observed = Arc::new(AtomicBool::new(false));
         let observed_child = observed.clone();
         owner
-            .observe_assembly(
-                move |id, _, _| {
+            .observe_assembly(crate::session::observation::ObservationCallbacks {
+                observe: Arc::new(move |id, _, _| {
                     if id != "root" {
                         observed_child.store(true, Ordering::SeqCst);
                     }
-                },
-                |_, _| Box::pin(async { Ok(()) }),
-                None,
-                |_, _, _| Box::pin(async { Ok(()) }),
-                |_| Box::pin(async { Ok(()) }),
-            )
+                }),
+                ..Default::default()
+            })
             .unwrap();
         owner.install_explicit_activation(crate::session::ThreadActivation::native_test(
             "root", None,
@@ -2717,15 +2714,7 @@ mod control_tests {
 
     async fn spawning_owner(path: &std::path::Path, wait_for_cancel: bool) -> SessionRuntime {
         let owner = SessionRuntime::default();
-        owner
-            .observe_assembly(
-                |_, _, _| {},
-                |_, _| Box::pin(async { Ok(()) }),
-                None,
-                |_, _, _| Box::pin(async { Ok(()) }),
-                |_| Box::pin(async { Ok(()) }),
-            )
-            .unwrap();
+        owner.observe_assembly(Default::default()).unwrap();
         owner
             .set_child_factory(PhysicalFactory {
                 owner: Arc::downgrade(&owner.0),

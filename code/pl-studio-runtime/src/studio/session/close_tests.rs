@@ -32,11 +32,8 @@ impl CloseControl {
         });
         let close = control.clone();
         owner
-            .observe_assembly(
-                |_, _, _| {},
-                |_, _| Box::pin(async { Ok(()) }),
-                None,
-                move |id, _, _| {
+            .observe_assembly(crate::session::observation::ObservationCallbacks {
+                before_close: Arc::new(move |id, _, _| {
                     let close = close.clone();
                     Box::pin(async move {
                         if id != close.id {
@@ -56,9 +53,9 @@ impl CloseControl {
                         }
                         Ok(())
                     })
-                },
-                |_| Box::pin(async { Ok(()) }),
-            )
+                }),
+                ..Default::default()
+            })
             .unwrap();
         control
     }
