@@ -117,3 +117,19 @@ def test_complete_archive_does_not_validate_reward_after_shutdown_failure(tmp_pa
     assert record["reward"] == 1
     assert not record["rewardValid"]
     assert "anywkInfrastructureError" in record["invalidReason"]
+
+
+@pytest.mark.parametrize("root", ["vendor/golden-model", "unexpected"])
+def test_autonomous_delegation_still_checks_main_model(tmp_path, archive, root):
+    events = [json.loads(line) for line in (archive / "events.jsonl").read_text().splitlines()]
+    for event in events:
+        if event["type"] == "inferenceFinished":
+            event["data"]["auxiliary"] = False
+    rewrite_events(archive, events)
+    path = trial_document(tmp_path, archive)
+    plan = {
+        "rewardKey": "reward", "automaticChildren": True, "accountId": "fixture",
+        "nativeModel": root, "effort": None,
+    }
+    record = read_trial(path, plan, {"variant": "B"})
+    assert ("fixedModelRouteMismatch" in record["invalidReason"]) == (root == "unexpected")

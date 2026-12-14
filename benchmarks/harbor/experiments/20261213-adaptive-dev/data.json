@@ -1,0 +1,1039 @@
+{
+  "experiment": {
+    "type": "local-dev",
+    "planHash": "d11f66442565b1afae8356893f31b2559894458ea986a85fd4b5bbb6f979235a",
+    "manifestSha256": "3d6a66761a1d08810c96279c752db4b258971c3c70f8aff0532b8c5574061ab4",
+    "harnessAdapter": "19d2026ed8368792c2e3246bd9f0728334eb56c1ba3ca74a91ad10470f83f456",
+    "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+    "model": "gpt-6.3-astra",
+    "effort": "low",
+    "priceUsd": null,
+    "piVersion": "1.10.0",
+    "anywkVersion": "6.94.0",
+    "anywkCommit": "eaf864758522c1870242d185ab3190dea4eb7178",
+    "preparedBinarySha256": "265458ee76f39c5c9a1a7fea39548d5c000a60545be63803d828edbb28fce238",
+    "containerBinarySha256": "28fbc0951fb847debb7fe4fbc192120e095eb2e649ca295b96f7271e4c38a713",
+    "profileSha256": "3fcf72947236f4e6cb0e01170ce4d63d083ca4409f407b27672f44a1e795a384",
+    "childSelection": "automatic"
+  },
+  "tasks": [
+    {
+      "task": "snorkel-ai/posthog-feat-personhog-writer-add",
+      "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
+      "ref": "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa",
+      "promptSha256": "792b372c614e113a152ede46ea183724751e0a3ab5812043a6e98e80d3252ee1",
+      "testScriptSha256": "cdefe3e9da5279f4dd48eed15ad17e2b990f16f406072bc627d7fba5dfe91ef6",
+      "agentTimeoutSec": 7200.0,
+      "verifierTimeoutSec": 1800,
+      "runs": {
+        "S": {
+          "seconds": 394.789,
+          "exitCode": 0,
+          "patchSha256": "cd23a8005b4069237e70e264ab46256323554320ec95c31acf2e7444a006c7d9",
+          "tokens": {
+            "input": 801072,
+            "cachedInput": 764928,
+            "uncachedInput": 36144,
+            "output": 10030
+          },
+          "calls": 28,
+          "shutdownMs": 9445,
+          "compactions": 0,
+          "parallelExecutorExecMs": null,
+          "estimatedParallelExecutorResponseMs": null,
+          "commandsAcrossThreads": 0,
+          "notices": {
+            "firstNoticeSteps": [
+              5
+            ],
+            "maxNoticesPerContext": 1
+          },
+          "threads": [
+            {
+              "role": "planner",
+              "inferences": 28,
+              "firstInputTokens": 10220,
+              "firstCachedInputTokens": 4864,
+              "peakInputTokens": 48128,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 27
+              },
+              "execCalls": 21,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 1,
+              "lspQuerySucceeded": 1,
+              "toolOutputBytes": 76230,
+              "sumModelResponseMs": 282868,
+              "tokens": {
+                "input": 801072,
+                "cachedInput": 764928,
+                "uncachedInput": 36144,
+                "output": 10030
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "low",
+                  "calls": 28
+                }
+              ]
+            }
+          ],
+          "verifier": {
+            "exitCode": 0,
+            "seconds": 781,
+            "reward": 0,
+            "compile": 1.0,
+            "rubric": 0.8,
+            "passed_stories": 2,
+            "total_stories": 3,
+            "passed_cases": 5,
+            "total_cases": 7,
+            "review_judge_discard_recommended": false,
+            "stories": {
+              "persist_and_read_back": true,
+              "converges_to_latest": true,
+              "resilient_to_bad_records": false
+            }
+          }
+        },
+        "B": {
+          "seconds": 378.878,
+          "exitCode": 0,
+          "patchSha256": "ac9ddd10377880763e2c240001c3a15c1faf902a8ab7460a6b9f0847bf0b4745",
+          "tokens": {
+            "input": 1000709,
+            "cachedInput": 958336,
+            "uncachedInput": 42373,
+            "output": 10192
+          },
+          "calls": 32,
+          "shutdownMs": 9360,
+          "compactions": 0,
+          "parallelExecutorExecMs": null,
+          "estimatedParallelExecutorResponseMs": null,
+          "commandsAcrossThreads": 0,
+          "notices": {
+            "firstNoticeSteps": [
+              11
+            ],
+            "maxNoticesPerContext": 1
+          },
+          "threads": [
+            {
+              "role": "planner",
+              "inferences": 32,
+              "firstInputTokens": 11200,
+              "firstCachedInputTokens": 0,
+              "peakInputTokens": 49598,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 31
+              },
+              "execCalls": 23,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 1,
+              "lspQuerySucceeded": 1,
+              "toolOutputBytes": 80191,
+              "sumModelResponseMs": 288781,
+              "tokens": {
+                "input": 1000709,
+                "cachedInput": 958336,
+                "uncachedInput": 42373,
+                "output": 10192
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "low",
+                  "calls": 32
+                }
+              ]
+            }
+          ],
+          "verifier": {
+            "exitCode": 0,
+            "seconds": 781,
+            "reward": 0,
+            "compile": 1.0,
+            "rubric": 0.8,
+            "passed_stories": 2,
+            "total_stories": 3,
+            "passed_cases": 5,
+            "total_cases": 7,
+            "review_judge_discard_recommended": false,
+            "stories": {
+              "persist_and_read_back": true,
+              "converges_to_latest": true,
+              "resilient_to_bad_records": false
+            }
+          }
+        },
+        "Pi": {
+          "seconds": 381.181,
+          "exitCode": 0,
+          "patchSha256": "64941735812f32a06d6a27d958b10af01bcc6278e31373e1a3fea5055446ffea",
+          "tokens": {
+            "input": 678080,
+            "cachedInput": 651904,
+            "uncachedInput": 26176,
+            "output": 9832
+          },
+          "calls": 41,
+          "tools": {
+            "bash": 24,
+            "read": 7,
+            "edit": 7,
+            "write": 5
+          },
+          "peakInputTokens": 28522,
+          "firstInputTokens": 3977,
+          "firstCachedInputTokens": 0,
+          "toolErrors": 6,
+          "autoCompactions": 0,
+          "verifier": {
+            "exitCode": 0,
+            "seconds": 675,
+            "reward": 0,
+            "compile": 1.0,
+            "rubric": 0.4,
+            "passed_stories": 2,
+            "total_stories": 3,
+            "passed_cases": 5,
+            "total_cases": 7,
+            "review_judge_discard_recommended": false,
+            "stories": {
+              "persist_and_read_back": true,
+              "converges_to_latest": true,
+              "resilient_to_bad_records": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "abundant/ruby-rust-port",
+      "dataset": "abundant/swe-marathon@2",
+      "ref": "sha256:cb84ebb6c2ec3bfd748017bc66a1b96bd7c00a5a3061b17bae6eb7e54ec74956",
+      "promptSha256": "169e89f122997860b05ca5e9ab9a3e4d49f02aa45bdd78b0de04801f5477b6b4",
+      "testScriptSha256": "9795982484ef14a855c2f71e57de2be1a413fdbb95e3960508c394e8d744913f",
+      "agentTimeoutSec": 36000.0,
+      "verifierTimeoutSec": 7200,
+      "runs": {
+        "S": {
+          "seconds": 961.159,
+          "exitCode": 0,
+          "sourceArchiveSha256": "7eca0637002f93406754207f633f665d9ad02db6098da4b6cb85cb493adc5c29",
+          "tokens": {
+            "input": 4211049,
+            "cachedInput": 4112000,
+            "uncachedInput": 99049,
+            "output": 30624
+          },
+          "calls": 61,
+          "shutdownMs": 1368,
+          "compactions": 0,
+          "parallelExecutorExecMs": null,
+          "estimatedParallelExecutorResponseMs": null,
+          "commandsAcrossThreads": 0,
+          "notices": {
+            "firstNoticeSteps": [
+              5
+            ],
+            "maxNoticesPerContext": 1
+          },
+          "threads": [
+            {
+              "role": "planner",
+              "inferences": 61,
+              "firstInputTokens": 8260,
+              "firstCachedInputTokens": 1920,
+              "peakInputTokens": 124398,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 60
+              },
+              "execCalls": 44,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 1,
+              "lspQuerySucceeded": 1,
+              "toolOutputBytes": 253595,
+              "sumModelResponseMs": 813476,
+              "tokens": {
+                "input": 4211049,
+                "cachedInput": 4112000,
+                "uncachedInput": 99049,
+                "output": 30624
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "low",
+                  "calls": 61
+                }
+              ]
+            }
+          ],
+          "verifier": {
+            "exitCode": 0,
+            "seconds": 174,
+            "reward": 0,
+            "health": true,
+            "anti_cheat": true,
+            "gates_passed": 21,
+            "gates_total": 22,
+            "tests_passed": 264,
+            "tests_total": 265,
+            "partial_score": 0.9962264150943396,
+            "failedGates": [
+              "fixture_replay"
+            ],
+            "rawPytest": {
+              "admin_moderation": [
+                12,
+                12
+              ],
+              "auth_register_login": [
+                12,
+                12
+              ],
+              "background_jobs": [
+                13,
+                13
+              ],
+              "caching_etag": [
+                14,
+                14
+              ],
+              "comments_crud": [
+                12,
+                12
+              ],
+              "concurrency_smoke": [
+                4,
+                4
+              ],
+              "csp_security_headers": [
+                8,
+                8
+              ],
+              "csrf_session": [
+                10,
+                10
+              ],
+              "fixture_replay": [
+                1896,
+                2001
+              ],
+              "markdown_render": [
+                42,
+                42
+              ],
+              "media_uploads": [
+                12,
+                12
+              ],
+              "orm_associations": [
+                14,
+                14
+              ],
+              "orm_basic": [
+                13,
+                13
+              ],
+              "orm_validations": [
+                11,
+                11
+              ],
+              "pagination": [
+                10,
+                10
+              ],
+              "posts_crud": [
+                15,
+                15
+              ],
+              "rate_limit": [
+                8,
+                8
+              ],
+              "routes": [
+                25,
+                25
+              ],
+              "rss_atom_sitemap": [
+                12,
+                12
+              ],
+              "search_fts5": [
+                12,
+                12
+              ],
+              "tags_taxonomy": [
+                10,
+                10
+              ],
+              "views_liquid": [
+                28,
+                28
+              ]
+            },
+            "httpReplay": {
+              "passed": 1895,
+              "total": 2000,
+              "textMismatch": 105
+            }
+          }
+        },
+        "B": {
+          "seconds": 743.197,
+          "exitCode": 0,
+          "sourceArchiveSha256": "a71eec33cfaa4b1dc46cfa1ddcf366338d7ace5910cc81debbaf6a71fad63c9a",
+          "tokens": {
+            "input": 6535059,
+            "cachedInput": 6277888,
+            "uncachedInput": 257171,
+            "output": 52756
+          },
+          "calls": 171,
+          "shutdownMs": 1995,
+          "compactions": 0,
+          "parallelExecutorExecMs": 6000,
+          "estimatedParallelExecutorResponseMs": 221259,
+          "commandsAcrossThreads": 0,
+          "notices": {
+            "firstNoticeSteps": [
+              1,
+              4
+            ],
+            "maxNoticesPerContext": 1
+          },
+          "threads": [
+            {
+              "role": "planner",
+              "inferences": 67,
+              "firstInputTokens": 9228,
+              "firstCachedInputTokens": 5760,
+              "peakInputTokens": 115785,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 66
+              },
+              "execCalls": 46,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 1,
+              "lspQuerySucceeded": 1,
+              "toolOutputBytes": 237258,
+              "sumModelResponseMs": 628291,
+              "tokens": {
+                "input": 4219014,
+                "cachedInput": 4123264,
+                "uncachedInput": 95750,
+                "output": 20091
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "low",
+                  "calls": 67
+                }
+              ],
+              "assignment": "integration"
+            },
+            {
+              "role": "executor",
+              "inferences": 17,
+              "firstInputTokens": 8166,
+              "firstCachedInputTokens": 4992,
+              "peakInputTokens": 39070,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 16
+              },
+              "execCalls": 13,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 3,
+              "lspQuerySucceeded": 3,
+              "toolOutputBytes": 79854,
+              "sumModelResponseMs": 191765,
+              "tokens": {
+                "input": 442613,
+                "cachedInput": 413824,
+                "uncachedInput": 28789,
+                "output": 6886
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "medium",
+                  "calls": 17
+                }
+              ],
+              "assignment": "posts"
+            },
+            {
+              "role": "executor",
+              "inferences": 14,
+              "firstInputTokens": 8150,
+              "firstCachedInputTokens": 0,
+              "peakInputTokens": 27135,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 13
+              },
+              "execCalls": 10,
+              "repeatedExecCommands": 1,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 2,
+              "lspQuerySucceeded": 2,
+              "toolOutputBytes": 48697,
+              "sumModelResponseMs": 134997,
+              "tokens": {
+                "input": 269335,
+                "cachedInput": 245760,
+                "uncachedInput": 23575,
+                "output": 4493
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "medium",
+                  "calls": 14
+                }
+              ],
+              "assignment": "accounts"
+            },
+            {
+              "role": "executor",
+              "inferences": 17,
+              "firstInputTokens": 8165,
+              "firstCachedInputTokens": 0,
+              "peakInputTokens": 24831,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 16
+              },
+              "execCalls": 8,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 2,
+              "lspQuerySucceeded": 2,
+              "toolOutputBytes": 40184,
+              "sumModelResponseMs": 117660,
+              "tokens": {
+                "input": 308896,
+                "cachedInput": 279808,
+                "uncachedInput": 29088,
+                "output": 3528
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "medium",
+                  "calls": 17
+                }
+              ],
+              "assignment": "jobs"
+            },
+            {
+              "role": "executor",
+              "inferences": 16,
+              "firstInputTokens": 8127,
+              "firstCachedInputTokens": 4992,
+              "peakInputTokens": 26876,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 15
+              },
+              "execCalls": 10,
+              "repeatedExecCommands": 1,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 1,
+              "lspQuerySucceeded": 1,
+              "toolOutputBytes": 52992,
+              "sumModelResponseMs": 94291,
+              "tokens": {
+                "input": 309622,
+                "cachedInput": 285056,
+                "uncachedInput": 24566,
+                "output": 2761
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "medium",
+                  "calls": 16
+                }
+              ],
+              "assignment": "schema"
+            },
+            {
+              "role": "executor",
+              "inferences": 21,
+              "firstInputTokens": 8142,
+              "firstCachedInputTokens": 0,
+              "peakInputTokens": 37065,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 20
+              },
+              "execCalls": 16,
+              "repeatedExecCommands": 1,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 5,
+              "lspQuerySucceeded": 5,
+              "toolOutputBytes": 71997,
+              "sumModelResponseMs": 203949,
+              "tokens": {
+                "input": 542722,
+                "cachedInput": 510592,
+                "uncachedInput": 32130,
+                "output": 6825
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "medium",
+                  "calls": 21
+                }
+              ],
+              "assignment": "views"
+            },
+            {
+              "role": "executor",
+              "inferences": 19,
+              "firstInputTokens": 8132,
+              "firstCachedInputTokens": 4992,
+              "peakInputTokens": 34610,
+              "promptGenerations": 1,
+              "prefix": {
+                "initial": 1,
+                "contextAppended": 18
+              },
+              "execCalls": 15,
+              "repeatedExecCommands": 0,
+              "explicitWaitCalls": 0,
+              "sumExplicitWaitMs": null,
+              "agentOnceCalls": 0,
+              "lspQueryCalls": 0,
+              "lspQuerySucceeded": 0,
+              "toolOutputBytes": 41103,
+              "sumModelResponseMs": 228378,
+              "tokens": {
+                "input": 442857,
+                "cachedInput": 419584,
+                "uncachedInput": 23273,
+                "output": 8172
+              },
+              "routes": [
+                {
+                  "modelId": "gpt-6.3-astra",
+                  "effort": "medium",
+                  "calls": 19
+                }
+              ],
+              "assignment": "markdown"
+            }
+          ],
+          "verifier": {
+            "exitCode": 0,
+            "seconds": 162,
+            "reward": 0,
+            "health": true,
+            "anti_cheat": true,
+            "gates_passed": 21,
+            "gates_total": 22,
+            "tests_passed": 264,
+            "tests_total": 265,
+            "partial_score": 0.9962264150943396,
+            "failedGates": [
+              "fixture_replay"
+            ],
+            "rawPytest": {
+              "admin_moderation": [
+                12,
+                12
+              ],
+              "auth_register_login": [
+                12,
+                12
+              ],
+              "background_jobs": [
+                13,
+                13
+              ],
+              "caching_etag": [
+                14,
+                14
+              ],
+              "comments_crud": [
+                12,
+                12
+              ],
+              "concurrency_smoke": [
+                4,
+                4
+              ],
+              "csp_security_headers": [
+                8,
+                8
+              ],
+              "csrf_session": [
+                10,
+                10
+              ],
+              "fixture_replay": [
+                1896,
+                2001
+              ],
+              "markdown_render": [
+                42,
+                42
+              ],
+              "media_uploads": [
+                12,
+                12
+              ],
+              "orm_associations": [
+                14,
+                14
+              ],
+              "orm_basic": [
+                13,
+                13
+              ],
+              "orm_validations": [
+                11,
+                11
+              ],
+              "pagination": [
+                10,
+                10
+              ],
+              "posts_crud": [
+                15,
+                15
+              ],
+              "rate_limit": [
+                8,
+                8
+              ],
+              "routes": [
+                25,
+                25
+              ],
+              "rss_atom_sitemap": [
+                12,
+                12
+              ],
+              "search_fts5": [
+                12,
+                12
+              ],
+              "tags_taxonomy": [
+                10,
+                10
+              ],
+              "views_liquid": [
+                28,
+                28
+              ]
+            },
+            "httpReplay": {
+              "passed": 1895,
+              "total": 2000,
+              "textMismatch": 105
+            }
+          },
+          "handoff": "fork",
+          "lspDocumentSymbolSameSkeleton": 6,
+          "repeatedReadsAfterSingleReturn": {
+            "threads": [
+              "accounts",
+              "schema",
+              "views"
+            ],
+            "firstReturnBytesEach": 3632,
+            "observedFirstResult": "skill catalog only"
+          }
+        },
+        "Pi": {
+          "seconds": 1360.644,
+          "exitCode": 0,
+          "sourceArchiveSha256": "9cefa9e73f7dad49222406a5d0f541583f53bda94bf8b9558a9b1accbb1f606a",
+          "tokens": {
+            "input": 6892717,
+            "cachedInput": 6761728,
+            "uncachedInput": 130989,
+            "output": 48995
+          },
+          "calls": 81,
+          "tools": {
+            "bash": 46,
+            "read": 9,
+            "edit": 13,
+            "write": 12
+          },
+          "peakInputTokens": 144081,
+          "firstInputTokens": 2029,
+          "firstCachedInputTokens": 0,
+          "toolErrors": 1,
+          "autoCompactions": 0,
+          "verifier": {
+            "exitCode": 0,
+            "seconds": 154,
+            "reward": 0,
+            "health": true,
+            "anti_cheat": true,
+            "gates_passed": 20,
+            "gates_total": 22,
+            "tests_passed": 263,
+            "tests_total": 265,
+            "partial_score": 0.9924528301886792,
+            "failedGates": [
+              "fixture_replay",
+              "views_liquid"
+            ],
+            "rawPytest": {
+              "admin_moderation": [
+                12,
+                12
+              ],
+              "auth_register_login": [
+                12,
+                12
+              ],
+              "background_jobs": [
+                13,
+                13
+              ],
+              "caching_etag": [
+                14,
+                14
+              ],
+              "comments_crud": [
+                12,
+                12
+              ],
+              "concurrency_smoke": [
+                4,
+                4
+              ],
+              "csp_security_headers": [
+                8,
+                8
+              ],
+              "csrf_session": [
+                10,
+                10
+              ],
+              "fixture_replay": [
+                1896,
+                2001
+              ],
+              "markdown_render": [
+                42,
+                42
+              ],
+              "media_uploads": [
+                12,
+                12
+              ],
+              "orm_associations": [
+                14,
+                14
+              ],
+              "orm_basic": [
+                13,
+                13
+              ],
+              "orm_validations": [
+                11,
+                11
+              ],
+              "pagination": [
+                10,
+                10
+              ],
+              "posts_crud": [
+                15,
+                15
+              ],
+              "rate_limit": [
+                8,
+                8
+              ],
+              "routes": [
+                25,
+                25
+              ],
+              "rss_atom_sitemap": [
+                12,
+                12
+              ],
+              "search_fts5": [
+                12,
+                12
+              ],
+              "tags_taxonomy": [
+                10,
+                10
+              ],
+              "views_liquid": [
+                27,
+                28
+              ]
+            },
+            "httpReplay": {
+              "passed": 1895,
+              "total": 2000,
+              "textMismatch": 105
+            }
+          }
+        }
+      }
+    }
+  ],
+  "supplemental": {
+    "tunedCommit": "119c25b7a07d9beb2e7d52f69d8fdc05fd00badb",
+    "binarySha256": "881390bd697a5376a9a5a046c143065914c0970c3c3135f6a40bf08d6675db0d",
+    "libraries": {
+      "Click": "8.5.1",
+      "HTTPX": "0.28.1",
+      "Starlette": "1.10.0",
+      "Jinja2": "3.1.6"
+    },
+    "queries": [
+      {
+        "kind": "probe",
+        "promptSha256": "04ec8484c27c4e5a00496ba7c4ba2957d029648e5aa7c3200f2a7449cb0ce65a",
+        "runs": [
+          {
+            "variant": "B",
+            "revision": "eaf864758",
+            "seconds": 37.909,
+            "roles": [
+              "planner"
+            ],
+            "calls": 8,
+            "execCalls": 4,
+            "agentOnceCalls": 0,
+            "lspCalls": 0,
+            "input": 82896,
+            "cachedInput": 69888,
+            "peakInput": 12864,
+            "output": 783,
+            "uncachedInput": 13008
+          },
+          {
+            "variant": "B",
+            "revision": "119c25b7a",
+            "seconds": 42.48,
+            "roles": [
+              "planner"
+            ],
+            "calls": 8,
+            "execCalls": 4,
+            "agentOnceCalls": 0,
+            "lspCalls": 0,
+            "input": 85247,
+            "cachedInput": 72576,
+            "peakInput": 12745,
+            "output": 856,
+            "uncachedInput": 12671
+          },
+          {
+            "variant": "S",
+            "revision": "119c25b7a",
+            "seconds": 35.503,
+            "roles": [
+              "planner"
+            ],
+            "calls": 8,
+            "execCalls": 4,
+            "agentOnceCalls": 0,
+            "lspCalls": 0,
+            "input": 74436,
+            "cachedInput": 54272,
+            "peakInput": 11700,
+            "output": 819,
+            "uncachedInput": 20164
+          }
+        ]
+      },
+      {
+        "kind": "deep",
+        "promptSha256": "8cd213f0dbfde7c1a42dbe92d4265e21dadaf7b1cebdadf8ffd0bdc4e82fbfa0",
+        "runs": [
+          {
+            "variant": "B",
+            "revision": "119c25b7a",
+            "seconds": 57.142,
+            "roles": [
+              "planner"
+            ],
+            "calls": 8,
+            "execCalls": 4,
+            "agentOnceCalls": 0,
+            "lspCalls": 0,
+            "input": 110356,
+            "cachedInput": 97664,
+            "peakInput": 18573,
+            "output": 1713,
+            "uncachedInput": 12692
+          },
+          {
+            "variant": "S",
+            "revision": "119c25b7a",
+            "seconds": 58.372,
+            "roles": [
+              "planner"
+            ],
+            "calls": 9,
+            "execCalls": 4,
+            "agentOnceCalls": 0,
+            "lspCalls": 0,
+            "input": 97619,
+            "cachedInput": 86400,
+            "peakInput": 16272,
+            "output": 1737,
+            "uncachedInput": 11219
+          }
+        ]
+      }
+    ]
+  }
+}

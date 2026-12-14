@@ -88,7 +88,7 @@ uv run --project integrations/harbor anywk-bench run \
 
 ### 直连参数模式与独立测 Codex
 
-开发阶段若仅做 **B 组固定模型** 或 **A/B（Codex vs Anywork）同模型对照**，可直接使用直连参数（底层映射到 `anywk exec --no-user-config`），无需手工编写 `base-config.toml`：
+开发阶段若仅做 **S/B 单模型对照** 或 **A/B（Codex vs Anywork）同模型对照**，可直接使用直连参数（底层映射到 `anywk exec --no-user-config`），无需手工编写 `base-config.toml`：
 
 ```sh
 # 1. 同次配对对比 Codex (A) 与 Anywork (B)（使用统一环境变量密钥与可选自定义地址）
@@ -127,6 +127,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --direct --provider deepseek --base-url https://api.deepseek.com/v1 \
   --api-key-env DEEPSEEK_API_KEY --model openai/deepseek-flash --effort low \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
+  --task-id snorkel-ai/posthog-feat-personhog-writer-add \
   --reward-key reward --attempts 1 \
   --variants A B --baseline-version 0.172.0 \
   --pricing-file benchmarks/harbor/pricing/reference-rates.json \
@@ -139,13 +140,35 @@ uv run --project integrations/harbor anywk-bench-summary \
 
 报告以官方 `reward` 为主指标，区分编译检查、行为验证和裁判分项。验证器未给出有效奖励时不作为零分。
 
-### 子智能体对照
+### 开发集 S/B 对照
 
-S 组与 B 组共用固定模型、任务、工具和二进制。S 额外向宿主传入 `--no-subagents`，回放时要求仅有一个根线程。在上面命令中将 `--variants A B --baseline-version 0.172.0` 改为 `--variants S B` 即可跳过 Codex。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对同一计划的所有原生组生效。二者均约束后续请求。
+[开发清单](manifests/dev.json)逐题冻结数据集版本与 SHA-256。默认每题 S/B 各一次，主模型推理强度 `low`。保留题面、资源和验题器，解题与验题分别计时。以下超时均以秒计。
 
-开发集按题包的官方时限执行。手动提前终止的探索实验单独记录。
+| 任务 | 数据集 | 解题 / 验题 | 语言服务入口 |
+| --- | --- | ---: | --- |
+| `snorkel-ai/posthog-feat-personhog-writer-add` | Senior SWE-Bench v2026.06.2 | 7200 / 1800 | `/repo/posthog/rust/Cargo.toml` |
+| `abundant/ruby-rust-port` | SWE-Marathon 修订 2 | 36000 / 7200 | `/app/rj-rust/Cargo.toml` |
 
-原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。按调用线程分别计算 `agent_once` 时长，`sumAgentOnceMs` 为逐次累加，`activeAgentOnceMs` 为至少一次调用进行中的总时长，`parallelAgentOnceMs` 为同时至少两次调用进行中的总时长。三者都包含派发与回收，不能等同于父线程等待时间或模型同时生成的时间。未调用、缺失时间或时间逆序时保留空值。
+S 额外传入 `--no-subagents` 并核对只有一个根线程。B 可自行选择直接实现、只读探索、并行实施或审查。两者使用相同的主模型、技能和工具环境，题面没有分工提示。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对所有原生组的后续请求生效。
+
+使用已有的 schema 37 配置，声明显式模型目录、模型能力、可用推理档位、计价与凭据环境变量。设置 `[delegation]` 下的 `mode = "automatic"` 后，开发集 B 可从该目录选择子模型。直连只有单一候选。以下示例需要实际存在的账号、可用模型和环境变量，省略 `--task-id` 即选两题。
+
+```sh
+uv run --project integrations/harbor anywk-bench prepare \
+  --binary target/release/anywk --base-config /evaluation/base-config.toml \
+  --suite dev --task-manifest integrations/harbor/manifests/dev.json \
+  --account astra --model openai/gpt-6.3-astra --effort low \
+  --env-name OPENAI_API_KEY --env-name DEEPSEEK_API_KEY \
+  --variants S B --cost-stop-usd 5 --output /evaluation/sb
+```
+
+`prepare` 只冻结计划。按上面的 `run` 与摘要命令执行。无可靠价格时费用保留未知，批量执行会暂停后续投放。提前中止的探索实验单列。按题比较原始奖励、解题时长和全树用量，同时检查 `collaboration.threads` 的主线程峰值输入、非辅助调用路由、提示前缀代次及 LSP 工具调用。工具成功不保证语义结果非空，多个线程存在也不能证明并行写入。
+
+原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。`parallelExecutorExecMs` 只统计至少两个不同执行者的命令同时在途的时长，不含主线程，可能包含编译锁等待。
+
+执行者可能同时生成代码，仅在落盘时短暂调用命令。`estimatedParallelExecutorResponseMs` 估算至少两个不同执行者同时等待模型响应的总时长，用非辅助请求的 `billingContext.startedAt`（整秒）与 `responseMillis` 求交叠，三方以上同时活跃只计一次。短请求存在取整误差。缺时间或无样本时返回空值。命令和模型请求的重叠均不能证明交付了独立功能，仍需核实实际产物。线程 `firstInputTokens` 和 `firstCachedInputTokens` 取最早的非辅助请求，可检查新线程启动开销。
+
+按调用线程分别计算 `agent_once` 时长，`sumAgentOnceMs` 为逐次累加，`activeAgentOnceMs` 为至少一次调用进行中的总时长，`parallelAgentOnceMs` 为同时至少两次调用进行中的总时长。三者都包含派发与回收，不能等同于父线程等待时间或模型同时生成的时间。未调用、缺失时间或时间逆序时保留空值。
 
 ### 发布历史报告与 GitHub Pages 图表
 
@@ -161,13 +184,13 @@ uv run --project integrations/harbor anywk-bench-publish \
 
 版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线单费用保留在 `baselineReportedCostUsd`，不按当前目录重新计价。其类别未经证明时 Standard/Actual 均未知，不进入主费用指标，也会触发未知费用停止投放。
 
-原生输入要求 `schema_version=36`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。B 将两种 mode 和已有角色路由统一到同一账号/模型/effort，并检查实际全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
+原生输入要求 `schema_version=37`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。固定模型 B 统一路由并检查全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
 
-`dev` 通过[开发清单](manifests/dev.json)固定 Senior SWE-Bench 版本和 PostHog 任务的 SHA-256。默认 A/B 各一次，推理强度 `low`。需要显式指定时使用 `--task-id snorkel-ai/posthog-feat-personhog-writer-add`。
+开发集和完整基准各自固定版本，任务筛选使用完整的组织与任务名。指定 `--task-id` 只下载和执行所选任务，计划仍核对整份清单。
 
 完整基准继续使用 `terminal-bench/terminal-bench@4.0.0`，通过 `--suite full --task-manifest integrations/harbor/manifests/full.json` 选择，默认每任务五次，保留官方任务资源和超时；不得将修改过的任务或开发子集称为官方完整成绩。完整基准需自行提供能长时运行的 Linux Docker 宿主，不安排 GitHub 工作流、定时任务或自动付费执行。
 
-四组为 A 外部成熟执行框架固定模型、B Anywork 全角色固定模型、C 自动选模冷启动、D 同配置与同一开发历史种子。D 必须提供具有真实提交的二进制构建声明及 `--history-seed`。需要相同比较约束时，不单独改变某组模型、effort、工具、技能或任务资源。
+完整基准四组为 A 外部成熟执行框架固定模型、B Anywork 全角色固定模型、C 自动选模冷启动、D 同配置与同一开发历史种子。D 必须提供具有真实提交的二进制构建声明及 `--history-seed`。需要相同比较约束时，不单独改变某组模型、effort、工具、技能或任务资源。
 
 每次只运行一个单 trial Harbor job：并发 1、独立 attempt 1、错误重试 0。执行前原子记录 started，结束写 terminal。重复执行同一 `run` 命令只继续未调度 slot，不覆盖已完成样本；started 无可信终态改记 interrupted/未知成本，停止自动投放，需人工核对旧任务。当前不提供自动补跑，补跑须用新计划保留原结果。费用阈值是完成后停止下一次投放的阈值，最后一次可能超额，不是模型账单硬上限。未知费用、清理失败或成功产物验证失败会停止后续投放。墙钟预算包含环境构建、安装、智能体、验证器与清理余量。
 

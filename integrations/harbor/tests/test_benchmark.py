@@ -235,22 +235,33 @@ POSTHOG = "snorkel-ai/posthog-feat-personhog-writer-add"
 POSTHOG_REF = "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa"
 
 
-def test_dev_preserves_package_prompt_and_limits_for_both_agents(tmp_path, monkeypatch):
-    package = TaskConfig(name=POSTHOG, ref=POSTHOG_REF)
+RUBY = "abundant/ruby-rust-port"
+RUBY_REF = "sha256:cb84ebb6c2ec3bfd748017bc66a1b96bd7c00a5a3061b17bae6eb7e54ec74956"
+
+
+@pytest.mark.parametrize("name,ref,workspace,cargo,timeout,verifier", [
+    (POSTHOG, POSTHOG_REF, "/repo/posthog", "rust/Cargo.toml", 7200, 1800),
+    (RUBY, RUBY_REF, "/app/rj-rust", "Cargo.toml", 36000, 7200),
+])
+def test_dev_preserves_package_prompt_and_limits_for_both_agents(
+    tmp_path, monkeypatch, name, ref, workspace, cargo, timeout, verifier
+):
+    package = TaskConfig(name=name, ref=ref)
     source = tmp_path / "source"
     shutil.copytree(ROOT / "fixtures/tasks/file-task", source)
     (source / "task.toml").write_text(
-        f'[task]\nname = "{POSTHOG}"\n[agent]\ntimeout_sec = 7200\n[verifier]\ntimeout_sec = 1800\n'
+        f'[task]\nname = "{name}"\n[agent]\ntimeout_sec = {timeout}\n[verifier]\ntimeout_sec = {verifier}\n'
     )
     prompt = "Keep the official task unchanged.\n"
     (source / "instruction.md").write_text(prompt)
 
     async def resolve(dataset):
-        assert (dataset.name, dataset.version) == (
-            "snorkel-ai/senior-swe-bench-v2026.06", "v2026.06.2"
-        )
-        assert dataset.task_names == [POSTHOG]
-        return [package]
+        if dataset.name == "abundant/swe-marathon":
+            assert dataset.version == "2" and dataset.task_names == [RUBY]
+            return [TaskConfig(name=RUBY, ref=RUBY_REF)]
+        assert dataset.name == "snorkel-ai/senior-swe-bench-v2026.06"
+        assert dataset.version == "v2026.06.2" and dataset.task_names == [POSTHOG]
+        return [TaskConfig(name=POSTHOG, ref=POSTHOG_REF)]
 
     monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
     cache = AsyncMock(return_value={package.get_task_id(): SimpleNamespace(path=source)})
@@ -261,21 +272,22 @@ def test_dev_preserves_package_prompt_and_limits_for_both_agents(tmp_path, monke
     output = tmp_path / "plan"
     main([
         "prepare", "--suite", "dev", "--task-manifest", str(ROOT / "manifests/dev.json"),
-        "--task-id", POSTHOG, "--binary", str(binary), "--direct", "--provider", "deepseek",
+        "--task-id", name, "--variants", "A", "B", "--binary", str(binary), "--direct", "--provider", "deepseek",
         "--model", "openai/deepseek-flash", "--baseline-version", "0.172.0",
         "--cost-stop-usd", "1", "--output", str(output),
     ])
     cache.assert_awaited_once_with([package])
     plan = json.loads((output / "plan.json").read_text())
     task, = plan["tasks"]
-    assert task["id"] == POSTHOG and task["source"]["ref"] == POSTHOG_REF
+    assert task["id"] == name and task["source"]["ref"] == ref
     assert (Path(task["path"]) / "instruction.md").read_text() == prompt
     environment = Path(task["path"]) / "environment"
     assert "rustup component add rust-analyzer rust-src" in (environment / "Dockerfile").read_text()
-    assert 'linkedProjects = ["rust/Cargo.toml"]' in (environment / "ra.toml").read_text()
+    assert f"COPY ra.toml {workspace}/.anywork/lsp/ra.toml" in (environment / "Dockerfile").read_text()
+    assert f'linkedProjects = ["{cargo}"]' in (environment / "ra.toml").read_text()
     assert not (source / "environment/ra.toml").exists()
-    assert task["agentTimeoutSec"] == task["taskConfig"]["agent"]["timeout_sec"] == 7200
-    assert task["taskConfig"]["verifier"]["timeout_sec"] == 1800
+    assert task["agentTimeoutSec"] == task["taskConfig"]["agent"]["timeout_sec"] == timeout
+    assert task["taskConfig"]["verifier"]["timeout_sec"] == verifier
     assert plan["rewardKeyExplicit"] and plan["rewardKey"] == "reward"
     assert [slot["variant"] for slot in plan["slots"]] == ["A", "B"]
     for slot in plan["slots"]:
@@ -311,3 +323,45 @@ async def test_full_keeps_all_terminal_bench_packages_in_stable_order(monkeypatc
 
     monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
     assert await dataset_tasks(manifest) == packages
+
+
+def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypatch):
+    sources = {}
+    for task, digest in [(POSTHOG, POSTHOG_REF), (RUBY, RUBY_REF)]:
+        source = tmp_path / task
+        shutil.copytree(ROOT / "fixtures/tasks/file-task", source)
+        (source / "task.toml").write_text(f'[task]\nname = "{task}"\n')
+        sources[TaskConfig(name=task, ref=digest).get_task_id()] = SimpleNamespace(path=source)
+
+    async def resolve(dataset):
+        name, = dataset.task_names
+        return [TaskConfig(name=name, ref={POSTHOG: POSTHOG_REF, RUBY: RUBY_REF}[name])]
+
+    monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
+    monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", AsyncMock(return_value=sources))
+    binary = tmp_path / "anywk"
+    binary.write_text("#!/bin/sh\necho anywk 1.0.0\n")
+    binary.chmod(0o700)
+    config = tmp_path / "base.toml"
+    config.write_text((ROOT / "profiles/fixture.toml").read_text() + '\n[delegation]\nmode = "automatic"\n')
+    output = tmp_path / "plan"
+    main([
+        "prepare", "--suite", "dev", "--task-manifest", str(ROOT / "manifests/dev.json"),
+        "--binary", str(binary), "--base-config", str(config), "--account", "fixture",
+        "--model", "vendor/harbor-fixture", "--skip-model-parsing",
+        "--cost-stop-usd", "1", "--output", str(output),
+    ])
+    plan = json.loads((output / "plan.json").read_text())
+    assert plan["automaticChildren"] and plan["variants"] == ["S", "B"]
+    assert [task["dataset"] for task in plan["tasks"]] == [
+        "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2", "abundant/swe-marathon@2"
+    ]
+    assert [s["taskId"] for s in plan["slots"]] == [POSTHOG, POSTHOG, RUBY, RUBY]
+    assert (output / "profile-S.toml").read_bytes() == (output / "profile-B.toml").read_bytes()
+    profile = load_profile(output / "profile-B.toml")
+    assert profile["delegation"]["mode"] == "automatic"
+    assert profile["mode_model_routes"]["mode.auto"]["effort"] == "low"
+    for slot in plan["slots"]:
+        agent, = job_config(plan, slot, tmp_path, "test").agents
+        assert agent.kwargs["no_subagents"] == (slot["variant"] == "S")
+        assert agent.extra_allowed_hosts == ["127.0.0.1"]

@@ -25,14 +25,11 @@ mention development tools.
 
 ## Understand the code
 
-For cross-file call chains, definitions, references, types or implementations,
-load and follow the `lsp-code-navigation` skill before relying on text search
-alone, even for explanation-only tasks. If it is already loaded, continue with
-its status and query workflow. Supply the build context above when selecting
-rust-analyzer configuration. Derive server options from its installed version
-and [official manual](https://rust-analyzer.github.io/book/configuration.html),
-not a fixed option list from this skill. Querying one feature branch does not
-prove behavior in another.
+For questions about existing symbols or cross-file relationships, prefer
+rust-analyzer with the build context above. Use `lsp-code-navigation` as needed.
+Use the installed version and its [manual](https://rust-analyzer.github.io/book/configuration.html)
+to select server options. A query under one feature combination covers only
+that configuration.
 
 For a monorepo, confirm that the intended Cargo project is analyzed. Account for
 generated code, build scripts and procedural macros when relevant: server setup
@@ -49,6 +46,9 @@ Use relevant quality skills when available, without assuming every specialty is
 installed or loading them all for a small question.
 
 Choose checks for the changed behavior using the same toolchain, platform and
-feature selection as the analysis. Preserve lockfiles and repository build
-entry points. Report source locations, actual evidence and inactive/unverified
-branches; semantic navigation is not a replacement for compilation or tests.
+feature selection as the analysis. When a focused test already builds the
+affected target, consider going straight to it. Check for pending Cargo jobs
+before queuing another build in the same target directory, even within one
+session. Reuse their results and continue independent work while they run.
+Preserve lockfiles and repository build entry points. Report source locations,
+actual evidence and unverified branches. Check builds and behavior directly.
