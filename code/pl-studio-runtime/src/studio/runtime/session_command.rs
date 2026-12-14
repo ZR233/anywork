@@ -12,13 +12,15 @@ use anyhow::Result;
 use super::SessionReadOwner;
 use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
 use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord};
-use crate::thread_assembler::ThreadAssemblyError;
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 
 /// Holds the existing admission, staging and storage owners shared by GUI and Bot.
 #[derive(Clone)]
 pub(crate) struct SessionCommandOwner {
-    pub(in crate::studio::runtime) owner_epoch: String,
+    /// An archive or worktree cleanup owns lifecycle admission through its real terminal commit,
+    /// independent of its caller. The shared slot retains completion for retry/shutdown.
+    pub(in crate::studio::runtime) thread_lifecycle_task:
+        super::background_task::BackgroundTaskSlot,
     pub(in crate::studio::runtime) domain:
         Arc<pl_studio_session::SessionService<crate::session::SessionRuntime>>,
     pub(in crate::studio::runtime) reads: Arc<SessionReadOwner>,
@@ -27,65 +29,31 @@ pub(crate) struct SessionCommandOwner {
     pub(in crate::studio::runtime) thread_factory:
         crate::studio::thread_factory::StudioThreadFactory,
     pub(in crate::studio::runtime) acp_business: super::acp_business::AcpBusinessOwner,
-    pub(in crate::studio::runtime) shutdown_latch: super::lifecycle::shutdown::ShutdownLatch,
     pub(in crate::studio::runtime) composer_staging: super::composer::AttachmentStaging,
-    pub(in crate::studio::runtime) lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(super) struct NativeUpdate {
+    pub thread: any_agent::thread::AgentHost,
+    pub session: crate::session::SessionRuntime,
+    pub permit: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl SessionCommandOwner {
-    /// 已驻留的会话代次；冷会话不会被物化。
-    pub(in crate::studio::runtime) fn session_of(
-        &self,
-        thread_id: &str,
-    ) -> Option<crate::session::SessionRuntime> {
-        self.reads.session_of(thread_id)
-    }
-
-    pub(in crate::studio::runtime) fn require_session(
-        &self,
-        thread_id: &str,
-    ) -> Result<crate::session::SessionRuntime, ThreadAssemblyError> {
-        self.session_of(thread_id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(thread_id.to_owned()))
-    }
-
-    pub(in crate::studio::runtime) fn check_thread_read_access(
-        &self,
-        thread: &crate::Thread,
-    ) -> Result<()> {
-        self.reads
-            .ensure_member_read_access(&thread.id, &thread.workspace_id)
-    }
-
-    pub(in crate::studio::runtime) fn check_thread_execution_access(
-        &self,
-        thread: &crate::Thread,
-    ) -> Result<()> {
-        self.domain
-            .read_lease()
-            .canonical()
-            .require_member_execution(&thread.id, &thread.workspace_id)
-    }
-
-    pub(in crate::studio::runtime) async fn read_owned_thread(
-        &self,
-        thread_id: &str,
-    ) -> Result<ThreadRecord> {
-        self.reads.canonical().require_directory_thread(thread_id)
-    }
-
-    pub(in crate::studio::runtime) fn find_owned_thread(
-        &self,
-        thread_id: &str,
-    ) -> Result<Option<ThreadRecord>> {
-        self.reads.canonical().find_directory_thread(thread_id)
-    }
-
-    pub(in crate::studio::runtime) async fn ensure_thread_owner(
-        &self,
-        id: &str,
-    ) -> Result<any_agent::thread::AgentHost> {
-        self.domain.ensure_thread_owner(id).await
+    /// Mode and route changes must validate the exact generation after waiting for the agent.
+    pub(super) async fn admit_native_update(&self, id: &str) -> Result<NativeUpdate> {
+        let thread = self.domain.ensure_thread_owner(id).await?;
+        let session = self.reads.require_session(id)?;
+        let permit = tokio::select! {
+            biased;
+            () = self.domain.closing() => return Err(any_agent::thread::ThreadError::Closed.into()),
+            guard = session.agent_operation(id) => guard,
+        };
+        self.domain.validate_prompt_owner(id, &session, &thread)?;
+        Ok(NativeUpdate {
+            thread,
+            session,
+            permit,
+        })
     }
 
     /// Decide the interaction currently held by its owner. A consumed decision is no longer
@@ -98,24 +66,25 @@ impl SessionCommandOwner {
         interaction_id: String,
         resolution: InteractionResolution,
     ) -> Result<super::StudioResolveInteractionResponse> {
-        pl_studio_session::interaction_command::resolve_native_interaction(
-            self,
-            &self.owner_epoch,
-            operation_id,
-            host_thread_id,
-            expected_revision,
-            interaction_id,
-            resolution,
-        )
-        .await
+        self.domain
+            .resolve_native_interaction(
+                self,
+                operation_id,
+                host_thread_id,
+                expected_revision,
+                interaction_id,
+                resolution,
+            )
+            .await
     }
 
     pub(in crate::studio::runtime) fn current_interaction(
         &self,
         interaction_id: &str,
     ) -> Result<Option<InteractionRequest>> {
-        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
-        self.session_of(thread_id)
+        let (thread_id, _) = crate::session::decode_interaction_key(interaction_id)?;
+        self.reads
+            .session_of(thread_id)
             .map(|session| {
                 session
                     .read_product_interaction(interaction_id)
@@ -146,7 +115,7 @@ impl SessionCommandOwner {
         &self,
         thread_id: &str,
     ) -> Result<String> {
-        let record = self.read_owned_thread(thread_id).await?;
+        let record = self.reads.canonical().require_directory_thread(thread_id)?;
         Ok(record.parent_thread_id.unwrap_or(record.id))
     }
 
@@ -162,7 +131,10 @@ impl SessionCommandOwner {
         if interaction.status() == InteractionStatus::Pending {
             return Ok(());
         }
-        let owner = self.read_owned_thread(&interaction.scope.thread_id).await?;
+        let owner = self
+            .reads
+            .canonical()
+            .require_directory_thread(&interaction.scope.thread_id)?;
         let Some(parent) = owner.parent_thread_id.clone() else {
             // A main session answers its own question in place; nothing is handed over.
             return Ok(());
@@ -200,7 +172,7 @@ impl SessionCommandOwner {
             interaction.revision
         );
         let content = serde_json::to_string(&body)?;
-        let session = self.require_session(host_thread_id)?;
+        let session = self.reads.require_session(host_thread_id)?;
         session.break_parent_wake_gate(host_thread_id);
         session
             .notify_parent(
@@ -219,7 +191,7 @@ impl SessionCommandOwner {
                     }],
                 },
                 // Wake an active/parked main Turn, while a paused main session consumes on next turn.
-                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
+                crate::session::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
             )
             .await?;
         // Answering an interaction is not a child settlement: its own Turn stays alive and its
@@ -230,13 +202,9 @@ impl SessionCommandOwner {
 }
 
 impl pl_studio_session::interaction_command::NativeInteractionEffects for SessionCommandOwner {
-    fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
-        &self.lifecycle_lock
-    }
-
     async fn activate_owner(&self, interaction_id: &str) -> Result<()> {
-        let (thread_id, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
-        Box::pin(self.ensure_thread_owner(thread_id)).await?;
+        let (thread_id, _) = crate::session::decode_interaction_key(interaction_id)?;
+        Box::pin(self.domain.ensure_thread_owner(thread_id)).await?;
         Ok(())
     }
 
@@ -268,7 +236,8 @@ impl pl_studio_session::interaction_command::NativeInteractionEffects for Sessio
         operation_id: &str,
         resolution: InteractionResolution,
     ) -> Result<InteractionRequest> {
-        self.require_session(target)?
+        self.reads
+            .require_session(target)?
             .resolve_product_interaction(
                 interaction_id,
                 expected_revision,
@@ -294,8 +263,8 @@ impl pl_studio_session::interaction_command::NativeInteractionEffects for Sessio
 /// Every rejection a caller can provoke becomes a 4xx-worthy typed reason instead of a redacted
 /// internal failure: a missing owner, a stale record, a wrong kind and a child Plan record are
 /// distinct, actionable outcomes.
-fn interaction_error(error: crate::thread_assembler::StudioInteractionError) -> anyhow::Error {
-    use crate::thread_assembler::StudioInteractionError as Source;
+fn interaction_error(error: crate::session::StudioInteractionError) -> anyhow::Error {
+    use crate::session::StudioInteractionError as Source;
     use crate::{StudioError, StudioErrorCode, StudioErrorReason};
     match error {
         Source::Identity => anyhow::Error::new(

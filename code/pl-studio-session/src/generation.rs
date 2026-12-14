@@ -62,6 +62,16 @@ pub trait HostAssignment<A> {
 pub struct AssignmentGuard<'a, H>(MutexGuard<'a, GenerationState<H>>);
 
 impl<H> AssignmentGuard<'_, H> {
+    fn fits<A>(&self, assignment: &A) -> bool
+    where
+        H: HostAssignment<A>,
+    {
+        (H::product(assignment).is_none() || self.0.product.is_none())
+            && (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
+            && (H::observer(assignment).is_none() || self.0.observer.is_none())
+            && self.0.host.fits(assignment)
+    }
+
     #[doc(hidden)]
     pub fn ensure_pre_assembly(&self) -> Result<(), ThreadAssemblyError> {
         self.0.session.require_assignment(true)
@@ -70,21 +80,11 @@ impl<H> AssignmentGuard<'_, H> {
 
 impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
     fn admission(&mut self, assignment: &A) -> AssignmentAdmission {
-        self.0.session.assignment_admission(
-            (H::product(assignment).is_none() || self.0.product.is_none())
-                && (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
-                && (H::observer(assignment).is_none() || self.0.observer.is_none())
-                && self.0.host.fits(assignment),
-        )
+        self.0.session.assignment_admission(self.fits(assignment))
     }
 
     fn accepts(&mut self, assignment: &A) -> Result<(), ThreadAssemblyError> {
-        self.0.session.require_assignment(
-            (H::product(assignment).is_none() || self.0.product.is_none())
-                && (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
-                && (H::observer(assignment).is_none() || self.0.observer.is_none())
-                && self.0.host.fits(assignment),
-        )
+        self.0.session.require_assignment(self.fits(assignment))
     }
 
     fn commit(&mut self, assignment: &A) {

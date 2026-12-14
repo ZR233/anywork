@@ -80,6 +80,7 @@ impl Ledger {
         }
         let lock = open_lock(&self.root.join(format!("{id}.lock")))?;
         lock.try_lock().context("transfer is already active")?;
+        let lock = RecordLock(lock);
         ensure!(
             !create || !file.try_exists()?,
             "transfer ID is already bound"
@@ -98,6 +99,7 @@ impl Ledger {
         let path = self.root.join("record.key");
         let lock = open_lock(&self.root.join("record-key.lock"))?;
         lock.lock()?;
+        let _guard = RecordLock(lock);
         let key = match read_bounded(&path, 32) {
             Ok(key) => key,
             Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
@@ -120,7 +122,17 @@ pub(super) struct Record {
     key: aead::LessSafeKey,
     aad: Vec<u8>,
     // Keep the same interprocess writer lease alive during cancellation and blocking I/O.
-    _lock: File,
+    _lock: RecordLock,
+}
+
+// On Unix a concurrent fork can keep the open file description alive until exec.
+// Release the writer at the end of our lease even if the last close happens later.
+struct RecordLock(File);
+
+impl Drop for RecordLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl Record {

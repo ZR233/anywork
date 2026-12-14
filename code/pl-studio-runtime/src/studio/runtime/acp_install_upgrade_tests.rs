@@ -393,7 +393,7 @@ async fn mock_http_install_and_upgrade_from_1_5_2_to_1_5_3() -> Result<()> {
 
     let (_home, runtime) = test_runtime(|_| Ok(())).await?;
     // Step 1: initial install 1.5.2
-    runtime.acp_install.start_with_transport(
+    runtime.accounts.acp_install.start_with_transport(
         StartAcpInstallRequest {
             operation_id: "install-152".into(),
             provider: AcpProvider::Antigravity,
@@ -427,7 +427,7 @@ async fn mock_http_install_and_upgrade_from_1_5_2_to_1_5_3() -> Result<()> {
         &args,
         &sha_153,
     );
-    runtime.acp_install.check_update_with_transport(
+    runtime.accounts.acp_install.check_update_with_transport(
         CheckAcpInstallUpdateRequest {
             operation_id: "check-153".into(),
             provider: AcpProvider::Antigravity,
@@ -449,7 +449,7 @@ async fn mock_http_install_and_upgrade_from_1_5_2_to_1_5_3() -> Result<()> {
     );
 
     // Step 3: one-click upgrade installs 1.5.3 & updates installed/update facts
-    runtime.acp_install.start_with_transport(
+    runtime.accounts.acp_install.start_with_transport(
         StartAcpInstallRequest {
             operation_id: "upgrade-153".into(),
             provider: AcpProvider::Antigravity,
@@ -483,6 +483,7 @@ async fn mock_http_install_and_upgrade_from_1_5_2_to_1_5_3() -> Result<()> {
         &sha_153,
     );
     runtime
+        .accounts
         .acp_install
         .start_background_check_with_transport(true, transport);
     let after_major = wait_install_snapshot(&runtime, |snapshot| {
@@ -597,6 +598,7 @@ async fn background_check_cancels_and_joins_cleanly_on_shutdown() -> Result<()> 
     let (_home, runtime) = test_runtime(|_| Ok(())).await?;
 
     runtime
+        .accounts
         .acp_install
         .start_background_check_with_transport(true, transport);
     let _ = wait_install_snapshot(&runtime, |snapshot| {

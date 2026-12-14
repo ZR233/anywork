@@ -60,7 +60,13 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
         })
         .await;
         let old_pid = fixture.pid("pid")?;
-        let old_conn = Arc::downgrade(&fixture.runtime.acp_accounts.connection(&definition)?);
+        let old_conn = Arc::downgrade(
+            &fixture
+                .runtime
+                .accounts
+                .acp_accounts
+                .connection(&definition)?,
+        );
         let settings_rev_before = fixture.runtime.read_settings()?.config.revision;
 
         // Upgrade installation on disk and notify accounts owner.
@@ -71,6 +77,7 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
         );
         fixture
             .runtime
+            .accounts
             .acp_accounts
             .installation_ready(AcpProvider::Antigravity, "1.5.3");
 
@@ -151,7 +158,13 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
         })
         .await;
         let pid_v1 = fixture.pid("pid")?;
-        let old_conn = Arc::downgrade(&fixture.runtime.acp_accounts.connection(&definition)?);
+        let old_conn = Arc::downgrade(
+            &fixture
+                .runtime
+                .accounts
+                .acp_accounts
+                .connection(&definition)?,
+        );
 
         // Open active session on v1.5.2.
         let mut session = fixture
@@ -175,6 +188,7 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
         );
         fixture
             .runtime
+            .accounts
             .acp_accounts
             .installation_ready(AcpProvider::Antigravity, "1.5.3");
 

@@ -38,13 +38,23 @@ impl<G: SessionGeneration> SessionReadLease<G> {
     }
 }
 impl<G: SessionGeneration> SessionService<G> {
-    pub fn consume_session_retry_input(
+    /// Discard only the frozen input for the named attempt, under the same scope
+    /// lock and tracked publication as editing the draft.
+    pub async fn discard_session_retry_input(
         &self,
-        thread_id: &ThreadId,
-        expected_operation: Option<&str>,
+        thread_id: ThreadId,
+        operation_id: String,
     ) -> Result<()> {
-        self.reads
-            .consume_session_retry_input(thread_id, expected_operation)
+        crate::command_receipts::validate_operation_id(&operation_id)?;
+        let reads = self.reads.clone();
+        self.drafts
+            .run_command(self.shutdown.committed(), async move {
+                tokio::task::spawn_blocking(move || {
+                    reads.consume_session_retry_input(&thread_id, Some(&operation_id))
+                })
+                .await?
+            })
+            .await
     }
 
     pub async fn finish_session_retry_input(&self, thread_id: &str) {

@@ -75,7 +75,15 @@ pub(super) async fn wait_retired(
 ) {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if runtime.acp_accounts.inner.lock().retiring.is_empty() && old.upgrade().is_none() {
+            if runtime
+                .accounts
+                .acp_accounts
+                .inner
+                .lock()
+                .retiring
+                .is_empty()
+                && old.upgrade().is_none()
+            {
                 break;
             }
             tokio::task::yield_now().await;

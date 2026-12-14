@@ -562,6 +562,7 @@ async fn cancelled_unpublished_preparation_settles_both_allocations_before_retir
         )).await?;
         assert!(
             runtime
+                .session_commands
                 .thread_factory
                 .retire_failed_preparation(&stopped, None)
                 .await
@@ -597,6 +598,7 @@ async fn cancelled_unpublished_preparation_settles_both_allocations_before_retir
         }
         assert!(
             runtime
+                .session_commands
                 .thread_factory
                 .retire_failed_preparation(&stopped, None)
                 .await
@@ -617,6 +619,7 @@ async fn cancelled_unpublished_preparation_settles_both_allocations_before_retir
         };
         tokio::fs::remove_dir_all(pending).await?;
         runtime
+            .session_commands
             .thread_factory
             .retire_failed_preparation(&stopped, None)
             .await?;
@@ -924,7 +927,7 @@ async fn permanent_delete_resumes_removing_with_a_previously_published_project_a
 #[tokio::test]
 async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_repair()
 -> Result<()> {
-    use crate::studio::session_runtime::{
+    use crate::session::{
         agent_review::ReviewDeliverySource,
         review_dispatch::{TerminalAuthority, TerminalDelivery},
     };
@@ -967,8 +970,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
             revocation: Arc::new(AtomicU64::new(0)),
             channel: None,
             wake: false,
-            settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::none(
-            ),
+            settlement: crate::session::wake_leases::NativeTerminalSettlement::none(),
             _material: Some(Arc::new(TerminalMaterialRetention::new(move || {
                 released.cancel()
             }))),
@@ -1096,7 +1098,7 @@ async fn cold_child(
     child.parent_thread_id = Some(parent.id.clone());
     let (_, agent) = crate::studio::records::directory_facts_from_thread(&child);
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(DirectoryDelta {
             agent_upserts: vec![agent],
@@ -1127,7 +1129,7 @@ async fn cold_child(
         ])
         .await?;
     current
-        .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .close_current(epoch, crate::session::ClosePurpose::Preserve)
         .await?;
     // S1 archive belongs to the Session, not independently to a child. The caller exercises
     // both active and archived Session trees while this child stays cold in either case.
@@ -1159,7 +1161,7 @@ async fn permanent_delete_cold_missing_or_unreadable_history_skips_storage_and_t
             },
         );
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_directory(delta)
             .await?;
@@ -1489,13 +1491,13 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
             crate::studio::records::row_projection(&session.expect("root session"), &agent);
         delayed.title = "late metadata must not restore deletion".into();
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .apply_thread_delta(vec![delayed], vec![])
             .await?;
         assert!(
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .thread_snapshot(&root.id)?
                 .is_none()
@@ -1870,16 +1872,12 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
             .bind_workspace_identity(owner_id, &identity)
             .await?;
         runtime
-            .agent_facility
+            .workspaces
             .worktrees
             .record_durable(lease.clone())
             .await?;
         lease.transition(WorktreeLeaseState::Active);
-        runtime
-            .agent_facility
-            .worktrees
-            .record_durable(lease)
-            .await?;
+        runtime.workspaces.worktrees.record_durable(lease).await?;
         let root = if root_owned {
             let (delta, session, agent) = DirectoryDelta::register_session(
                 crate::studio::store::directory::SessionDirectoryUpsert {
@@ -1893,7 +1891,7 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
                 },
             );
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .commit_directory(delta)
                 .await?;
@@ -2109,7 +2107,7 @@ mod required {
                 }
             }
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .drain_directory_writes()
                 .await?;
@@ -2230,6 +2228,7 @@ mod required {
                 ).await?;
             }
             let retirement = runtime
+                .session_commands
                 .thread_factory
                 .retire_failed_preparation(&stopped, None)
                 .await;
@@ -2635,7 +2634,7 @@ mod required {
         private.parent_thread_id = Some(root.id.clone());
         let (_, agent) = crate::studio::records::directory_facts_from_thread(&private);
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .commit_directory(DirectoryDelta {
                 agent_upserts: vec![agent],
@@ -2815,7 +2814,7 @@ mod required {
                 },
             );
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .commit_directory(delta)
                 .await?;
@@ -2875,7 +2874,7 @@ mod required {
             tokio::fs::create_dir_all(host.root()).await?;
             tokio::fs::write(host.root().join("marker"), b"host").await?;
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .drain_directory_writes()
                 .await?;
@@ -3367,16 +3366,12 @@ mod recovery {
                 base_commit: head.clone(),
             };
             runtime
-                .agent_facility
+                .workspaces
                 .worktrees
                 .record_durable(lease.clone())
                 .await?;
             lease.transition(WorktreeLeaseState::Active);
-            runtime
-                .agent_facility
-                .worktrees
-                .record_durable(lease)
-                .await?;
+            runtime.workspaces.worktrees.record_durable(lease).await?;
             tokio::fs::write(handle.path.join("marker"), b"original worktree").await?;
             paths.push(handle.path);
         }
@@ -3663,7 +3658,7 @@ mod recovery {
                 .unwrap();
             let scope = ArchiveScope::Thread(root.id.clone());
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .drain_directory_writes()
                 .await?;
@@ -3935,7 +3930,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         crate::studio::unix_seconds(),
     )?;
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(delta)
         .await?;
@@ -4051,7 +4046,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         Some(SessionCostsFrame::Snapshot { .. })
     ));
     let cost_lease_present = calls.has_session_cost_subscribers(&removed_session);
-    let directory = &runtime.agent_facility.directory_state;
+    let directory = &runtime.workspaces.directory_state;
     let directory_lease_present =
         directory.has_session_cost_directory_subscribers(&removed_session);
     runtime
@@ -4292,7 +4287,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(value.cost.as_ref(), Some(&prior));
     archived_detail.close().await?;
     assert_eq!(calls.material_versions_for_test(), versions);
-    let directory = &runtime.agent_facility.directory_state;
+    let directory = &runtime.workspaces.directory_state;
     drop(first);
     assert!(!calls.has_session_cost_subscribers(&first_id));
     assert!(!directory.has_session_cost_directory_subscribers(&first_id));

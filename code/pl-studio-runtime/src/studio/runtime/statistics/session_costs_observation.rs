@@ -90,7 +90,7 @@ impl StudioRuntime {
         session_id: SessionId,
         cancellation: CancellationToken,
     ) -> TypedSessionCostsObservation {
-        let events = self.agent_facility.directory_state.clone();
+        let events = self.workspaces.directory_state.clone();
         let calls = self.statistics.calls();
         let directory = events.subscribe_session_cost_directory(&session_id);
         let costs = calls.subscribe_session_costs(&session_id);
@@ -109,9 +109,9 @@ impl StudioRuntime {
             events,
             statistics: self.statistics.clone(),
             session_id,
-            owner_epoch: self.owner_epoch.clone(),
+            owner_epoch: self.owner_epoch().to_owned(),
             gate: ObservationGate::open(signal, state, cancellation.child_token())
-                .with_runtime_cancellation(self.observations.readers_cancellation()),
+                .with_runtime_cancellation(self.lifecycle.observations.readers_cancellation()),
         }
     }
 }
@@ -361,7 +361,7 @@ mod tests {
         let project = runtime.open_project(&workspace).await?;
         let a = runtime.create_thread(&project.id, "a").await?;
         let b = runtime.create_thread(&project.id, "b").await?;
-        let events = &runtime.agent_facility.directory_state;
+        let events = &runtime.workspaces.directory_state;
         let a_member = events.directory_member(&a.id)?.context("session A")?;
         let b_member = events.directory_member(&b.id)?.context("session B")?;
         let a_id = SessionId::new(a_member.session.session_id.as_str())?;
@@ -375,7 +375,7 @@ mod tests {
         else {
             anyhow::bail!("expected the present session");
         };
-        assert_eq!(owner_epoch, runtime.owner_epoch);
+        assert_eq!(owner_epoch, runtime.owner_epoch());
         assert_eq!(value.root_thread_id, a_member.root_thread_id);
         assert_eq!(value.session_id, a_id);
         assert!(value.cost.is_none());
@@ -465,7 +465,7 @@ mod tests {
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
         let root = runtime.create_thread(&project.id, "root").await?;
-        let events = &runtime.agent_facility.directory_state;
+        let events = &runtime.workspaces.directory_state;
         let member = events.directory_member(&root.id)?.context("root member")?;
         let key = SessionId::new(member.session.session_id.as_str())?;
         let baseline =
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(
             deleted?,
             Some(SessionCostsFrame::Deleted {
-                owner_epoch: runtime.owner_epoch.clone(),
+                owner_epoch: runtime.owner_epoch().to_owned(),
                 session_id: key.clone(),
             })
         );

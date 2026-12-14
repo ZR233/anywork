@@ -245,7 +245,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         .await?;
     state.flush_current(epoch).await?;
     state
-        .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .close_current(epoch, crate::session::ClosePurpose::Preserve)
         .await?;
     drop(state);
     coordinator_store.product().close().await?;

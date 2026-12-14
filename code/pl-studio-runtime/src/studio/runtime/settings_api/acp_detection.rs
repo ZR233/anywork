@@ -10,7 +10,7 @@ use super::StudioRuntime;
 
 impl StudioRuntime {
     pub fn read_acp_local_detection_state(&self) -> AcpLocalDetectionSnapshot {
-        self.acp_detection.read_state()
+        self.accounts.acp_detection.read_state()
     }
 
     pub fn start_acp_local_detection(
@@ -19,7 +19,7 @@ impl StudioRuntime {
     ) -> Result<AcpLocalDetectionCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.acp_detection.start(request)?;
+        let acceptance = self.accounts.acp_detection.start(request)?;
         Ok(AcpLocalDetectionCommandReply {
             receipt: self.command_receipt(
                 operation_id,
@@ -39,7 +39,7 @@ impl StudioRuntime {
         Self::validate_operation_id(&request.operation_id)?;
         Self::validate_operation_id(&request.target_operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.acp_detection.cancel(request)?;
+        let acceptance = self.accounts.acp_detection.cancel(request)?;
         Ok(AcpLocalDetectionCommandReply {
             receipt: self.command_receipt(
                 operation_id,

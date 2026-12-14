@@ -1,5 +1,5 @@
 use super::ResidentSession;
-use crate::thread_assembler::StudioThreadTools;
+use crate::session::StudioThreadTools;
 use anyhow::Result;
 use pl_studio_connectors::{
     native_turn::{NativeTurn, execute as execute_turn},

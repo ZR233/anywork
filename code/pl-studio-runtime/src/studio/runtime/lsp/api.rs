@@ -8,7 +8,7 @@ use super::state::{LspOperation, health};
 
 impl StudioRuntime {
     pub async fn read_lsp_state(&self) -> crate::StudioLspStateSnapshot {
-        self.external_runtimes.lsp_state.read().await
+        self.tools.lsp_state.read().await
     }
 
     /// Reads the already-published LSP association projection for a known Thread.
@@ -17,7 +17,7 @@ impl StudioRuntime {
         thread_id: &str,
     ) -> Result<crate::protocol::StudioThreadLspStateSnapshot> {
         self.read_protocol_thread(thread_id).await?;
-        Ok(self.external_runtimes.lsp_state.read_thread(thread_id))
+        Ok(self.tools.lsp_state.read_thread(thread_id))
     }
 
     /// Resets one server through the current Thread binding and returns its new published cut.
@@ -39,9 +39,13 @@ impl StudioRuntime {
                 ),
             )
         };
-        let (gate, cancellation) = match self.thread_factory.tool_operation(&request.thread_id) {
+        let (gate, cancellation) = match self
+            .session_commands
+            .thread_factory
+            .tool_operation(&request.thread_id)
+        {
             Ok(operation) => operation,
-            Err(crate::thread_assembler::ThreadAssemblyError::Thread(
+            Err(crate::session::ThreadAssemblyError::Thread(
                 any_agent::thread::ThreadError::Closed,
             )) => return Err(stale()),
             Err(error) => return Err(anyhow::Error::from(error)),
@@ -52,6 +56,7 @@ impl StudioRuntime {
             guard = gate.lock() => guard,
         };
         let binding = self
+            .session_commands
             .thread_factory
             .binding_snapshot(&request.thread_id)
             .ok_or_else(stale)?;
@@ -75,6 +80,7 @@ impl StudioRuntime {
         let is_current = || {
             !cancellation.is_cancelled()
                 && self
+                    .session_commands
                     .thread_factory
                     .binding_snapshot(&request.thread_id)
                     .is_some_and(|current| {
@@ -104,10 +110,7 @@ impl StudioRuntime {
             })
             .await?;
         self.refresh_thread_lsp_states().await;
-        let state = self
-            .external_runtimes
-            .lsp_state
-            .read_thread(&request.thread_id);
+        let state = self.tools.lsp_state.read_thread(&request.thread_id);
         if !is_current() || state.binding_id.as_deref() != Some(&request.binding_id) {
             return Err(stale());
         }
@@ -115,15 +118,12 @@ impl StudioRuntime {
     }
 
     pub async fn probe_lsp_server(&self, workspace_id: &str) -> Result<()> {
-        let _command = self.external_runtimes.lsp_state.command().await;
-        let project = self.project_record(workspace_id).await?;
+        let _command = self.tools.lsp_state.command().await;
+        let project = self.workspaces.project_record(workspace_id).await?;
         let binding = self
             .project_lsp_binding(&project, LspOperation::Probe)
             .await?;
-        self.external_runtimes
-            .lsp_state
-            .begin(LspOperation::Probe)
-            .await?;
+        self.tools.lsp_state.begin(LspOperation::Probe).await?;
         let result = async {
             let lease = binding.acquire().await?;
             binding
@@ -142,15 +142,11 @@ impl StudioRuntime {
         .await;
         if let Err(error) = result {
             let error = anyhow::Error::from(error);
-            self.external_runtimes.lsp_state.failed(&error).await?;
+            self.tools.lsp_state.failed(&error).await?;
             return Err(error);
         }
-        let health = health(
-            &self.external_runtimes.lsp,
-            self.read_lsp_state().await.state.value(),
-        )
-        .await;
-        self.external_runtimes.lsp_state.ready(health, true).await?;
+        let health = health(&self.tools.lsp, self.read_lsp_state().await.state.value()).await;
+        self.tools.lsp_state.ready(health, true).await?;
         Ok(())
     }
 
@@ -159,27 +155,18 @@ impl StudioRuntime {
         lsp: pl_lsp::runtime::LspRuntimeRegistry,
         scope: pl_lsp::runtime::LspScope,
     ) -> Result<()> {
-        let _command = self.external_runtimes.lsp_state.command().await;
-        self.external_runtimes
-            .lsp_state
-            .begin(LspOperation::Reset)
-            .await?;
+        let _command = self.tools.lsp_state.command().await;
+        self.tools.lsp_state.begin(LspOperation::Reset).await?;
         let result = lsp.reset_lsp(scope).await.map_err(anyhow::Error::from);
         match result {
             Ok(()) => {
-                let health = health(
-                    &self.external_runtimes.lsp,
-                    self.read_lsp_state().await.state.value(),
-                )
-                .await;
-                self.external_runtimes
-                    .lsp_state
-                    .ready(health, false)
-                    .await?;
+                let health =
+                    health(&self.tools.lsp, self.read_lsp_state().await.state.value()).await;
+                self.tools.lsp_state.ready(health, false).await?;
                 Ok(())
             }
             Err(error) => {
-                self.external_runtimes.lsp_state.failed(&error).await?;
+                self.tools.lsp_state.failed(&error).await?;
                 Err(error)
             }
         }
@@ -195,12 +182,12 @@ impl StudioRuntime {
             | LspResetRequest::Workspace { workspace_id } => Some(workspace_id),
             LspResetRequest::All => None,
         }) else {
-            self.reset_lsp(self.external_runtimes.lsp.clone(), LspScope::All)
+            self.reset_lsp(self.tools.lsp.clone(), LspScope::All)
                 .await?;
             self.refresh_thread_lsp_states().await;
             return Ok(());
         };
-        let project = self.project_record(workspace_id).await?;
+        let project = self.workspaces.project_record(workspace_id).await?;
         let binding = self
             .project_lsp_binding(&project, LspOperation::Reset)
             .await?;
@@ -223,21 +210,43 @@ impl StudioRuntime {
         project: &crate::studio::WorkspaceRecord,
         operation: LspOperation,
     ) -> Result<crate::studio::thread_factory::LspHostBinding> {
-        let execution = self.project_lsp_execution(project, operation).await?;
-        self.thread_factory.lsp_host_binding(&execution)
+        let execution = self
+            .project_lsp()
+            .project_lsp_execution(project, operation)
+            .await?;
+        self.session_commands
+            .thread_factory
+            .lsp_host_binding(&execution)
     }
 
+    pub(in crate::studio::runtime) fn project_lsp(&self) -> ProjectLsp {
+        ProjectLsp {
+            registry: self.tools.lsp.clone(),
+            state: self.tools.lsp_state.clone(),
+            ssh: self.workspaces.ssh_manager.clone(),
+            factory: self.session_commands.thread_factory.clone(),
+        }
+    }
+}
+
+pub(in crate::studio::runtime) struct ProjectLsp {
+    registry: pl_lsp::runtime::LspRuntimeRegistry,
+    state: super::LspStateRuntime,
+    ssh: Arc<pl_tool::remote::SshManager>,
+    factory: crate::studio::StudioThreadFactory,
+}
+
+impl ProjectLsp {
     pub(in crate::studio::runtime) async fn forget_project_lsp_probe(
         &self,
         project: &crate::studio::WorkspaceRecord,
     ) {
-        let _command = self.external_runtimes.lsp_state.command().await;
+        let _command = self.state.command().await;
         if let Ok(execution) = self
             .project_lsp_execution(project, LspOperation::Reset)
             .await
         {
-            self.external_runtimes
-                .lsp
+            self.registry
                 .forget_workspace_probe(execution.executor(), Path::new(execution.root()))
                 .await;
         }
@@ -250,26 +259,23 @@ impl StudioRuntime {
     ) -> Result<WorkspaceExecutionBinding> {
         Ok(match &project.ssh_alias {
             Some(alias) if matches!(operation, LspOperation::Reset) => {
-                self.ssh_manager
+                self.ssh
                     .active_workspace_binding(alias, project.path.clone())
                     .await?
                     .execution
             }
             Some(alias) => {
-                self.ssh_manager
+                self.ssh
                     .open_workspace_binding(alias, project.path.clone())
                     .await?
                     .execution
             }
             None => {
                 let identity = self
-                    .thread_factory
+                    .factory
                     .resolve_workspace_identity(project, Path::new(&project.path))
                     .await?;
-                WorkspaceExecutionBinding::new(
-                    self.thread_factory.local_executor(),
-                    &identity.root,
-                )?
+                WorkspaceExecutionBinding::new(self.factory.local_executor(), &identity.root)?
             }
         })
     }

@@ -45,21 +45,14 @@ impl StudioRuntime {
     }
 
     pub(super) fn seal_shutdown_admission(&self) {
-        self.shutdown_latch.arm();
-        self.composer_staging.close();
         self.sessions().seal_admission();
-    }
-
-    /// Whether this runtime has committed to shutdown (one-way latch).
-    pub(crate) fn shutdown_committed(&self) -> bool {
-        self.shutdown_latch.is_committed()
     }
 
     /// 订阅关机阶段进度；通道随 runtime 共享，并发 shutdown 共享同一次序列。
     pub async fn subscribe_shutdown_progress(
         &self,
     ) -> tokio::sync::broadcast::Receiver<crate::StudioShutdownProgress> {
-        self.shutdown_progress.subscribe()
+        self.lifecycle.shutdown_progress.subscribe()
     }
 }
 
@@ -100,8 +93,9 @@ impl ShutdownRun {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         // A stage receives the domain owners it needs without retaining its own completion table.
-        runtime.shutdown_run.attempt = Arc::default();
+        runtime.lifecycle.shutdown_run.attempt = Arc::default();
         let stages = runtime
+            .lifecycle
             .shutdown_run
             .stages
             .take()
@@ -197,7 +191,9 @@ impl ShutdownRun {
         let span = tracing::info_span!("studio_shutdown", %attempt_id);
         let job = tokio::spawn(
             async move {
-                let guard = budget.wait(None, runtime.lifecycle_lock.lock()).await;
+                let guard = budget
+                    .wait(None, runtime.sessions().wait_for_lifecycle())
+                    .await;
                 let Some(_lifecycle_guard) = guard else {
                     return StudioShutdownReport::deadline_exceeded(
                         "lifecycleLock",

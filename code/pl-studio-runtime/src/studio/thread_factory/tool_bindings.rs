@@ -5,8 +5,8 @@ use super::{
     thread_tools::{CatalogPreparation, ThreadToolAssembly},
 };
 use crate::{
+    session::{StudioThreadTools, ThreadAssemblyError},
     studio::WorkspaceRecord,
-    thread_assembler::{StudioThreadTools, ThreadAssemblyError},
 };
 use any_agent::thread::ThreadSnapshot;
 use pl_tool::workspace::ToolWorkspace;
@@ -77,7 +77,7 @@ impl ToolBinding {
 }
 
 pub(crate) struct ThreadToolLifetime {
-    pub(crate) commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    pub(crate) commands: crate::session::host_workspace_tools::CommandProcesses,
     pub(crate) gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) cancellation: tokio_util::sync::CancellationToken,
     qualification_gate: std::sync::Mutex<()>,

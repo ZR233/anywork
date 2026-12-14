@@ -471,6 +471,7 @@ pub(super) async fn send(
         "target session is not ready for input"
     );
     let duplicate = product
+        .domain
         .read_acp_first_input_receipt(&identity, operation_id)?
         .is_some_and(|(previous, _)| previous == target);
     ensure!(

@@ -1,7 +1,7 @@
 //! Physical child resources assembled from one resolved product configuration snapshot.
 use super::StudioThreadFactory;
 use super::errors::resource_error;
-use crate::thread_assembler::{
+use crate::session::{
     ChildThreadRequest, StudioChildFactory, StudioThreadSpec, ThreadAssemblyError,
 };
 use any_agent::context::{ContextContent, ContextRecord, ContextSource};
@@ -646,7 +646,7 @@ impl StudioThreadFactory {
         &self,
         record: &crate::studio::store::thread_preparation::ThreadPreparationRecord,
     ) -> Result<(), ThreadAssemblyError> {
-        self.retire_preparation(record, crate::thread_assembler::ClosePurpose::Preserve)
+        self.retire_preparation(record, crate::session::ClosePurpose::Preserve)
             .await
     }
 
@@ -659,18 +659,18 @@ impl StudioThreadFactory {
             .require_preparation_deletion(record)
             .await
             .map_err(|error| resource_error("verify private deletion scope", error))?;
-        self.retire_preparation(record, crate::thread_assembler::ClosePurpose::Delete)
+        self.retire_preparation(record, crate::session::ClosePurpose::Delete)
             .await
     }
 
     async fn retire_preparation(
         &self,
         record: &crate::studio::store::thread_preparation::ThreadPreparationRecord,
-        purpose: crate::thread_assembler::ClosePurpose,
+        purpose: crate::session::ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
         use crate::studio::store::thread_preparation::{PreparationBinding, PreparationSave};
         if !record.stopped
-            || (purpose == crate::thread_assembler::ClosePurpose::Preserve
+            || (purpose == crate::session::ClosePurpose::Preserve
                 && record.save == PreparationSave::Required)
             || record.published
         {
@@ -688,7 +688,7 @@ impl StudioThreadFactory {
                 }
             }
         }
-        if purpose == crate::thread_assembler::ClosePurpose::Preserve {
+        if purpose == crate::session::ClosePurpose::Preserve {
             self.services
             .store
             .set_preparation_disposition(
@@ -698,7 +698,7 @@ impl StudioThreadFactory {
             .await
             .map_err(|error| resource_error("retain private archive temp responsibility", error))?;
         }
-        if purpose == crate::thread_assembler::ClosePurpose::Delete {
+        if purpose == crate::session::ClosePurpose::Delete {
             // Deletion already owns the frozen identity. Release the original resources without
             // publishing spawn-failure compensation for a member that is about to be removed.
             StudioChildFactory::close_published(

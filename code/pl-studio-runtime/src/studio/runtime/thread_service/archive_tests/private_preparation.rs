@@ -4,6 +4,10 @@ use super::*;
 use crate::test_support::archive_test_spec;
 use crate::test_support::storage::{ThreadStorageSink, close_factory};
 use crate::{
+    session::{
+        ChildThreadRequest, StudioChildFactory, StudioThreadSpec, ThreadAssemblyError,
+        spawn_failed_archive_fixture,
+    },
     studio::{
         store::{
             thread_archive::{ArchivePhase, ArchiveScope},
@@ -13,10 +17,6 @@ use crate::{
             },
         },
         worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
-    },
-    thread_assembler::{
-        ChildThreadRequest, StudioChildFactory, StudioThreadSpec, ThreadAssemblyError,
-        spawn_failed_archive_fixture,
     },
 };
 use any_agent::thread::{
@@ -319,7 +319,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
     protocol.root_thread_id = root.id.clone();
     protocol.parent_thread_id = Some(root.id.clone());
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .commit_directory(crate::studio::store::directory::DirectoryDelta {
             agent_upserts: vec![crate::studio::records::AgentDirectoryRecord {
@@ -373,7 +373,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
         .await?;
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        current_store.close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve),
+        current_store.close_current(epoch, crate::session::ClosePurpose::Preserve),
     )
     .await
     .context("seed previous Current final handoff stalled")??;
@@ -690,7 +690,7 @@ async fn reject_changed_saved_projection(
 ) -> Result<()> {
     // Catalog mutations below must be the only writes to the original directory rows.
     runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .drain_directory_writes()
         .await?;

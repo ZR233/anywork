@@ -202,6 +202,7 @@ async fn recover_defaults(
 ) -> Result<std::path::PathBuf> {
     let runtime = StudioRuntime::initialize(options(home)).await?;
     let report = runtime
+        .lifecycle
         .startup_recovery
         .as_ref()
         .expect("recovery reported");
@@ -235,7 +236,7 @@ async fn flush_current_writes(runtime: &StudioRuntime) -> Result<()> {
         .thread_persistence()
         .wait_for_drain()
         .await?;
-    let repository = runtime.agent_facility.persistence.lock().await.clone();
+    let repository = runtime.lifecycle.persistence.lock().await.clone();
     if let Some(repository) = repository {
         repository
             .flush()
@@ -459,7 +460,7 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
 
     let restored = StudioRuntime::initialize(options(&home)).await?;
     let directory = restored
-        .agent_facility
+        .workspaces
         .directory_state
         .read_project_directory()
         .await?;
@@ -578,7 +579,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     tokio::fs::write(paths.catalog_file(), toml::to_string(&v8)?).await?;
 
     let runtime = StudioRuntime::initialize(options(&home)).await?;
-    assert!(runtime.startup_recovery.is_none());
+    assert!(runtime.lifecycle.startup_recovery.is_none());
     let catalog = runtime.store.product().catalog();
     assert_eq!(catalog.sessions().len(), 1);
     assert_eq!(catalog.agents().len(), 2);
@@ -602,7 +603,8 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     ));
     assert!(
         runtime
-            .session_service
+            .session_commands
+            .domain
             .table()
             .observed_threads()
             .is_empty()
@@ -613,7 +615,7 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     let upgraded_doc: toml::Value = toml::from_str(upgraded_text)?;
     assert_eq!(upgraded_doc["schemaVersion"].as_integer(), Some(9));
     let reopened = StudioRuntime::initialize(options(&home)).await?;
-    assert!(reopened.startup_recovery.is_none());
+    assert!(reopened.lifecycle.startup_recovery.is_none());
     assert_eq!(reopened.store.product().catalog().agents().len(), 2);
     reopened.shutdown_runtime().await?;
     assert_eq!(tokio::fs::read(paths.catalog_file()).await?, upgraded);
@@ -775,7 +777,7 @@ async fn canonical_document_recovery_preserves_backup_and_is_not_repeated_after_
     std::fs::write(paths.catalog_file(), original)?;
     let archived = recover_defaults(&home, &paths.catalog_file(), original).await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
-    assert!(reopened.startup_recovery.is_none());
+    assert!(reopened.lifecycle.startup_recovery.is_none());
     assert!(reopened.store.product().catalog().sessions().is_empty());
     reopened.shutdown_runtime().await?;
     assert_eq!(std::fs::read(archived.join("data/catalog.toml"))?, original);
@@ -950,7 +952,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let cold = cold_session(&paths)?.history_database();
     std::fs::write(&cold, b"intentionally invalid cold history")?;
     let runtime = StudioRuntime::initialize(options(home)).await?;
-    assert!(runtime.startup_recovery.is_none());
+    assert!(runtime.lifecycle.startup_recovery.is_none());
     assert_eq!(
         runtime.config_runtime.read()?.config.schema_version,
         crate::config::STUDIO_CONFIG_SCHEMA_VERSION
@@ -984,7 +986,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         );
         calls.close().await?;
         let reopened = StudioRuntime::initialize(options(home)).await?;
-        assert!(reopened.startup_recovery.is_none());
+        assert!(reopened.lifecycle.startup_recovery.is_none());
         reopened.shutdown_runtime().await?;
         for (path, expected) in &migrated_mcp {
             assert_eq!(std::fs::read(path)?, *expected);
@@ -1149,7 +1151,7 @@ async fn default_failure_does_not_create_a_second_backup() -> Result<()> {
         1
     );
     let runtime = StudioRuntime::initialize(options(temp.path())).await?;
-    assert!(runtime.startup_recovery.is_some());
+    assert!(runtime.lifecycle.startup_recovery.is_some());
     runtime.shutdown_runtime().await?;
     Ok(())
 }

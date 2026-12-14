@@ -11,7 +11,31 @@ impl StudioRuntime {
         profile_id: &str,
         profile: &crate::config::UserAgentProfile,
     ) -> Result<crate::SettingsCommandReply> {
-        Self::validate_operation_id(&operation_id)?;
+        self.accounts
+            .save_user_agent_profile(operation_id, expected_revision, profile_id, profile)
+    }
+
+    /// 启用或禁用不可编辑、不可删除的系统 Agent Profile。
+    pub fn set_system_agent_enabled(
+        &self,
+        operation_id: String,
+        profile_id: &str,
+        enabled: bool,
+    ) -> Result<crate::SettingsCommandReply> {
+        self.accounts
+            .set_system_agent_enabled(operation_id, profile_id, enabled)
+    }
+}
+
+impl crate::studio::runtime::AccountServices {
+    fn save_user_agent_profile(
+        &self,
+        operation_id: String,
+        expected_revision: Option<&str>,
+        profile_id: &str,
+        profile: &crate::config::UserAgentProfile,
+    ) -> Result<crate::SettingsCommandReply> {
+        pl_studio_session::command_receipts::validate_operation_id(&operation_id)?;
         let (state, changed) =
             self.config_runtime
                 .save_user_agent_profile(expected_revision, profile_id, profile)?;
@@ -23,14 +47,13 @@ impl StudioRuntime {
         )
     }
 
-    /// 启用或禁用不可编辑、不可删除的系统 Agent Profile。
-    pub fn set_system_agent_enabled(
+    fn set_system_agent_enabled(
         &self,
         operation_id: String,
         profile_id: &str,
         enabled: bool,
     ) -> Result<crate::SettingsCommandReply> {
-        Self::validate_operation_id(&operation_id)?;
+        pl_studio_session::command_receipts::validate_operation_id(&operation_id)?;
         if !crate::config::is_system_profile_id(profile_id, self.config_runtime.agents())? {
             anyhow::bail!("`{profile_id}` is not a system Agent Profile");
         }

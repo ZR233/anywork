@@ -623,69 +623,40 @@ impl AcpAccountInner {
                 false,
             ));
         }
-        let replay = match registry
-            .accepted
-            .check_or_replay(&request.operation_id, &intent)
-        {
-            Ok(LedgerCheck::Fresh) => None,
-            Ok(LedgerCheck::Replay(recorded)) => Some(recorded),
-            Err(error) => return Err(ledger_rejection(error)),
-        };
-        if let Some(recorded) = replay {
-            let Some(slot) = registry.slots.get(&request.account_id) else {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            };
-            if slot.retired {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            }
-            if slot.revision != recorded.connection_revision {
-                return Err(acp_error(
-                    StudioErrorCode::StaleRevision,
-                    "ACP 接入的连接身份已变化，请重新检查",
-                    false,
-                ));
-            }
-            // 同一意图重试：返回当前 canonical 快照，不再产生任何副作用。
-            let snapshot = registry.snapshot();
-            drop(registry);
-            return Ok(AcpAccountAcceptance {
-                snapshot,
-                changed: false,
-            });
-        }
-        if !background && let Err(error) = registry.accepted.ensure_capacity() {
-            return Err(ledger_rejection(error));
+        let replay = matches!(
+            registry
+                .accepted
+                .check_or_replay(&request.operation_id, &intent)
+                .map_err(ledger_rejection)?,
+            LedgerCheck::Replay(_)
+        );
+        if !replay && !background {
+            registry
+                .accepted
+                .ensure_capacity()
+                .map_err(ledger_rejection)?;
         }
 
         let (connection_revision, busy) = {
-            let Some(slot) = registry.slots.get(&request.account_id) else {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            };
-            if slot.retired {
-                return Err(acp_error(
-                    StudioErrorCode::NotFound,
-                    "ACP 接入不存在",
-                    false,
-                ));
-            }
-            if slot.identity != identity || slot.revision != request.expected_connection_revision {
+            let slot = registry
+                .slots
+                .get(&request.account_id)
+                .filter(|slot| !slot.retired)
+                .ok_or_else(|| acp_error(StudioErrorCode::NotFound, "ACP 接入不存在", false))?;
+            // The ledger already matched the entire intent, including its connection revision.
+            if slot.revision != intent.connection_revision || (!replay && slot.identity != identity)
+            {
                 return Err(acp_error(
                     StudioErrorCode::StaleRevision,
                     "ACP 接入的连接身份已变化，请重新检查",
                     false,
                 ));
+            }
+            if replay {
+                return Ok(AcpAccountAcceptance {
+                    snapshot: registry.snapshot(),
+                    changed: false,
+                });
             }
             if let Some(force) = configuration_refresh
                 && (slot.operation.is_some()
@@ -816,7 +787,7 @@ mod tests {
 
     /// 用真实受理身份的冻结字段占用槽位；busy 状态与占用操作保持一致。
     fn occupy_slot(runtime: &StudioRuntime, action: AcpAuthAction) -> (u64, u64) {
-        let mut registry = runtime.acp_accounts.inner.lock();
+        let mut registry = runtime.accounts.acp_accounts.inner.lock();
         let generation = registry.mint_generation();
         let slot = registry
             .slots
@@ -845,7 +816,7 @@ mod tests {
         runtime: &StudioRuntime,
         expected_connection_revision: u64,
     ) -> crate::AcpAuthBusyRejection {
-        let error = match runtime.acp_accounts.start(StartAcpAuthRequest {
+        let error = match runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "second".into(),
             account_id: "account".into(),
             expected_connection_revision,
@@ -875,7 +846,7 @@ mod tests {
         for action in [AcpAuthAction::Check, AcpAuthAction::QueryUsage] {
             let (home, runtime) = test_account_runtime().await?;
             let (revision, generation) = occupy_slot(&runtime, action.clone());
-            let snapshot_revision = runtime.acp_accounts.inner.lock().revision;
+            let snapshot_revision = runtime.accounts.acp_accounts.inner.lock().revision;
             // 请求动作与占用方不同也只投影占用方的真实身份与动作。
             let rejection = busy_rejection(&runtime, revision);
             assert_eq!(
@@ -894,7 +865,7 @@ mod tests {
                 }
             );
             // fake 操作没有 supervisor 句柄：按真实终态路径释放槽位后再关闭运行时。
-            runtime.acp_accounts.inner.complete_operation(
+            runtime.accounts.acp_accounts.inner.complete_operation(
                 "account",
                 generation,
                 revision,
@@ -917,7 +888,7 @@ mod tests {
         let (frozen_revision, generation) = occupy_slot(&runtime, AcpAuthAction::QueryUsage);
         // 模拟 observe_committed 的身份变化分支：账号已换新修订，旧操作仍在收束。
         let current_revision = {
-            let mut registry = runtime.acp_accounts.inner.lock();
+            let mut registry = runtime.accounts.acp_accounts.inner.lock();
             let slot = registry
                 .slots
                 .get_mut("account")
@@ -946,7 +917,7 @@ mod tests {
             }
         );
         // fake 操作没有 supervisor 句柄：按真实终态路径释放槽位后再关闭运行时。
-        runtime.acp_accounts.inner.complete_operation(
+        runtime.accounts.acp_accounts.inner.complete_operation(
             "account",
             generation,
             frozen_revision,
@@ -965,10 +936,10 @@ mod tests {
     async fn busy_slice_is_immutable_after_the_occupant_finishes() -> Result<()> {
         let (_home, runtime) = test_account_runtime().await?;
         let (revision, generation) = occupy_slot(&runtime, AcpAuthAction::Check);
-        let snapshot_revision = runtime.acp_accounts.inner.lock().revision;
+        let snapshot_revision = runtime.accounts.acp_accounts.inner.lock().revision;
         let rejection = busy_rejection(&runtime, revision);
         // 占用方终态：快照修订前进、槽位释放。
-        runtime.acp_accounts.inner.complete_operation(
+        runtime.accounts.acp_accounts.inner.complete_operation(
             "account",
             generation,
             revision,
@@ -979,7 +950,7 @@ mod tests {
             None,
             None,
         );
-        let advanced = runtime.acp_accounts.inner.lock().revision;
+        let advanced = runtime.accounts.acp_accounts.inner.lock().revision;
         assert!(advanced > snapshot_revision);
         // 已返回的切面不被占用方后续终态改写。
         assert_eq!(rejection.acp_auth_busy.snapshot_revision, snapshot_revision);
@@ -992,7 +963,7 @@ mod tests {
             }
         );
         // 槽位已释放：新的 start 不再被 Busy 拒绝。
-        let accepted = runtime.acp_accounts.start(StartAcpAuthRequest {
+        let accepted = runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "after-settle".into(),
             account_id: "account".into(),
             expected_connection_revision: revision,
@@ -1006,9 +977,9 @@ mod tests {
     #[tokio::test]
     async fn idle_admission_and_non_busy_errors_carry_no_fabricated_details() -> Result<()> {
         let (_home, runtime) = test_account_runtime().await?;
-        let revision = runtime.acp_accounts.inner.lock().slots["account"].revision;
+        let revision = runtime.accounts.acp_accounts.inner.lock().slots["account"].revision;
         // 未占用：正常受理，没有任何错误详情。
-        let accepted = runtime.acp_accounts.start(StartAcpAuthRequest {
+        let accepted = runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "first".into(),
             account_id: "account".into(),
             expected_connection_revision: revision,
@@ -1016,7 +987,7 @@ mod tests {
         })?;
         assert!(accepted.changed);
         // 非 Busy 拒绝不附加虚构字段。
-        let stale = match runtime.acp_accounts.start(StartAcpAuthRequest {
+        let stale = match runtime.accounts.acp_accounts.start(StartAcpAuthRequest {
             operation_id: "second".into(),
             account_id: "account".into(),
             expected_connection_revision: revision + 100,

@@ -306,7 +306,8 @@ fn composer_resources(
     target: &crate::AcpSessionTarget,
 ) -> Result<std::sync::Arc<super::AcpResources>> {
     runtime
-        .session_service
+        .session_commands
+        .domain
         .table()
         .get(&crate::SessionId::new(target.session_id.clone())?)
         .context("ACP session owner")?
@@ -464,7 +465,7 @@ async fn acp_composer_can_cancel_before_fingerprinting() -> Result<()> {
         assert_eq!(result.unwrap_err().kind, AcpBusinessFailureKind::Cancelled);
         assert!(!fixture.home.path().join("composer-prompts").try_exists()?);
         let (directory, _) = runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(&target.thread_id)
             .context("ACP directory")?;
@@ -1159,7 +1160,7 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
             1
         );
         let (directory, _) = runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(&target.thread_id)
             .context("published ACP directory")?;
@@ -1300,7 +1301,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         let directory = runtime.observe_thread(thread.clone())?;
         let current = || {
             runtime
-                .agent_facility
+                .workspaces
                 .directory_state
                 .directory_facts(thread)
                 .context("published root")
@@ -1332,10 +1333,11 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
             .await?;
         ensure!(current()?.display_title() == "Fix the documentation");
         ensure!(
-            runtime
-                .store
-                .directory_members_for_project(&fixture.workspace.id)?
-                .len()
+            pl_studio_session::session_reads::read_catalog_members_for_project(
+                runtime.store.product(),
+                &fixture.workspace.id
+            )?
+            .len()
                 == 1
         );
         tokio::fs::write(
@@ -1529,7 +1531,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
         )
         .await?;
         let (session, _) = runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(thread)
             .context("published root")?;
@@ -1555,7 +1557,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
             )
             .await?;
         let (session, _) = runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .directory_facts(&target.thread_id)
             .context("attachment-only root")?;

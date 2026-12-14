@@ -13,7 +13,8 @@ pub use files::{
     write_draft, write_draft_at, write_json,
 };
 pub use pl_studio_protocol::DraftStartRequest;
-pub use running::{RunningStarts, StartClaim};
+pub(crate) use running::RunningStarts;
+pub use running::StartClaim;
 pub use service::{DraftWorkspaceHost, SessionDraftService, new_root_identity};
 pub use start::{DraftStart, DraftStartState, FrozenRoot, Journal};
 

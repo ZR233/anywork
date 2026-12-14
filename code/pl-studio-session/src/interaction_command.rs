@@ -21,7 +21,6 @@ pub struct InteractionTarget {
 }
 
 pub trait NativeInteractionEffects: Sync {
-    fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()>;
     fn activate_owner(&self, interaction_id: &str) -> impl Future<Output = Result<()>> + Send;
     fn current_interaction(&self, interaction_id: &str) -> Result<Option<InteractionRequest>>;
     fn authorize(
@@ -44,74 +43,76 @@ pub trait NativeInteractionEffects: Sync {
     ) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// Apply exactly one pending decision; operation IDs only correlate, not replay retired authority.
-pub async fn resolve_native_interaction(
-    host: &impl NativeInteractionEffects,
-    owner_epoch: &str,
-    operation_id: String,
-    host_thread_id: String,
-    expected_revision: u64,
-    interaction_id: String,
-    resolution: InteractionResolution,
-) -> Result<StudioResolveInteractionResponse> {
-    validate_operation_id(&operation_id)?;
-    let lifecycle_guard = host.lifecycle_lock().lock().await;
-    // Materialization restores Current once. All admission below uses that owner only.
-    host.activate_owner(&interaction_id).await?;
-    let interaction = host
-        .current_interaction(&interaction_id)?
-        .ok_or_else(|| StudioError::not_found("interaction"))?;
-    let owner = host.authorize(&host_thread_id, &interaction).await?;
-    if owner.is_child
-        && matches!(
-            interaction.scope.purpose,
-            InteractionPurpose::AgentSessionPlanConfirmation(_)
-        )
-    {
-        return Err(child_plan_not_decidable());
-    }
-    if interaction.status() != InteractionStatus::Pending
-        || interaction.revision != expected_revision
-    {
-        return Err(StudioError::new(StudioErrorCode::StaleRevision,
+impl<G: crate::SessionGeneration> crate::SessionService<G> {
+    /// Apply exactly one pending decision; operation IDs only correlate, not replay retired authority.
+    pub async fn resolve_native_interaction(
+        &self,
+        host: &impl NativeInteractionEffects,
+        operation_id: String,
+        host_thread_id: String,
+        expected_revision: u64,
+        interaction_id: String,
+        resolution: InteractionResolution,
+    ) -> Result<StudioResolveInteractionResponse> {
+        validate_operation_id(&operation_id)?;
+        let lifecycle_guard = self.wait_for_lifecycle().await;
+        // Materialization restores Current once. All admission below uses that owner only.
+        host.activate_owner(&interaction_id).await?;
+        let interaction = host
+            .current_interaction(&interaction_id)?
+            .ok_or_else(|| StudioError::not_found("interaction"))?;
+        let owner = host.authorize(&host_thread_id, &interaction).await?;
+        if owner.is_child
+            && matches!(
+                interaction.scope.purpose,
+                InteractionPurpose::AgentSessionPlanConfirmation(_)
+            )
+        {
+            return Err(child_plan_not_decidable());
+        }
+        if interaction.status() != InteractionStatus::Pending
+            || interaction.revision != expected_revision
+        {
+            return Err(StudioError::new(StudioErrorCode::StaleRevision,
                 "The interaction is no longer pending at the observed revision", false)
                 .with_reason(StudioErrorReason::StaleInteraction,
                     serde_json::json!({"interactionId": interaction_id,
                         "expectedRevision": expected_revision, "currentRevision": interaction.revision}))
                 .into());
+        }
+        let user_answered = matches!(resolution, InteractionResolution::UserInput(_));
+        let interaction = host
+            .commit(
+                &owner.id,
+                &interaction_id,
+                expected_revision,
+                &operation_id,
+                resolution,
+            )
+            .await?;
+        if user_answered {
+            host.record_answer(&owner.id);
+        }
+        drop(lifecycle_guard);
+        host.notify_host(&interaction).await?;
+        let mut receipt = command_receipt(
+            operation_id,
+            true,
+            vec![resource_stamp(
+                self.owner_epoch(),
+                format!("interaction:{}", interaction.interaction_id),
+                interaction.revision,
+            )],
+            CommandEffectPoint::Immediate,
+            false,
+        );
+        receipt.requires_identity_observation = true;
+        Ok(StudioResolveInteractionResponse {
+            thread_id: owner.id,
+            interaction,
+            receipt,
+        })
     }
-    let user_answered = matches!(resolution, InteractionResolution::UserInput(_));
-    let interaction = host
-        .commit(
-            &owner.id,
-            &interaction_id,
-            expected_revision,
-            &operation_id,
-            resolution,
-        )
-        .await?;
-    if user_answered {
-        host.record_answer(&owner.id);
-    }
-    drop(lifecycle_guard);
-    host.notify_host(&interaction).await?;
-    let mut receipt = command_receipt(
-        operation_id,
-        true,
-        vec![resource_stamp(
-            owner_epoch,
-            format!("interaction:{}", interaction.interaction_id),
-            interaction.revision,
-        )],
-        CommandEffectPoint::Immediate,
-        false,
-    );
-    receipt.requires_identity_observation = true;
-    Ok(StudioResolveInteractionResponse {
-        thread_id: owner.id,
-        interaction,
-        receipt,
-    })
 }
 
 pub fn child_plan_not_decidable() -> anyhow::Error {

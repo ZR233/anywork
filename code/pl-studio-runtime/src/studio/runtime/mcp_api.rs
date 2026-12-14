@@ -63,7 +63,10 @@ impl StudioRuntime {
 
     /// 读取指定 Thread 的 MCP 运行时状态快照（关闭或未打开的已知 Thread 返回空快照）。
     pub async fn read_thread_mcp(&self, thread_id: &str) -> Result<ThreadMcpStateSnapshot> {
-        self.thread_factory.read_thread_mcp(thread_id).await
+        self.session_commands
+            .thread_factory
+            .read_thread_mcp(thread_id)
+            .await
     }
 
     /// 重连指定打开 Thread 的全部或单个 MCP server。
@@ -71,7 +74,8 @@ impl StudioRuntime {
         &self,
         request: ReconnectThreadMcpRequest,
     ) -> Result<ThreadMcpStateSnapshot> {
-        self.thread_factory
+        self.session_commands
+            .thread_factory
             .reconnect_thread_mcp(&request.thread_id, request.server_id.as_deref())
             .await
     }
@@ -80,7 +84,8 @@ impl StudioRuntime {
         if affected_scopes.is_empty() {
             return;
         }
-        self.thread_factory
+        self.session_commands
+            .thread_factory
             .reconcile_open_threads_for_scopes(affected_scopes)
             .await;
     }

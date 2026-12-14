@@ -5,10 +5,10 @@ use pl_provider_fixture::FixtureServer;
 
 use super::*;
 use crate::config::{ConfigPaths, ConfigStore};
+use crate::session::ThreadAssemblyError;
 use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::discovery_fixture::{self, Probe};
 use crate::studio::runtime::thread_service::test_support::options;
-use crate::thread_assembler::ThreadAssemblyError;
 #[cfg(feature = "bot")]
 use crate::{BotSecretUpdate, SaveBotRequest};
 
@@ -48,7 +48,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     })
     .await?;
     let config = &runtime.config_runtime;
-    let refresh = &runtime.tool_refresh;
+    let refresh = &runtime.tools.tool_refresh;
     let tools = config.subscribe_native_tools()?;
     let unrelated_model = config.subscribe_native_model(
         ModelKey {
@@ -64,7 +64,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         },
         true,
     )?;
-    let scanned = || tokio::time::timeout(REFRESH_TIMEOUT, refresh.scanned.notified());
+    let scanned = || tokio::time::timeout(REFRESH_TIMEOUT, refresh.probe.scanned.notified());
     let generation = config.model_catalog_generation(&id)?;
     scanned().await?;
     config.update(config.read()?.revision, |desired| {
@@ -74,8 +74,8 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     })?;
     assert!(!tools.has_changed()?);
     assert!(!unrelated_model.has_changed()?);
-    let scans = refresh.scans.load(Ordering::Relaxed);
-    let prepared = refresh.prepared.load(Ordering::Relaxed);
+    let scans = refresh.probe.scans.load(Ordering::Relaxed);
+    let prepared = refresh.probe.prepared.load(Ordering::Relaxed);
 
     for _ in 0..100 {
         config.update(config.read()?.revision, |desired| {
@@ -94,8 +94,8 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     config.finish_model_catalog_probe(probe, Err(ModelCatalogQueryError::Timeout))?;
     assert!(!tools.has_changed()?);
     assert!(!unrelated_model.has_changed()?);
-    assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
-    assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+    assert_eq!(refresh.probe.scans.load(Ordering::Relaxed), scans);
+    assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared);
 
     let probe = config
         .begin_model_catalog_probe(id.clone(), generation, "success".into())?
@@ -114,14 +114,14 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     assert!(!tools.has_changed()?);
     assert!(!unrelated_model.has_changed()?);
     tokio::time::timeout(REFRESH_TIMEOUT, effective_model.changed()).await??;
-    assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
+    assert_eq!(refresh.probe.scans.load(Ordering::Relaxed), scans);
     assert!(
         config.read()?.config.models.accounts[&id]
             .effective_catalog(None)?
             .iter()
             .any(|entry| entry.model.base.slug == "catalog-gate-model")
     );
-    let scans = refresh.scans.load(Ordering::Relaxed);
+    let scans = refresh.probe.scans.load(Ordering::Relaxed);
     let unchanged = config
         .begin_model_catalog_probe(id.clone(), generation, "unchanged".into())?
         .context("unchanged catalog probe")?;
@@ -137,7 +137,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     )?;
     assert!(!tools.has_changed()?);
     assert!(!unrelated_model.has_changed()?);
-    assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
+    assert_eq!(refresh.probe.scans.load(Ordering::Relaxed), scans);
     runtime.shutdown_runtime().await?;
     Ok(())
 }
@@ -254,8 +254,8 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
     let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
     let result = async {
         // Drive the worker with a fixed order while leaving normal thread operations live.
-        runtime.tool_refresh.stopping.cancel();
-        background_task::finish(&runtime.tool_refresh.task).await?;
+        runtime.tools.tool_refresh.stopping.cancel();
+        background_task::finish(&runtime.tools.tool_refresh.task).await?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
@@ -296,6 +296,7 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
             tokio::time::timeout(
                 REFRESH_TIMEOUT,
                 runtime
+                    .refresh_worker()
                     .refresh_thread_catalog(&sources, cache, &root.id, &thread, &stopping, &latest),
             )
             .await?;
@@ -322,8 +323,8 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
     let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
     let runtime = &host.runtime;
     let result = async {
-        runtime.tool_refresh.stopping.cancel();
-        background_task::finish(&runtime.tool_refresh.task).await?;
+        runtime.tools.tool_refresh.stopping.cancel();
+        background_task::finish(&runtime.tools.tool_refresh.task).await?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
@@ -334,8 +335,12 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
             &runtime.config_runtime,
             &snapshot,
             runtime.store.location_resolver(&record.id),
-            runtime.thread_factory.thread_modes(),
-            runtime.thread_factory.instructions().clone(),
+            runtime.session_commands.thread_factory.thread_modes(),
+            runtime
+                .session_commands
+                .thread_factory
+                .instructions()
+                .clone(),
         )?;
         let identity = configuration.model.identity().to_owned();
         anyhow::ensure!(snapshot.model_available);
@@ -350,7 +355,7 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
                 NativeBundleOwner {
                     id: &record.id,
                     session: &session,
-                    factory: &runtime.thread_factory,
+                    factory: &runtime.session_commands.thread_factory,
                     config: &runtime.config_runtime,
                     thread: &thread,
                     snapshot: &snapshot,
@@ -398,8 +403,8 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
     let root = tempfile::tempdir()?;
     let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
     let result = async {
-        runtime.tool_refresh.stopping.cancel();
-        background_task::finish(&runtime.tool_refresh.task).await?;
+        runtime.tools.tool_refresh.stopping.cancel();
+        background_task::finish(&runtime.tools.tool_refresh.task).await?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
@@ -433,7 +438,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
             let before = thread.snapshot().runtime_bundle.revision;
             tokio::time::timeout(
                 REFRESH_TIMEOUT,
-                runtime.refresh_thread_catalog(
+                runtime.refresh_worker().refresh_thread_catalog(
                     &sources,
                     &mut attempted,
                     &record.id,
@@ -545,8 +550,8 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
                 history_delta.session_upserts.append(&mut delta.session_upserts);
                 history_delta.agent_upserts.append(&mut delta.agent_upserts);
             }
-            runtime.agent_facility.directory_state.commit_directory(history_delta).await?;
-            assert!(runtime.session_service.table().observed_threads().is_empty());
+            runtime.workspaces.directory_state.commit_directory(history_delta).await?;
+            assert!(runtime.session_commands.domain.table().observed_threads().is_empty());
 
             let mut threads = Vec::new();
             for index in 0..active {
@@ -559,18 +564,18 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
             }
             let revisions = threads.iter().map(|thread| thread.snapshot().runtime_bundle.revision)
                 .collect::<Vec<_>>();
-            let before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
+            let before = runtime.tools.tool_refresh.probe.prepared.load(Ordering::Relaxed);
             let start = std::time::Instant::now();
             save_fixture_bot(&runtime, &project.id, 0, true).await?;
             wait_for_catalog_after(&threads[0], revisions[0]).await?;
             let elapsed = start.elapsed();
-            let prepared = runtime.tool_refresh.prepared.load(Ordering::Relaxed) - before;
+            let prepared = runtime.tools.tool_refresh.probe.prepared.load(Ordering::Relaxed) - before;
             assert_eq!(prepared, 1);
             for (thread, revision) in threads.iter().zip(revisions).skip(1) {
                 assert_eq!(thread.snapshot().runtime_bundle.revision, revision);
             }
-            assert_eq!(runtime.session_service.table().observed_threads().len(), active);
-            assert_eq!(runtime.tool_refresh.scans.load(Ordering::Relaxed), active);
+            assert_eq!(runtime.session_commands.domain.table().observed_threads().len(), active);
+            assert_eq!(runtime.tools.tool_refresh.probe.scans.load(Ordering::Relaxed), active);
             eprintln!("catalog scope history={history} active={active} candidates={prepared} elapsed_us={}", elapsed.as_micros());
             Ok::<_, anyhow::Error>(())
         }.await;
@@ -631,17 +636,20 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
         wait_for_catalog_after(&thread, 1).await?;
 
         let config = &runtime.config_runtime;
-        let refresh = &runtime.tool_refresh;
+        let refresh = &runtime.tools.tool_refresh;
         let model = ModelKey {
             account_id: selected.to_string(),
             model_id: "standalone-model".into(),
         };
         let mut selected_signal = config.subscribe_native_model(model, true)?;
         let before = thread.snapshot().runtime_bundle.revision;
-        let (ready, release) = refresh.prepared_pause.arm(&record.id);
-        runtime.thread_factory.retry_tool_refresh(&record.id);
+        let (ready, release) = refresh.probe.prepared_pause.arm(&record.id);
+        runtime
+            .session_commands
+            .thread_factory
+            .retry_tool_refresh(&record.id);
         tokio::time::timeout(REFRESH_TIMEOUT, ready).await??;
-        let prepared = refresh.prepared.load(Ordering::Relaxed);
+        let prepared = refresh.probe.prepared.load(Ordering::Relaxed);
         let edit = |account: &AccountId| {
             config.update(config.read()?.revision, |desired| {
                 let mut next = desired.clone();
@@ -656,16 +664,16 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
         edit(&other)?;
         assert!(!selected_signal.has_changed()?);
         assert_eq!(thread.snapshot().runtime_bundle.revision, before);
-        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+        assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared);
         release.send(()).unwrap();
         wait_for_catalog_after(&thread, before).await?;
         let installed = thread.snapshot().runtime_bundle.revision;
-        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+        assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared);
 
         edit(&selected)?;
         tokio::time::timeout(REFRESH_TIMEOUT, selected_signal.changed()).await??;
         wait_for_catalog_after(&thread, installed).await?;
-        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared + 1);
+        assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared + 1);
 
         for account in [&other, &selected] {
             let snapshot = thread.snapshot();
@@ -733,7 +741,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
         wait_for_catalog_after(&thread, 1).await?;
 
         let config = &runtime.config_runtime;
-        let refresh = &runtime.tool_refresh;
+        let refresh = &runtime.tools.tool_refresh;
         let image = AccountId::new("image-fixture")?;
         let unrelated = AccountId::new("unreferenced-fixture")?;
         let mut model = ModelDefinition::compatible("gpt-image-fixture");
@@ -759,7 +767,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
         );
 
         let before = thread.snapshot().runtime_bundle.revision;
-        let (ready, release) = refresh.prepared_pause.arm(&record.id);
+        let (ready, release) = refresh.probe.prepared_pause.arm(&record.id);
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
             next.models.accounts.insert(image.clone(), images.clone());
@@ -776,7 +784,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
             .backend
             .context("selected image backend")?;
         assert_eq!(selected.account_id, image);
-        let prepared = refresh.prepared.load(Ordering::Relaxed);
+        let prepared = refresh.probe.prepared.load(Ordering::Relaxed);
 
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
@@ -791,7 +799,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
             Ok(next)
         })?;
         assert!(!shared.has_changed()?);
-        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+        assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared);
 
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
@@ -812,7 +820,7 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
         release.send(()).unwrap();
         wait_for_catalog_after(&thread, before).await?;
         assert_eq!(thread.snapshot().runtime_bundle.revision, before + 1);
-        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared + 1);
+        assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared + 1);
         assert!(
             Probe::queue(
                 &mut provider,
@@ -927,7 +935,12 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
         let shared = config.subscribe_native_tools()?;
         // Check the cross-owner contract: only an affected worker learns about the edit
         // and rebuilds its tools. Exact planner invocation counts are Config-private.
-        let prepared_before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
+        let prepared_before = runtime
+            .tools
+            .tool_refresh
+            .probe
+            .prepared
+            .load(Ordering::Relaxed);
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
             next.models
@@ -940,7 +953,12 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
             Ok(next)
         })?;
         assert_eq!(
-            runtime.tool_refresh.prepared.load(Ordering::Relaxed),
+            runtime
+                .tools
+                .tool_refresh
+                .probe
+                .prepared
+                .load(Ordering::Relaxed),
             prepared_before
         );
         assert!(!primary.has_changed()?);
@@ -967,7 +985,12 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
         replacement.base_url = format!("{}/replacement", provider.base_url());
         for backend in [Some(search), Some(replacement), None] {
             let before = thread.snapshot().runtime_bundle.revision;
-            let prepared_before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
+            let prepared_before = runtime
+                .tools
+                .tool_refresh
+                .probe
+                .prepared
+                .load(Ordering::Relaxed);
             config.update(config.read()?.revision, |desired| {
                 let mut next = desired.clone();
                 if let Some(backend) = &backend {
@@ -985,7 +1008,12 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
             assert!(!shared.has_changed()?);
             wait_for_catalog_after(&thread, before).await?;
             assert_eq!(
-                runtime.tool_refresh.prepared.load(Ordering::Relaxed),
+                runtime
+                    .tools
+                    .tool_refresh
+                    .probe
+                    .prepared
+                    .load(Ordering::Relaxed),
                 prepared_before + 1
             );
             assert_eq!(

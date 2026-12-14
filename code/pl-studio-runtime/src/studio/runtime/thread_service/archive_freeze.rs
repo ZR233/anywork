@@ -2,15 +2,17 @@
 use super::super::StudioRuntime;
 #[cfg(test)]
 use crate::studio::store::thread_archive::{ArchiveScope, HostExecutionCleanup};
-use crate::studio::{
-    store::thread_archive::RuntimeArchiveValidator,
-    worktree::workspace_preparation::cleanup_identity,
-};
+use crate::studio::worktree::workspace_preparation::cleanup_identity;
 use anyhow::Result;
 use futures::future::BoxFuture;
-use pl_studio_session::archive::{ArchiveBindingHost, ArchiveDomain};
+use pl_studio_session::archive::ArchiveBindingHost;
 use pl_studio_storage::{workspace_identity::WorkspaceIdentity, worktree_lease::WorktreeLease};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use {
+    crate::studio::store::thread_archive::RuntimeArchiveValidator,
+    pl_studio_session::archive::ArchiveDomain,
+};
 
 pub(in crate::studio::runtime) struct ArchiveBindings {
     pub store: crate::studio::StudioStore,
@@ -53,11 +55,12 @@ impl StudioRuntime {
     pub(super) fn archive_bindings(&self) -> ArchiveBindings {
         ArchiveBindings {
             store: self.store.clone(),
-            factory: self.thread_factory.clone(),
-            worktrees: self.agent_facility.worktrees.clone(),
+            factory: self.session_commands.thread_factory.clone(),
+            worktrees: self.workspaces.worktrees.clone(),
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn freeze_archive_scope(
         &self,
         scope: pl_studio_session::archive::journal::ArchiveScope,

@@ -14,10 +14,19 @@ pub(in crate::studio::runtime) use pl_studio_session::interaction_command::{
 impl StudioRuntime {
     /// Explicit user reduction, serialized with prompt admission and normal context preparation.
     pub async fn compact_thread(&self, thread_id: &str) -> Result<()> {
-        self.read_owned_thread(thread_id).await?;
-        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
-        anyhow::ensure!(!self.thread_is_busy(thread_id).await?, "Thread is busy");
-        let thread = self.ensure_thread_owner(thread_id).await?;
+        self.session_commands.compact_thread(thread_id).await
+    }
+}
+
+impl super::super::SessionCommandOwner {
+    async fn compact_thread(&self, thread_id: &str) -> Result<()> {
+        self.reads.canonical().require_directory_thread(thread_id)?;
+        anyhow::ensure!(!self.domain.shutdown_committed(), "Studio is shutting down");
+        anyhow::ensure!(
+            !self.domain.thread_is_busy(thread_id).await?,
+            "Thread is busy"
+        );
+        let thread = self.domain.ensure_thread_owner(thread_id).await?;
         let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;

@@ -74,7 +74,10 @@ impl<'a, V: ArchiveLeaseValidator> ArchiveDomain<'a, V> {
         }
     }
 
-    async fn thread_archive(&self, scope: &ArchiveScope) -> Result<Option<ThreadArchiveOperation>> {
+    pub(crate) async fn thread_archive(
+        &self,
+        scope: &ArchiveScope,
+    ) -> Result<Option<ThreadArchiveOperation>> {
         self.store
             .load_product_object::<ArchiveJournalEntry<V>>(&scope.key())
             .await

@@ -23,16 +23,6 @@ impl StudioStore {
         pl_studio_session::session_reads::read_catalog_member(self.product(), thread_id)
     }
 
-    pub(in crate::studio) fn directory_members_for_project(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Vec<crate::studio::records::DirectoryMember>> {
-        pl_studio_session::session_reads::read_catalog_members_for_project(
-            self.product(),
-            workspace_id,
-        )
-    }
-
     /// Cleanup reads the whole root tree including archived descendants, without replaying
     /// their journals. The catalog already carries the persisted status summary.
     pub async fn list_threads_for_root(&self, root_thread_id: &str) -> Result<Vec<ThreadRecord>> {

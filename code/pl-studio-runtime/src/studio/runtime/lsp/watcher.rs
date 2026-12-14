@@ -140,9 +140,9 @@ impl LspObservationServices {
 impl StudioRuntime {
     pub(in crate::studio::runtime) fn lsp_observation_services(&self) -> LspObservationServices {
         LspObservationServices {
-            registry: self.external_runtimes.lsp.clone(),
-            state: self.external_runtimes.lsp_state.clone(),
-            threads: self.thread_factory.clone(),
+            registry: self.tools.lsp.clone(),
+            state: self.tools.lsp_state.clone(),
+            threads: self.session_commands.thread_factory.clone(),
         }
     }
 
@@ -154,7 +154,8 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn start_lsp_state_watcher(&self) -> Result<()> {
         let services = self.lsp_observation_services();
         let source = services.registry.clone();
-        self.observations
+        self.lifecycle
+            .observations
             .start(move |cancellation| services.create_observer(cancellation, source))
             .await
             .map(|_| ())

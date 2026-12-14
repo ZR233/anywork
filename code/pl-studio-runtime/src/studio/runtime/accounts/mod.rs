@@ -13,6 +13,24 @@ pub use observation::AccountObservation;
 use super::StudioRuntime;
 use anyhow::Result;
 
+impl super::AccountServices {
+    pub(super) fn resource_stamp(
+        &self,
+        key: impl Into<String>,
+        revision: u64,
+    ) -> crate::ResourceStamp {
+        super::command_receipts::resource_stamp(&self.owner_epoch, key, revision)
+    }
+
+    // Supervisors retain ownership through cancellation. Shutdown joins each independently.
+    pub(super) fn signal_cancel(&self) {
+        self.acp_accounts.signal_cancel();
+        self.chatgpt_auth.signal_cancel();
+        self.acp_install.signal_cancel();
+        self.acp_detection.signal_cancel();
+    }
+}
+
 impl StudioRuntime {
     /// Opens one independent display demand. Registration precedes every possible baseline read.
     /// No query, read, open or resynchronization contacts a provider or mutates settings.
@@ -20,7 +38,11 @@ impl StudioRuntime {
         &self,
         target: AccountObservationTarget,
     ) -> Result<AccountObservation> {
-        observation::open(self.clone(), target)
+        observation::open(
+            self.lifecycle.observations.readers_cancellation(),
+            self.accounts.clone(),
+            target,
+        )
     }
 
     /// Reads precisely one domain/target. A stamp can only satisfy that domain's observation barrier.
@@ -28,7 +50,7 @@ impl StudioRuntime {
         &self,
         target: &AccountObservationTarget,
     ) -> Result<AccountDomainFrame> {
-        projection::read(self, target)
+        projection::read(&self.accounts, target)
     }
 }
 

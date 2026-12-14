@@ -28,9 +28,9 @@ use pl_studio_storage::resource_store::FileResourceStore;
 
 use crate::{
     history::{HistoryLimits, HistoryStore},
+    session::{ClosePurpose, StudioThreadTools},
     studio::runtime::StatisticsService,
     studio::storage::thread_writer::{FileDisplayFact, HistoryChannel, ThreadStorageSink},
-    thread_assembler::{ClosePurpose, StudioThreadTools},
 };
 
 pub(crate) struct ComposedAgentSession {
@@ -42,7 +42,7 @@ pub(crate) struct ComposedAgentSession {
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
     completion: Arc<ConnectorCompletion>,
-    pub(crate) commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    pub(crate) commands: crate::session::host_workspace_tools::CommandProcesses,
     history_close: Option<std::result::Result<(), Arc<crate::history::HistoryError>>>,
 }
 
@@ -101,7 +101,7 @@ impl ComposedAgentSession {
         statistics: &StatisticsService,
         resources: FileResourceStore,
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
-        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+        commands: crate::session::host_workspace_tools::CommandProcesses,
     ) -> Result<Self> {
         let current_file = current_file(directory.clone(), id.clone());
         let checkpoint = current_file.read(CurrentRead::Strict).await?;

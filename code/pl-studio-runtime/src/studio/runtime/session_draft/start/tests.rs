@@ -1,7 +1,8 @@
 use super::*;
 use crate::studio::runtime::thread_service::test_support::{configure, options, request};
 use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
-use pl_studio_session::session_draft::read_json;
+use pl_studio_session::session_draft::{Journal, read_json};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Result<()> {
@@ -37,7 +38,12 @@ async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Re
     );
 
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while runtime.thread_is_busy(first.thread_id.as_str()).await? {
+        while runtime
+            .session_commands
+            .domain
+            .thread_is_busy(first.thread_id.as_str())
+            .await?
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
@@ -175,14 +181,14 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     let start = DraftStart::bind(paths.clone(), request.clone())?;
     let root = request.thread_id.to_string();
     {
-        let _admission = runtime.admit_first_input(&request.thread_id).await?;
-        let StartClaim::New(in_flight) = runtime
-            .draft_start
-            .claim(Arc::new(DraftStart::bind(paths.clone(), request.clone())?))?
+        let pl_studio_session::session_draft::StartClaim::New(in_flight) = runtime
+            .session_commands
+            .domain
+            .claim_first_input(Arc::new(DraftStart::bind(paths.clone(), request.clone())?))
+            .await?
         else {
             anyhow::bail!("first input was already active")
         };
-        drop(_admission);
         let error = runtime
             .delete_thread("scope-delete".into(), root.clone())
             .await
@@ -434,7 +440,7 @@ async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -
             .find_owned_thread(request.thread_id.as_str())?
             .is_none()
     );
-    let worktrees = &runtime.agent_facility.worktrees;
+    let worktrees = &runtime.workspaces.worktrees;
     assert!(worktrees.get(request.thread_id.as_str()).is_none());
     assert!(!worktrees.is_creating(request.thread_id.as_str()));
     assert!(runtime.read_draft_start(request).await?.is_none());

@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 
 use super::*;
-use pl_studio_session::session_draft::{DirectStartInput, bind_direct_start};
+use pl_studio_session::session_draft::bind_direct_start;
 
 impl StudioRuntime {
     /// Starts a root Thread with its first input without owning the desktop composer scope.
@@ -27,24 +27,25 @@ impl StudioRuntime {
             &request.input,
             request_fingerprint(&request)?,
         )?;
-        let start = Arc::new(start);
-        let studio = self.clone();
-        self.run_first_input(start.clone(), async move {
-            let draft = match studio.load_direct_start(&start, seed, None).await? {
-                Ok(draft) => draft,
-                Err(journal) => {
-                    return direct_result(studio.reconcile_draft_start(&start, journal).await?);
-                }
-            };
-            if let Some(state) = studio
-                .recover_native_before_input(&start, &draft.identity)
-                .await?
-            {
-                return direct_result(state);
-            }
-            studio.start_native_thread(request, start).await
-        })
-        .await
+        let driver = self.first_input_driver();
+        let state = self
+            .session_commands
+            .domain
+            .submit_direct_start(
+                start,
+                seed,
+                |_| async { Ok(Vec::new()) },
+                move |start, _| {
+                    Box::pin(async move {
+                        let receipt = driver.start_native_thread(request, start).await?;
+                        Ok(DraftStartState::Settled {
+                            receipt: Box::new(receipt),
+                        })
+                    })
+                },
+            )
+            .await?;
+        direct_result(state)
     }
 
     /// Starts ACP with text and command-line selections decoded against the real peer response.
@@ -75,62 +76,40 @@ impl StudioRuntime {
             hex::encode(Sha256::digest(frozen)),
         )?;
         start.set_cancellation(request.cancellation);
-        let start = Arc::new(start);
-        let studio = self.clone();
-        self.run_first_input(start.clone(), async move {
-            let draft = match studio
-                .load_direct_start(&start, seed, Some(&request.input))
-                .await?
-            {
-                Ok(draft) => draft,
-                Err(journal) => return studio.reconcile_draft_start(&start, journal).await,
-            };
-            let content = draft.content.clone();
-            let input = start.retained_input(draft);
-            let outcome = studio
-                .start_acp_draft(start.clone(), content, input, None, request.config)
-                .await?;
-            let persisted = outcome.clone();
-            start.commit_state(persisted).await?;
-            Ok(outcome)
-        })
-        .await
-    }
-
-    async fn load_direct_start(
-        &self,
-        start: &Arc<DraftStart>,
-        seed: DirectStartInput,
-        retain_before_open: Option<&crate::StudioPromptInput>,
-    ) -> Result<std::result::Result<SessionDraft, Journal>> {
-        let existing = start.load_direct_start(seed).await?;
-        let (mut draft, new) = match existing {
-            Ok(existing) => existing,
-            Err(journal) => return Ok(Err(journal)),
-        };
-        if new {
-            if let Some(input) = retain_before_open.filter(|input| !input.attachments.is_empty()) {
-                let operation = self
-                    .composer_staging
-                    .begin(&input.input_id, &input.attachments)?;
-                operation.start(&input.attachments)?;
-                let sources = sources(&operation, &input.attachments).await?;
-                draft.attachments = retain_draft_attachments(
-                    start.paths(),
-                    start.source().join("resources"),
-                    &sources,
-                    operation.cancellation(),
-                )
-                .await?;
-            }
-            let paths = start.paths().clone();
-            draft = tokio::task::spawn_blocking(move || {
-                write_draft(&paths, &draft)?;
-                Ok::<_, anyhow::Error>(draft)
-            })
-            .await??;
-        }
-        Ok(Ok(draft))
+        let driver = self.first_input_driver();
+        let staging = self.session_commands.composer_staging.clone();
+        self.session_commands
+            .domain
+            .submit_direct_start(
+                start,
+                seed,
+                move |start| async move {
+                    let input = request.input;
+                    if input.attachments.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let operation = staging.begin(&input.input_id, &input.attachments)?;
+                    operation.start(&input.attachments)?;
+                    let prepared = sources(&operation, &input.attachments).await?;
+                    retain_draft_attachments(
+                        start.paths(),
+                        start.source().join("resources"),
+                        &prepared,
+                        operation.cancellation(),
+                    )
+                    .await
+                },
+                move |start, draft| {
+                    Box::pin(async move {
+                        let content = draft.content.clone();
+                        let input = start.retained_input(draft);
+                        driver
+                            .start_acp_draft(start, content, input, None, request.config)
+                            .await
+                    })
+                },
+            )
+            .await
     }
 }
 

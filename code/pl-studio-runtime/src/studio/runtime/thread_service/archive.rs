@@ -4,22 +4,25 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use pl_tool::workspace::{SessionFiles, SessionTempBackend, path_safety};
 
-use super::{super::StudioRuntime, archive_host::ArchivePhysical};
+#[cfg(test)]
+use super::super::StudioRuntime;
+use super::archive_host::ArchivePhysical;
 use crate::studio::store::host_execution::{
     directory_exists, removal_may_have_started, remove_directory,
 };
+#[cfg(test)]
+use crate::studio::{records::DirectoryMember, store::thread_archive::ArchiveScope};
 use crate::studio::{
-    records::DirectoryMember,
-    store::thread_archive::{
-        ArchiveMember, ArchiveScope, HostExecutionCleanup, ThreadArchiveOperation,
-    },
+    store::thread_archive::{ArchiveMember, HostExecutionCleanup, ThreadArchiveOperation},
     store::thread_preparation::{PreparationIdentity, PreparationSave},
     worktree::worktree_lease::WorkspaceEndpoint,
 };
 use pl_studio_session::archive::{ArchiveTempTarget, HostTempBinding};
 
-pub(super) use pl_studio_session::archive::ArchivePurpose;
+#[cfg(test)]
+use pl_studio_session::archive::ArchivePurpose;
 
+#[cfg(test)]
 impl StudioRuntime {
     pub(super) async fn freeze_thread_archive(
         &self,
@@ -34,7 +37,6 @@ impl StudioRuntime {
         Ok(operation)
     }
 
-    #[cfg(test)]
     pub(super) async fn freeze_thread_removal(
         &self,
         scope: ArchiveScope,
@@ -45,36 +47,12 @@ impl StudioRuntime {
             .await
     }
 
-    // Project archive uses the same durable phases; its application workflow is separate.
-    pub(super) async fn archive_save_confirmed(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        let host = self.archive_host();
-        host.domain().archive_save_confirmed(operation).await
-    }
-    pub(super) async fn retire_private_archive_members(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        let host = self.archive_host();
-        host.domain()
-            .retire_private_archive_members(operation, &host)
-            .await
-    }
     pub(super) async fn clean_archive_temps(
         &self,
         operation: &mut ThreadArchiveOperation,
     ) -> Result<()> {
         let host = self.archive_host();
         host.domain().clean_archive_temps(operation, &host).await
-    }
-    pub(super) async fn archive_published(
-        &self,
-        operation: &mut ThreadArchiveOperation,
-    ) -> Result<()> {
-        let host = self.archive_host();
-        host.domain().archive_published(operation).await
     }
 }
 

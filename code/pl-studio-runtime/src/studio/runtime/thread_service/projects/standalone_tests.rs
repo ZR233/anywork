@@ -18,11 +18,7 @@ async fn standalone_prepare_is_concurrent_idempotent_and_rejects_project_operati
     assert_eq!(project.kind, WorkspaceKind::Standalone);
     assert_eq!(Path::new(&project.path), dunce::canonicalize(&root)?);
     assert_eq!(
-        runtime
-            .agent_facility
-            .directory_state
-            .project_snapshot()
-            .await,
+        runtime.workspaces.directory_state.project_snapshot().await,
         vec![project.clone()]
     );
     assert_eq!(
@@ -58,11 +54,7 @@ async fn standalone_prepare_is_concurrent_idempotent_and_rejects_project_operati
         project
     );
     assert_eq!(
-        runtime
-            .agent_facility
-            .directory_state
-            .project_snapshot()
-            .await,
+        runtime.workspaces.directory_state.project_snapshot().await,
         vec![project]
     );
     runtime.shutdown_runtime().await?;
@@ -84,7 +76,7 @@ async fn standalone_prepare_failure_does_not_publish_or_convert_user_project() -
     );
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -100,11 +92,7 @@ async fn standalone_prepare_failure_does_not_publish_or_convert_user_project() -
             .is_err()
     );
     assert_eq!(
-        runtime
-            .agent_facility
-            .directory_state
-            .project_snapshot()
-            .await,
+        runtime.workspaces.directory_state.project_snapshot().await,
         vec![project]
     );
     runtime.shutdown_runtime().await?;
@@ -139,7 +127,7 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
         .await?;
     assert!(
         runtime
-            .agent_facility
+            .workspaces
             .directory_state
             .project_snapshot()
             .await
@@ -160,11 +148,7 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
         .await?;
     assert_eq!(project, before_entry.project());
     assert_eq!(
-        runtime
-            .agent_facility
-            .directory_state
-            .project_snapshot()
-            .await,
+        runtime.workspaces.directory_state.project_snapshot().await,
         vec![project.clone()]
     );
     assert_eq!(
@@ -362,7 +346,7 @@ async fn standalone_start_directory_creation_failure_is_not_published() -> Resul
         "{error:#}"
     );
     let directory = runtime
-        .agent_facility
+        .workspaces
         .directory_state
         .read_thread_directory()
         .await?;
