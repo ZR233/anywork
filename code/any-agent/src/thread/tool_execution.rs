@@ -842,8 +842,19 @@ impl Owner {
                 task::TaskStatus::from_outcome(&outcome),
                 delivered_context,
             );
+            // Keep the durable wake watermark intact for recovery. Never suppress an
+            // earlier deliverable event, even when the follow-up beats its receipt.
+            let defer = task.kind == task::TaskKind::Program
+                && matches!(outcome, ToolOutcome::Succeeded)
+                && !inbox::has_pending_wake(&self.state);
             let message_id =
                 super::background::append_result_message(&mut self.state, &task, context.clone())?;
+            if defer
+                && let Some(ticket) = output.receipt_wake()
+                && let Some(run) = self.active.as_mut()
+            {
+                run.deferred_receipt = Some((self.state.wake_messages_through, ticket.clone()));
+            }
             (ToolDeliveryTarget::Inbox { message_id }, context)
         } else {
             let record_id = super::background::unique_id(

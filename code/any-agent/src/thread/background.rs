@@ -410,7 +410,15 @@ impl Owner {
 
     pub(super) fn ready_for_step(&self) -> bool {
         self.has_pending_immediate_inputs(false)
-            || inbox::has_pending_wake(&self.state)
+            || (inbox::has_pending_wake(&self.state)
+                && !self
+                    .active
+                    .as_ref()
+                    .and_then(|run| run.deferred_receipt.as_ref())
+                    .is_some_and(|(seq, ticket)| {
+                        *seq == self.state.wake_messages_through
+                            && ticket.active_in(&self.wake_registry)
+                    }))
             || self.program_clocks.values().any(|clock| clock.tick_pending)
     }
 

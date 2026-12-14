@@ -52,6 +52,7 @@ pub struct SpawnReceipt {
 /// Publication survives a failure to admit the first input.
 #[derive(Debug)]
 pub struct AgentSpawnResult {
+    pub receipt_wake: Option<any_agent::thread::WakeTicket>,
     pub receipt: SpawnReceipt,
     pub message_error: Option<ControlError>,
 }
@@ -59,6 +60,8 @@ pub struct AgentSpawnResult {
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSendResult {
+    #[serde(skip)]
+    pub receipt_wake: Option<any_agent::thread::WakeTicket>,
     pub target: String,
     pub message_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -99,6 +99,9 @@ pub struct AgentMessage {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSpawn {
+    /// Native automatic: set true to continue independent work immediately after dispatch.
+    #[serde(default)]
+    pub parallel: bool,
     pub profile_id: String,
     /// ACP 的有序会话选项，在首条消息前应用。
     /// 使用服务声明的选项 ID，以及字符串值 ID 或布尔值。
@@ -344,6 +347,9 @@ impl CloseInput {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SendInput {
+    /// Native automatic: set true to continue independent work immediately after dispatch.
+    #[serde(default)]
+    parallel: bool,
     target: String,
     /// Full continuation, including new decisions, superseded requirements and acceptance criteria. No application length limit.
     message: String,
@@ -481,12 +487,14 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
             AgentControlKind::Spawn => {
                 let request: AgentSpawn =
                     pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
+                let parallel = request.parallel;
                 let result = self
                     .host
                     .spawn(call, request)
                     .await
                     .map_err(ToolError::new)?;
-                let receipt = output(result.receipt)?;
+                let receipt = output(result.receipt)?
+                    .with_receipt_wake(result.receipt_wake.filter(|_| !parallel));
                 match result.message_error {
                     Some(error) => Err(ToolError::new(error).with_output(receipt)),
                     None => Ok(receipt),
@@ -507,7 +515,8 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
                     )
                     .await
                     .map_err(ToolError::new)?;
-                output(result)
+                let ticket = result.receipt_wake.clone().filter(|_| !input.parallel);
+                Ok(output(result)?.with_receipt_wake(ticket))
             }
             AgentControlKind::List => {
                 let _: Empty = pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;

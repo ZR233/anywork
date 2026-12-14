@@ -71,6 +71,8 @@ pub struct ToolOutput {
     #[serde(skip)]
     wake_policy: WakePolicy,
     #[serde(skip)]
+    receipt_wake: Option<crate::thread::WakeTicket>,
+    #[serde(skip)]
     wake_timer: Option<WakeTimerRequest>,
     #[serde(default)]
     control: ToolControl,
@@ -92,6 +94,7 @@ impl ToolOutput {
         Self {
             result: Arc::new(result),
             wake_policy: WakePolicy::default(),
+            receipt_wake: None,
             wake_timer: None,
             control: ToolControl::Continue,
             extension_mutations: Vec::new(),
@@ -100,6 +103,17 @@ impl ToolOutput {
             committed_external_effect: false,
             process_output_handoff: PendingProcessOutput::default(),
         }
+    }
+
+    /// Allows a successful Program receipt to share the next wake with its
+    /// follow-up. This transient scheduling hint is never read from tool data.
+    pub fn with_receipt_wake(mut self, ticket: Option<crate::thread::WakeTicket>) -> Self {
+        self.receipt_wake = ticket;
+        self
+    }
+
+    pub fn receipt_wake(&self) -> Option<&crate::thread::WakeTicket> {
+        self.receipt_wake.as_ref()
     }
 
     pub(crate) fn passive(mut self) -> Self {

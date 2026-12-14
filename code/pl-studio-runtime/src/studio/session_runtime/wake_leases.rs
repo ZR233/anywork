@@ -22,6 +22,7 @@ pub(super) fn acp_run_key(run: pl_acp::session::RunId) -> AcpRunKey {
 /// return can never disturb another live Turn of the same child.
 #[derive(Debug)]
 pub(crate) struct ChildWakeGuard {
+    pub(super) ticket: Option<any_agent::thread::WakeTicket>,
     registry: Weak<Registry>,
     child_thread_id: String,
     token: u64,
@@ -31,6 +32,7 @@ pub(crate) struct ChildWakeGuard {
 impl ChildWakeGuard {
     fn detached(child_thread_id: &str) -> Self {
         Self {
+            ticket: None,
             registry: Weak::new(),
             child_thread_id: child_thread_id.to_owned(),
             token: 0,
@@ -135,6 +137,7 @@ impl SessionRuntime {
                 return ChildWakeGuard::detached(child_thread_id);
             }
         };
+        let ticket = lease.ticket();
         let token = {
             let mut state = self.0.state();
             if state.session.close.closing {
@@ -148,6 +151,7 @@ impl SessionRuntime {
                 .acquire(parent_thread_id, child_thread_id, lease)
         };
         ChildWakeGuard {
+            ticket: Some(ticket),
             registry: Arc::downgrade(&self.0),
             child_thread_id: child_thread_id.to_owned(),
             token,
