@@ -2313,3 +2313,69 @@ async fn automatic_dispatch_can_join_the_report_or_continue_independent_work() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn incompatible_fork_does_not_reserve_a_member_before_retry() -> Result<()> {
+    let args = serde_json::json!({
+        "profileId":"executor",
+        "modelSelection":{"accountId":"child-fixture","modelId":support::MODEL},
+        "taskSummary":"Test handoff", "message":"isolated child"
+    });
+    let mut fork = args.clone();
+    fork["handoff"] = serde_json::json!({"context":"fork"});
+    let env = Environment::new(
+        vec![
+            prompt_step(
+                "isolated handoff",
+                0,
+                support::program_error_reply("spawn_agent", "incompatible", fork),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "incompatible",
+                "omit handoff.context",
+                1,
+                support::program_reply("spawn_agent", "corrected", args),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "corrected",
+                "runRef",
+                2,
+                support::program_reply("list_agents", "after-retry", serde_json::json!({})),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "after-retry",
+                "id",
+                3,
+                support::text_reply("done", "end"),
+            ),
+        ],
+        vec![prompt_step(
+            "isolated child",
+            0,
+            support::text_reply("child done", "child"),
+        )],
+    )
+    .await?;
+    let result = async {
+        let root = env
+            .start_with_delegation(
+                ThreadWorkspaceMode::Local,
+                "isolated handoff",
+                pl_studio_runtime::DelegationMode::Automatic,
+            )
+            .await?;
+        completed_prompt(&env.runtime, &root.thread.id, "isolated handoff").await?;
+        let agents = support::receipt(&env.root_provider, "after-retry")?;
+        ensure!(
+            agents.as_array().is_some_and(|members| members.len() == 2),
+            "{agents}"
+        );
+        ensure!(env.child_provider.recorded().len() == 1);
+        Ok(())
+    }
+    .await;
+    env.finish(result).await
+}
