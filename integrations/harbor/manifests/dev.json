@@ -8,11 +8,11 @@
       "workspace": "/repo/posthog",
       "cargoManifest": "rust/Cargo.toml"
     },
-    "abundant/ruby-rust-port": {
+    "abundant/wasm-simd": {
       "dataset": "abundant/swe-marathon@2",
-      "ref": "sha256:cb84ebb6c2ec3bfd748017bc66a1b96bd7c00a5a3061b17bae6eb7e54ec74956",
-      "workspace": "/app/rj-rust",
-      "cargoManifest": "Cargo.toml"
+      "ref": "sha256:38776dfca08199ebd82f73e3c5bad33edb0b66e9ac1f7fa23a19b11f5faf99ab",
+      "workspace": "/app",
+      "cargoManifest": "interpreter/Cargo.toml"
     }
   },
   "attempts": 1,

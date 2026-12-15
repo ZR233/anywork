@@ -167,12 +167,17 @@ mod projection {
         let free = "glm-4.7-flash";
         bundled.set_model_enabled(model, true)?;
         bundled.set_model_enabled(free, true)?;
+        let guided = "glm-5.3";
+        bundled.set_model_enabled(guided, true)?;
         let manual = AccountConfig::from_explicit_models(
             pl_model::protocol::providers::openai::compatible_endpoint(
                 "Manual",
                 "http://127.0.0.1:1",
             ),
-            vec![ModelDefinition::compatible(model)],
+            vec![
+                ModelDefinition::compatible(model),
+                ModelDefinition::compatible(guided),
+            ],
         );
         let projection = projection([
             (AccountId::new("bundled")?, bundled),
@@ -182,7 +187,11 @@ mod projection {
         let batch = projection
             .models
             .get_delegation_models(GetDelegationModelsRequest {
-                models: vec![identity("bundled", model), identity("manual", model)],
+                models: vec![
+                    identity("bundled", model),
+                    identity("manual", model),
+                    identity("bundled", guided),
+                ],
                 evaluation_page: None,
             })
             .await?;
@@ -207,14 +216,34 @@ mod projection {
             .await?;
         let row = |account: &str, model: &str| {
             let item = list
+                .accounts
+                .iter()
+                .find(|a| a.account_id == account)
+                .unwrap()
                 .models
                 .iter()
-                .find(|item| item.account_id == account && item.model_id == model)
+                .find(|item| item.model_id == model)
                 .expect("both same-name models are eligible");
             serde_json::to_value(item).unwrap()
         };
+        let limits = &wire["results"][2]["detail"]["guide"]["limitations"];
+        assert!(limits.as_array().is_some_and(|items| !items.is_empty()));
+        assert_eq!(&row("bundled", guided)["limitations"], limits);
+        assert!(row("manual", guided).get("limitations").is_none());
         let bundled = row("bundled", model);
-        assert_eq!(bundled["billingKind"], priced["billingKind"]);
+        let wire = serde_json::to_value(&list)?;
+        let account = &wire["accounts"][0];
+        assert_eq!(account["accountId"], "bundled");
+        assert_eq!(account["billingKind"], priced["billingKind"]);
+        assert_eq!(account["billingPolicyExplicit"], true);
+        for key in [
+            "billingKind",
+            "accountId",
+            "accountName",
+            "billingPolicyExplicit",
+        ] {
+            assert!(bundled.get(key).is_none());
+        }
         assert_eq!(
             bundled["officialUsdPerMtok"],
             serde_json::json!({
@@ -256,11 +285,12 @@ mod projection {
             .models
             .list_delegation_models(Default::default())
             .await?;
-        let entry = list
-            .models
+        let account = list
+            .accounts
             .iter()
             .find(|m| m.account_id == "compare")
             .unwrap();
+        let entry = &account.models[0];
         assert_eq!(
             entry.summary.as_deref(),
             Some("Lightweight model for text search.")
@@ -268,11 +298,12 @@ mod projection {
         let row = serde_json::to_value(entry)?;
         assert_eq!(row["referenceUsdPerMtok"], rates);
         assert!(row.get("officialUsdPerMtok").is_none());
-        assert_eq!(row["billingKind"], "unknown");
+        assert_eq!(serde_json::to_value(account)?["billingKind"], "unknown");
         assert!(
-            list.models
+            list.accounts
                 .iter()
                 .filter(|m| m.account_id != "compare")
+                .flat_map(|a| &a.models)
                 .all(|m| m.reference_usd_per_mtok.is_none())
         );
         let detail = projection
@@ -291,6 +322,68 @@ mod projection {
     }
 
     #[tokio::test]
+    async fn account_billing_is_grouped_and_filtering_omits_empty_accounts() -> anyhow::Result<()> {
+        use crate::{AccountTariff, BillingPolicy, OveragePolicy};
+        let mut entries = Vec::new();
+        for (id, policy) in [
+            (
+                "pay",
+                BillingPolicy::Metered {
+                    tariff: AccountTariff::Unknown,
+                },
+            ),
+            (
+                "plan",
+                BillingPolicy::Subscription {
+                    overage: OveragePolicy::Metered(AccountTariff::Unknown),
+                },
+            ),
+            (
+                "included",
+                BillingPolicy::Subscription {
+                    overage: OveragePolicy::Included,
+                },
+            ),
+        ] {
+            let mut account = AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    id,
+                    "http://127.0.0.1:1",
+                ),
+                vec![
+                    ModelDefinition::compatible("two"),
+                    ModelDefinition::compatible("one"),
+                ],
+            );
+            account.billing_policy = Some(policy);
+            entries.push((AccountId::new(id)?, account));
+        }
+        let projection = projection(entries).await?;
+        let models = &projection.models;
+        let list = models.list_delegation_models(Default::default()).await?;
+        let group = |id: &str| list.accounts.iter().find(|a| a.account_id == id).unwrap();
+        assert_eq!(group("plan").metered_overage, Some(true));
+        assert_eq!(group("included").metered_overage, Some(false));
+        let filtered = models
+            .list_delegation_models(ListDelegationModelsRequest {
+                billing_kind: Some(group("pay").billing_kind),
+                ..Default::default()
+            })
+            .await?;
+        let wire = serde_json::to_value(filtered)?;
+        let accounts = wire["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(), 1);
+        let pay = &accounts[0];
+        assert_eq!(pay["accountId"], "pay");
+        assert_eq!(pay["billingKind"], "metered");
+        assert_eq!(pay["billingPolicyExplicit"], true);
+        assert!(pay.get("meteredOverage").is_none());
+        assert_eq!(pay["models"][0]["modelId"], "one");
+        assert_eq!(pay["models"][1]["modelId"], "two");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn inventory_and_batch_projection_keep_identity_order_and_reject_invalid_batches() {
         let projection = projection([]).await.unwrap();
         let models = &projection.models;
@@ -298,35 +391,34 @@ mod projection {
             .list_delegation_models(ListDelegationModelsRequest::default())
             .await
             .unwrap();
-        assert_eq!(inventory.models.len(), 14);
-        assert_eq!(inventory.models[12].model_id, "model-12");
+        assert_eq!(inventory.accounts.len(), 2);
+        let first = &inventory.accounts[0];
+        assert_eq!(first.account_id, "inventory");
+        assert_eq!(first.models.len(), 13);
+        assert_eq!(first.models[12].model_id, "model-12");
         assert_eq!(
-            inventory.models[12]
-                .summary
-                .as_ref()
-                .unwrap()
-                .chars()
-                .count(),
+            first.models[12].summary.as_ref().unwrap().chars().count(),
             240
         );
-        assert_eq!(inventory.models[13].account_id, "second");
-        assert!(
-            inventory
-                .models
-                .iter()
-                .all(|model| model.model_id != "disabled")
-        );
+        assert_eq!(inventory.accounts[1].account_id, "second");
         let wire = serde_json::to_value(&inventory).unwrap();
-        assert!(wire.get("nextCursor").is_none());
-        assert!(wire["models"][0].get("pricing").is_none());
-        assert!(wire["models"][0].get("evaluations").is_none());
-
-        for candidates in inventory.models.chunks(crate::DELEGATION_MODEL_DETAILS_MAX) {
+        assert!(wire.get("models").is_none());
+        let row = &wire["accounts"][0]["models"][0];
+        assert!(row.get("pricing").is_none());
+        assert!(row.get("evaluations").is_none());
+        let candidates: Vec<_> = inventory
+            .accounts
+            .iter()
+            .flat_map(|a| a.models.iter().map(move |m| (a, m)))
+            .collect();
+        assert_eq!(candidates.len(), 14);
+        assert!(candidates.iter().all(|(_, m)| m.model_id != "disabled"));
+        for candidates in candidates.chunks(crate::DELEGATION_MODEL_DETAILS_MAX) {
             let details = models
                 .get_delegation_models(GetDelegationModelsRequest {
                     models: candidates
                         .iter()
-                        .map(|candidate| identity(&candidate.account_id, &candidate.model_id))
+                        .map(|(a, m)| identity(&a.account_id, &m.model_id))
                         .collect(),
                     evaluation_page: None,
                 })
@@ -334,13 +426,13 @@ mod projection {
                 .unwrap();
             assert_eq!(details.catalog_revision, inventory.catalog_revision);
             assert_eq!(details.results.len(), candidates.len());
-            for (result, candidate) in details.results.into_iter().zip(candidates) {
+            for (result, (account, candidate)) in details.results.into_iter().zip(candidates) {
                 let DelegationModelResult::Found { detail, .. } = result else {
                     panic!("listed candidate had no details: {result:?}");
                 };
-                assert_eq!(detail.account_id, candidate.account_id);
+                assert_eq!(detail.account_id, account.account_id);
                 assert_eq!(detail.descriptor.model_id, candidate.model_id);
-                assert_eq!(detail.billing_kind, candidate.billing_kind);
+                assert_eq!(detail.billing_kind, account.billing_kind);
                 assert!(detail.available);
             }
         }

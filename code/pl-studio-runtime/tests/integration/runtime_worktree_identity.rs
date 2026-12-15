@@ -2335,7 +2335,7 @@ async fn rejected_model_pair_and_fork_leave_no_member_before_retry() -> Result<(
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "mismatch",
-                "accountId and modelId from the same list_delegation_models entry",
+                "accountId and a nested modelId from the same list_delegation_models account",
                 1,
                 support::program_error_reply("spawn_agent", "incompatible", fork),
             ),

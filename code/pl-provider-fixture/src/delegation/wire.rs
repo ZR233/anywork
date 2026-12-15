@@ -652,22 +652,68 @@ fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "GroupedModels")]
 pub(super) struct ModelList {
     pub models: Vec<Model>,
     pub catalog_revision: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupedModels {
+    accounts: Vec<AccountModels>,
+    catalog_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountModels {
+    account_id: String,
+    billing_kind: String,
+    models: Vec<ModelInfo>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Model {
-    pub account_id: String,
+pub(super) struct ModelInfo {
     pub model_id: String,
     pub context_window: Option<u64>,
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
-    pub billing_kind: String,
     pub official_usd_per_mtok: Option<Value>,
+}
+
+#[derive(Debug)]
+pub(super) struct Model {
+    pub account_id: String,
+    pub billing_kind: String,
+    info: ModelInfo,
+}
+
+impl std::ops::Deref for Model {
+    type Target = ModelInfo;
+    fn deref(&self) -> &Self::Target {
+        &self.info
+    }
+}
+
+impl From<GroupedModels> for ModelList {
+    fn from(list: GroupedModels) -> Self {
+        let mut models = Vec::new();
+        for account in list.accounts {
+            for info in account.models {
+                models.push(Model {
+                    account_id: account.account_id.clone(),
+                    billing_kind: account.billing_kind.clone(),
+                    info,
+                });
+            }
+        }
+        Self {
+            models,
+            catalog_revision: list.catalog_revision,
+        }
+    }
 }
 
 impl Model {

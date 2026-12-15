@@ -296,7 +296,7 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
             .runtime
             .list_delegation_models(ListDelegationModelsRequest::default())
             .await?;
-        assert!(list.models.is_empty());
+        assert!(list.accounts.is_empty());
         let batch = env
             .runtime
             .get_delegation_models(GetDelegationModelsRequest {

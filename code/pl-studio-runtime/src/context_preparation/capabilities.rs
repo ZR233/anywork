@@ -106,7 +106,7 @@ fn language_fact(
         return None;
     }
     content.push(ContextContent::Text {
-        text: r#"For code navigation, prefer lsp_query over repeated text searches. Get its signature with api({"ids":["lsp_query"]})."#.into(),
+        text: r#"For code navigation, prefer lsp_query over repeated text searches. Send {"ids":["lsp_query"]} to the top-level api tool outside run_code."#.into(),
     });
     Some(RuntimeFact {
         source_id: LSP.into(),

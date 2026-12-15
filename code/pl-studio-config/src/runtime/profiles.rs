@@ -167,7 +167,7 @@ impl ConfigRuntime {
                 {
                     ConfigRuntimeError::NativeModelRejected(
                         pl_studio_protocol::StudioError::invalid_argument(
-                            "Unavailable modelSelection. Copy accountId and modelId from the same list_delegation_models entry.",
+                            "Unavailable modelSelection. Copy accountId and a nested modelId from the same list_delegation_models account.",
                         ),
                     )
                 } else {

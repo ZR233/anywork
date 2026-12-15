@@ -5,9 +5,21 @@ description: "Native 后端工具调用、交付与 Turn 控制规则"
 
 ## Native 工具与通道
 
-业务工具通过 `run_code` 执行 Lua。直接使用当前常驻参考或已知的有效调用。查找新增工具、未知参数或变更后的接口时用 `api`。直接调用模型工具 `api`，不要写成 Lua 的 `tools.api`。用 `{}` 查看分组，用 `group` 或 `query` 检索，用 `ids` 批量查签名。参数为 null 或缺少约束时，在 `ids` 上加 `full=true`。除 `spawned` 外，业务调用直接返回结果。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
+在 `run_code` 中，大段源码、多行脚本和正则优先用下列原文块。先结束 Lua 调用，再贴原文直到输入末尾。不要把源码嵌进 Lua 字符串。写文件时可直接套用：
 
-跨文件查定义和引用时，用 `api({"group":"lsp"})` 查找语义工具。若只有 `lsp_status`，可先做其他工作，服务就绪后再查。
+```lua
+--! args=raw
+return tools.apply_patch(args.patch)
+--! arg patch
+*** Begin Patch
+*** Add File: example.txt
++example
+*** End Patch
+```
+
+短命令用 `local pid = tools.exec{command='pwd'}; return proc.wait(pid)`。仅进程 PID 交给 `proc.wait`。用等号、单引号或双引号，不用反引号、const 或 await。
+
+独立工具 `api` 在 Lua 外接收 JSON。用 `{}` 查看分组，`query` 检索，`ids` 批量查签名，缺约束再加 `"full":true`。跨文件导航用 `{"group":"lsp"}`，若只有 `lsp_status` 可先做其他工作。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
 
 最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。工作区文件在 `run_code` 中直接用 `return tools.show_files{files={{kind="workspace",path="相对路径"}}}`。其他形式用顶层 `api` 按 ID 查询详情。模型自身查看图片使用 `view_image`。
 

@@ -31,7 +31,7 @@ pub struct Api;
 pub struct ApiInput {
     /// Match ID, name, group or summary, ignoring case.
     pub query: Option<String>,
-    /// Exact group returned by api({}).
+    /// Exact group returned by an empty query ({}).
     pub group: Option<String>,
     /// Exact IDs in desired order. Cannot be combined with search or pagination.
     #[schemars(length(min = 1, max = 20))]
@@ -110,7 +110,7 @@ impl Api {
 
 impl pl_agent_tool::typed::TypedTool for Api {
     const NAME: &'static str = self::NAME;
-    const DESCRIPTION: &'static str = r#"Find authorized Lua tools. Reuse known calls directly.
+    const DESCRIPTION: &'static str = r#"Find authorized Lua tools outside run_code. Reuse known calls directly.
 
 {} lists groups. {"query":"symbol"} or {"group":"lsp"} returns matching signatures. {"ids":["lsp_query"]} selects exact IDs. Add "full":true with ids for missing constraints, null args or output schemas. No tools are started."#;
     type Args = ApiInput;

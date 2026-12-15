@@ -1,6 +1,6 @@
 # Anywork 6.95.0 与 Codex CLI 0.177.4 开发集对照
 
-[本轮报告](../../reports/2026/20261215041705-dev-a-s-b-5378e139.json) · [上一轮 S/B](../../reports/2026/20261213165257-dev-s-b-f58adefa.json) · [测例清单](../../../../integrations/harbor/manifests/dev.json)
+[本轮报告](https://github.com/ZR233/anywork/blob/c38422abeafd45f52374d7803ee77efb997dc981/benchmarks/harbor/reports/2026/20261215041705-dev-a-s-b-5378e139.json) · [上一轮 S/B](https://github.com/ZR233/anywork/blob/c38422abeafd45f52374d7803ee77efb997dc981/benchmarks/harbor/reports/2026/20261213165257-dev-s-b-f58adefa.json) · [测例清单](https://github.com/ZR233/anywork/blob/c38422abeafd45f52374d7803ee77efb997dc981/integrations/harbor/manifests/dev.json)
 
 A 为 Codex CLI，S 为 Anywork 单智能体，B 为 Anywork 自动选模平衡模式。三组主模型统一为 GPT-6.3 Astra low。每题每组各运行一次，共 6 个样本。以下结果只覆盖两道开发题。
 

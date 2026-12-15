@@ -147,7 +147,25 @@ uv run --project integrations/harbor anywk-bench-summary \
 | 任务 | 数据集 | 解题 / 验题 | 语言服务入口 |
 | --- | --- | ---: | --- |
 | `snorkel-ai/posthog-feat-personhog-writer-add` | Senior SWE-Bench v2026.06.2 | 7200 / 1800 | `/repo/posthog/rust/Cargo.toml` |
-| `abundant/ruby-rust-port` | SWE-Marathon 修订 2 | 36000 / 7200 | `/app/rj-rust/Cargo.toml` |
+| `abundant/wasm-simd` | SWE-Marathon 修订 2 | 18000 / 1200 | `/app/interpreter/Cargo.toml` |
+
+Wasm SIMD 的解题工作目录是 `/app`。可用原题提供的 `spec-test` 逐文件检查 MVP 和 SIMD 断言，按输出中的失败数和行号定位问题。骨架在断言失败时也可能返回退出码 0，需检查每份摘要。以下命令仅使用解题镜像内的文件，不依赖验题阶段的 `/tests` 目录。
+
+```sh
+cargo build --release --manifest-path /app/interpreter/Cargo.toml || exit 1
+status=0
+for suite in /app/spec_json/*.json /app/spec_json/simd/*.json; do
+  echo "$suite"
+  result=$(/app/interpreter/target/release/wasm-interp spec-test "$suite") || status=1
+  printf '%s\n' "$result" | tail -n 1 | grep -E '^passed: [1-9][0-9]* failed: 0 skipped: 0 total: [1-9][0-9]*$' || {
+    printf '%s\n' "$result"
+    status=1
+  }
+done
+exit "$status"
+```
+
+公开测试用于开发反馈，最终成绩由原版验题器给出。看板分别展示 PostHog 和 Wasm SIMD 的单题成绩。早期混合报告只保留 PostHog 的实测数据，并按单题重算汇总和配对差值。
 
 S 额外传入 `--no-subagents` 并核对只有一个根线程。B 可自行选择直接实现、只读探索、并行实施或审查。两者使用相同的主模型、技能和工具环境，题面没有分工提示。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对所有原生组的后续请求生效。
 
@@ -192,7 +210,9 @@ uv run --project integrations/harbor anywk-bench-publish \
 
 版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线单费用保留在 `baselineReportedCostUsd`，不按当前目录重新计价。其类别未经证明时 Standard/Actual 均未知，不进入主费用指标，也会触发未知费用停止投放。
 
-原生输入要求 `schema_version=37`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。固定模型 B 统一路由并检查全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
+原生输入要求 `schema_version=37`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。开发集配置指定 `delegation.mode = "automatic"` 时，B 保留自动选模和偏好，S 关闭委派。固定模型 B 统一路由并检查全树账单。C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
+
+在开发集复测按量账号时，在每个测试账号内设置 `billing_policy = { kind = "metered", tariff = { kind = "unknown" } }`（实际费率未知时）。平衡模式设置 `delegation.preference = "balanced"`。首次 `list_delegation_models` 返回 `accounts`，按账号核对 `billingKind = "metered"`、`billingPolicyExplicit = true` 以及组内 `models` 的参考单价。参考费用按冻结价表计算，不代表实际扣费。
 
 开发集和完整基准各自固定版本，任务筛选使用完整的组织与任务名。指定 `--task-id` 只下载和执行所选任务，计划仍核对整份清单。
 

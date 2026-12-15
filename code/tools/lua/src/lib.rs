@@ -246,7 +246,7 @@ fn input_schema() -> serde_json::Value {
 /// (e.g., Native `api`/`task` or ACP `anywork_api`/`anywork_task`).
 pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> String {
     const SUMMARY: &str = pl_agent_tool::checked_tool_description(
-        "Run one Lua program that can call authorized tools.",
+        "Run Lua 5.4. Use local and key=value, never const, await, JSON colons or backticks.",
     );
     let discovery = if discover_tool == "api" {
         "Use known Lua calls directly. Call api outside the program for missing parameters or an unknown or changed interface.".to_owned()
@@ -258,28 +258,24 @@ pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> S
     format!(
         r#"{SUMMARY}
 
-{discovery} {discover_tool} and {task_tool} are top-level calls, never Lua globals. Submit Lua 5.4 without fences. Use local variables and key=value table fields. Awaited tools return directly. No await, require, io or os.
-
-Shell commands return a PID:
-```lua
-return proc.wait(tools.exec{{command="ls -la"}})
-```
-
-For multiline commands, heredocs or embedded ]] use raw text. Guard dependent POSIX steps with && or || exit $?.
+For source code, multiline commands and regexes, start with --! args=raw. Finish all Lua before writing any payload. Paste the entire command verbatim below the separator, including quoted heredocs. Never embed source in a Lua string. Guard dependent shell steps with && or || exit $?.
 ```lua
 {RAW_ARGUMENT_EXAMPLE}
 ```
 
-Only raw blocks need --! args=raw. After code put --! arg NAME alone at column 1 (unique non-keyword ASCII Lua identifier, no trailing spaces). args.NAME holds text until the next separator or EOF. Separators consume the preceding newline. Add a blank line to retain it. Prefix literal separator lines with one extra backslash.
+Short command (only process IDs go to proc.wait):
+```lua
+local pid = tools.exec{{command='ls -la'}}
+return proc.wait(pid)
+```
+Submit code without fences. Raw mode starts with --! args=raw. Each --! arg NAME at column 1 starts args.NAME (unique ASCII Lua identifiers, no trailing spaces). A separator consumes one preceding line break. Add a blank line to preserve it. Last value runs to EOF. Prefix literal separator lines with an extra backslash.
 
-Use print or return for selected output. Multiple returns form an array with nil slots as null. Use pcall to catch errors, string.sub(s,-500) for trailing ASCII bytes. json.encode/decode handles JSON. Test v == nil or v == json.null (explicit null is truthy). mcp.call(name,json_text) returns structured JSON text or nil. Add "text" as third argument for joined text blocks. Both retain images.
-
-parallel({{function() return proc.wait(tools.exec{{command="ls"}}) end, function() return 2 end}}) returns results in order.
-proc.ps({{pid?,domain?,activeOnly?}}) or tools.list_commands{{}} lists commands. PIDs retain their domain. Check status before code or signal (absent fields are nil). proc.wait(pid,{{domain?,timeoutMs?}}?) returning timedOut=true leaves the process running.
-proc.read(pid,fd,{{domain?,cursor?,limit?,encoding?}}?) reads stdout (1) or stderr (2). For interactive=true use proc.write(pid,0,data), check writtenBytes, then proc.close(pid,0) before waiting. proc.kill(pid) stops a process. sleep(ms) requires positive ms.
-
-Submit each blocking question or plan confirmation alone. The host pauses deadlines and reminders during interaction.
-Program IDs belong to {task_tool}, never proc.wait. Reuse task_completed. One task_tick follows 30s without tool completion (output does not reset it, a lone timed proc.wait defers it). Reminders never cancel work. Leading directives: --! wake_ms=-1 (completion only), --! idle_ms=300000 (idle), --! wake_ms=300000 (periodic), --! timeout_ms=600000 (deadline), --! max_output_bytes=32768."#
+{discovery} Call {task_tool} outside Lua. Awaited tools return results directly. No require, io or os. Use print or return (multiple values form an array), pcall to catch errors, string.sub(s,-500) for ASCII tails. Missing fields are nil, JSON null is truthy json.null.
+External MCP: mcp.call(name, json_text) returns structured JSON text or nil. Use json.encode/decode. Optional third argument "text" returns joined original text blocks or nil. Both retain images.
+parallel({{function() return proc.wait(pid1) end, function() return proc.wait(pid2) end}}) preserves order. sleep(ms) takes positive integers.
+proc.ps() lists this agent's commands (filters pid, domain, activeOnly). Use proc.wait(pid,{{timeoutMs=60000}}), proc.kill(pid), proc.read(pid,fd,{{cursor?,limit?,encoding?}}). Check status before code or signal. timedOut=true leaves the process running. For interactive=true use proc.write(pid,0,data), check writtenBytes, then proc.close(pid,0) before waiting. Output fds 1/2 are stdout/stderr. PIDs retain their domain.
+Submit user questions or plan confirmations separately. The host pauses deadlines and wakeups until answered.
+Reuse task_completed or read missing output via {task_tool}. Program IDs are not PIDs. Default task_tick after 30s without a nested tool finishing (deferred by a lone timed wait). Output does not reset the timer. Leading directives on separate lines: --! wake_ms=-1 (completion only), --! idle_ms=300000 (idle) or --! wake_ms=300000 (periodic). Reminders do not cancel work. --! timeout_ms=600000 sets a deadline, --! max_output_bytes=32768 limits output."#
     )
 }
 

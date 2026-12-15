@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 1,
+  "runId": "48240d50-8f01-4070-9841-581a3528a339",
+  "recordedAt": "2026-12-15T08:43:56Z",
+  "suite": "dev",
+  "taskSelection": "subset",
+  "dataset": "abundant/swe-marathon@2",
+  "planHash": "5d06dc7613504c748d2bc0ad92812678d8dd48e46bdbe10bcfe28b367c73cd16",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/gpt-6.3-astra",
+  "effort": "low",
+  "pricingTableVersion": "2026-12-14",
+  "note": "分时实测，均通过 31,767 项官方断言。Codex 取首次单智能体运行，Anywork B 取调优后第 5 次运行（本地源码 5800fab16），派出 1 名 DeepSeek Flash high 执行者。费用不含前期调优。B 有 9,817 个输入 token 缺缓存状态，命中率约 98.29%–98.39%。",
+  "taskIds": [
+    "abundant/wasm-simd"
+  ],
+  "variants": [
+    {
+      "variant": "A",
+      "agent": "codex",
+      "version": "0.177.4",
+      "gitCommit": null,
+      "mode": null,
+      "connectionMode": "baseline",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 499201.0,
+        "p95": 499201.0
+      },
+      "tokens": {
+        "input": 1609651,
+        "cachedInput": 1542731,
+        "cacheWrite": 0,
+        "output": 15439,
+        "reasoning": 567,
+        "total": 1625090,
+        "cacheHitRate": 0.9584257705552321
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "1.7700124",
+        "knownReferenceUsd": "1.7700124",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 32,
+        "toolCalls": 31,
+        "toolErrorCalls": null,
+        "toolErrorRate": null,
+        "discoverToolsCalls": null,
+        "discoverListCalls": null,
+        "discoverDetailsCalls": null,
+        "redundantDiscoverCalls": null,
+        "discoverOnlyInferences": null,
+        "discoverOnlyInferenceRatio": null,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": null,
+        "runCodeCalls": null,
+        "compactionCount": null
+      },
+      "tasks": [
+        {
+          "taskId": "abundant/wasm-simd",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 499201,
+          "tokens": {
+            "input": 1609651,
+            "cachedInput": 1542731,
+            "cacheWrite": 0,
+            "output": 15439,
+            "reasoning": 567,
+            "total": 1625090,
+            "cacheHitRate": 0.9584257705552321
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "1.7700124",
+            "knownReferenceUsd": "1.7700124",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 32,
+            "toolCalls": 31,
+            "toolErrorCalls": null,
+            "toolErrorRate": null,
+            "discoverToolsCalls": null,
+            "discoverListCalls": null,
+            "discoverDetailsCalls": null,
+            "redundantDiscoverCalls": null,
+            "discoverOnlyInferences": null,
+            "discoverOnlyInferenceRatio": null,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": null,
+            "runCodeCalls": null,
+            "compactionCount": null
+          }
+        }
+      ]
+    },
+    {
+      "variant": "B",
+      "agent": "anywork",
+      "version": "6.95.0",
+      "gitCommit": "c38422abeafd45f52374d7803ee77efb997dc981",
+      "mode": "mode.auto",
+      "connectionMode": "profile",
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 1.0,
+      "validRewardMean": 1.0,
+      "latencyMs": {
+        "n": 1,
+        "p50": 517672.0,
+        "p95": 517672.0
+      },
+      "tokens": {
+        "input": 9909023,
+        "cachedInput": null,
+        "cacheWrite": null,
+        "output": 122997,
+        "reasoning": null,
+        "total": 10032020,
+        "cacheHitRate": null
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "0.943318588",
+        "knownReferenceUsd": "0.943318588",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 84,
+        "toolCalls": 164,
+        "toolErrorCalls": 8,
+        "toolErrorRate": 0.04878048780487805,
+        "discoverToolsCalls": 4,
+        "discoverListCalls": 1,
+        "discoverDetailsCalls": 3,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 2,
+        "discoverOnlyInferenceRatio": 0.18181818181818182,
+        "discoverCostShare": 0.18370690770416284,
+        "discoverThenRunCodePairs": 2,
+        "runCodeCalls": 76,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "abundant/wasm-simd",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 517672,
+          "tokens": {
+            "input": 9909023,
+            "cachedInput": null,
+            "cacheWrite": null,
+            "output": 122997,
+            "reasoning": null,
+            "total": 10032020,
+            "cacheHitRate": null
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.943318588",
+            "knownReferenceUsd": "0.943318588",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 84,
+            "toolCalls": 164,
+            "toolErrorCalls": 8,
+            "toolErrorRate": 0.04878048780487805,
+            "discoverToolsCalls": 4,
+            "discoverListCalls": 1,
+            "discoverDetailsCalls": 3,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 2,
+            "discoverOnlyInferenceRatio": 0.18181818181818182,
+            "discoverCostShare": 0.18370690770416284,
+            "discoverThenRunCodePairs": 2,
+            "runCodeCalls": 76,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": [
+    {
+      "left": "A",
+      "right": "B",
+      "nTasks": 1,
+      "missingPairs": 0,
+      "meanRewardDifference": 0.0,
+      "interval95": [
+        0.0,
+        0.0
+      ],
+      "stableConclusionAllowed": false
+    }
+  ]
+}
