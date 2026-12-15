@@ -44,86 +44,104 @@ class _GeneralTabState extends State<GeneralTab> {
     return SettingsPane(
       header: SettingsHeader(
         title: context.l10n.settingsGeneralTitle,
-        subtitle: context.l10n.settingsGeneralSubtitle,
+        subtitle: '',
       ),
       children: [
-        const SizedBox(height: 16),
-        const DelegationDefaultsPanel(),
-        const WorktreeRecoveryPanel(),
         SettingsSectionPanel(
           title: context.l10n.settingsAppearanceGroup,
           children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: DropdownMenu<UiLanguage>(
-                // DropdownMenu owns its displayed selection. Recreate it from
-                // canonical state after saves (including failures) or relabeling.
-                key: ValueKey((
-                  widget.settings.language,
-                  _savingLanguage,
-                  context.l10n.localeName,
-                )),
-                initialSelection: widget.settings.language,
-                enabled: !_savingLanguage,
-                expandedInsets: EdgeInsets.zero,
-                leadingIcon: const Icon(Icons.language),
-                label: Text(context.l10n.settingsInterfaceLanguage),
-                helperText: context.l10n.settingsInterfaceLanguageSubtitle,
-                dropdownMenuEntries: [
-                  DropdownMenuEntry(
-                    value: UiLanguage.system,
-                    label: context.l10n.settingsLanguageSystem,
+            SettingsGroup(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
                   ),
-                  const DropdownMenuEntry(value: UiLanguage.zh, label: '简体中文'),
-                  const DropdownMenuEntry(
-                    value: UiLanguage.en,
-                    label: 'English',
+                  child: DropdownMenu<UiLanguage>(
+                    // DropdownMenu owns its displayed selection. Recreate it from
+                    // canonical state after saves (including failures) or relabeling.
+                    key: ValueKey((
+                      widget.settings.language,
+                      _savingLanguage,
+                      context.l10n.localeName,
+                    )),
+                    initialSelection: widget.settings.language,
+                    enabled: !_savingLanguage,
+                    expandedInsets: EdgeInsets.zero,
+                    leadingIcon: const Icon(Icons.language),
+                    label: Text(context.l10n.settingsInterfaceLanguage),
+                    helperText: context.l10n.settingsInterfaceLanguageSubtitle,
+                    dropdownMenuEntries: [
+                      DropdownMenuEntry(
+                        value: UiLanguage.system,
+                        label: context.l10n.settingsLanguageSystem,
+                      ),
+                      const DropdownMenuEntry(
+                        value: UiLanguage.zh,
+                        label: '简体中文',
+                      ),
+                      const DropdownMenuEntry(
+                        value: UiLanguage.en,
+                        label: 'English',
+                      ),
+                    ],
+                    onSelected: (language) {
+                      if (language != null) unawaited(_saveLanguage(language));
+                    },
                   ),
-                ],
-                onSelected: (language) {
-                  if (language != null) unawaited(_saveLanguage(language));
-                },
-              ),
+                ),
+                SettingsToggleRow(
+                  icon: Icons.vertical_align_bottom,
+                  title: context.l10n.settingsFollowActiveTurn,
+                  subtitle: context.l10n.settingsFollowActiveTurnSubtitle,
+                  value: widget.settings.followActiveTurn,
+                  onChanged: (value) =>
+                      _save(widget.settings.copyWith(followActiveTurn: value)),
+                ),
+                SettingsToggleRow(
+                  icon: Icons.view_agenda_outlined,
+                  title: context.l10n.settingsCompactTimeline,
+                  subtitle: context.l10n.settingsCompactTimelineSubtitle,
+                  value: widget.settings.compactTimeline,
+                  onChanged: (value) =>
+                      _save(widget.settings.copyWith(compactTimeline: value)),
+                ),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: SettingsInlineError(message: _error!),
+                  ),
+              ],
             ),
-            SettingsToggleRow(
-              icon: Icons.vertical_align_bottom,
-              title: context.l10n.settingsFollowActiveTurn,
-              subtitle: context.l10n.settingsFollowActiveTurnSubtitle,
-              value: widget.settings.followActiveTurn,
-              onChanged: (value) =>
-                  _save(widget.settings.copyWith(followActiveTurn: value)),
-            ),
-            SettingsToggleRow(
-              icon: Icons.view_agenda_outlined,
-              title: context.l10n.settingsCompactTimeline,
-              subtitle: context.l10n.settingsCompactTimelineSubtitle,
-              value: widget.settings.compactTimeline,
-              onChanged: (value) =>
-                  _save(widget.settings.copyWith(compactTimeline: value)),
-            ),
-            if (_error != null) SettingsInlineError(message: _error!),
           ],
         ),
+        const DelegationDefaultsPanel(),
+        const WorktreeRecoveryPanel(),
         SettingsSectionPanel(
           title: context.l10n.settingsNetworkGroup,
           children: [
-            WebSearchSettingsCard(
-              key: const ValueKey('web_search_settings'),
-              settings: widget.webSearch,
-              onSave: widget.onSaveWebSearch,
-            ),
-            const Divider(height: 32),
-            DeepSeekWebSearchSettingsCard(
-              key: const ValueKey('deepseek_web_search_settings'),
-              settings: widget.deepSeekWebSearch,
-              onSearchChanged: widget.onDeepSeekSearchChanged,
-              onFetchChanged: widget.onDeepSeekFetchChanged,
+            SettingsGroup(
+              children: [
+                WebSearchSettingsCard(
+                  key: const ValueKey('web_search_settings'),
+                  settings: widget.webSearch,
+                  onSave: widget.onSaveWebSearch,
+                ),
+                DeepSeekWebSearchSettingsCard(
+                  key: const ValueKey('deepseek_web_search_settings'),
+                  settings: widget.deepSeekWebSearch,
+                  onSearchChanged: widget.onDeepSeekSearchChanged,
+                  onFetchChanged: widget.onDeepSeekFetchChanged,
+                ),
+              ],
             ),
           ],
         ),
         SettingsSectionPanel(
           title: context.l10n.settingsUpdatesGroup,
-          children: [const StudioUpdateSettingsConnector()],
+          children: [
+            const SettingsGroup(children: [StudioUpdateSettingsConnector()]),
+          ],
         ),
       ],
     );

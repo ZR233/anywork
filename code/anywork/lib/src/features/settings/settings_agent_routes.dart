@@ -11,7 +11,6 @@ import 'package:anywork_client/studio_client.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../shared/model_route_selector.dart';
 import '../../shared/studio_driver_keys.dart';
-import 'settings_common.dart';
 import 'settings_views.dart' show settingsRoleCommandPendingProvider;
 import '../../presentation/providers/settings_store.dart';
 
@@ -122,39 +121,47 @@ class AgentRouteView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final modelSelector = Row(
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: SettingsFieldLabel(label: context.l10n.settingsModelField),
+    final modelSelector = InputDecorator(
+      decoration: InputDecoration(
+        labelText: context.l10n.settingsModelField,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 11,
         ),
-        Flexible(
-          child: ModelRouteSelector(
-            selectorKey: StudioDriverKeys.settingsRoleModel(role),
-            fieldLabel: context.l10n.settingsModelField,
-            options: options,
-            accountId: selectedAccountId,
-            modelId: selectedModel,
-            unresolvedLabel: unresolvedLabel,
-            enabled: options.isNotEmpty && !pending,
-            onSelected: onModelChanged,
-            optionKeyBuilder: (option) =>
-                StudioDriverKeys.settingsRoleModelOption(
-                  role,
-                  option.accountId,
-                  option.modelId,
-                ),
-          ),
-        ),
-        if (pending)
-          const Padding(
-            padding: EdgeInsets.only(left: 8),
-            child: SizedBox.square(
-              dimension: 12,
-              child: CircularProgressIndicator(strokeWidth: 1.5),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ModelRouteSelector(
+                selectorKey: StudioDriverKeys.settingsRoleModel(role),
+                fieldLabel: context.l10n.settingsModelField,
+                options: options,
+                accountId: selectedAccountId,
+                modelId: selectedModel,
+                unresolvedLabel: unresolvedLabel,
+                enabled: options.isNotEmpty && !pending,
+                onSelected: onModelChanged,
+                optionKeyBuilder: (option) =>
+                    StudioDriverKeys.settingsRoleModelOption(
+                      role,
+                      option.accountId,
+                      option.modelId,
+                    ),
+              ),
             ),
           ),
-      ],
+          if (pending)
+            const Padding(
+              padding: EdgeInsets.only(left: 8),
+              child: SizedBox.square(
+                dimension: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.5),
+              ),
+            ),
+        ],
+      ),
     );
     final effortUnresolvedLabel =
         selectedEffort != null && !efforts.contains(selectedEffort)
@@ -191,30 +198,28 @@ class AgentRouteView extends StatelessWidget {
         }
       },
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final textScaler = MediaQuery.textScalerOf(context);
-          if (constraints.maxWidth < textScaler.scale(760)) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                modelSelector,
-                const SizedBox(height: 10),
-                effortSelector,
-              ],
-            );
-          }
-          return Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScaler = MediaQuery.textScalerOf(context);
+        if (constraints.maxWidth < textScaler.scale(620)) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: modelSelector),
-              const SizedBox(width: 12),
-              SizedBox(width: textScaler.scale(220), child: effortSelector),
+              modelSelector,
+              const SizedBox(height: 10),
+              effortSelector,
             ],
           );
-        },
-      ),
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(flex: 3, child: modelSelector),
+            const SizedBox(width: 12),
+            Expanded(flex: 2, child: effortSelector),
+          ],
+        );
+      },
     );
   }
 }

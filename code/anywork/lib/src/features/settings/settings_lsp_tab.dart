@@ -43,19 +43,20 @@ class _LspTabState extends ConsumerState<LspTab> {
             trailing: Wrap(
               spacing: 8,
               runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                TextButton.icon(
+                OutlinedButton.icon(
                   key: StudioDriverKeys.lspRefresh,
                   onPressed: () => unawaited(_run(_refresh)),
-                  icon: const Icon(Icons.refresh),
+                  icon: const Icon(Icons.refresh, size: 17),
                   label: Text(context.l10n.settingsLspRefresh),
                 ),
-                TextButton.icon(
+                FilledButton.tonalIcon(
                   key: StudioDriverKeys.lspProbe,
                   onPressed: workspaceId == null
                       ? null
                       : () => unawaited(_run(_probe)),
-                  icon: const Icon(Icons.monitor_heart_outlined),
+                  icon: const Icon(Icons.monitor_heart_outlined, size: 17),
                   label: Text(context.l10n.settingsLspReload),
                 ),
                 TextButton.icon(
@@ -63,7 +64,7 @@ class _LspTabState extends ConsumerState<LspTab> {
                   onPressed: workspaceId == null || servers.isEmpty
                       ? null
                       : () => unawaited(_run(_resetWorkspace)),
-                  icon: const Icon(Icons.restart_alt),
+                  icon: const Icon(Icons.restart_alt, size: 17),
                   label: Text(context.l10n.settingsLspResetWorkspace),
                 ),
               ],

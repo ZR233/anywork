@@ -72,7 +72,7 @@ class BotsOverviewView extends StatelessWidget {
               .toList(growable: false);
 
     return SettingsPane(
-      maxWidth: 980,
+      maxWidth: 1040,
       header: SettingsHeader(
         title: context.l10n.settingsBotsTitle,
         subtitle: '',

@@ -4,6 +4,7 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/theme/studio_tokens.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/settings_store.dart';
@@ -22,11 +23,13 @@ class DelegationDefaultsPanel extends ConsumerWidget {
     final commands = ref.read(anyworkClientProvider).settingsCommands;
     final modeCommand = store.commands['delegation:mode'];
     final preferenceCommand = store.commands['delegation:preference'];
-    return SettingsSectionPanel(
-      title: context.l10n.delegationSettingsTitle,
-      children: [
-        Text(context.l10n.delegationDefaultMode),
-        DropdownButton<DelegationMode>(
+    final modeField = InputDecorator(
+      decoration: InputDecoration(
+        labelText: context.l10n.delegationDefaultMode,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<DelegationMode>(
           key: StudioDriverKeys.defaultDelegationMode,
           isExpanded: true,
           value: defaults.mode,
@@ -48,13 +51,15 @@ class DelegationDefaultsPanel extends ConsumerWidget {
             }
           },
         ),
-        if (modeCommand?.isPending == true)
-          Text(context.l10n.settingsModelSaving),
-        if (modeCommand?.error case final failure?)
-          SettingsInlineError(message: failure.message),
-        const SizedBox(height: 12),
-        Text(context.l10n.delegationDefaultPreference),
-        DropdownButton<DelegationPreference>(
+      ),
+    );
+    final preferenceField = InputDecorator(
+      decoration: InputDecoration(
+        labelText: context.l10n.delegationDefaultPreference,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<DelegationPreference>(
           key: StudioDriverKeys.defaultDelegationPreference,
           isExpanded: true,
           value: defaults.preference,
@@ -79,13 +84,51 @@ class DelegationDefaultsPanel extends ConsumerWidget {
             }
           },
         ),
-        Text(context.l10n.delegationOnlyAutomatic),
-        const SizedBox(height: 4),
-        Text(context.delegationPreferenceHint(defaults.preference)),
-        if (preferenceCommand?.isPending == true)
-          Text(context.l10n.settingsModelSaving),
-        if (preferenceCommand?.error case final failure?)
-          SettingsInlineError(message: failure.message),
+      ),
+    );
+    return SettingsSectionPanel(
+      title: context.l10n.delegationSettingsTitle,
+      children: [
+        SettingsGroup(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SettingsResponsiveFieldGrid(
+                    children: [modeField, preferenceField],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '${context.delegationPreferenceHint(defaults.preference)} (${context.l10n.delegationOnlyAutomatic})',
+                    style: context.text.bodySmall?.copyWith(
+                      color: context.colors.onSurfaceVariant,
+                    ),
+                  ),
+                  if (modeCommand?.isPending == true ||
+                      preferenceCommand?.isPending == true) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      context.l10n.settingsModelSaving,
+                      style: context.text.bodySmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (modeCommand?.error case final failure?) ...[
+                    const SizedBox(height: 8),
+                    SettingsInlineError(message: failure.message),
+                  ],
+                  if (preferenceCommand?.error case final failure?) ...[
+                    const SizedBox(height: 8),
+                    SettingsInlineError(message: failure.message),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }

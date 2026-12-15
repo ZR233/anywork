@@ -99,7 +99,7 @@ class StartEnvironmentView extends StatelessWidget {
             ],
             child: StudioMenuLabel(
               enabled: enabled,
-              maxWidth: 160,
+              maxWidth: 180,
               label: workspaceMode == ThreadWorkspaceMode.worktree
                   ? context.l10n.composerWorkspaceModeWorktree
                   : context.l10n.composerWorkspaceModeLocal,
@@ -170,7 +170,7 @@ class StartEnvironmentView extends StatelessWidget {
             ),
           ),
       ],
-      child: StudioMenuLabel(enabled: enabled, label: summary, maxWidth: 160),
+      child: StudioMenuLabel(enabled: enabled, label: summary, maxWidth: 240),
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),

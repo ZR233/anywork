@@ -83,30 +83,28 @@ class _McpCatalogViewState extends State<McpCatalogView> {
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  l.settingsMcpTitle,
-                  style: context.text.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+          SettingsHeader(
+            title: l.settingsMcpTitle,
+            subtitle: '',
+            trailing: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  key: StudioDriverKeys.mcpRefresh,
+                  onPressed: widget.busy ? null : widget.onRefresh,
+                  icon: const Icon(Icons.refresh, size: 17),
+                  label: Text(l.settingsMcpRefresh),
                 ),
-              ),
-              IconButton(
-                key: StudioDriverKeys.mcpRefresh,
-                tooltip: l.settingsMcpRefresh,
-                icon: const Icon(Icons.refresh, size: 20),
-                onPressed: widget.busy ? null : widget.onRefresh,
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                key: const ValueKey('mcp-create-document'),
-                onPressed: widget.busy ? null : widget.onAdd,
-                icon: const Icon(Icons.add, size: 18),
-                label: Text(l.mcpAdd),
-              ),
-            ],
+                FilledButton.icon(
+                  key: const ValueKey('mcp-create-document'),
+                  onPressed: widget.busy ? null : widget.onAdd,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: Text(l.mcpAdd),
+                ),
+              ],
+            ),
           ),
           ?widget.observation,
         ],
@@ -129,31 +127,48 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             if (widget.aliases.isNotEmpty) ...[
               const SizedBox(width: 12),
               SizedBox(
-                width: (constraints.maxWidth * .4).clamp(0.0, 210.0),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<McpScope>(
-                    key: const ValueKey('mcp-scope-selector'),
-                    value: widget.scope,
-                    isExpanded: true,
-                    items: [
-                      DropdownMenuItem(
-                        value: const HostMcpScope(),
-                        child: Text(l.mcpHost, overflow: TextOverflow.ellipsis),
+                width: (constraints.maxWidth * .4).clamp(0.0, 220.0),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: context.colors.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(StudioRadii.sm),
+                    border: Border.all(
+                      color: context.colors.outlineVariant.withValues(
+                        alpha: 0.9,
                       ),
-                      for (final server in widget.aliases)
+                    ),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<McpScope>(
+                      key: const ValueKey('mcp-scope-selector'),
+                      value: widget.scope,
+                      isExpanded: true,
+                      isDense: true,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      items: [
                         DropdownMenuItem(
-                          value: SshMcpScope(sshAlias: server),
+                          value: const HostMcpScope(),
                           child: Text(
-                            'SSH · $server',
+                            l.mcpHost,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                    ],
-                    onChanged: widget.busy
-                        ? null
-                        : (next) {
-                            if (next != null) widget.onScope(next);
-                          },
+                        for (final server in widget.aliases)
+                          DropdownMenuItem(
+                            value: SshMcpScope(sshAlias: server),
+                            child: Text(
+                              'SSH · $server',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: widget.busy
+                          ? null
+                          : (next) {
+                              if (next != null) widget.onScope(next);
+                            },
+                    ),
                   ),
                 ),
               ),
@@ -225,11 +240,11 @@ class _McpCatalogViewState extends State<McpCatalogView> {
   }
 
   Widget _heading(String label) => Padding(
-    padding: const EdgeInsets.fromLTRB(0, 16, 0, 6),
+    padding: const EdgeInsets.fromLTRB(0, 16, 0, 10),
     child: Text(
       label,
-      style: context.text.labelLarge?.copyWith(
-        color: context.colors.primary,
+      style: context.text.titleSmall?.copyWith(
+        color: context.colors.onSurface,
         fontWeight: FontWeight.w600,
       ),
     ),
@@ -253,9 +268,9 @@ class _McpCatalogViewState extends State<McpCatalogView> {
     return ExpansionTile(
       key: StudioDriverKeys.mcpServerRow('dsh_cua'),
       onExpansionChanged: (expanded) => setState(() => _expanded = expanded),
-      tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       expandedAlignment: Alignment.centerLeft,
-      childrenPadding: const EdgeInsets.fromLTRB(40, 0, 8, 12),
+      childrenPadding: const EdgeInsets.fromLTRB(48, 0, 14, 14),
       shape: const Border(),
       collapsedShape: const Border(),
       leading: Icon(

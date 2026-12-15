@@ -302,9 +302,9 @@ class _StudioSidebarState extends State<StudioSidebar> {
                               else
                                 SliverToBoxAdapter(
                                   child: Padding(
-                                    padding: EdgeInsets.fromLTRB(
-                                      _touchInput ? 66 : 50,
-                                      8,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      6,
+                                      6,
                                       12,
                                       8,
                                     ),
@@ -312,7 +312,9 @@ class _StudioSidebarState extends State<StudioSidebar> {
                                       _filtered
                                           ? context.l10n.sidebarNoResults
                                           : context.l10n.sidebarStandaloneEmpty,
-                                      style: context.text.bodySmall,
+                                      style: context.text.bodySmall?.copyWith(
+                                        color: context.colors.onSurfaceVariant,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -346,8 +348,13 @@ class _StudioSidebarState extends State<StudioSidebar> {
   Widget _projectGroup(List<String> ids) => ids.isEmpty
       ? SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Text(context.l10n.sidebarNoResults),
+            padding: const EdgeInsets.fromLTRB(6, 6, 12, 8),
+            child: Text(
+              context.l10n.sidebarNoResults,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
           ),
         )
       : SliverMainAxisGroup(slivers: _projectSlivers(ids).toList());
@@ -489,7 +496,7 @@ class _StudioSidebarState extends State<StudioSidebar> {
               );
         return Padding(
           key: threadId == null ? null : ValueKey('sidebar-thread-$threadId'),
-          padding: EdgeInsets.only(left: guideLeft),
+          padding: EdgeInsets.only(left: project.isStandalone ? 0 : guideLeft),
           child: DecoratedBox(
             decoration: BoxDecoration(
               border: project.isStandalone
@@ -499,7 +506,9 @@ class _StudioSidebarState extends State<StudioSidebar> {
                     ),
             ),
             child: Padding(
-              padding: EdgeInsets.only(left: rowIndent),
+              padding: EdgeInsets.only(
+                left: project.isStandalone ? 0 : rowIndent,
+              ),
               child: threadId == null
                   ? child
                   : ConstrainedBox(

@@ -14,6 +14,7 @@ import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/studio_l10n.dart';
 import '../../../presentation/providers/client_provider.dart';
 import '../../../presentation/providers/mode_catalog_store.dart';
+import '../../settings/settings_common.dart';
 import '../../settings/settings_scope.dart';
 import '../mode_editor_dialogs.dart';
 import '../mode_editor_support.dart';
@@ -52,27 +53,21 @@ class _ModeCatalogTabState extends ConsumerState<ModeCatalogTab> {
 
     return KeyedSubtree(
       key: ModeEditorKeys.page,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        children: [
-          Row(
+      child: SettingsPane(
+        header: SettingsHeader(
+          title: context.l10n.modeEditorTitle,
+          subtitle: '',
+          trailing: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  context.l10n.modeEditorTitle,
-                  style: context.text.titleSmall?.copyWith(
-                    color: context.colors.onSurface,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              IconButton(
+              OutlinedButton.icon(
                 key: ModeEditorKeys.importJson,
-                tooltip: context.l10n.modeEditorImportJson,
                 onPressed: () => _importMode(catalog),
-                icon: const Icon(Icons.data_object, size: 18),
+                icon: const Icon(Icons.data_object, size: 17),
+                label: Text(context.l10n.modeEditorImportJson),
               ),
-              const SizedBox(width: 4),
               FilledButton.icon(
                 key: ModeEditorKeys.create,
                 onPressed: () => _createMode(catalog),
@@ -81,40 +76,55 @@ class _ModeCatalogTabState extends ConsumerState<ModeCatalogTab> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          TextField(
-            key: ModeEditorKeys.search,
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: context.l10n.modeEditorSearchHint,
-              prefixIcon: const Icon(Icons.search, size: 17),
-            ),
-            onChanged: (value) => setState(() => _query = value),
+        ),
+        toolbar: TextField(
+          key: ModeEditorKeys.search,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: context.l10n.modeEditorSearchHint,
+            prefixIcon: const Icon(Icons.search, size: 18),
           ),
-          const SizedBox(height: 8),
-          _groupLabel(context, context.l10n.modeEditorBuiltInGroup),
-          for (final mode in builtIn)
-            _modeTile(context, mode, openId, editor.dirty),
-          _groupLabel(context, context.l10n.modeEditorMyModesGroup),
-          for (final mode in custom)
-            _modeTile(context, mode, openId, editor.dirty),
+          onChanged: (value) => setState(() => _query = value),
+        ),
+        children: [
           if (filtered.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Text(
-                context.l10n.modeEditorNoMatches,
-                style: context.text.bodySmall?.copyWith(
-                  color: context.colors.onSurfaceVariant,
-                ),
+            SettingsEmptyMessage(
+              icon: Icons.account_tree_outlined,
+              title: context.l10n.modeEditorNoMatches,
+              body: context.l10n.modeEditorCatalogReadOnlyHint,
+            )
+          else ...[
+            if (builtIn.isNotEmpty)
+              SettingsSectionPanel(
+                title: context.l10n.modeEditorBuiltInGroup,
+                children: [
+                  SettingsGroup(
+                    children: [
+                      for (final mode in builtIn)
+                        _modeTile(context, mode, openId, editor.dirty),
+                    ],
+                  ),
+                ],
               ),
+            SettingsSectionPanel(
+              title: context.l10n.modeEditorMyModesGroup,
+              children: [
+                if (custom.isEmpty)
+                  SettingsEmptyMessage(
+                    icon: Icons.account_tree_outlined,
+                    title: context.l10n.modeEditorMyModesGroup,
+                    body: context.l10n.modeEditorCatalogReadOnlyHint,
+                  )
+                else
+                  SettingsGroup(
+                    children: [
+                      for (final mode in custom)
+                        _modeTile(context, mode, openId, editor.dirty),
+                    ],
+                  ),
+              ],
             ),
-          const SizedBox(height: 12),
-          Text(
-            context.l10n.modeEditorCatalogReadOnlyHint,
-            style: context.text.labelSmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -135,17 +145,6 @@ class _ModeCatalogTabState extends ConsumerState<ModeCatalogTab> {
         .toList(growable: false);
   }
 
-  Widget _groupLabel(BuildContext context, String label) => Padding(
-    padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
-    child: Text(
-      label,
-      style: context.text.labelSmall?.copyWith(
-        color: context.colors.onSurfaceVariant,
-        fontWeight: FontWeight.w700,
-      ),
-    ),
-  );
-
   Widget _modeTile(
     BuildContext context,
     ThreadModeDescriptorView mode,
@@ -153,85 +152,78 @@ class _ModeCatalogTabState extends ConsumerState<ModeCatalogTab> {
     bool dirty,
   ) {
     final selected = mode.id == openId;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
-        color: selected
-            ? context.colors.surfaceContainerHigh
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(StudioRadii.sm),
-        child: InkWell(
-          key: ModeEditorKeys.catalogItem(mode.id),
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
-          onTap: () => _openWorkspace(mode.id),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(9, 8, 8, 8),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(
-                  color: selected ? context.colors.primary : Colors.transparent,
-                  width: 2,
-                ),
+    return Material(
+      color: selected
+          ? context.colors.surfaceContainerHigh
+          : Colors.transparent,
+      child: InkWell(
+        key: ModeEditorKeys.catalogItem(mode.id),
+        onTap: () => _openWorkspace(mode.id),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(
+                color: selected ? context.colors.primary : Colors.transparent,
+                width: 3,
               ),
-              borderRadius: BorderRadius.circular(StudioRadii.sm),
             ),
-            child: Row(
-              children: [
-                Icon(
-                  mode.readOnly
-                      ? Icons.lock_outline
-                      : mode.hasWorkflow
-                      ? Icons.account_tree_outlined
-                      : Icons.notes_outlined,
-                  size: 16,
-                  color: context.colors.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        mode.displayName.isEmpty ? mode.id : mode.displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.text.bodyMedium?.copyWith(
-                          color: context.colors.onSurface,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                        ),
-                      ),
-                      Text(
-                        mode.id,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.text.labelSmall?.copyWith(
-                          color: context.colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (selected && dirty)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(
-                      context.l10n.modeEditorUnsaved,
-                      style: context.text.labelSmall?.copyWith(
-                        color: context.colors.tertiary,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                mode.readOnly
+                    ? Icons.lock_outline
+                    : mode.hasWorkflow
+                    ? Icons.account_tree_outlined
+                    : Icons.notes_outlined,
+                size: 18,
+                color: context.colors.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      mode.displayName.isEmpty ? mode.id : mode.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodyMedium?.copyWith(
+                        color: context.colors.onSurface,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: context.colors.onSurfaceVariant,
+                    const SizedBox(height: 2),
+                    Text(
+                      mode.id,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.bodySmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              if (selected && dirty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    context.l10n.modeEditorUnsaved,
+                    style: context.text.labelSmall?.copyWith(
+                      color: context.colors.tertiary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: context.colors.onSurfaceVariant,
+              ),
+            ],
           ),
         ),
       ),
