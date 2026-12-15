@@ -22,6 +22,29 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.97.0](https://github.com/ZR233/anywork/compare/v6.96.0...v6.97.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 清理历史遗留与空壳模块，退役 demo 入口并收束全部领域句柄 ([#906](https://github.com/ZR233/anywork/issues/906))
+
+### Features
+
+* **studio:** 为 agy CLI 与自托管 agy server 账号显示品牌图标 ([#904](https://github.com/ZR233/anywork/issues/904)) ([1898452](https://github.com/ZR233/anywork/commit/18984526129a9d34ce2ea680e09ca4e56b8798df))
+
+
+### Bug Fixes
+
+* **studio:** 修复空思考行和压缩期间工作流更新导致的轮次失败 ([#905](https://github.com/ZR233/anywork/issues/905)) ([446067c](https://github.com/ZR233/anywork/commit/446067c1031f12b2252698eb5ac23d0cd151d4d5))
+* **studio:** 恢复 agy 调用 Anywork Host MCP 时的一次性自动允许 ([#902](https://github.com/ZR233/anywork/issues/902)) ([502f8ce](https://github.com/ZR233/anywork/commit/502f8cef783ba514a29dd15209809156be51a2f3))
+* **studio:** 统一桌面设置页视觉层级与对齐，优化首页侧栏与多页人因布局 ([#908](https://github.com/ZR233/anywork/issues/908)) ([be7deca](https://github.com/ZR233/anywork/commit/be7deca10aa723f39b337511190b26e7c19aa98f))
+
+
+### Refactoring
+
+* **studio:** 清理历史遗留与空壳模块，退役 demo 入口并收束全部领域句柄 ([#906](https://github.com/ZR233/anywork/issues/906)) ([078b95f](https://github.com/ZR233/anywork/commit/078b95fa0171163db4a3bc33d18ef73b2483ec3d))
+
 ## [6.96.0](https://github.com/ZR233/anywork/compare/v6.95.0...v6.96.0) (2026-12-15)
 
 
