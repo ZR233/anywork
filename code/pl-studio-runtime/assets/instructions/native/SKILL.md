@@ -9,7 +9,7 @@ description: "Native 后端工具调用、交付与 Turn 控制规则"
 
 跨文件查定义和引用时，用 `api({"group":"lsp"})` 查找语义工具。若只有 `lsp_status`，可先做其他工作，服务就绪后再查。
 
-最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。缺少调用形式时，直接按 ID 查询 `show_files` 的详情，再通过 `run_code` 调用。模型自身查看图片使用 `view_image`。
+最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。工作区文件在 `run_code` 中直接用 `return tools.show_files{files={{kind="workspace",path="相对路径"}}}`。其他形式用顶层 `api` 按 ID 查询详情。模型自身查看图片使用 `view_image`。
 
 局部问题调用 `request_user_input`，整体方案审批调用 `plan_transition(targetState="awaitingConfirmation", force=false, content=...)`。每次阻塞交互单独通过 `run_code` 发起，拿到用户答复后再继续依赖该决定的后续工作。
 
