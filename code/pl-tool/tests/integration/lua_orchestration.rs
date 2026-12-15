@@ -539,6 +539,18 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
     assert!(diagnostic.contains("compilation error at line 4; 0 child operations started"));
     assert!(diagnostic.contains("resubmit explicitly"));
     assert!(diagnostic.contains("for a missing }"));
+    let delivered = report
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(delivered.matches("for a missing }").count(), 1);
+    assert!(delivered.contains("[lua_syntax_error]"));
+    assert!(delivered.contains("compilation error at line 4; 0 child operations started"));
     assert!(!diagnostic.contains("JSON args object"));
 
     let requests = requests.lock().unwrap();

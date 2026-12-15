@@ -635,7 +635,12 @@ impl WebSocketEventState {
         if let Some(response_id) = response_id.filter(|_| complete_output) {
             self.guard.last_request = Some(self.full_request.clone());
             self.guard.last_response_id = Some(response_id);
-            self.guard.last_response_items = response_items;
+            self.guard.last_response_items = response_items
+                .into_iter()
+                .map(|item| {
+                    pl_model_openai_wire::openai::project_responses_history_item(item, false)
+                })
+                .collect();
         } else {
             self.guard.last_request = None;
             self.guard.last_response_id = None;

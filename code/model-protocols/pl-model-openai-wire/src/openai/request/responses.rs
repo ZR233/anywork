@@ -70,22 +70,58 @@ fn hosted_result(data: Option<&Value>, content: &MessageContent) -> String {
     .to_string()
 }
 
-/// 回放 provider 原生 Responses 上下文项时的输入投影。
-///
-/// 原生上下文类别（reasoning、web_search_call、program 等）的输出项携带 `status` 等仅用于
-/// output 生命周期的字段；严格兼容的 Responses 网关会把它当未知输入参数拒绝
-/// （`unknown_parameter: input[*].status`）。回放这类 item 时去掉 `status`，保留 `id`、
-/// `encrypted_content`、`action`、`results` 与所有未知厂商字段。message、function_call 等
-/// 由 typed 路径重建的 item 不属于原生上下文类别，保持既有回放语义。
-fn replay_native_item(value: serde_json::Value) -> serde_json::Value {
-    if ResponsesContextItem::from_wire(value.clone()).is_none() {
+/// Project a completed item exactly as it will appear in the next Responses input.
+/// WebSocket continuation compares this same representation with the next request.
+pub fn project_responses_history_item(mut value: Value, chatgpt: bool) -> Value {
+    let strip_status = !chatgpt && ResponsesContextItem::kind_from_wire(&value).is_some();
+    let Some(object) = value.as_object_mut() else {
         return value;
-    }
-    let mut value = value;
-    if let Some(object) = value.as_object_mut() {
+    };
+    if strip_status {
+        // Strict gateways reject output-only status on native context items.
         object.remove("status");
     }
+    // Keep opaque reasoning and compaction state. Ordinary output token replay
+    // is redundant when the complete text or tool input is already present.
+    let has_plain_output = match object.get("type").and_then(Value::as_str) {
+        Some("message") => object
+            .get_mut("content")
+            .and_then(Value::as_array_mut)
+            .is_some_and(|parts| trim_output_text_metadata(parts)),
+        Some("function_call") => object.get("arguments").is_some_and(Value::is_string),
+        Some("custom_tool_call") => object.get("input").is_some_and(Value::is_string),
+        Some("web_search_call") => {
+            if let Some(action) = object.get_mut("action").and_then(Value::as_object_mut)
+                && action.get("type").and_then(Value::as_str) == Some("search")
+            {
+                action.remove("sources");
+                object.remove("results");
+            }
+            false
+        }
+        _ => false,
+    };
+    if has_plain_output {
+        object.remove("encrypted_content");
+    }
     value
+}
+
+fn trim_output_text_metadata(parts: &mut [Value]) -> bool {
+    let mut text_only = !parts.is_empty();
+    for part in parts {
+        if part["type"] != "output_text" || !part["text"].is_string() {
+            text_only = false;
+            continue;
+        }
+        if let Some(fields) = part.as_object_mut() {
+            fields.remove("logprobs");
+            if let Some(annotations) = fields.get_mut("annotations").and_then(Value::as_array_mut) {
+                annotations.clear();
+            }
+        }
+    }
+    text_only
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -361,10 +397,8 @@ impl ResponsesInputItem {
     fn replay(value: serde_json::Value, chatgpt: bool) -> Result<Self> {
         if chatgpt {
             super::chatgpt::validate_history_item(&value)?;
-            Ok(Self::Native(value))
-        } else {
-            Ok(Self::Native(replay_native_item(value)))
         }
+        Ok(Self::Native(project_responses_history_item(value, chatgpt)))
     }
 
     fn message(role: ResponsesRole, content: Vec<ResponsesContent>) -> Self {

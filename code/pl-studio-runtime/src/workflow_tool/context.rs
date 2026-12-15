@@ -47,14 +47,14 @@ pub(crate) fn workflow_model_context_section(
             .map(|record| record.summary.as_str()),
         constraint: match run.lifecycle {
             WorkflowRunLifecycle::Active => {
-                "When criteria hold, call workflow_transition alone with this revision, targetStateId and completion={reason=..., summary=...}. Use workflow_current only if the snapshot is missing."
+                "When criteria hold, use run_code alone: return tools.workflow_transition{revision=REV, targetStateId='TARGET', completion={reason='...', summary='...'}}. Substitute this revision and an allowed target."
             }
             WorkflowRunLifecycle::Terminal => {
                 "The workflow is terminal. For a new attempt call workflow_restart with this revision and reason."
             }
         },
     };
-    let content = serde_json::to_string_pretty(&projection)?;
+    let content = serde_json::to_string(&projection)?;
     Ok(Some(ModelContextSectionSnapshot {
         id: ContextSectionId::new(WORKFLOW_CONTEXT_SECTION_ID)
             .expect("built-in workflow context id must be valid"),
