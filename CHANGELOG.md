@@ -22,6 +22,24 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.95.0](https://github.com/ZR233/anywork/compare/v6.94.0...v6.95.0) (2026-12-15)
+
+
+### Features
+
+* **harbor:** 用双测例评估自主探索、并行开发和上下文缓存 ([#891](https://github.com/ZR233/anywork/issues/891)) ([1d3a36e](https://github.com/ZR233/anywork/commit/1d3a36ece205f28399bfab56d804b4ce4e1e926d))
+* **studio:** 优化自动选模、串行派发与增量验收 ([#894](https://github.com/ZR233/anywork/issues/894)) ([9d83518](https://github.com/ZR233/anywork/commit/9d835180c401d64c47d96d9fb77c7fbc29703013))
+
+
+### Bug Fixes
+
+* **studio:** 按交接后的决策难度和验收成本优化执行者选模 ([#895](https://github.com/ZR233/anywork/issues/895)) ([8312020](https://github.com/ZR233/anywork/commit/8312020fdd5725488a8df25c6cb2b4877e4fedd8))
+
+
+### Refactoring
+
+* **runtime:** 统一会话首发与生命周期，拆分宿主服务和后台任务依赖 ([#890](https://github.com/ZR233/anywork/issues/890)) ([b86d1d9](https://github.com/ZR233/anywork/commit/b86d1d98d5c202ada9b92239ccbfa957e842bb16))
+
 ## [6.94.0](https://github.com/ZR233/anywork/compare/v6.93.0...v6.94.0) (2026-12-13)
 
 
