@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../app/theme/studio_tokens.dart';
 import '../../l10n/studio_l10n.dart';
 import 'settings_common.dart';
 
@@ -17,15 +16,21 @@ class SecurityTab extends StatelessWidget {
     return SettingsPane(
       header: SettingsHeader(
         title: context.l10n.settingsSecurityTitle,
-        subtitle: context.l10n.settingsSecurityModeSubtitle,
+        subtitle: '',
       ),
-      maxWidth: 880,
       children: [
-        Text(
-          context.l10n.settingsWorkspaceBoundary,
-          style: context.text.bodySmall?.copyWith(
-            color: context.colors.onSurfaceVariant,
-          ),
+        SettingsGroup(
+          children: [
+            SettingsResourceRow(
+              icon: Icons.verified_user_outlined,
+              title: context.l10n.settingsSecurityTitle,
+              subtitle: context.l10n.settingsSecurityModeSubtitle,
+            ),
+            SettingsResourceRow(
+              icon: Icons.folder_outlined,
+              title: context.l10n.settingsWorkspaceBoundary,
+            ),
+          ],
         ),
       ],
     );

@@ -83,7 +83,7 @@ class _SshTabState extends ConsumerState<SshTab> {
       header: SettingsHeader(
         title: context.l10n.settingsSshTitle,
         subtitle: context.l10n.settingsSshSubtitle,
-        trailing: FilledButton.tonalIcon(
+        trailing: FilledButton.icon(
           key: StudioDriverKeys.sshAddServer,
           onPressed: () => _editServer(),
           icon: const Icon(Icons.add, size: 18),
@@ -91,13 +91,21 @@ class _SshTabState extends ConsumerState<SshTab> {
         ),
       ),
       children: [
-        if (_mount case final value?)
-          SwitchListTile(
-            title: Text(context.l10n.networkDriveEnabled),
-            value: value,
-            onChanged: _saving ? null : _changeMount,
+        if (_mount case final value?) ...[
+          SettingsGroup(
+            children: [
+              SettingsToggleRow(
+                icon: Icons.folder_shared_outlined,
+                title: context.l10n.networkDriveEnabled,
+                value: value,
+                onChanged: (next) {
+                  if (!_saving) unawaited(_changeMount(next));
+                },
+              ),
+            ],
           ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 16),
+        ],
         if (_error case final error?) ...[
           SettingsInlineError(message: error),
           const SizedBox(height: 12),
@@ -111,24 +119,26 @@ class _SshTabState extends ConsumerState<SshTab> {
             body: context.l10n.settingsSshManagedByCore,
           )
         else
-          for (var i = 0; i < servers.length; i++) ...[
-            if (i > 0) const Divider(height: 1),
-            SshServerRow(
-              server: servers[i],
-              connection: _connections[servers[i].alias],
-              operation: _operations[servers[i].alias],
-              error: _serverErrors[servers[i].alias],
-              onTest: () => _test(servers[i]),
-              onReconnect: () => _reconnect(servers[i]),
-              onOpen: () => _openWorkspace(servers[i]),
-              onEdit: () => _runServerOperation(
-                servers[i],
-                SshServerOperation.edit,
-                () => _editServer(servers[i]),
-              ),
-              onDelete: () => _deleteServer(servers[i]),
-            ),
-          ],
+          SettingsGroup(
+            children: [
+              for (final server in servers)
+                SshServerRow(
+                  server: server,
+                  connection: _connections[server.alias],
+                  operation: _operations[server.alias],
+                  error: _serverErrors[server.alias],
+                  onTest: () => _test(server),
+                  onReconnect: () => _reconnect(server),
+                  onOpen: () => _openWorkspace(server),
+                  onEdit: () => _runServerOperation(
+                    server,
+                    SshServerOperation.edit,
+                    () => _editServer(server),
+                  ),
+                  onDelete: () => _deleteServer(server),
+                ),
+            ],
+          ),
       ],
     );
   }

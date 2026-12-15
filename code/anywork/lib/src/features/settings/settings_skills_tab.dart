@@ -114,8 +114,6 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
         onChanged: _onSearchChanged,
       ),
       children: [
-        const SizedBox(height: 16),
-        const SizedBox(height: 14),
         if (skills.isNotEmpty)
           SettingsGroup(
             children: [
@@ -123,7 +121,13 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
                 ExpansionTile(
                   controlAffinity: ListTileControlAffinity.leading,
                   key: PageStorageKey('skill-details-${skill.name}'),
-                  tilePadding: EdgeInsets.zero,
+                  tilePadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 4,
+                  ),
+                  childrenPadding: const EdgeInsets.fromLTRB(48, 0, 16, 14),
+                  shape: const Border(),
+                  collapsedShape: const Border(),
                   title: Text(skill.name, style: context.text.titleSmall),
                   // 开关是唯一的启停指示，副标题改为技能描述，避免与开关语义重复。
                   subtitle: skill.description.isEmpty
@@ -143,19 +147,14 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
                   children: [
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 18),
-                        child: SelectableText(
-                          key: PageStorageKey(
-                            'skill-description-${skill.name}',
-                          ),
-                          [
-                            skill.description,
-                            skill.source,
-                          ].where((value) => value.isNotEmpty).join('\n'),
-                          style: context.text.bodySmall?.copyWith(
-                            color: context.colors.onSurfaceVariant,
-                          ),
+                      child: SelectableText(
+                        key: PageStorageKey('skill-description-${skill.name}'),
+                        [
+                          skill.description,
+                          skill.source,
+                        ].where((value) => value.isNotEmpty).join('\n'),
+                        style: context.text.bodySmall?.copyWith(
+                          color: context.colors.onSurfaceVariant,
                         ),
                       ),
                     ),

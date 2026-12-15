@@ -28,7 +28,7 @@ class SettingsHeader extends StatelessWidget {
               title,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                 color: context.colors.onSurface,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w600,
                 height: 1.12,
               ),
             ),
@@ -98,7 +98,7 @@ class SettingsSectionPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16),
+      padding: const EdgeInsets.only(top: 16, bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -116,7 +116,7 @@ class SettingsSectionPanel extends StatelessWidget {
               ?trailing,
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           ...children,
         ],
       ),
@@ -132,14 +132,24 @@ class SettingsGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.transparent,
+      color: context.colors.surfaceContainerLowest,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: context.colors.outlineVariant.withValues(alpha: 0.72),
+        ),
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var index = 0; index < children.length; index++) ...[
             children[index],
             if (index < children.length - 1)
-              Divider(height: 1, color: context.colors.outlineVariant),
+              Divider(
+                height: 1,
+                color: context.colors.outlineVariant.withValues(alpha: 0.65),
+              ),
           ],
         ],
       ),

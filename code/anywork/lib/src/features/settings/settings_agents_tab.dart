@@ -117,59 +117,88 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
               padding: EdgeInsets.symmetric(vertical: 16),
               child: Center(child: CircularProgressIndicator()),
             ),
-          for (final system in [true, false])
-            SettingsSectionPanel(
-              title: system
-                  ? context.l10n.settingsSystemAgentsGroup
-                  : context.l10n.settingsUserAgentsGroup,
-              children: [
-                for (final profile in filtered.where(
-                  (profile) => profile.system == system,
-                ))
-                  SettingsResourceRow(
-                    key: ValueKey('agent-profile-card-${profile.id}'),
-                    icon: profile.system
-                        ? Icons.lock_outline
-                        : Icons.person_outline,
-                    title: profile.system
-                        ? _systemAgentName(context, profile)
-                        : profile.displayName,
-                    subtitle:
-                        '${profile.id} · ${profile.system ? _systemAgentDescription(context, profile) : profile.description}',
-                    status: Text(
-                      agentWorkspaceModeLabel(context, profile.workspaceMode),
-                      key: profile.system
-                          ? ValueKey('system-agent-workspace-${profile.id}')
-                          : null,
-                      style: context.text.bodySmall?.copyWith(
-                        color: context.colors.onSurfaceVariant,
+          for (final system in [true, false]) ...[
+            Builder(
+              builder: (context) {
+                final items = filtered
+                    .where((profile) => profile.system == system)
+                    .toList(growable: false);
+                if (items.isEmpty && !system) {
+                  return const SizedBox.shrink();
+                }
+                return SettingsSectionPanel(
+                  title: system
+                      ? context.l10n.settingsSystemAgentsGroup
+                      : context.l10n.settingsUserAgentsGroup,
+                  children: [
+                    if (items.isNotEmpty)
+                      SettingsGroup(
+                        children: [
+                          for (final profile in items)
+                            SettingsResourceRow(
+                              key: ValueKey('agent-profile-card-${profile.id}'),
+                              icon: profile.system
+                                  ? Icons.lock_outline
+                                  : Icons.person_outline,
+                              title: profile.system
+                                  ? _systemAgentName(context, profile)
+                                  : profile.displayName,
+                              subtitle:
+                                  '${profile.id} · ${profile.system ? _systemAgentDescription(context, profile) : profile.description}',
+                              status: Text(
+                                agentWorkspaceModeLabel(
+                                  context,
+                                  profile.workspaceMode,
+                                ),
+                                key: profile.system
+                                    ? ValueKey(
+                                        'system-agent-workspace-${profile.id}',
+                                      )
+                                    : null,
+                                style: context.text.bodySmall?.copyWith(
+                                  color: context.colors.onSurfaceVariant,
+                                ),
+                              ),
+                              actions: [
+                                if (profile.system)
+                                  Switch(
+                                    key: ValueKey(
+                                      'system-agent-enabled-${profile.id}',
+                                    ),
+                                    value: profile.enabled,
+                                    onChanged: (enabled) =>
+                                        _setSystemEnabled(profile, enabled),
+                                  )
+                                else if (profile.binding
+                                    is NativeAgentBindingView)
+                                  TextButton.icon(
+                                    key: ValueKey(
+                                      'agent-profile-edit-${profile.id}',
+                                    ),
+                                    onPressed: () => _editProfile(profile),
+                                    icon: const Icon(
+                                      Icons.edit_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      context.l10n.settingsAgentsEditTooltip,
+                                    ),
+                                  )
+                                else
+                                  const Text('ACP · not executable'),
+                              ],
+                              children: [
+                                if (profile.system)
+                                  AgentRouteConnector(role: profile.id),
+                              ],
+                            ),
+                        ],
                       ),
-                    ),
-                    actions: [
-                      if (profile.system)
-                        Switch(
-                          key: ValueKey('system-agent-enabled-${profile.id}'),
-                          value: profile.enabled,
-                          onChanged: (enabled) =>
-                              _setSystemEnabled(profile, enabled),
-                        )
-                      else if (profile.binding is NativeAgentBindingView)
-                        TextButton.icon(
-                          key: ValueKey('agent-profile-edit-${profile.id}'),
-                          onPressed: () => _editProfile(profile),
-                          icon: const Icon(Icons.edit_outlined, size: 16),
-                          label: Text(context.l10n.settingsAgentsEditTooltip),
-                        )
-                      else
-                        const Text('ACP · not executable'),
-                    ],
-                    children: [
-                      if (profile.system) AgentRouteConnector(role: profile.id),
-                      const Divider(height: 24),
-                    ],
-                  ),
-              ],
+                  ],
+                );
+              },
             ),
+          ],
         ],
       ),
     );

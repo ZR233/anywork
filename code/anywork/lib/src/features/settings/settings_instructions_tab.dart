@@ -89,27 +89,55 @@ class _InstructionsTabState extends State<InstructionsTab> {
             ? const SizedBox(width: 80, child: LinearProgressIndicator())
             : null,
       ),
-      toolbar: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (var index = 0; index < labels.length; index++)
-            TextButton(
-              key: ValueKey('instruction-section-$index'),
-              onPressed: () => setState(() => _section = index),
-              style: TextButton.styleFrom(
-                foregroundColor: index == _section
-                    ? context.colors.primary
-                    : context.colors.onSurfaceVariant,
-                backgroundColor: index == _section
-                    ? context.colors.surfaceContainer
-                    : Colors.transparent,
-              ),
-              child: Text(labels[index]),
+      toolbar: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: context.colors.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: context.colors.outlineVariant.withValues(alpha: 0.72),
             ),
-        ],
+          ),
+          child: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (var index = 0; index < labels.length; index++)
+                TextButton(
+                  key: ValueKey('instruction-section-$index'),
+                  onPressed: () => setState(() => _section = index),
+                  style: TextButton.styleFrom(
+                    foregroundColor: index == _section
+                        ? context.colors.onSurface
+                        : context.colors.onSurfaceVariant,
+                    backgroundColor: index == _section
+                        ? context.colors.surfaceContainerLowest
+                        : Colors.transparent,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    textStyle: context.text.labelLarge?.copyWith(
+                      fontWeight: index == _section
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  child: Text(labels[index]),
+                ),
+            ],
+          ),
+        ),
       ),
       child: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
         children: [
           TextField(
             key: ValueKey('instruction-editor-$_section'),
@@ -118,14 +146,18 @@ class _InstructionsTabState extends State<InstructionsTab> {
             maxLines: null,
             style: context.text.bodyMedium?.copyWith(height: 1.7),
             decoration: InputDecoration(
-              labelText: labels[_section],
+              filled: true,
+              fillColor: context.colors.surfaceContainerLowest,
               hintText: context.l10n.settingsInstructionHint,
               alignLabelWithHint: true,
               contentPadding: const EdgeInsets.all(20),
             ),
             onChanged: (_) => _scheduleSave(),
           ),
-          if (_error != null) SettingsInlineError(message: _error!),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            SettingsInlineError(message: _error!),
+          ],
         ],
       ),
     );

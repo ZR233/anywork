@@ -150,6 +150,11 @@ class SidebarFilters extends StatelessWidget {
       children: [
         for (final filter in DirectoryFilter.values)
           Expanded(
+            flex: switch (filter) {
+              DirectoryFilter.all => 2,
+              DirectoryFilter.running => 3,
+              DirectoryFilter.attention => 5,
+            },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
               child: Semantics(
@@ -168,7 +173,9 @@ class SidebarFilters extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     visualDensity: VisualDensity.standard,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: context.text.labelMedium?.copyWith(fontSize: 13),
+                    textStyle: context.text.labelMedium?.copyWith(
+                      fontSize: 12.5,
+                    ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(7),
                     ),
@@ -279,14 +286,16 @@ class SidebarPageStatus extends StatelessWidget {
           ),
         ] else if (showEmpty && !window.loading && window.threadIds.isEmpty)
           Padding(
-            padding: const EdgeInsets.only(left: 22, top: 6, bottom: 6),
+            padding: const EdgeInsets.fromLTRB(6, 6, 12, 8),
             child: Text(
               filtered
                   ? context.l10n.sidebarNoResults
                   : standalone
                   ? context.l10n.sidebarStandaloneEmpty
                   : context.l10n.sidebarEmptyProject,
-              style: context.text.bodySmall,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
             ),
           ),
         if (window.hasPrevious && onFirst != null)

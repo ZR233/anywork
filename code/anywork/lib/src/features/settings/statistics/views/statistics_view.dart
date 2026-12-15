@@ -109,7 +109,7 @@ class _StatisticsViewState extends State<StatisticsView> {
                     child: Text(
                       context.l10n.settingsStatisticsTitle,
                       style: context.text.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),

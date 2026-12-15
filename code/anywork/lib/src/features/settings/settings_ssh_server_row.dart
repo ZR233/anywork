@@ -40,6 +40,30 @@ class SshServerRow extends StatelessWidget {
         server.identityFile != null && server.identityFile!.trim().isNotEmpty;
     final errorMessage = error ?? connection?.errorMessage;
 
+    final metaBadges = <Widget>[
+      if (server.hasPassword)
+        SettingsMiniMeta(
+          icon: Icons.password_outlined,
+          label: context.l10n.settingsSshPasswordBadge,
+        ),
+      if (hasIdentity)
+        SettingsMiniMeta(
+          icon: Icons.vpn_key_outlined,
+          label: context.l10n.settingsSshKeyBadge(server.identityFile!),
+        ),
+      if (ready)
+        SettingsMiniMeta(
+          icon: Icons.memory_outlined,
+          label:
+              '${connection!.architecture} · ${context.l10n.settingsSshRemoteHelper} ${connection!.helperVersion}',
+        ),
+      if (!server.managed)
+        SettingsMiniMeta(
+          icon: Icons.lock_outline,
+          label: context.l10n.settingsSshReadOnlyEntry,
+        ),
+    ];
+
     return SettingsResourceRow(
       title: server.alias,
       subtitle: '${server.username}@${server.hostName}:${server.port}',
@@ -101,43 +125,15 @@ class SshServerRow extends StatelessWidget {
         ],
       ],
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (server.hasPassword)
-              SettingsMiniMeta(
-                icon: Icons.password_outlined,
-                label: context.l10n.settingsSshPasswordBadge,
-              ),
-            if (hasIdentity)
-              SettingsMiniMeta(
-                icon: Icons.vpn_key_outlined,
-                label: context.l10n.settingsSshKeyBadge(server.identityFile!),
-              ),
-            if (ready)
-              SettingsMiniMeta(
-                icon: Icons.memory_outlined,
-                label:
-                    '${connection!.architecture} · ${context.l10n.settingsSshRemoteHelper} ${connection!.helperVersion}',
-              )
-            else
-              Text(
-                context.l10n.settingsSshManagedByCore,
-                style: context.text.bodySmall?.copyWith(
-                  color: context.colors.onSurfaceVariant,
-                ),
-              ),
-            if (!server.managed)
-              SettingsMiniMeta(
-                icon: Icons.lock_outline,
-                label: context.l10n.settingsSshReadOnlyEntry,
-              ),
-          ],
-        ),
+        if (metaBadges.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: metaBadges,
+          ),
         if (errorMessage != null) ...[
-          const SizedBox(height: 8),
+          if (metaBadges.isNotEmpty) const SizedBox(height: 8),
           SettingsInlineError(message: errorMessage),
         ],
       ],
