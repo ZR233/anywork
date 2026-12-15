@@ -43,7 +43,7 @@ impl<L: FrozenMcpLease, H: MediaHost> McpTool<L, H> {
 
 impl<L: FrozenMcpLease, H: MediaHost> Tool for McpTool<L, H> {
     type Input = String;
-    type Context = McpContext;
+    type Context = (McpContext, Option<L::Interaction>);
     type Output = McpOutput<H::Projection>;
     type Error = McpError<H::Projection>;
 
@@ -54,7 +54,7 @@ impl<L: FrozenMcpLease, H: MediaHost> Tool for McpTool<L, H> {
     async fn execute(
         &self,
         input: String,
-        context: McpContext,
+        (context, interaction): Self::Context,
     ) -> Result<Self::Output, Self::Error> {
         let arguments: Option<Map<String, Value>> =
             pl_agent_tool::typed::decode_json(&input).map_err(McpError::new)?;
@@ -70,6 +70,7 @@ impl<L: FrozenMcpLease, H: MediaHost> Tool for McpTool<L, H> {
                 self.descriptor.server_id.clone(),
                 self.descriptor.raw_name.clone(),
                 arguments.map_or(Value::Null, Value::Object),
+                interaction,
                 context.cancellation,
             )
             .await

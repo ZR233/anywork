@@ -272,7 +272,13 @@ impl StudioConnectorLane {
         if capabilities.mcp {
             let resolved = self
                 .config
-                .resolve_thread_mcp_snapshot(&crate::McpScope::Host, &workspace, &self.home, None)
+                .resolve_thread_mcp_snapshot(
+                    &crate::McpScope::Host,
+                    &workspace,
+                    &self.home,
+                    None,
+                    false,
+                )
                 .map_err(|error| anyhow::anyhow!("resolve connector MCP configuration: {error}"))?;
             if self.session.mcp.is_some() || !resolved.servers.is_empty() {
                 use pl_tool::mcp::{McpAvailabilityKind, McpConnector, McpRuntime};

@@ -142,6 +142,7 @@ async fn request_errors_and_sdk_timeout_preserve_the_session_without_replay() ->
             "peer".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new(),
         )
     };
@@ -216,6 +217,7 @@ async fn retiring_one_session_does_not_stall_sibling_deadlines_or_admission() ->
         "b".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     ));
     let started = Instant::now();
@@ -242,6 +244,7 @@ async fn retiring_one_session_does_not_stall_sibling_deadlines_or_admission() ->
             "b".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new(),
         ),
     )
@@ -288,6 +291,7 @@ async fn blocked_cancel_confirmation_cannot_extend_request_deadline_or_kill_the_
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     ));
     assert!(futures::poll!(call.as_mut()).is_pending());
@@ -305,6 +309,7 @@ async fn blocked_cancel_confirmation_cannot_extend_request_deadline_or_kill_the_
         "sibling".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await;
@@ -318,6 +323,7 @@ async fn blocked_cancel_confirmation_cannot_extend_request_deadline_or_kill_the_
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await;
@@ -361,6 +367,7 @@ async fn discovery_transport_failure_withdraws_tools_until_explicit_reset() -> a
             "peer".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new()
         )
         .await
@@ -375,6 +382,7 @@ async fn discovery_transport_failure_withdraws_tools_until_explicit_reset() -> a
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await?;
@@ -403,6 +411,7 @@ async fn failed_reset_seals_old_target_leases_but_preserves_accepted_calls_and_s
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     ));
     assert!(futures::poll!(accepted.as_mut()).is_pending());
@@ -431,6 +440,7 @@ async fn failed_reset_seals_old_target_leases_but_preserves_accepted_calls_and_s
                 "peer".into(),
                 "echo".into(),
                 json!({}),
+                None,
                 CancellationToken::new()
             )
             .await
@@ -441,6 +451,7 @@ async fn failed_reset_seals_old_target_leases_but_preserves_accepted_calls_and_s
             "sibling".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new(),
         )
         .await?;
@@ -501,6 +512,7 @@ async fn idle_stdio_exit_is_published_and_explicit_reset_recovers() -> anyhow::R
             "stdio".into(),
             "inspect_env".into(),
             json!({}),
+            None,
             CancellationToken::new()
         )
         .await
@@ -524,6 +536,7 @@ async fn idle_stdio_exit_is_published_and_explicit_reset_recovers() -> anyhow::R
         "stdio".into(),
         "inspect_env".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await?;
@@ -564,6 +577,7 @@ async fn old_stdio_notifications_and_failure_cannot_invalidate_a_reset_session()
         "stdio".into(),
         "inspect_env".into(),
         json!({"mode": "late_disconnect"}),
+        None,
         CancellationToken::new(),
     ));
     assert!(futures::poll!(accepted.as_mut()).is_pending());
@@ -578,6 +592,7 @@ async fn old_stdio_notifications_and_failure_cannot_invalidate_a_reset_session()
         "stdio".into(),
         "inspect_env".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await?;
@@ -627,6 +642,7 @@ async fn dropped_call_keeps_its_generation_and_shutdown_joins_the_original_reque
             "peer".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new(),
         )
         .await
@@ -709,6 +725,7 @@ async fn replace_equal_config_guard(reset: bool) -> anyhow::Result<()> {
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await?;
@@ -740,6 +757,7 @@ async fn replace_equal_config_guard(reset: bool) -> anyhow::Result<()> {
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await
@@ -815,6 +833,7 @@ async fn revoked_config_blocks_discovery_publication_leases_and_new_requests() -
                 "peer".into(),
                 "echo".into(),
                 json!({}),
+                None,
                 CancellationToken::new(),
             )
             .await
@@ -843,6 +862,7 @@ async fn revoked_config_blocks_discovery_publication_leases_and_new_requests() -
             "peer".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new()
         )
         .await
@@ -1036,6 +1056,7 @@ async fn refresh_tools_updates_complete_definitions_and_reuses_connection() -> a
         "peer".into(),
         "removed".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await?;
@@ -1114,6 +1135,7 @@ async fn refresh_tools_serializes_reset_and_does_not_block_calls_or_leases() -> 
             "peer".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new(),
         ),
     )
@@ -1139,6 +1161,7 @@ async fn refresh_tools_serializes_reset_and_does_not_block_calls_or_leases() -> 
             "peer".into(),
             "echo".into(),
             json!({}),
+            None,
             CancellationToken::new()
         )
         .await
@@ -1149,6 +1172,7 @@ async fn refresh_tools_serializes_reset_and_does_not_block_calls_or_leases() -> 
         "peer".into(),
         "echo".into(),
         json!({}),
+        None,
         CancellationToken::new(),
     )
     .await?;

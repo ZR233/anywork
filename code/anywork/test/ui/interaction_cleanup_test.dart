@@ -10,6 +10,51 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'desktop consent has no default or free text and submits one exact label',
+    (tester) async {
+      UserInputResolutionCommand? submitted;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: UserInputView(
+              enabled: true,
+              onSubmit: (response) => submitted = response,
+              payload: const InteractionPayloadSnapshot.userInput(
+                questions: [
+                  UserQuestionView(
+                    id: 'mcp_decision',
+                    header: 'DeepSeek Computer Use',
+                    question: 'Allow this app?',
+                    options: [
+                      UserQuestionOptionView(
+                        label: 'Allow once',
+                        description: '',
+                      ),
+                      UserQuestionOptionView(label: 'Reject', description: ''),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byIcon(Icons.radio_button_checked), findsNothing);
+      await tester.tap(find.text('Allow once'));
+      await tester.pump();
+      await tester.tap(find.text('Reject'));
+      await tester.pump();
+      expect(find.byIcon(Icons.radio_button_checked), findsOneWidget);
+      expect(submitted, isNull);
+      await tester.tap(find.byKey(StudioDriverKeys.userInputSubmit));
+      await tester.pump();
+      expect(submitted!.answers.single.answers, ['Reject']);
+    },
+  );
   testWidgets('custom answers survive navigation and submit with choices', (
     tester,
   ) async {

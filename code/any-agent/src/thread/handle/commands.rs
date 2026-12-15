@@ -321,6 +321,13 @@ pub(in crate::thread) enum LoopEvent {
         fault: Arc<cold::OutputStorageFault>,
         reply: oneshot::Sender<Result<(), ThreadError>>,
     },
+    LiveInteraction {
+        caller: String,
+        authority: crate::tool::opaque::ExecutionAuthority,
+        payload: OpaquePayload,
+        cancellation: CancellationToken,
+        reply: oneshot::Sender<Result<interactions::InteractionResponse, ThreadError>>,
+    },
     RequestPermission {
         caller: String,
         authority: crate::tool::opaque::ExecutionAuthority,
@@ -468,6 +475,7 @@ impl LoopEvent {
             | Self::RetryHistoryAdmission(reply)
             | Self::ResumeStorage { reply, .. } => closed(reply),
             Self::ValidateExecution { reply, .. } => closed(reply),
+            Self::LiveInteraction { reply, .. } => closed(reply),
             Self::RequestPermission { reply, .. } => closed(reply),
             Self::Message(_, _, reply) | Self::MessageWithExtensions { reply, .. } => closed(reply),
             Self::MutateExtensions(_, reply) => closed(reply),

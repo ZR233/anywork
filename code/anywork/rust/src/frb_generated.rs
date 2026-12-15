@@ -50,7 +50,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1680502880;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -693893331;
 
 // Section: executor
 
@@ -4001,6 +4001,48 @@ fn wire__crate__api__studio__handlers__file_download__desktop_mount_enabled_impl
         },
     )
 }
+fn wire__crate__api__studio__handlers__external_state__detect_computer_use_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "detect_computer_use",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_command = <Option<String>>::sse_decode(&mut deserializer);
+            let api_automatic = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::studio::handlers::external_state::detect_computer_use(
+                                api_command,
+                                api_automatic,
+                            )
+                            .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__studio__handlers__skills__discover_skills_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -4414,6 +4456,51 @@ fn wire__crate__api__studio__handlers__acp__load_acp_account_catalog_impl(
                             crate::api::studio::handlers::acp::load_acp_account_catalog()?;
                         std::result::Result::Ok(output_ok)
                     })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__studio__handlers__external_state__mcp_document_draft_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "mcp_document_draft",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_scope =
+                <crate::api::studio::types::mcp::BridgeMcpScope>::sse_decode(&mut deserializer);
+            let api_source = <String>::sse_decode(&mut deserializer);
+            let api_edit = <Option<crate::api::studio::types::mcp::BridgeMcpForm>>::sse_decode(
+                &mut deserializer,
+            );
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::studio::handlers::external_state::mcp_document_draft(
+                                api_scope, api_source, api_edit,
+                            )
+                            .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
                 )
             }
         },
@@ -16812,6 +16899,35 @@ impl SseDecode for crate::api::studio::types::attachment::BridgeComposerAttachme
     }
 }
 
+impl SseDecode for crate::api::studio::types::mcp::BridgeComputerUseDetection {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::api::studio::types::mcp::BridgeComputerUseDetection::Unsupported;
+            }
+            1 => {
+                return crate::api::studio::types::mcp::BridgeComputerUseDetection::NotFound;
+            }
+            2 => {
+                return crate::api::studio::types::mcp::BridgeComputerUseDetection::Disabled;
+            }
+            3 => {
+                let mut var_command = <String>::sse_decode(deserializer);
+                let mut var_version = <String>::sse_decode(deserializer);
+                return crate::api::studio::types::mcp::BridgeComputerUseDetection::Configured {
+                    command: var_command,
+                    version: var_version,
+                };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
 impl SseDecode for crate::api::studio::types::settings::BridgeConnectionModeDescriptor {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -18952,6 +19068,19 @@ impl SseDecode for crate::api::studio::types::mcp::BridgeMcpDocumentRef {
     }
 }
 
+impl SseDecode for crate::api::studio::types::mcp::BridgeMcpDraft {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_source = <String>::sse_decode(deserializer);
+        let mut var_form =
+            <crate::api::studio::types::mcp::BridgeMcpForm>::sse_decode(deserializer);
+        return crate::api::studio::types::mcp::BridgeMcpDraft {
+            source: var_source,
+            form: var_form,
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::mcp::BridgeMcpEffectiveSource {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -18995,6 +19124,45 @@ impl SseDecode for crate::api::studio::types::mcp::BridgeMcpExecutionLocation {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseDecode for crate::api::studio::types::mcp::BridgeMcpForm {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_kind = <String>::sse_decode(deserializer);
+        let mut var_enabled = <bool>::sse_decode(deserializer);
+        let mut var_required_ = <bool>::sse_decode(deserializer);
+        let mut var_transport = <String>::sse_decode(deserializer);
+        let mut var_endpoint = <String>::sse_decode(deserializer);
+        let mut var_args = <Vec<String>>::sse_decode(deserializer);
+        let mut var_variables =
+            <std::collections::HashMap<String, String>>::sse_decode(deserializer);
+        let mut var_cwd = <Option<String>>::sse_decode(deserializer);
+        let mut var_bearerTokenEnvVar = <Option<String>>::sse_decode(deserializer);
+        let mut var_startupMode = <String>::sse_decode(deserializer);
+        let mut var_startupTimeout = <Option<String>>::sse_decode(deserializer);
+        let mut var_toolTimeout = <Option<String>>::sse_decode(deserializer);
+        let mut var_enabledTools = <Option<Vec<String>>>::sse_decode(deserializer);
+        let mut var_disabledTools = <Vec<String>>::sse_decode(deserializer);
+        return crate::api::studio::types::mcp::BridgeMcpForm {
+            id: var_id,
+            kind: var_kind,
+            enabled: var_enabled,
+            required: var_required_,
+            transport: var_transport,
+            endpoint: var_endpoint,
+            args: var_args,
+            variables: var_variables,
+            cwd: var_cwd,
+            bearer_token_env_var: var_bearerTokenEnvVar,
+            startup_mode: var_startupMode,
+            startup_timeout: var_startupTimeout,
+            tool_timeout: var_toolTimeout,
+            enabled_tools: var_enabledTools,
+            disabled_tools: var_disabledTools,
+        };
     }
 }
 
@@ -30178,6 +30346,19 @@ impl SseDecode for Option<crate::api::studio::types::mcp::BridgeMcpExecutionLoca
     }
 }
 
+impl SseDecode for Option<crate::api::studio::types::mcp::BridgeMcpForm> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::studio::types::mcp::BridgeMcpForm>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::studio::types::settings::BridgeModelCatalogAccountDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -32027,134 +32208,136 @@ fn pde_ffi_dispatcher_primary_impl(
 106 => wire__crate__api__studio__handlers__mode_editor__delete_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
 107 => wire__crate__api__studio__handlers__file_download__desktop_file_impl(port, ptr, rust_vec_len, data_len),
 108 => wire__crate__api__studio__handlers__file_download__desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
-109 => wire__crate__api__studio__handlers__skills__discover_skills_impl(port, ptr, rust_vec_len, data_len),
-110 => wire__crate__api__studio__handlers__lifecycle__finish_shutdown_diagnostics_impl(port, ptr, rust_vec_len, data_len),
-111 => wire__crate__api__studio__handlers__delegation__get_delegation_model_impl(port, ptr, rust_vec_len, data_len),
-112 => wire__crate__api__studio__handlers__thread__get_thread_workflow_graph_impl(port, ptr, rust_vec_len, data_len),
-113 => wire__crate__api__studio__handlers__lifecycle__init_app_impl(port, ptr, rust_vec_len, data_len),
-114 => wire__crate__api__studio__handlers__acp_business__interrupt_acp_session_impl(port, ptr, rust_vec_len, data_len),
-115 => wire__crate__api__studio__handlers__acp_business__list_acp_sessions_impl(port, ptr, rust_vec_len, data_len),
-116 => wire__crate__api__studio__handlers__bots__list_bot_conversations_impl(port, ptr, rust_vec_len, data_len),
-117 => wire__crate__api__studio__handlers__ssh__list_ssh_servers_impl(port, ptr, rust_vec_len, data_len),
-118 => wire__crate__api__studio__handlers__attachment__list_thread_attachment_records_impl(port, ptr, rust_vec_len, data_len),
-119 => wire__crate__api__studio__handlers__settings__load_account_catalog_impl(port, ptr, rust_vec_len, data_len),
-120 => wire__crate__api__studio__handlers__acp__load_acp_account_catalog_impl(port, ptr, rust_vec_len, data_len),
-121 => wire__crate__api__studio__accounts__feed__open_account_observation_impl(port, ptr, rust_vec_len, data_len),
-122 => wire__crate__api__studio__handlers__acp_business__open_acp_session_impl(port, ptr, rust_vec_len, data_len),
-123 => wire__crate__api__studio__statistics__agent__open_agent_statistics_feed_impl(port, ptr, rust_vec_len, data_len),
-124 => wire__crate__api__studio__handlers__timeline__open_conversation_feed_impl(port, ptr, rust_vec_len, data_len),
-125 => wire__crate__api__studio__observation__open_observation_impl(port, ptr, rust_vec_len, data_len),
-126 => wire__crate__api__studio__handlers__lifecycle__open_project_impl(port, ptr, rust_vec_len, data_len),
-127 => wire__crate__api__studio__handlers__ssh__open_remote_project_impl(port, ptr, rust_vec_len, data_len),
-128 => wire__crate__api__studio__statistics__feed__open_statistics_feed_impl(port, ptr, rust_vec_len, data_len),
-129 => wire__crate__api__studio__directory__feed__open_thread_observation_impl(port, ptr, rust_vec_len, data_len),
-130 => wire__crate__api__studio__directory__feed__open_threads_observation_impl(port, ptr, rust_vec_len, data_len),
-131 => wire__crate__api__studio__accounts__commands__patch_account_impl(port, ptr, rust_vec_len, data_len),
-132 => wire__crate__api__studio__handlers__acp_business__prepare_acp_composer_impl(port, ptr, rust_vec_len, data_len),
-133 => wire__crate__api__studio__handlers__lifecycle__prepare_standalone_workspace_impl(port, ptr, rust_vec_len, data_len),
-134 => wire__crate__api__studio__handlers__lifecycle__prepare_startup_attempt_impl(port, ptr, rust_vec_len, data_len),
-135 => wire__crate__api__studio__handlers__updater__prepare_studio_update_impl(port, ptr, rust_vec_len, data_len),
-136 => wire__crate__api__studio__handlers__mode_editor__preview_thread_mode_workflow_impl(port, ptr, rust_vec_len, data_len),
-137 => wire__crate__api__studio__handlers__external_state__probe_lsp_server_impl(port, ptr, rust_vec_len, data_len),
-138 => wire__crate__api__studio__handlers__acp_business__prompt_acp_session_impl(port, ptr, rust_vec_len, data_len),
-139 => wire__crate__api__studio__statistics__agent__query_agent_cost_impl(port, ptr, rust_vec_len, data_len),
-140 => wire__crate__api__studio__statistics__agent__query_agent_statistics_impl(port, ptr, rust_vec_len, data_len),
-141 => wire__crate__api__studio__statistics__agent__query_agent_statistics_history_impl(port, ptr, rust_vec_len, data_len),
-142 => wire__crate__api__studio__statistics__costs__query_usage_costs_impl(port, ptr, rust_vec_len, data_len),
-143 => wire__crate__api__studio__accounts__feed__read_account_domain_impl(port, ptr, rust_vec_len, data_len),
-144 => wire__crate__api__studio__handlers__acp_business__read_acp_composer_receipt_impl(port, ptr, rust_vec_len, data_len),
-145 => wire__crate__api__studio__handlers__attachment__read_acp_file_display_impl(port, ptr, rust_vec_len, data_len),
-146 => wire__crate__api__studio__handlers__bots__read_bot_messages_impl(port, ptr, rust_vec_len, data_len),
-147 => wire__crate__api__studio__handlers__prompt__read_child_interactions_impl(port, ptr, rust_vec_len, data_len),
-148 => wire__crate__api__studio__handlers__prompt__read_continuation_operation_impl(port, ptr, rust_vec_len, data_len),
-149 => wire__crate__api__studio__handlers__external_state__read_lsp_state_impl(port, ptr, rust_vec_len, data_len),
-150 => wire__crate__api__studio__handlers__external_state__read_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
-151 => wire__crate__api__studio__handlers__external_state__read_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-152 => wire__crate__api__studio__handlers__persistence__read_persistence_queue_impl(port, ptr, rust_vec_len, data_len),
-153 => wire__crate__api__studio__handlers__timeline__read_resource_window_impl(port, ptr, rust_vec_len, data_len),
-154 => wire__crate__api__studio__handlers__settings__read_settings_state_impl(port, ptr, rust_vec_len, data_len),
-155 => wire__crate__api__studio__handlers__skills__read_skills_state_impl(port, ptr, rust_vec_len, data_len),
-156 => wire__crate__api__studio__handlers__snapshot__read_studio_state_impl(port, ptr, rust_vec_len, data_len),
-157 => wire__crate__api__studio__handlers__attachment__read_thread_attachment_impl(port, ptr, rust_vec_len, data_len),
-158 => wire__crate__api__studio__handlers__external_state__read_thread_lsp_state_impl(port, ptr, rust_vec_len, data_len),
-159 => wire__crate__api__studio__handlers__mode_editor__read_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
-160 => wire__crate__api__studio__handlers__ssh__reconnect_ssh_server_impl(port, ptr, rust_vec_len, data_len),
-161 => wire__crate__api__studio__handlers__external_state__reconnect_thread_mcp_impl(port, ptr, rust_vec_len, data_len),
-162 => wire__crate__api__studio__handlers__external_state__reload_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
-163 => wire__crate__api__studio__handlers__mode_editor__reload_thread_mode_definitions_impl(port, ptr, rust_vec_len, data_len),
-164 => wire__crate__api__studio__handlers__settings__remove_account_impl(port, ptr, rust_vec_len, data_len),
-165 => wire__crate__api__studio__handlers__settings__remove_account_model_impl(port, ptr, rust_vec_len, data_len),
-166 => wire__crate__api__studio__handlers__acp__remove_acp_account_impl(port, ptr, rust_vec_len, data_len),
-167 => wire__crate__api__studio__handlers__lifecycle__rename_project_impl(port, ptr, rust_vec_len, data_len),
-168 => wire__crate__api__studio__handlers__thread__rename_thread_impl(port, ptr, rust_vec_len, data_len),
-169 => wire__crate__api__studio__handlers__acp_business__replace_acp_session_impl(port, ptr, rust_vec_len, data_len),
-170 => wire__crate__api__studio__handlers__external_state__reset_lsp_impl(port, ptr, rust_vec_len, data_len),
-171 => wire__crate__api__studio__handlers__external_state__reset_thread_lsp_server_impl(port, ptr, rust_vec_len, data_len),
-172 => wire__crate__api__studio__handlers__prompt__respond_interaction_impl(port, ptr, rust_vec_len, data_len),
-173 => wire__crate__api__studio__handlers__thread__restore_thread_impl(port, ptr, rust_vec_len, data_len),
-174 => wire__crate__api__studio__handlers__persistence__resume_thread_history_impl(port, ptr, rust_vec_len, data_len),
-175 => wire__crate__api__studio__handlers__bots__retry_bot_connection_impl(port, ptr, rust_vec_len, data_len),
-176 => wire__crate__api__studio__handlers__persistence__retry_persistence_impl(port, ptr, rust_vec_len, data_len),
-177 => wire__crate__api__studio__handlers__lifecycle__retry_recovery_impl(port, ptr, rust_vec_len, data_len),
-178 => wire__crate__api__studio__handlers__persistence__retry_thread_history_impl(port, ptr, rust_vec_len, data_len),
-179 => wire__crate__api__studio__handlers__acp__save_acp_account_impl(port, ptr, rust_vec_len, data_len),
-180 => wire__crate__api__studio__handlers__bots__save_bot_impl(port, ptr, rust_vec_len, data_len),
-181 => wire__crate__api__studio__handlers__settings__save_runtime_permission_mode_impl(port, ptr, rust_vec_len, data_len),
-182 => wire__crate__api__studio__handlers__ssh__save_ssh_server_impl(port, ptr, rust_vec_len, data_len),
-183 => wire__crate__api__studio__handlers__mode_editor__save_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
-184 => wire__crate__api__studio__handlers__agent_profiles__save_user_agent_profile_impl(port, ptr, rust_vec_len, data_len),
-185 => wire__crate__api__studio__handlers__skills__search_skills_impl(port, ptr, rust_vec_len, data_len),
-186 => wire__crate__api__studio__handlers__bots__send_bot_message_impl(port, ptr, rust_vec_len, data_len),
-187 => wire__crate__api__studio__handlers__settings__set_account_billing_policy_impl(port, ptr, rust_vec_len, data_len),
-188 => wire__crate__api__studio__accounts__commands__set_account_model_auto_compact_impl(port, ptr, rust_vec_len, data_len),
-189 => wire__crate__api__studio__accounts__commands__set_account_model_connection_impl(port, ptr, rust_vec_len, data_len),
-190 => wire__crate__api__studio__handlers__settings__set_account_model_enabled_impl(port, ptr, rust_vec_len, data_len),
-191 => wire__crate__api__studio__handlers__acp_business__set_acp_session_mode_impl(port, ptr, rust_vec_len, data_len),
-192 => wire__crate__api__studio__handlers__acp_business__set_acp_thread_mode_impl(port, ptr, rust_vec_len, data_len),
-193 => wire__crate__api__studio__handlers__bots__set_bot_enabled_impl(port, ptr, rust_vec_len, data_len),
-194 => wire__crate__api__studio__handlers__bots__set_bot_trusted_chat_impl(port, ptr, rust_vec_len, data_len),
-195 => wire__crate__api__studio__handlers__bots__set_bot_trusted_user_impl(port, ptr, rust_vec_len, data_len),
-196 => wire__crate__api__studio__handlers__settings__set_default_account_impl(port, ptr, rust_vec_len, data_len),
-197 => wire__crate__api__studio__handlers__file_download__set_desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
-198 => wire__crate__api__studio__handlers__agent_profiles__set_system_agent_enabled_impl(port, ptr, rust_vec_len, data_len),
-199 => wire__crate__api__studio__handlers__thread__set_thread_mode_impl(port, ptr, rust_vec_len, data_len),
-200 => wire__crate__api__studio__handlers__thread__set_thread_model_route_impl(port, ptr, rust_vec_len, data_len),
-201 => wire__crate__api__studio__handlers__lifecycle__shutdown_runtime_impl(port, ptr, rust_vec_len, data_len),
-202 => wire__crate__api__studio__handlers__acp__start_acp_auth_impl(port, ptr, rust_vec_len, data_len),
-203 => wire__crate__api__studio__handlers__acp_install__start_acp_install_impl(port, ptr, rust_vec_len, data_len),
-204 => wire__crate__api__studio__handlers__acp_detection__start_acp_local_detection_impl(port, ptr, rust_vec_len, data_len),
-205 => wire__crate__api__studio__handlers__bots__start_bot_registration_impl(port, ptr, rust_vec_len, data_len),
-206 => wire__crate__api__studio__accounts__chatgpt__start_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
-207 => wire__crate__api__studio__handlers__file_download__start_file_download_impl(port, ptr, rust_vec_len, data_len),
-208 => wire__crate__api__studio__handlers__thread__start_new_thread_impl(port, ptr, rust_vec_len, data_len),
-209 => wire__crate__api__studio__handlers__updater__start_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
-210 => wire__crate__api__studio__handlers__lifecycle__start_studio_runtime_impl(port, ptr, rust_vec_len, data_len),
-211 => wire__crate__api__studio__handlers__updater__stop_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
-212 => wire__crate__api__studio__handlers__prompt__stop_thread_impl(port, ptr, rust_vec_len, data_len),
-213 => wire__crate__api__studio__session_draft__studio_add_session_draft_attachments_impl(port, ptr, rust_vec_len, data_len),
-214 => wire__crate__api__studio__session_draft__studio_cancel_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
-215 => wire__crate__api__studio__session_draft__studio_discard_session_draft_impl(port, ptr, rust_vec_len, data_len),
-216 => wire__crate__api__studio__session_draft__studio_discard_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
-217 => wire__crate__api__studio__session_draft__studio_open_session_draft_impl(port, ptr, rust_vec_len, data_len),
-218 => wire__crate__api__studio__handlers__agent_info__studio_read_acp_agent_info_impl(port, ptr, rust_vec_len, data_len),
-219 => wire__crate__api__studio__session_draft__studio_read_acp_draft_configuration_impl(port, ptr, rust_vec_len, data_len),
-220 => wire__crate__api__studio__session_draft__studio_read_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-221 => wire__crate__api__studio__session_draft__studio_read_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
-222 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
-223 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
-224 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-225 => wire__crate__api__studio__session_draft__studio_reopen_session_draft_impl(port, ptr, rust_vec_len, data_len),
-226 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
-227 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
-228 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
-229 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
-230 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
-231 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
-232 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
-233 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
-234 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
-235 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-236 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+109 => wire__crate__api__studio__handlers__external_state__detect_computer_use_impl(port, ptr, rust_vec_len, data_len),
+110 => wire__crate__api__studio__handlers__skills__discover_skills_impl(port, ptr, rust_vec_len, data_len),
+111 => wire__crate__api__studio__handlers__lifecycle__finish_shutdown_diagnostics_impl(port, ptr, rust_vec_len, data_len),
+112 => wire__crate__api__studio__handlers__delegation__get_delegation_model_impl(port, ptr, rust_vec_len, data_len),
+113 => wire__crate__api__studio__handlers__thread__get_thread_workflow_graph_impl(port, ptr, rust_vec_len, data_len),
+114 => wire__crate__api__studio__handlers__lifecycle__init_app_impl(port, ptr, rust_vec_len, data_len),
+115 => wire__crate__api__studio__handlers__acp_business__interrupt_acp_session_impl(port, ptr, rust_vec_len, data_len),
+116 => wire__crate__api__studio__handlers__acp_business__list_acp_sessions_impl(port, ptr, rust_vec_len, data_len),
+117 => wire__crate__api__studio__handlers__bots__list_bot_conversations_impl(port, ptr, rust_vec_len, data_len),
+118 => wire__crate__api__studio__handlers__ssh__list_ssh_servers_impl(port, ptr, rust_vec_len, data_len),
+119 => wire__crate__api__studio__handlers__attachment__list_thread_attachment_records_impl(port, ptr, rust_vec_len, data_len),
+120 => wire__crate__api__studio__handlers__settings__load_account_catalog_impl(port, ptr, rust_vec_len, data_len),
+121 => wire__crate__api__studio__handlers__acp__load_acp_account_catalog_impl(port, ptr, rust_vec_len, data_len),
+122 => wire__crate__api__studio__handlers__external_state__mcp_document_draft_impl(port, ptr, rust_vec_len, data_len),
+123 => wire__crate__api__studio__accounts__feed__open_account_observation_impl(port, ptr, rust_vec_len, data_len),
+124 => wire__crate__api__studio__handlers__acp_business__open_acp_session_impl(port, ptr, rust_vec_len, data_len),
+125 => wire__crate__api__studio__statistics__agent__open_agent_statistics_feed_impl(port, ptr, rust_vec_len, data_len),
+126 => wire__crate__api__studio__handlers__timeline__open_conversation_feed_impl(port, ptr, rust_vec_len, data_len),
+127 => wire__crate__api__studio__observation__open_observation_impl(port, ptr, rust_vec_len, data_len),
+128 => wire__crate__api__studio__handlers__lifecycle__open_project_impl(port, ptr, rust_vec_len, data_len),
+129 => wire__crate__api__studio__handlers__ssh__open_remote_project_impl(port, ptr, rust_vec_len, data_len),
+130 => wire__crate__api__studio__statistics__feed__open_statistics_feed_impl(port, ptr, rust_vec_len, data_len),
+131 => wire__crate__api__studio__directory__feed__open_thread_observation_impl(port, ptr, rust_vec_len, data_len),
+132 => wire__crate__api__studio__directory__feed__open_threads_observation_impl(port, ptr, rust_vec_len, data_len),
+133 => wire__crate__api__studio__accounts__commands__patch_account_impl(port, ptr, rust_vec_len, data_len),
+134 => wire__crate__api__studio__handlers__acp_business__prepare_acp_composer_impl(port, ptr, rust_vec_len, data_len),
+135 => wire__crate__api__studio__handlers__lifecycle__prepare_standalone_workspace_impl(port, ptr, rust_vec_len, data_len),
+136 => wire__crate__api__studio__handlers__lifecycle__prepare_startup_attempt_impl(port, ptr, rust_vec_len, data_len),
+137 => wire__crate__api__studio__handlers__updater__prepare_studio_update_impl(port, ptr, rust_vec_len, data_len),
+138 => wire__crate__api__studio__handlers__mode_editor__preview_thread_mode_workflow_impl(port, ptr, rust_vec_len, data_len),
+139 => wire__crate__api__studio__handlers__external_state__probe_lsp_server_impl(port, ptr, rust_vec_len, data_len),
+140 => wire__crate__api__studio__handlers__acp_business__prompt_acp_session_impl(port, ptr, rust_vec_len, data_len),
+141 => wire__crate__api__studio__statistics__agent__query_agent_cost_impl(port, ptr, rust_vec_len, data_len),
+142 => wire__crate__api__studio__statistics__agent__query_agent_statistics_impl(port, ptr, rust_vec_len, data_len),
+143 => wire__crate__api__studio__statistics__agent__query_agent_statistics_history_impl(port, ptr, rust_vec_len, data_len),
+144 => wire__crate__api__studio__statistics__costs__query_usage_costs_impl(port, ptr, rust_vec_len, data_len),
+145 => wire__crate__api__studio__accounts__feed__read_account_domain_impl(port, ptr, rust_vec_len, data_len),
+146 => wire__crate__api__studio__handlers__acp_business__read_acp_composer_receipt_impl(port, ptr, rust_vec_len, data_len),
+147 => wire__crate__api__studio__handlers__attachment__read_acp_file_display_impl(port, ptr, rust_vec_len, data_len),
+148 => wire__crate__api__studio__handlers__bots__read_bot_messages_impl(port, ptr, rust_vec_len, data_len),
+149 => wire__crate__api__studio__handlers__prompt__read_child_interactions_impl(port, ptr, rust_vec_len, data_len),
+150 => wire__crate__api__studio__handlers__prompt__read_continuation_operation_impl(port, ptr, rust_vec_len, data_len),
+151 => wire__crate__api__studio__handlers__external_state__read_lsp_state_impl(port, ptr, rust_vec_len, data_len),
+152 => wire__crate__api__studio__handlers__external_state__read_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
+153 => wire__crate__api__studio__handlers__external_state__read_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+154 => wire__crate__api__studio__handlers__persistence__read_persistence_queue_impl(port, ptr, rust_vec_len, data_len),
+155 => wire__crate__api__studio__handlers__timeline__read_resource_window_impl(port, ptr, rust_vec_len, data_len),
+156 => wire__crate__api__studio__handlers__settings__read_settings_state_impl(port, ptr, rust_vec_len, data_len),
+157 => wire__crate__api__studio__handlers__skills__read_skills_state_impl(port, ptr, rust_vec_len, data_len),
+158 => wire__crate__api__studio__handlers__snapshot__read_studio_state_impl(port, ptr, rust_vec_len, data_len),
+159 => wire__crate__api__studio__handlers__attachment__read_thread_attachment_impl(port, ptr, rust_vec_len, data_len),
+160 => wire__crate__api__studio__handlers__external_state__read_thread_lsp_state_impl(port, ptr, rust_vec_len, data_len),
+161 => wire__crate__api__studio__handlers__mode_editor__read_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+162 => wire__crate__api__studio__handlers__ssh__reconnect_ssh_server_impl(port, ptr, rust_vec_len, data_len),
+163 => wire__crate__api__studio__handlers__external_state__reconnect_thread_mcp_impl(port, ptr, rust_vec_len, data_len),
+164 => wire__crate__api__studio__handlers__external_state__reload_mcp_catalog_impl(port, ptr, rust_vec_len, data_len),
+165 => wire__crate__api__studio__handlers__mode_editor__reload_thread_mode_definitions_impl(port, ptr, rust_vec_len, data_len),
+166 => wire__crate__api__studio__handlers__settings__remove_account_impl(port, ptr, rust_vec_len, data_len),
+167 => wire__crate__api__studio__handlers__settings__remove_account_model_impl(port, ptr, rust_vec_len, data_len),
+168 => wire__crate__api__studio__handlers__acp__remove_acp_account_impl(port, ptr, rust_vec_len, data_len),
+169 => wire__crate__api__studio__handlers__lifecycle__rename_project_impl(port, ptr, rust_vec_len, data_len),
+170 => wire__crate__api__studio__handlers__thread__rename_thread_impl(port, ptr, rust_vec_len, data_len),
+171 => wire__crate__api__studio__handlers__acp_business__replace_acp_session_impl(port, ptr, rust_vec_len, data_len),
+172 => wire__crate__api__studio__handlers__external_state__reset_lsp_impl(port, ptr, rust_vec_len, data_len),
+173 => wire__crate__api__studio__handlers__external_state__reset_thread_lsp_server_impl(port, ptr, rust_vec_len, data_len),
+174 => wire__crate__api__studio__handlers__prompt__respond_interaction_impl(port, ptr, rust_vec_len, data_len),
+175 => wire__crate__api__studio__handlers__thread__restore_thread_impl(port, ptr, rust_vec_len, data_len),
+176 => wire__crate__api__studio__handlers__persistence__resume_thread_history_impl(port, ptr, rust_vec_len, data_len),
+177 => wire__crate__api__studio__handlers__bots__retry_bot_connection_impl(port, ptr, rust_vec_len, data_len),
+178 => wire__crate__api__studio__handlers__persistence__retry_persistence_impl(port, ptr, rust_vec_len, data_len),
+179 => wire__crate__api__studio__handlers__lifecycle__retry_recovery_impl(port, ptr, rust_vec_len, data_len),
+180 => wire__crate__api__studio__handlers__persistence__retry_thread_history_impl(port, ptr, rust_vec_len, data_len),
+181 => wire__crate__api__studio__handlers__acp__save_acp_account_impl(port, ptr, rust_vec_len, data_len),
+182 => wire__crate__api__studio__handlers__bots__save_bot_impl(port, ptr, rust_vec_len, data_len),
+183 => wire__crate__api__studio__handlers__settings__save_runtime_permission_mode_impl(port, ptr, rust_vec_len, data_len),
+184 => wire__crate__api__studio__handlers__ssh__save_ssh_server_impl(port, ptr, rust_vec_len, data_len),
+185 => wire__crate__api__studio__handlers__mode_editor__save_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+186 => wire__crate__api__studio__handlers__agent_profiles__save_user_agent_profile_impl(port, ptr, rust_vec_len, data_len),
+187 => wire__crate__api__studio__handlers__skills__search_skills_impl(port, ptr, rust_vec_len, data_len),
+188 => wire__crate__api__studio__handlers__bots__send_bot_message_impl(port, ptr, rust_vec_len, data_len),
+189 => wire__crate__api__studio__handlers__settings__set_account_billing_policy_impl(port, ptr, rust_vec_len, data_len),
+190 => wire__crate__api__studio__accounts__commands__set_account_model_auto_compact_impl(port, ptr, rust_vec_len, data_len),
+191 => wire__crate__api__studio__accounts__commands__set_account_model_connection_impl(port, ptr, rust_vec_len, data_len),
+192 => wire__crate__api__studio__handlers__settings__set_account_model_enabled_impl(port, ptr, rust_vec_len, data_len),
+193 => wire__crate__api__studio__handlers__acp_business__set_acp_session_mode_impl(port, ptr, rust_vec_len, data_len),
+194 => wire__crate__api__studio__handlers__acp_business__set_acp_thread_mode_impl(port, ptr, rust_vec_len, data_len),
+195 => wire__crate__api__studio__handlers__bots__set_bot_enabled_impl(port, ptr, rust_vec_len, data_len),
+196 => wire__crate__api__studio__handlers__bots__set_bot_trusted_chat_impl(port, ptr, rust_vec_len, data_len),
+197 => wire__crate__api__studio__handlers__bots__set_bot_trusted_user_impl(port, ptr, rust_vec_len, data_len),
+198 => wire__crate__api__studio__handlers__settings__set_default_account_impl(port, ptr, rust_vec_len, data_len),
+199 => wire__crate__api__studio__handlers__file_download__set_desktop_mount_enabled_impl(port, ptr, rust_vec_len, data_len),
+200 => wire__crate__api__studio__handlers__agent_profiles__set_system_agent_enabled_impl(port, ptr, rust_vec_len, data_len),
+201 => wire__crate__api__studio__handlers__thread__set_thread_mode_impl(port, ptr, rust_vec_len, data_len),
+202 => wire__crate__api__studio__handlers__thread__set_thread_model_route_impl(port, ptr, rust_vec_len, data_len),
+203 => wire__crate__api__studio__handlers__lifecycle__shutdown_runtime_impl(port, ptr, rust_vec_len, data_len),
+204 => wire__crate__api__studio__handlers__acp__start_acp_auth_impl(port, ptr, rust_vec_len, data_len),
+205 => wire__crate__api__studio__handlers__acp_install__start_acp_install_impl(port, ptr, rust_vec_len, data_len),
+206 => wire__crate__api__studio__handlers__acp_detection__start_acp_local_detection_impl(port, ptr, rust_vec_len, data_len),
+207 => wire__crate__api__studio__handlers__bots__start_bot_registration_impl(port, ptr, rust_vec_len, data_len),
+208 => wire__crate__api__studio__accounts__chatgpt__start_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
+209 => wire__crate__api__studio__handlers__file_download__start_file_download_impl(port, ptr, rust_vec_len, data_len),
+210 => wire__crate__api__studio__handlers__thread__start_new_thread_impl(port, ptr, rust_vec_len, data_len),
+211 => wire__crate__api__studio__handlers__updater__start_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
+212 => wire__crate__api__studio__handlers__lifecycle__start_studio_runtime_impl(port, ptr, rust_vec_len, data_len),
+213 => wire__crate__api__studio__handlers__updater__stop_studio_background_update_impl(port, ptr, rust_vec_len, data_len),
+214 => wire__crate__api__studio__handlers__prompt__stop_thread_impl(port, ptr, rust_vec_len, data_len),
+215 => wire__crate__api__studio__session_draft__studio_add_session_draft_attachments_impl(port, ptr, rust_vec_len, data_len),
+216 => wire__crate__api__studio__session_draft__studio_cancel_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
+217 => wire__crate__api__studio__session_draft__studio_discard_session_draft_impl(port, ptr, rust_vec_len, data_len),
+218 => wire__crate__api__studio__session_draft__studio_discard_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
+219 => wire__crate__api__studio__session_draft__studio_open_session_draft_impl(port, ptr, rust_vec_len, data_len),
+220 => wire__crate__api__studio__handlers__agent_info__studio_read_acp_agent_info_impl(port, ptr, rust_vec_len, data_len),
+221 => wire__crate__api__studio__session_draft__studio_read_acp_draft_configuration_impl(port, ptr, rust_vec_len, data_len),
+222 => wire__crate__api__studio__session_draft__studio_read_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
+223 => wire__crate__api__studio__session_draft__studio_read_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
+224 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
+225 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
+226 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
+227 => wire__crate__api__studio__session_draft__studio_reopen_session_draft_impl(port, ptr, rust_vec_len, data_len),
+228 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
+229 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
+230 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
+231 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
+232 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
+233 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
+234 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
+235 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
+236 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
+237 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+238 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -40776,6 +40959,45 @@ impl
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::studio::types::mcp::BridgeComputerUseDetection {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::Unsupported => {
+                [0.into_dart()].into_dart()
+            }
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::NotFound => {
+                [1.into_dart()].into_dart()
+            }
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::Disabled => {
+                [2.into_dart()].into_dart()
+            }
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::Configured {
+                command,
+                version,
+            } => [
+                3.into_dart(),
+                command.into_into_dart().into_dart(),
+                version.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::mcp::BridgeComputerUseDetection
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::mcp::BridgeComputerUseDetection>
+    for crate::api::studio::types::mcp::BridgeComputerUseDetection
+{
+    fn into_into_dart(self) -> crate::api::studio::types::mcp::BridgeComputerUseDetection {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::settings::BridgeConnectionModeDescriptor
 {
@@ -43585,6 +43807,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::mcp::BridgeMcp
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::studio::types::mcp::BridgeMcpDraft {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.source.into_into_dart().into_dart(),
+            self.form.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::mcp::BridgeMcpDraft
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::mcp::BridgeMcpDraft>
+    for crate::api::studio::types::mcp::BridgeMcpDraft
+{
+    fn into_into_dart(self) -> crate::api::studio::types::mcp::BridgeMcpDraft {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::studio::types::mcp::BridgeMcpEffectiveSource {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -43631,6 +43874,40 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::mcp::BridgeMcp
     for crate::api::studio::types::mcp::BridgeMcpExecutionLocation
 {
     fn into_into_dart(self) -> crate::api::studio::types::mcp::BridgeMcpExecutionLocation {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::studio::types::mcp::BridgeMcpForm {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
+            self.enabled.into_into_dart().into_dart(),
+            self.required.into_into_dart().into_dart(),
+            self.transport.into_into_dart().into_dart(),
+            self.endpoint.into_into_dart().into_dart(),
+            self.args.into_into_dart().into_dart(),
+            self.variables.into_into_dart().into_dart(),
+            self.cwd.into_into_dart().into_dart(),
+            self.bearer_token_env_var.into_into_dart().into_dart(),
+            self.startup_mode.into_into_dart().into_dart(),
+            self.startup_timeout.into_into_dart().into_dart(),
+            self.tool_timeout.into_into_dart().into_dart(),
+            self.enabled_tools.into_into_dart().into_dart(),
+            self.disabled_tools.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::mcp::BridgeMcpForm
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::mcp::BridgeMcpForm>
+    for crate::api::studio::types::mcp::BridgeMcpForm
+{
+    fn into_into_dart(self) -> crate::api::studio::types::mcp::BridgeMcpForm {
         self
     }
 }
@@ -59741,6 +60018,34 @@ impl SseEncode for crate::api::studio::types::attachment::BridgeComposerAttachme
     }
 }
 
+impl SseEncode for crate::api::studio::types::mcp::BridgeComputerUseDetection {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::Unsupported => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::NotFound => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::Disabled => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::api::studio::types::mcp::BridgeComputerUseDetection::Configured {
+                command,
+                version,
+            } => {
+                <i32>::sse_encode(3, serializer);
+                <String>::sse_encode(command, serializer);
+                <String>::sse_encode(version, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
 impl SseEncode for crate::api::studio::types::settings::BridgeConnectionModeDescriptor {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -61478,6 +61783,14 @@ impl SseEncode for crate::api::studio::types::mcp::BridgeMcpDocumentRef {
     }
 }
 
+impl SseEncode for crate::api::studio::types::mcp::BridgeMcpDraft {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.source, serializer);
+        <crate::api::studio::types::mcp::BridgeMcpForm>::sse_encode(self.form, serializer);
+    }
+}
+
 impl SseEncode for crate::api::studio::types::mcp::BridgeMcpEffectiveSource {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -61510,6 +61823,27 @@ crate::api::studio::types::mcp::BridgeMcpExecutionLocation::SshRemote{ssh_alias}
 crate::api::studio::types::mcp::BridgeMcpExecutionLocation::SshRemoteStreamableHttp{ssh_alias} => { <i32>::sse_encode(3, serializer); <String>::sse_encode(ssh_alias, serializer);
  }
  _ => { unimplemented!(""); }}
+    }
+}
+
+impl SseEncode for crate::api::studio::types::mcp::BridgeMcpForm {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.kind, serializer);
+        <bool>::sse_encode(self.enabled, serializer);
+        <bool>::sse_encode(self.required, serializer);
+        <String>::sse_encode(self.transport, serializer);
+        <String>::sse_encode(self.endpoint, serializer);
+        <Vec<String>>::sse_encode(self.args, serializer);
+        <std::collections::HashMap<String, String>>::sse_encode(self.variables, serializer);
+        <Option<String>>::sse_encode(self.cwd, serializer);
+        <Option<String>>::sse_encode(self.bearer_token_env_var, serializer);
+        <String>::sse_encode(self.startup_mode, serializer);
+        <Option<String>>::sse_encode(self.startup_timeout, serializer);
+        <Option<String>>::sse_encode(self.tool_timeout, serializer);
+        <Option<Vec<String>>>::sse_encode(self.enabled_tools, serializer);
+        <Vec<String>>::sse_encode(self.disabled_tools, serializer);
     }
 }
 
@@ -70255,6 +70589,16 @@ impl SseEncode for Option<crate::api::studio::types::mcp::BridgeMcpExecutionLoca
             <crate::api::studio::types::mcp::BridgeMcpExecutionLocation>::sse_encode(
                 value, serializer,
             );
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::studio::types::mcp::BridgeMcpForm> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::mcp::BridgeMcpForm>::sse_encode(value, serializer);
         }
     }
 }

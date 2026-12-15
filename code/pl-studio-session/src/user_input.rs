@@ -45,8 +45,15 @@ pub fn project_user_input(
     thread_id: &str,
     record: &InteractionRecord,
 ) -> Result<InteractionRequest, UserInteractionError> {
-    let questions: Vec<pl_studio_protocol::UserQuestion> =
-        decode(&record.request.payload, "pl.tool.user-input")?;
+    // Desktop consent can happen several times inside one live invocation.
+    // Each prompt has its own receipt, separate from a completed tool's question history.
+    let format = match record.request.payload.format() {
+        pl_tool::request_user_input::MCP_DECISION_FORMAT => {
+            pl_tool::request_user_input::MCP_DECISION_FORMAT
+        }
+        _ => "pl.tool.user-input",
+    };
+    let questions: Vec<pl_studio_protocol::UserQuestion> = decode(&record.request.payload, format)?;
     // 计划确认的问题身份是保留标识：普通提问不得占用它。否则界面无法仅凭该身份把子会话的
     // 计划诊断与普通问题区分开，普通问题也会被误当作诊断事实隐藏。
     if let Some(reserved) = questions.iter().find(|question| {
@@ -108,6 +115,30 @@ fn prepare_resolution(
         return Err(UserInteractionError::Identity);
     }
     let projected = project_user_input(thread_id, record)?;
+    if record.request.payload.format() == pl_tool::request_user_input::MCP_DECISION_FORMAT {
+        let pl_studio_protocol::InteractionContent::UserInput(content) = &projected.content else {
+            return Err(UserInteractionError::Identity);
+        };
+        let [question] = content.questions() else {
+            return Err(UserInteractionError::Identity);
+        };
+        let Some([label]) = resolution
+            .answers
+            .get(&question.id)
+            .map(|a| a.answers.as_slice())
+        else {
+            return Err(UserInteractionError::Identity);
+        };
+        if resolution.answers.len() != 1
+            || !question
+                .options
+                .iter()
+                .flatten()
+                .any(|option| option.label == *label)
+        {
+            return Err(UserInteractionError::Identity);
+        }
+    }
     let mut validation = resolution.clone();
     validation.interaction_id = projected.interaction_id.clone();
     projected.decide(InteractionCommand::ResolveUserInput(validation))?;
@@ -179,4 +210,65 @@ pub async fn resolve_user_input(
         .resolve_interaction(prepare_resolution(thread_id, current, resolution)?)
         .await?;
     project_user_input(thread_id, &committed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_tool::request_user_input::{MCP_DECISION_FORMAT, MCP_DECISION_ID};
+
+    #[test]
+    fn desktop_consent_only_accepts_one_offered_label_and_never_restarts_the_turn() {
+        let request = any_agent::thread::interactions::InteractionRequest {
+            id: "live-interaction:grant:desktop".into(),
+            turn_id: "turn".into(),
+            payload: OpaquePayload::new(
+                MCP_DECISION_FORMAT,
+                1,
+                serde_json::json!([{
+                    "id": MCP_DECISION_ID, "header":"DeepSeek Computer Use", "question":"Allow?",
+                    "options":[{"label":"Allow","description":""},{"label":"Refuse","description":""}]
+                }]).to_string(),
+            ).unwrap(),
+        };
+        let record = InteractionRecord {
+            request,
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+            state: InteractionState::Pending,
+            continuation_id: None,
+            extension_mutations: vec![],
+        };
+        let decide = |labels: &[&str]| {
+            prepare_resolution(
+                "thread",
+                &record,
+                ResolveUserInput {
+                    interaction_id: record.request.id.clone(),
+                    expected_revision: 1,
+                    operation_id: "answer".into(),
+                    resolved_at: 2,
+                    answers: [(
+                        MCP_DECISION_ID.into(),
+                        pl_studio_protocol::UserInputAnswer {
+                            answers: labels.iter().map(|label| (*label).into()).collect(),
+                        },
+                    )]
+                    .into(),
+                },
+            )
+        };
+        for invalid in [&[][..], &["Allow", "Refuse"], &["free text"]] {
+            assert!(matches!(
+                decide(invalid),
+                Err(UserInteractionError::Identity)
+            ));
+        }
+        let answer = decide(&["Refuse"]).unwrap();
+        assert!(answer.continuation.is_none());
+        let payload: UserInputResolution =
+            decode(&answer.response.payload, "pl.studio.user-answer").unwrap();
+        assert_eq!(payload.answers[MCP_DECISION_ID].answers, ["Refuse"]);
+    }
 }

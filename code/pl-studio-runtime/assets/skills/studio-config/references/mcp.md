@@ -18,13 +18,48 @@ use the actual document reference from the MCP catalog. Creating through Setting
 generates the canonical path; when editing files directly, compute the hash using
 the platform's standard SHA-256 implementation, not a guessed filename.
 
-SSH inherits Host entries. A same-ID SSH document completely replaces the Host
+SSH inherits Host entries except managed Computer Use. A same-ID SSH document completely replaces the Host
 entry; it does not merge fields. An inherited Host server still runs on the Host,
 not on SSH. A `disabled` SSH document blocks inheritance. Removing that override
 restores inheritance. Host has no `disabled` document kind.
 
 Each document is UTF-8 TOML with root `schema_version = 1`, `id`, and `kind`.
 Unknown fields and mixed transport fields are rejected, including when disabled.
+
+## DeepSeek Computer Use
+
+On native Windows and macOS, the desktop app looks for a local DeepSeek Harness
+launcher at startup. In **Settings → MCP → Host → Computer Use** you can retry
+detection or select the installed `dsh` launcher (`dsh.cmd` on Windows).
+Discovery does not install software. It starts `dsh --profile cua-mcp`, checks
+the MCP identity `dsh_cua` and the tools `cua_get_api_reference`, `cua_run_code`
+and `cua_reset`, then closes the connection without invoking any tool.
+
+The first successful check creates this optional Host entry. Example values
+for the path and server version vary by installation.
+
+```toml
+schema_version = 1
+id = "dsh_cua"
+kind = "computerUse"
+command = 'C:\Users\Alice\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
+version = "0.3.0"
+enabled = true
+```
+
+Use the switch to set `enabled = false`. Automatic detection then skips this
+entry, and a manual check preserves the switch. Deleting the file permits
+automatic creation again. An existing custom server named `dsh_cua` is left
+alone and receives no desktop consent handling. A detection failure leaves
+the last saved document untouched. Check the error and the launcher path,
+then retry after installing a compatible Harness version.
+
+Only an interactive local native root conversation with MCP and user questions
+enabled can use this integration. SSH, ACP, subagents and non-interactive runs
+do not receive it. A successful check confirms the tool list, not OS permission.
+Verify the connection in the conversation status menu. Desktop access prompts
+are single-choice and carry no default. Closing a connection discards its
+private Harness home and workspace.
 
 ## Custom stdio server
 

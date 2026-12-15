@@ -136,7 +136,93 @@ struct HostResources {
     has_spawned_process: bool,
 }
 
+fn mcp_text(protocol: &serde_json::Value) -> Option<serde_json::Value> {
+    let blocks = protocol
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>();
+    (!blocks.is_empty()).then(|| serde_json::Value::String(blocks.join("\n")))
+}
+
 impl Host {
+    async fn invoke(
+        &self,
+        name: String,
+        arguments: String,
+        text: bool,
+    ) -> Result<Option<serde_json::Value>, Box<pl_tool_lua::CallFailure>> {
+        let binding = self
+            .bindings
+            .get(&name)
+            .ok_or_else(|| pl_tool_lua::CallFailure::from("unknown program tool"))?;
+        let arguments = match binding.kind {
+            BindingKind::Text => OpaquePayload::text(arguments),
+            BindingKind::JsonValue | BindingKind::McpJson => {
+                OpaquePayload::new("application/json", 1, arguments)
+                    .map_err(|e| pl_tool_lua::CallFailure::from(e.to_string()))?
+            }
+        };
+        match binding.execution {
+            ExecutionMode::Spawned => {
+                let receipt = self
+                    .tasks
+                    .spawn_nested(binding.id.clone(), arguments)
+                    .await
+                    .map_err(thread_failure)?;
+                self.resources
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .has_spawned_process = true;
+                return Ok(Some(serde_json::Value::String(receipt.id)));
+            }
+            ExecutionMode::Awaited => {}
+            ExecutionMode::Inline => {
+                return Err(Box::new("inline controls are unavailable in Lua".into()));
+            }
+        }
+        let completion = self
+            .tasks
+            .call_nested(binding.id.clone(), arguments, self.cancellation.clone())
+            .await
+            .map_err(thread_failure)?;
+        let observed = completion.output();
+        let output = if text {
+            observed.and_then(ToolOutput::details).and_then(mcp_text)
+        } else {
+            observed.and_then(ToolOutput::data).cloned()
+        };
+        let outcome = completion.outcome();
+        let operation_failed = matches!(
+            outcome,
+            ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation
+        );
+        let Some(mut diagnostic) = outcome.diagnostic().filter(|_| !operation_failed) else {
+            if let Some(observed) = observed {
+                self.retain_resources(observed.content());
+                if matches!(outcome, ToolOutcome::Succeeded)
+                    && let Some(ticket) = observed.receipt_wake()
+                {
+                    self.resources
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .receipt_wake = Some(ticket.clone());
+                }
+            }
+            return Ok(output);
+        };
+        if let ToolOutcome::Cancelled | ToolOutcome::TimedOut | ToolOutcome::Interrupted = outcome
+            && let Some(cause) = completion.error()
+        {
+            diagnostic
+                .message
+                .push_str(&format!(": {}", cause.diagnostic().message));
+        }
+        Err(Box::new(pl_tool_lua::CallFailure { diagnostic, output }))
+    }
+
     fn retain_resources<'a>(&self, content: impl IntoIterator<Item = &'a ContextContent>) {
         let mut saved = self
             .resources
@@ -175,65 +261,18 @@ impl pl_tool_lua::ToolHost for Host {
         name: String,
         arguments: String,
     ) -> Result<Option<serde_json::Value>, pl_tool_lua::CallFailure> {
-        let binding = self.bindings.get(&name).ok_or("unknown program tool")?;
-        let arguments = match binding.kind {
-            BindingKind::Text => OpaquePayload::text(arguments),
-            BindingKind::JsonValue | BindingKind::McpJson => {
-                OpaquePayload::new("application/json", 1, arguments).map_err(|e| e.to_string())?
-            }
-        };
-        match binding.execution {
-            ExecutionMode::Spawned => {
-                let receipt = self
-                    .tasks
-                    .spawn_nested(binding.id.clone(), arguments)
-                    .await
-                    .map_err(thread_failure)?;
-                self.resources
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .has_spawned_process = true;
-                return Ok(Some(serde_json::Value::String(receipt.id)));
-            }
-            ExecutionMode::Awaited => {}
-            ExecutionMode::Inline => {
-                return Err("inline controls are unavailable in Lua".into());
-            }
-        }
-        let completion = self
-            .tasks
-            .call_nested(binding.id.clone(), arguments, self.cancellation.clone())
+        self.invoke(name, arguments, false)
             .await
-            .map_err(thread_failure)?;
-        let observed = completion.output();
-        let output = observed.and_then(ToolOutput::data).cloned();
-        let outcome = completion.outcome();
-        let operation_failed = matches!(
-            outcome,
-            ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation
-        );
-        let Some(mut diagnostic) = outcome.diagnostic().filter(|_| !operation_failed) else {
-            if let Some(observed) = observed {
-                self.retain_resources(observed.content());
-                if matches!(outcome, ToolOutcome::Succeeded)
-                    && let Some(ticket) = observed.receipt_wake()
-                {
-                    self.resources
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .receipt_wake = Some(ticket.clone());
-                }
-            }
-            return Ok(output);
-        };
-        if let ToolOutcome::Cancelled | ToolOutcome::TimedOut | ToolOutcome::Interrupted = outcome
-            && let Some(cause) = completion.error()
-        {
-            diagnostic
-                .message
-                .push_str(&format!(": {}", cause.diagnostic().message));
-        }
-        Err(pl_tool_lua::CallFailure { diagnostic, output })
+            .map_err(|error| *error)
+    }
+    async fn call_mcp_text(
+        &self,
+        name: String,
+        arguments: String,
+    ) -> Result<Option<serde_json::Value>, pl_tool_lua::CallFailure> {
+        self.invoke(name, arguments, true)
+            .await
+            .map_err(|error| *error)
     }
 
     async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {

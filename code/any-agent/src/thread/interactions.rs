@@ -82,7 +82,120 @@ fn interaction_record(
     })
 }
 
+pub(super) enum ParkedInteraction {
+    Completed(Box<super::tool_execution::ToolExecutionCompletion>),
+    Live {
+        parent: Option<String>,
+        authority: crate::tool::opaque::ExecutionAuthority,
+        cancellation: CancellationToken,
+        reply: oneshot::Sender<Result<InteractionResponse, ThreadError>>,
+    },
+}
+
+impl ParkedInteraction {
+    fn parent(&self) -> Option<&String> {
+        match self {
+            Self::Completed(c) => c.call.parent_call_id.as_ref(),
+            Self::Live { parent, .. } => parent.as_ref(),
+        }
+    }
+
+    fn cancelled(&self, owner: &Owner) -> bool {
+        match self {
+            Self::Completed(c) => {
+                c.cancellation.is_cancelled() || !c.call.executor.remains_authorized(&owner.tools)
+            }
+            Self::Live {
+                authority,
+                cancellation,
+                reply,
+                ..
+            } => {
+                cancellation.is_cancelled()
+                    || reply.is_closed()
+                    || !authority.remains_authorized(&owner.tools)
+            }
+        }
+    }
+}
+
 impl Owner {
+    pub(super) fn park_live_interaction(
+        &mut self,
+        caller: String,
+        authority: crate::tool::opaque::ExecutionAuthority,
+        payload: OpaquePayload,
+        cancellation: CancellationToken,
+        reply: oneshot::Sender<Result<InteractionResponse, ThreadError>>,
+    ) {
+        let result = (|| {
+            let task = self
+                .state
+                .tasks
+                .get(&caller)
+                .ok_or(ThreadError::TaskAccessExpired)?;
+            if task.status != task::TaskStatus::Running
+                || task.cancel_requested
+                || cancellation.is_cancelled()
+                || self.interrupt.is_closing()
+                || self
+                    .executions
+                    .token(&caller)
+                    .is_none_or(|token| token.is_cancelled())
+            {
+                return Err(ThreadError::TaskAccessExpired);
+            }
+            if !authority.may_request_interaction() || !authority.remains_authorized(&self.tools) {
+                return Err(ThreadError::ToolPermissionRevoked);
+            }
+            let parent = task.parent_call_id.clone();
+            let id = format!("live-interaction:{}:{}", uuid::Uuid::new_v4(), task.call_id);
+            self.request_interaction(InteractionRequest {
+                id: id.clone(),
+                turn_id: task.turn_id.clone(),
+                payload,
+            })?;
+            Ok((id, parent))
+        })();
+        match result {
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+            Ok((id, parent)) => {
+                let parked = ParkedInteraction::Live {
+                    parent,
+                    authority,
+                    cancellation: cancellation.clone(),
+                    reply,
+                };
+                self.park_interaction(id, parked, cancellation);
+            }
+        }
+    }
+
+    fn park_interaction(
+        &mut self,
+        id: String,
+        parked: ParkedInteraction,
+        cancelled: CancellationToken,
+    ) {
+        let settled = CancellationToken::new();
+        let owner_settled = settled.clone();
+        self.interaction_wakes.push(Box::pin(async move {
+            tokio::select! { () = owner_settled.cancelled() => {}, () = cancelled.cancelled() => {} }
+        }));
+        if let Some(parent) = parked.parent()
+            && let Some(clock) = self
+                .program_clocks
+                .get_mut(&super::tool_execution::tool_output_operation(parent))
+        {
+            clock
+                .paused_at
+                .get_or_insert_with(tokio::time::Instant::now);
+        }
+        self.nested_interactions.insert(id, (parked, settled));
+    }
+
     pub(super) fn request_interaction(
         &mut self,
         request: InteractionRequest,
@@ -241,7 +354,7 @@ impl Owner {
         let Some(payload) = output.interaction() else {
             return Some(completion);
         };
-        let Some(parent_call_id) = &completion.call.parent_call_id else {
+        let Some(_) = &completion.call.parent_call_id else {
             return Some(completion);
         };
         if completion.cancellation.is_cancelled() {
@@ -299,19 +412,12 @@ impl Owner {
         })();
         match result {
             Ok(()) => {
-                let settled = CancellationToken::new();
-                let owner_settled = settled.clone();
                 let cancelled = completion.cancellation.clone();
-                self.interaction_wakes.push(Box::pin(async move {
-                    tokio::select! { () = owner_settled.cancelled() => {}, () = cancelled.cancelled() => {} }
-                }));
-                let program_id = super::tool_execution::tool_output_operation(parent_call_id);
-                if let Some(clock) = self.program_clocks.get_mut(&program_id) {
-                    clock
-                        .paused_at
-                        .get_or_insert_with(tokio::time::Instant::now);
-                }
-                self.nested_interactions.insert(id, (completion, settled));
+                self.park_interaction(
+                    id,
+                    ParkedInteraction::Completed(Box::new(completion)),
+                    cancelled,
+                );
                 None
             }
             Err(error) => {
@@ -327,9 +433,7 @@ impl Owner {
             let Some(record) = interaction_record(&self.effect_window, &self.state, id) else {
                 return Err(ThreadError::InvalidIdentity);
             };
-            let forced = completion.cancellation.is_cancelled()
-                || self.interrupt.is_closing()
-                || !completion.call.executor.remains_authorized(&self.tools);
+            let forced = self.interrupt.is_closing() || completion.cancelled(self);
             if forced || record.state != InteractionState::Pending {
                 ready.push((id.clone(), record.clone(), forced));
             }
@@ -341,16 +445,16 @@ impl Owner {
                     expected_revision: record.revision,
                 })?;
             }
-            let (mut completion, settled) = self
+            let (parked, settled) = self
                 .nested_interactions
                 .remove(&id)
                 .ok_or(ThreadError::InvalidIdentity)?;
             settled.cancel();
-            if let Some(parent_call_id) = &completion.call.parent_call_id
+            if let Some(parent_call_id) = parked.parent()
                 && !self
                     .nested_interactions
                     .values()
-                    .any(|(other, _)| other.call.parent_call_id.as_ref() == Some(parent_call_id))
+                    .any(|(other, _)| other.parent() == Some(parent_call_id))
                 && let Some(clock) =
                     self.program_clocks
                         .get_mut(&super::tool_execution::tool_output_operation(
@@ -359,6 +463,16 @@ impl Owner {
             {
                 clock.resume(tokio::time::Instant::now());
             }
+            let mut completion = match parked {
+                ParkedInteraction::Completed(c) => *c,
+                ParkedInteraction::Live { reply, .. } => {
+                    let _ = reply.send(match record.state {
+                        InteractionState::Resolved(response) if !forced => Ok(response),
+                        _ => Err(ThreadError::Cancelled),
+                    });
+                    continue;
+                }
+            };
             completion.output = match record.state {
                 InteractionState::Resolved(response) if !forced => {
                     let data =

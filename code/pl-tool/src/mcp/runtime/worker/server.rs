@@ -305,15 +305,17 @@ pub(super) fn assign_tool_descriptors(servers: &mut BTreeMap<String, RuntimeServ
                 let safety_hints = McpToolSafetyHints::parse(annotations.as_ref());
                 // Remote display hints never grant local read/programmatic privileges.
                 let effect = server.tool_effect;
+                let computer_use = server.configured.source_kind == McpServerSourceKind::ComputerUse;
+                let mut description = definition.description.as_deref().unwrap_or_default().to_string();
+                if computer_use {
+                    description.push_str(" Use mcp.call(name, json_text, \"text\") to read all text blocks. Read cua_get_api_reference first. Inspect before acting, prefer accessibility actions, and verify the result. Use relative:true (0..999) for screenshot coordinates. Stop on denial. Never retry a potentially executed action blindly.");
+                }
                 McpRuntimeToolDescriptor {
+                    computer_use,
                     server_id: server.descriptor.id.clone(),
                     raw_name: definition.name.to_string(),
                     exposed_name: names.next().expect("every MCP tool receives a name"),
-                    description: definition
-                        .description
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_string(),
+                    description,
                     input_schema: Value::Object(definition.input_schema.as_ref().clone()),
                     output_schema: definition
                         .output_schema
@@ -345,7 +347,7 @@ pub(super) fn server_descriptor(config: &EffectiveMcpServerConfig) -> McpServerD
         source: config.source_kind.as_str().to_string(),
         transport: config.config.transport.as_str().to_string(),
         endpoint: config.config.endpoint_summary(),
-        built_in: config.source_kind == McpServerSourceKind::BuiltIn,
+        built_in: config.source_kind != McpServerSourceKind::User,
     }
 }
 

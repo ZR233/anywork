@@ -29,7 +29,7 @@ impl RuntimeWorker {
         server_id: String,
         raw_name: String,
         arguments: Value,
-        cancellation: CancellationToken,
+        (interaction, cancellation): (Option<any_agent::thread::TaskAccess>, CancellationToken),
         reply: tokio::sync::oneshot::Sender<Result<CallToolResult>>,
     ) {
         let session = self.session(generation, &server_id);
@@ -41,7 +41,13 @@ impl RuntimeWorker {
             async move {
                 let result = match session {
                     Ok((session, request_timeout, redactor)) => session
-                        .call_tool_timed(raw_name, arguments, request_timeout, &cancellation)
+                        .call_bound_tool(
+                            raw_name,
+                            arguments,
+                            request_timeout,
+                            &cancellation,
+                            interaction,
+                        )
                         .await
                         .map_err(|error| {
                             request_error(error, &server_id, &session, &redactor, &commands)

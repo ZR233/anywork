@@ -176,7 +176,7 @@ Native 单路捕获补存沿原 History 写入器提交。补存记录在原资�
 
 当脚本首部成功声明 `--! args=raw` 时，行首第 1 列的 `--! arg NAME`（`NAME` 须为非 Lua 5.4 保留字的 ASCII 标识符且行尾无多余空白）将输入切分为「Lua 代码区」与若干「具名原始文本参数区」。声明行 `--! arg NAME` 消费自身的单次 LF/CRLF 换行符；相邻两个参数区之间仅消费紧邻下一个 `--! arg NAME` 行前的单个 LF/CRLF 分隔符（若非末参数需保留尾部换行，额外空一行即可）；最后一个参数区按精确 UTF-8 字节切片保真至 EOF。仅在参数区内将行首 `\--! arg `（或其前缀反斜杠串）剥去最左侧单个 `\`；普通模式不切分正文也不反转义。准入阶段校验 Lua 代码区非空白、至少存在 1 个参数区且参数名合法不重复，违规则直接拒绝（0 个子调用已启动）并附带行号与示例。执行时宿主将各参数直接作为 Lua 字符串注入全局表 `args`（`args.NAME`），原始文本模式与独立 Rust JSON worker 输入显式解耦，互不串扰诊断或参数语义。未声明 `--! args=raw` 时，模型照常直接用 Lua 局部变量、table、长字符串表达数据。
 
-作者类型决定字段存在性。没有值的可选字段可由 `serde` 在作者边界省略，Lua 读取缺失字段得到 `nil`。显式 JSON `null` 始终映射为 `json.null`，包括对象字段、数组、JSON 编解码和 worker JSON `args`。展示契约不参与程序值转换。`run_code` 顶层及 `parallel` 的每个分支保留单个返回值的原始形状，多个返回值按原顺序组成数组，其中的 `nil` 用 `json.null` 占位。无返回值或仅返回 `nil` 时，顶层不追加返回文本，分支保留空位。`run_code` 对脚本返回值与原子调用结果进行等价比较，证据不足时保留程序自己的回执。普通工具使用 `tools.<name>(args)` 或 `tools.<name>(text)`；MCP 使用 `mcp.call(name, jsonText)` 透传 JSON，只在服务提供 `structuredContent` 时返回 JSON 文本（缺失返回 Lua `nil`，显式 JSON `null` 返回 JSON 文本 `"null"`）。`pcall` 的错误结果保留诊断和已经观察到的结构化输出。`parallel` 保持输入次序及 `nil` 占位，受并行绑定和宿主资源预算约束。`sleep(ms)` 暂停原协程，支持取消。每次提交有独立沙箱。文件、网络、进程等业务资源只通过获准的作者能力访问。
+作者类型决定字段存在性。没有值的可选字段可由 `serde` 在作者边界省略，Lua 读取缺失字段得到 `nil`。显式 JSON `null` 始终映射为 `json.null`，包括对象字段、数组、JSON 编解码和 worker JSON `args`。展示契约不参与程序值转换。`run_code` 顶层及 `parallel` 的每个分支保留单个返回值的原始形状，多个返回值按原顺序组成数组，其中的 `nil` 用 `json.null` 占位。无返回值或仅返回 `nil` 时，顶层不追加返回文本，分支保留空位。`run_code` 对脚本返回值与原子调用结果进行等价比较，证据不足时保留程序自己的回执。普通工具使用 `tools.<name>(args)` 或 `tools.<name>(text)`；MCP 使用 `mcp.call(name, jsonText)` 透传 JSON，只在服务提供 `structuredContent` 时返回 JSON 文本（缺失返回 Lua `nil`，显式 JSON `null` 返回 JSON 文本 `"null"`）。指定 `mcp.call(name, jsonText, "text")` 时按顺序以换行连接原始文本块，缺失时返回 `nil`，两种方式均保留图像。`pcall` 的错误结果保留诊断和已经观察到的结构化输出。`parallel` 保持输入次序及 `nil` 占位，受并行绑定和宿主资源预算约束。`sleep(ms)` 暂停原协程，支持取消。每次提交有独立沙箱。文件、网络、进程等业务资源只通过获准的作者能力访问。
 
 示例 `return proc.wait(tools.exec{command="pwd"})` 使用同一个程序完成命令启动和等待。需要跨程序控制时，先返回 `tools.exec{command=...}` 的 PID，后续通过原 PID 等待、读取输出、写入 stdin 或终止。已成功返回终态给 Lua 观察者的进程完成不再唤醒模型。创建者已终态且无人等待或消费时，进程完成由原 Owner 提交一次通知，时序见 [14](./14-runtime-host.md)。
 
@@ -187,6 +187,10 @@ Native 和 ACP Host MCP 共用 Program 空闲通知。提醒中若当前 Program
 Native 宿主可从本线程的活动唤醒租约取得不持有租约的 `WakeTicket`。仅当成功的 Program 原样转发唯一嵌套调用的完整回执时，Lua 作者才传递该提示。若此前没有待唤醒消息，Owner 可暂缓仅由这个回执触发的模型请求。回执及其唤醒水位正常持久化，提示只属于当前 Turn，不能从工具数据或恢复记录中反序列化。新唤醒消息、输入、计时提醒照常推进。原租约消失时即使没有后续报告也恢复回执的唤醒资格，其他同名租约不接替它。
 
 ## 9.6 MCP 能力声明、Thread 独占运行时与轮次租约
+
+仅本机 Windows 和 macOS 的交互式 Native 根会话可使用托管的 DeepSeek 电脑操作，且须同时启用 MCP 和用户提问。每个连接以独立临时 `DSH_HOME` 和工作区启动 `dsh --profile cua-mcp`，指定 `DSH_PERMISSION_MODE=workspace-write` 与 `DSH_CUA_CONSENT=elicit`。按 2025 协议协商，验证服务身份并仅发布 `cua_get_api_reference`、`cua_run_code`、`cua_reset`。启动预算 120 秒，调用预算 600 秒。系统权限仍由操作系统和 Harness 管理。
+
+宿主进程同一时间只允许一个桌面调用。授权只接受活动调用期间的单个必填 `decision` 枚举，每次提问有独立身份，等待期间暂停调用计时。不预选、不接受自由输入，按服务原文返回选项。回答唤醒原调用，不重放桌面动作。无活动调用、格式不符或重叠提问均拒绝，调用取消或失效后撤销待答状态，通信异常时关闭连接。普通 MCP 服务不声明该授权能力。
 
 Streamable HTTP 的 SSE 信封遵循标准字段语义：未知字段忽略，重复的 `event`、`id` 和 `retry` 使用最后一个有效值，无效的重试值忽略；解析或底层读取错误只交付一次后终止该输入流。事件接收容量、错误分类、取消和重连预算仍由原传输所有者约束，不因采用上游解析器而放宽，也不为保留旧解析器的非标准拒绝行为增加兼容模式。
 

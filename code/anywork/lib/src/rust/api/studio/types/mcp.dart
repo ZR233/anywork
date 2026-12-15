@@ -9,7 +9,23 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'mcp.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `cmp`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `hash`, `hash`, `partial_cmp`, `partial_cmp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `cmp`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `hash`, `hash`, `partial_cmp`, `partial_cmp`
+
+@freezed
+sealed class BridgeComputerUseDetection with _$BridgeComputerUseDetection {
+  const BridgeComputerUseDetection._();
+
+  const factory BridgeComputerUseDetection.unsupported() =
+      BridgeComputerUseDetection_Unsupported;
+  const factory BridgeComputerUseDetection.notFound() =
+      BridgeComputerUseDetection_NotFound;
+  const factory BridgeComputerUseDetection.disabled() =
+      BridgeComputerUseDetection_Disabled;
+  const factory BridgeComputerUseDetection.configured({
+    required String command,
+    required String version,
+  }) = BridgeComputerUseDetection_Configured;
+}
 
 class BridgeCreateMcpDocumentInput {
   final BridgeMcpScope scope;
@@ -271,6 +287,24 @@ class BridgeMcpDocumentRef {
           relativePath == other.relativePath;
 }
 
+class BridgeMcpDraft {
+  final String source;
+  final BridgeMcpForm form;
+
+  const BridgeMcpDraft({required this.source, required this.form});
+
+  @override
+  int get hashCode => source.hashCode ^ form.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeMcpDraft &&
+          runtimeType == other.runtimeType &&
+          source == other.source &&
+          form == other.form;
+}
+
 enum BridgeMcpEffectiveSource {
   hostServer,
   hostBuiltin,
@@ -296,6 +330,81 @@ sealed class BridgeMcpExecutionLocation with _$BridgeMcpExecutionLocation {
   const factory BridgeMcpExecutionLocation.sshRemoteStreamableHttp({
     required String sshAlias,
   }) = BridgeMcpExecutionLocation_SshRemoteStreamableHttp;
+}
+
+class BridgeMcpForm {
+  final String id;
+  final String kind;
+  final bool enabled;
+  final bool required_;
+  final String transport;
+  final String endpoint;
+  final List<String> args;
+  final Map<String, String> variables;
+  final String? cwd;
+  final String? bearerTokenEnvVar;
+  final String startupMode;
+  final String? startupTimeout;
+  final String? toolTimeout;
+  final List<String>? enabledTools;
+  final List<String> disabledTools;
+
+  const BridgeMcpForm({
+    required this.id,
+    required this.kind,
+    required this.enabled,
+    required this.required_,
+    required this.transport,
+    required this.endpoint,
+    required this.args,
+    required this.variables,
+    this.cwd,
+    this.bearerTokenEnvVar,
+    required this.startupMode,
+    this.startupTimeout,
+    this.toolTimeout,
+    this.enabledTools,
+    required this.disabledTools,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      kind.hashCode ^
+      enabled.hashCode ^
+      required_.hashCode ^
+      transport.hashCode ^
+      endpoint.hashCode ^
+      args.hashCode ^
+      variables.hashCode ^
+      cwd.hashCode ^
+      bearerTokenEnvVar.hashCode ^
+      startupMode.hashCode ^
+      startupTimeout.hashCode ^
+      toolTimeout.hashCode ^
+      enabledTools.hashCode ^
+      disabledTools.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeMcpForm &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          kind == other.kind &&
+          enabled == other.enabled &&
+          required_ == other.required_ &&
+          transport == other.transport &&
+          endpoint == other.endpoint &&
+          args == other.args &&
+          variables == other.variables &&
+          cwd == other.cwd &&
+          bearerTokenEnvVar == other.bearerTokenEnvVar &&
+          startupMode == other.startupMode &&
+          startupTimeout == other.startupTimeout &&
+          toolTimeout == other.toolTimeout &&
+          enabledTools == other.enabledTools &&
+          disabledTools == other.disabledTools;
 }
 
 @freezed

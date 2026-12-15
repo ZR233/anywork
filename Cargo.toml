@@ -139,6 +139,7 @@ process-wrap = { version = "10.0.1", features = ["tokio1"] }
 lsp-server = "0.10"
 lsp-types = "0.97.0"
 toml = "1.2.1"
+toml_edit = "0.25.19"
 version-migrate = "0.21.0"
 pretty_assertions = "1.4.1"
 # SQLite does not need SQLx TLS; enabling it would add rustls ring beside reqwest's AWS-LC provider.
@@ -168,6 +169,7 @@ minisign-verify = "0.3.0"
 grep-regex = "0.1.14"
 grep-matcher = "0.1.9"
 grep-searcher = "0.1.17"
+windows-registry = "0.6.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",

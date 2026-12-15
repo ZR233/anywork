@@ -13,6 +13,344 @@ part of 'mcp.dart';
 // dart format off
 T _$identity<T>(T value) => value;
 /// @nodoc
+mixin _$BridgeComputerUseDetection {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComputerUseDetection);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeComputerUseDetection()';
+}
+
+
+}
+
+/// @nodoc
+class $BridgeComputerUseDetectionCopyWith<$Res>  {
+$BridgeComputerUseDetectionCopyWith(BridgeComputerUseDetection _, $Res Function(BridgeComputerUseDetection) __);
+}
+
+
+/// Adds pattern-matching-related methods to [BridgeComputerUseDetection].
+extension BridgeComputerUseDetectionPatterns on BridgeComputerUseDetection {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeComputerUseDetection_Unsupported value)?  unsupported,TResult Function( BridgeComputerUseDetection_NotFound value)?  notFound,TResult Function( BridgeComputerUseDetection_Disabled value)?  disabled,TResult Function( BridgeComputerUseDetection_Configured value)?  configured,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case BridgeComputerUseDetection_Unsupported() when unsupported != null:
+return unsupported(_that);case BridgeComputerUseDetection_NotFound() when notFound != null:
+return notFound(_that);case BridgeComputerUseDetection_Disabled() when disabled != null:
+return disabled(_that);case BridgeComputerUseDetection_Configured() when configured != null:
+return configured(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeComputerUseDetection_Unsupported value)  unsupported,required TResult Function( BridgeComputerUseDetection_NotFound value)  notFound,required TResult Function( BridgeComputerUseDetection_Disabled value)  disabled,required TResult Function( BridgeComputerUseDetection_Configured value)  configured,}){
+final _that = this;
+switch (_that) {
+case BridgeComputerUseDetection_Unsupported():
+return unsupported(_that);case BridgeComputerUseDetection_NotFound():
+return notFound(_that);case BridgeComputerUseDetection_Disabled():
+return disabled(_that);case BridgeComputerUseDetection_Configured():
+return configured(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeComputerUseDetection_Unsupported value)?  unsupported,TResult? Function( BridgeComputerUseDetection_NotFound value)?  notFound,TResult? Function( BridgeComputerUseDetection_Disabled value)?  disabled,TResult? Function( BridgeComputerUseDetection_Configured value)?  configured,}){
+final _that = this;
+switch (_that) {
+case BridgeComputerUseDetection_Unsupported() when unsupported != null:
+return unsupported(_that);case BridgeComputerUseDetection_NotFound() when notFound != null:
+return notFound(_that);case BridgeComputerUseDetection_Disabled() when disabled != null:
+return disabled(_that);case BridgeComputerUseDetection_Configured() when configured != null:
+return configured(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  unsupported,TResult Function()?  notFound,TResult Function()?  disabled,TResult Function( String command,  String version)?  configured,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case BridgeComputerUseDetection_Unsupported() when unsupported != null:
+return unsupported();case BridgeComputerUseDetection_NotFound() when notFound != null:
+return notFound();case BridgeComputerUseDetection_Disabled() when disabled != null:
+return disabled();case BridgeComputerUseDetection_Configured() when configured != null:
+return configured(_that.command,_that.version);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  unsupported,required TResult Function()  notFound,required TResult Function()  disabled,required TResult Function( String command,  String version)  configured,}) {final _that = this;
+switch (_that) {
+case BridgeComputerUseDetection_Unsupported():
+return unsupported();case BridgeComputerUseDetection_NotFound():
+return notFound();case BridgeComputerUseDetection_Disabled():
+return disabled();case BridgeComputerUseDetection_Configured():
+return configured(_that.command,_that.version);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  unsupported,TResult? Function()?  notFound,TResult? Function()?  disabled,TResult? Function( String command,  String version)?  configured,}) {final _that = this;
+switch (_that) {
+case BridgeComputerUseDetection_Unsupported() when unsupported != null:
+return unsupported();case BridgeComputerUseDetection_NotFound() when notFound != null:
+return notFound();case BridgeComputerUseDetection_Disabled() when disabled != null:
+return disabled();case BridgeComputerUseDetection_Configured() when configured != null:
+return configured(_that.command,_that.version);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class BridgeComputerUseDetection_Unsupported extends BridgeComputerUseDetection {
+  const BridgeComputerUseDetection_Unsupported(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComputerUseDetection_Unsupported);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeComputerUseDetection.unsupported()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeComputerUseDetection_NotFound extends BridgeComputerUseDetection {
+  const BridgeComputerUseDetection_NotFound(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComputerUseDetection_NotFound);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeComputerUseDetection.notFound()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeComputerUseDetection_Disabled extends BridgeComputerUseDetection {
+  const BridgeComputerUseDetection_Disabled(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComputerUseDetection_Disabled);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeComputerUseDetection.disabled()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeComputerUseDetection_Configured extends BridgeComputerUseDetection {
+  const BridgeComputerUseDetection_Configured({required this.command, required this.version}): super._();
+
+
+ final  String command;
+ final  String version;
+
+/// Create a copy of BridgeComputerUseDetection
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeComputerUseDetection_ConfiguredCopyWith<BridgeComputerUseDetection_Configured> get copyWith => _$BridgeComputerUseDetection_ConfiguredCopyWithImpl<BridgeComputerUseDetection_Configured>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComputerUseDetection_Configured&&(identical(other.command, command) || other.command == command)&&(identical(other.version, version) || other.version == version));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,command,version);
+}
+
+@override
+String toString() {
+    return 'BridgeComputerUseDetection.configured(command: $command, version: $version)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeComputerUseDetection_ConfiguredCopyWith<$Res> implements $BridgeComputerUseDetectionCopyWith<$Res> {
+  factory $BridgeComputerUseDetection_ConfiguredCopyWith(BridgeComputerUseDetection_Configured value, $Res Function(BridgeComputerUseDetection_Configured) _then) = _$BridgeComputerUseDetection_ConfiguredCopyWithImpl;
+@useResult
+$Res call({
+ String command, String version
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeComputerUseDetection_ConfiguredCopyWithImpl<$Res>
+    implements $BridgeComputerUseDetection_ConfiguredCopyWith<$Res> {
+  _$BridgeComputerUseDetection_ConfiguredCopyWithImpl(this._self, this._then);
+
+  final BridgeComputerUseDetection_Configured _self;
+  final $Res Function(BridgeComputerUseDetection_Configured) _then;
+
+/// Create a copy of BridgeComputerUseDetection
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? command = null,Object? version = null,}) {
+  return _then(BridgeComputerUseDetection_Configured(
+command: null == command ? _self.command : command // ignore: cast_nullable_to_non_nullable
+as String,version: null == version ? _self.version : version // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$BridgeMcpExecutionLocation {
 
 

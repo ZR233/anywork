@@ -287,6 +287,15 @@ abstract class StudioTransport
     String query, {
     int limit = 50,
   });
+  Future<ComputerUseDetection> detectComputerUse({
+    String? command,
+    required bool automatic,
+  });
+  Future<McpDraft> mcpDocumentDraft(
+    McpScope scope,
+    String source, {
+    McpForm? edit,
+  });
   Future<McpCatalogSnapshot> readMcpCatalog(McpScope scope);
   Future<McpCatalogSnapshot> reloadMcpCatalog(McpScope scope);
   Future<McpDocumentContent> readMcpDocument(McpDocumentRef document);

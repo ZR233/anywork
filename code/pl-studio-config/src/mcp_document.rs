@@ -29,6 +29,11 @@ pub enum McpFileSpecV1 {
         builtin_id: String,
         cwd: Option<String>,
     },
+    ComputerUse {
+        command: String,
+        version: String,
+        enabled: bool,
+    },
     Disabled,
 }
 
@@ -103,6 +108,17 @@ struct BuiltinDocWire {
     builtin_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComputerUseWire {
+    schema_version: i64,
+    id: String,
+    kind: String,
+    command: String,
+    version: String,
+    enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,7 +212,7 @@ impl McpFileV1 {
             .and_then(toml::Value::as_str)
             .ok_or_else(|| {
                 PureError::ConfigError(
-                    "MCP document requires field 'kind' (\"server\", \"builtin\", or \"disabled\")"
+                    "MCP document requires field 'kind' (\"server\", \"builtin\", \"computerUse\", or \"disabled\")"
                         .into(),
                 )
             })?
@@ -285,6 +301,20 @@ impl McpFileV1 {
                     },
                 }
             }
+            "computerUse" => {
+                let wire: ComputerUseWire = value.try_into().map_err(|error| {
+                    PureError::ConfigError(format!("mcp computerUse '{id}': {error}"))
+                })?;
+                Self {
+                    schema_version: MCP_DOCUMENT_SCHEMA_VERSION,
+                    id,
+                    spec: McpFileSpecV1::ComputerUse {
+                        command: wire.command,
+                        version: wire.version,
+                        enabled: wire.enabled,
+                    },
+                }
+            }
             "disabled" => {
                 let wire: DisabledDocWire = value.try_into().map_err(|error| {
                     PureError::ConfigError(format!("mcp disabled '{id}': {error}"))
@@ -345,6 +375,20 @@ impl McpFileV1 {
                             self.id
                         )));
                     }
+                }
+            }
+            McpFileSpecV1::ComputerUse {
+                command, version, ..
+            } => {
+                if self.id != super::mcp::COMPUTER_USE_ID
+                    || !matches!(scope, McpScope::Host)
+                    || !std::path::Path::new(command).is_absolute()
+                    || version.trim().is_empty()
+                {
+                    return Err(PureError::ConfigError(
+                        "computerUse requires Host, id dsh_cua, absolute command and version"
+                            .into(),
+                    ));
                 }
             }
             McpFileSpecV1::Disabled => {
@@ -419,6 +463,18 @@ impl McpFileV1 {
                 };
                 toml::to_string_pretty(&wire)
             }
+            McpFileSpecV1::ComputerUse {
+                command,
+                version,
+                enabled,
+            } => toml::to_string_pretty(&ComputerUseWire {
+                schema_version: i64::from(self.schema_version),
+                id: self.id.clone(),
+                kind: "computerUse".into(),
+                command: command.clone(),
+                version: version.clone(),
+                enabled: *enabled,
+            }),
             McpFileSpecV1::Disabled => {
                 let wire = DisabledDocWire {
                     schema_version: i64::from(self.schema_version),
@@ -494,4 +550,137 @@ fn default_true() -> bool {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+impl McpFileV1 {
+    /// Apply only semantic edits to the source. Comparing two canonical projections
+    /// keeps implicit defaults, custom quoting, table layout and untouched comments.
+    pub fn render_edit(&self, scope: &McpScope, source: &str) -> Result<String> {
+        self.validate(scope)?;
+        if source.trim().is_empty() {
+            return self.encode();
+        }
+        let before = Self::parse_and_validate(source, scope)?;
+        let parse = |raw: &str| {
+            raw.parse::<toml_edit::DocumentMut>()
+                .map_err(|e| PureError::ConfigError(e.to_string()))
+        };
+        let old = parse(&before.encode()?)?;
+        let new = parse(&self.encode()?)?;
+        let mut edited = parse(source)?;
+        for (key, _) in old.iter() {
+            if !new.contains_key(key) {
+                edited.remove(key);
+            }
+        }
+        for (key, value) in new.iter() {
+            if old
+                .get(key)
+                .is_some_and(|old| old.to_string() == value.to_string())
+            {
+                continue;
+            }
+            let mut item = value.clone();
+            if let (Some(previous), Some(next)) = (
+                edited.get(key).and_then(toml_edit::Item::as_value),
+                item.as_value_mut(),
+            ) {
+                *next.decor_mut() = previous.decor().clone();
+            }
+            edited[key] = item;
+        }
+        let raw = edited.to_string();
+        if Self::parse_and_validate(&raw, scope)? != *self {
+            return Err(PureError::ConfigError(
+                "MCP edit does not match document".into(),
+            ));
+        }
+        Ok(raw)
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+    use crate::{
+        ConfigPaths,
+        mcp::COMPUTER_USE_ID,
+        mcp_resource::{canonical_mcp_filename, scan_scope_catalog},
+    };
+    #[test]
+    fn toggle_preserves_advanced_settings_and_comments() {
+        let source = r#"# remote
+schema_version = 1
+kind = 'server'
+id = "cloud"
+transport = "streamableHttp"
+url = "https://example.com/mcp"
+enabled = true # manual choice
+enabled_tools = []
+startup_mode = 'initialize'
+[headers]
+X-Source = 'a=b'
+"#;
+        let mut file = McpFileV1::parse_and_validate(source, &McpScope::Host).unwrap();
+        let McpFileSpecV1::Server(config) = &mut file.spec else {
+            panic!()
+        };
+        config.enabled = false;
+        let raw = file.render_edit(&McpScope::Host, source).unwrap();
+        assert_eq!(raw, source.replace("enabled = true", "enabled = false"));
+    }
+
+    #[test]
+    fn desktop_document_is_host_only_and_a_custom_id_has_no_privilege() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = ConfigPaths::from_config_dir(home.path());
+        let ssh = McpScope::Ssh {
+            ssh_alias: "remote".into(),
+        };
+        let file = McpFileV1 {
+            schema_version: 1,
+            id: COMPUTER_USE_ID.into(),
+            spec: McpFileSpecV1::ComputerUse {
+                command: home.path().join("dsh").display().to_string(),
+                version: "0.3".into(),
+                enabled: true,
+            },
+        };
+        let raw = file.encode().unwrap();
+        assert_eq!(
+            McpFileV1::parse_and_validate(&raw, &McpScope::Host).unwrap(),
+            file
+        );
+        assert!(McpFileV1::parse_and_validate(&raw, &ssh).is_err());
+        std::fs::create_dir_all(paths.mcp_host_dir()).unwrap();
+        let path = paths
+            .mcp_host_dir()
+            .join(canonical_mcp_filename(COMPUTER_USE_ID).unwrap());
+        std::fs::write(&path, raw).unwrap();
+        let scan =
+            |scope: &McpScope| scan_scope_catalog(&paths, &Default::default(), scope).unwrap();
+        let host = scan(&McpScope::Host);
+        let effective = &host.effective_servers[COMPUTER_USE_ID].server;
+        assert_eq!(effective.config.env["DSH_CUA_CONSENT"], "elicit");
+        assert_eq!(
+            effective.config.startup_mode,
+            McpServerStartupMode::Initialize
+        );
+        assert!(!scan(&ssh).effective_servers.contains_key(COMPUTER_USE_ID));
+        std::fs::write(
+            path,
+            McpFileV1::new_server(
+                COMPUTER_USE_ID,
+                McpServerConfig {
+                    command: Some("dsh".into()),
+                    ..Default::default()
+                },
+            )
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+        let custom = scan(&McpScope::Host);
+        assert!(!custom.effective_servers[COMPUTER_USE_ID].built_in);
+    }
 }

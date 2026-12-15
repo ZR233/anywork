@@ -117,6 +117,7 @@ impl ConfigRuntime {
         workspace_root: &std::path::Path,
         host_base_cwd: &std::path::Path,
         remote_binding: Option<pl_tool::command::WorkspaceExecutionBinding>,
+        allow_computer_use: bool,
     ) -> ConfigRuntimeResult<super::super::mcp_resource::ResolvedThreadMcpSnapshot> {
         let _command = self
             .command_lock
@@ -133,14 +134,23 @@ impl ConfigRuntime {
             self.mcp_catalog
                 .adopt_scan(self.store.paths(), &snapshot.config.models, scope)?;
         }
-        Ok(self.mcp_catalog.resolve_thread_mcp_snapshot(
+        let mut resolved = self.mcp_catalog.resolve_thread_mcp_snapshot(
             self.store.paths(),
             &snapshot.config.models,
             scope,
             workspace_root,
             host_base_cwd,
             remote_binding,
-        )?)
+        )?;
+        if !allow_computer_use
+            || !matches!(scope, McpScope::Host)
+            || !cfg!(any(windows, target_os = "macos"))
+        {
+            resolved.servers.retain(|_, entry| {
+                entry.server.source_kind != pl_tool::mcp::config::McpServerSourceKind::ComputerUse
+            });
+        }
+        Ok(resolved)
     }
 
     /// 读取单个 MCP 配置文件的完整源码与诊断。

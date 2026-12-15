@@ -31,6 +31,7 @@ use crate::session::ThreadAssemblyError;
 use crate::studio::WorkspaceRecord;
 
 pub(super) struct ThreadMcpPreparation<'a> {
+    pub allow_computer_use: bool,
     pub thread_id: &'a str,
     pub lifetime: &'a Arc<ThreadToolLifetime>,
     pub project: &'a WorkspaceRecord,
@@ -161,6 +162,7 @@ impl ProducerLifetime {
 /// construction site, so neither a Native nor an ACP owner can be built against another Thread's
 /// lineage.
 pub(super) struct OwnerMembership {
+    allow_computer_use: bool,
     thread_id: String,
     producers: ProducerLifetime,
     observation: Arc<ThreadMcpObservation>,
@@ -175,6 +177,7 @@ impl OwnerMembership {
     ) -> Self {
         Self {
             thread_id,
+            allow_computer_use: false,
             producers: ProducerLifetime::native(lifetime),
             observation,
         }
@@ -184,6 +187,7 @@ impl OwnerMembership {
     pub(super) fn instance(thread_id: String, observation: Arc<ThreadMcpObservation>) -> Self {
         Self {
             thread_id,
+            allow_computer_use: false,
             producers: ProducerLifetime::instance(),
             observation,
         }
@@ -191,6 +195,7 @@ impl OwnerMembership {
 }
 
 pub(crate) struct ThreadMcpOwner {
+    allow_computer_use: bool,
     /// Non-repeating identity of this physical owner; a replacement never reuses it.
     incarnation: u64,
     pub(in crate::studio) thread_id: String,
@@ -265,6 +270,7 @@ impl ThreadMcpOwner {
         servers: BTreeMap<String, ResolvedThreadMcpServer>,
     ) -> Arc<Self> {
         let OwnerMembership {
+            allow_computer_use,
             thread_id,
             producers,
             observation,
@@ -283,6 +289,7 @@ impl ThreadMcpOwner {
         };
         let (catalog, _) = tokio::sync::watch::channel(0u64);
         Arc::new(Self {
+            allow_computer_use,
             incarnation: NEXT_INCARNATION.fetch_add(1, Ordering::Relaxed),
             thread_id,
             producers,
@@ -897,6 +904,7 @@ pub(super) fn standalone_mcp_owner(
     let observation = ThreadMcpObservation::new(pl_bus::Bus::new());
     let owner = ThreadMcpOwner::new(
         OwnerMembership {
+            allow_computer_use: false,
             thread_id,
             producers,
             observation: observation.clone(),
@@ -988,6 +996,7 @@ impl StudioThreadFactory {
         request: ThreadMcpPreparation<'_>,
     ) -> Result<McpTurnLease, ThreadAssemblyError> {
         let ThreadMcpPreparation {
+            allow_computer_use,
             thread_id,
             lifetime,
             project,
@@ -1017,6 +1026,7 @@ impl StudioThreadFactory {
                 workspace.root(),
                 self.services.store.product().paths().home(),
                 remote_binding.clone(),
+                allow_computer_use,
             )
             .map_err(|error| resource_error("resolve Thread MCP servers", error))?;
         let existing = match preparation {
@@ -1040,11 +1050,14 @@ impl StudioThreadFactory {
                     .resource_scope(thread_id)
                     .ok_or(ThreadAssemblyError::Closed)?;
                 let owner = ThreadMcpOwner::new(
-                    OwnerMembership::native(
-                        thread_id.to_owned(),
-                        lifetime.clone(),
-                        self.mcp_index.observation(thread_id),
-                    ),
+                    OwnerMembership {
+                        allow_computer_use,
+                        ..OwnerMembership::native(
+                            thread_id.to_owned(),
+                            lifetime.clone(),
+                            self.mcp_index.observation(thread_id),
+                        )
+                    },
                     scope,
                     workspace.root().to_path_buf(),
                     remote_binding.clone(),
@@ -1279,6 +1292,7 @@ impl StudioThreadFactory {
                 &owner.workspace_root,
                 self.services.store.product().paths().home(),
                 owner.remote_binding(),
+                owner.allow_computer_use,
             )
             .map_err(|_| anyhow::anyhow!("failed to resolve Thread MCP configuration"))
     }

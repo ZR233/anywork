@@ -76,3 +76,22 @@ Future<BridgeLspStateSnapshot> resetLsp({required LspScopeInput input}) =>
     RustLib.instance.api.crateApiStudioHandlersExternalStateResetLsp(
       input: input,
     );
+
+Future<BridgeComputerUseDetection> detectComputerUse({
+  String? command,
+  required bool automatic,
+}) => RustLib.instance.api.crateApiStudioHandlersExternalStateDetectComputerUse(
+  command: command,
+  automatic: automatic,
+);
+
+/// Convert both directions against the same strict parser used by the catalog.
+Future<BridgeMcpDraft> mcpDocumentDraft({
+  required BridgeMcpScope scope,
+  required String source,
+  BridgeMcpForm? edit,
+}) => RustLib.instance.api.crateApiStudioHandlersExternalStateMcpDocumentDraft(
+  scope: scope,
+  source: source,
+  edit: edit,
+);

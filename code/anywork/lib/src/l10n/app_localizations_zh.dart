@@ -13,6 +13,154 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get mcpAdd => '添加服务';
+
+  @override
+  String get mcpSearch => '搜索服务';
+
+  @override
+  String get mcpNoResults => '没有匹配的服务';
+
+  @override
+  String get mcpHost => '本机';
+
+  @override
+  String get mcpLocal => '本地命令';
+
+  @override
+  String get mcpRemote => 'HTTP 地址';
+
+  @override
+  String get mcpBuiltin => '内置';
+
+  @override
+  String get mcpCustom => '自定义';
+
+  @override
+  String get mcpOverride => '在 SSH 上覆盖';
+
+  @override
+  String get mcpInherited => '继承自本机';
+
+  @override
+  String get mcpRestore => '恢复继承';
+
+  @override
+  String get mcpDisableHere => '仅在此处停用';
+
+  @override
+  String get mcpDisabledHere => '已在此处停用';
+
+  @override
+  String get mcpDelete => '删除';
+
+  @override
+  String get mcpDeleteTitle => '删除这份 MCP 配置？';
+
+  @override
+  String get mcpRestoreTitle => '移除覆盖并恢复本机配置？';
+
+  @override
+  String get mcpEdit => '编辑服务';
+
+  @override
+  String get mcpForm => '表单';
+
+  @override
+  String get mcpId => '服务 ID';
+
+  @override
+  String get mcpCommand => '命令或可执行文件路径';
+
+  @override
+  String get mcpArgs => '启动参数，每行一个';
+
+  @override
+  String get mcpAdvanced => '高级设置';
+
+  @override
+  String get mcpEnv => '环境变量，每行一个 NAME=value';
+
+  @override
+  String get mcpHeaders => '请求头，每行一个 Name=value';
+
+  @override
+  String get mcpToken => '令牌环境变量名';
+
+  @override
+  String get mcpCwd => '工作目录';
+
+  @override
+  String get mcpStartup => '启动方式';
+
+  @override
+  String get mcpStartupTimeout => '启动超时（秒）';
+
+  @override
+  String get mcpToolTimeout => '工具超时（秒）';
+
+  @override
+  String get mcpAllow => '允许的工具，每行一个';
+
+  @override
+  String get mcpLimit => '仅允许列表中的工具';
+
+  @override
+  String get mcpBlock => '禁用的工具，每行一个';
+
+  @override
+  String get mcpRequired => '会话启动时必须连接';
+
+  @override
+  String get mcpEnable => '启用服务';
+
+  @override
+  String get mcpInvalidPair => '请按 Name=value 填写，名称不能重复。';
+
+  @override
+  String get mcpInvalidNumber => '请输入正整数。';
+
+  @override
+  String get mcpComputer => '电脑操作';
+
+  @override
+  String get mcpComputerDetail =>
+      'DeepSeek Harness 可查看应用并操作键盘和鼠标。收到授权请求时，由你决定是否允许。';
+
+  @override
+  String get mcpComputerHint => '请在 Windows 或 macOS 上安装 DeepSeek Harness。';
+
+  @override
+  String get mcpUnsupported => '仅支持 Windows 和 macOS';
+
+  @override
+  String get mcpNotFound => '未找到 DeepSeek Harness';
+
+  @override
+  String get mcpDetect => '重新检测';
+
+  @override
+  String get mcpDetecting => '正在检测 DeepSeek Harness…';
+
+  @override
+  String get mcpChoose => '选择 dsh…';
+
+  @override
+  String get mcpMissing => '待配置';
+
+  @override
+  String get mcpInvalid => '配置有误';
+
+  @override
+  String get mcpRepair => '修复';
+
+  @override
+  String get mcpMore => '更多操作';
+
+  @override
+  String get mcpFailed => '连接失败';
+
+  @override
   String get networkDrive => '网络盘';
 
   @override

@@ -51,6 +51,7 @@ impl McpToolSafetyHints {
 /// 固定 generation 内的模型可见 MCP 工具。
 #[derive(Debug, Clone, PartialEq)]
 pub struct McpRuntimeToolDescriptor {
+    pub(crate) computer_use: bool,
     pub server_id: String,
     pub raw_name: String,
     pub exposed_name: String,
@@ -319,6 +320,7 @@ impl McpRuntimeHandle {
         server_id: String,
         raw_name: String,
         arguments: Value,
+        interaction: Option<any_agent::thread::TaskAccess>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult> {
         let (reply, response) = oneshot::channel();
@@ -327,6 +329,7 @@ impl McpRuntimeHandle {
             server_id,
             raw_name,
             arguments,
+            interaction: interaction.map(Box::new),
             cancellation,
             reply,
         })?;
@@ -478,6 +481,7 @@ pub enum McpResetScope {
 }
 
 impl FrozenMcpLease for McpTurnLease {
+    type Interaction = any_agent::thread::TaskAccess;
     type Error = PureError;
 
     fn generation(&self) -> u64 {
@@ -500,6 +504,7 @@ impl FrozenMcpLease for McpTurnLease {
         server_id: String,
         raw_name: String,
         arguments: Value,
+        interaction: Option<Self::Interaction>,
         cancellation: CancellationToken,
     ) -> Result<CallToolResult> {
         self.guard
@@ -509,6 +514,7 @@ impl FrozenMcpLease for McpTurnLease {
                 server_id,
                 raw_name,
                 arguments,
+                interaction,
                 cancellation,
             )
             .await
@@ -590,6 +596,7 @@ pub(super) enum RuntimeCommand {
         server_id: String,
         raw_name: String,
         arguments: Value,
+        interaction: Option<Box<any_agent::thread::TaskAccess>>,
         cancellation: CancellationToken,
         reply: oneshot::Sender<Result<CallToolResult>>,
     },

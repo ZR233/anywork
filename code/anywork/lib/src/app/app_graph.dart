@@ -134,8 +134,12 @@ class AppGraph {
 
   /// Client publishes success/failure before this application-level handler
   /// records diagnostics. A route never owns a separate startup Future or flag.
-  Future<void> initialize() =>
-      client.bootstrap().catchError((Object error, StackTrace stack) {
+  Future<void> initialize() => client
+      .bootstrap()
+      .then((_) {
+        unawaited(client.directoryCommands.detectComputerUse(automatic: true));
+      })
+      .catchError((Object error, StackTrace stack) {
         recordDartError(
           error,
           stack,

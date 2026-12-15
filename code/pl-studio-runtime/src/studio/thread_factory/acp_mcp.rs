@@ -80,6 +80,7 @@ impl StudioThreadFactory {
                 tools.workspace().root(),
                 self.services.store.product().paths().home(),
                 remote_binding.clone(),
+                false,
             )
             .map_err(|error| resource_error("resolve ACP member MCP servers", error))?;
         let owner = ThreadMcpOwner::new(

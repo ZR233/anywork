@@ -9,7 +9,7 @@ use rmcp::transport::async_rw::AsyncRwTransport;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 pub(super) async fn connect(
-    request: McpConnectRequest,
+    mut request: McpConnectRequest,
     executor: pl_remote_helper::Executor,
     tool_list_changed: Option<ToolListChangedSink>,
     close_timeout: Duration,
@@ -21,6 +21,30 @@ pub(super) async fn connect(
             "MCP connection cancelled before remote stdio start",
         ));
     }
+    // A profile can write grants, session logs and screenshots. Never let it
+    // inherit the user's DSH home, working directory or another connection's state.
+    let desktop_home =
+        if request.server.source_kind == crate::mcp::config::McpServerSourceKind::ComputerUse {
+            let home = tempfile::Builder::new()
+                .prefix("anywork-cua-")
+                .tempdir()
+                .map_err(|e| connection_error(&request.server_id, e))?;
+            let workspace = home.path().join("workspace");
+            std::fs::create_dir(&workspace).map_err(|e| connection_error(&request.server_id, e))?;
+            let config = &mut request.server.config;
+            config.cwd = Some(workspace.to_string_lossy().into_owned());
+            config.env.insert(
+                "DSH_HOME".into(),
+                home.path().to_string_lossy().into_owned(),
+            );
+            config.env.insert(
+                "DSH_CUA_WORKSPACE".into(),
+                workspace.to_string_lossy().into_owned(),
+            );
+            Some(home)
+        } else {
+            None
+        };
     let config = &request.server.config;
     let (command_name, program, arguments, cwd) = prepare_stdio_launch(&request).await?;
     let mut command = executor.command(program);
@@ -58,8 +82,13 @@ pub(super) async fn connect(
     let stderr = stderr.map(|stderr| StderrCapture::spawn(stderr, &config.env));
     let transport = AsyncRwTransport::new_client(stdout, stdin);
     let (protocol_version, lifecycle) = startup_lifecycle(config.startup_mode);
-    let handshake = client_handler(&request.server_id, protocol_version, tool_list_changed)
-        .serve_observed(transport, lifecycle);
+    let mut handler = client_handler(&request.server_id, protocol_version, tool_list_changed);
+    if let Some(home) = desktop_home {
+        handler.info.capabilities.elicitation =
+            Some(rmcp::model::ElicitationCapability::new().with_form(Default::default()));
+        handler.identity.desktop_home.set(home).expect("new client");
+    }
+    let handshake = handler.serve_observed(transport, lifecycle);
     let service = tokio::select! {
         biased;
         () = cancel.cancelled() => {

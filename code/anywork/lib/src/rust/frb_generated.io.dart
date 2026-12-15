@@ -1207,6 +1207,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_mcp_execution_location(dynamic raw);
 
   @protected
+  BridgeMcpForm dco_decode_box_autoadd_bridge_mcp_form(dynamic raw);
+
+  @protected
   BridgeMcpScope dco_decode_box_autoadd_bridge_mcp_scope(dynamic raw);
 
   @protected
@@ -2879,6 +2882,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeComputerUseDetection dco_decode_bridge_computer_use_detection(
+    dynamic raw,
+  );
+
+  @protected
   BridgeConnectionModeDescriptor dco_decode_bridge_connection_mode_descriptor(
     dynamic raw,
   );
@@ -3216,12 +3224,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeMcpDocumentRef dco_decode_bridge_mcp_document_ref(dynamic raw);
 
   @protected
+  BridgeMcpDraft dco_decode_bridge_mcp_draft(dynamic raw);
+
+  @protected
   BridgeMcpEffectiveSource dco_decode_bridge_mcp_effective_source(dynamic raw);
 
   @protected
   BridgeMcpExecutionLocation dco_decode_bridge_mcp_execution_location(
     dynamic raw,
   );
+
+  @protected
+  BridgeMcpForm dco_decode_bridge_mcp_form(dynamic raw);
 
   @protected
   BridgeMcpScope dco_decode_bridge_mcp_scope(dynamic raw);
@@ -5405,6 +5419,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_mcp_execution_location(dynamic raw);
 
   @protected
+  BridgeMcpForm? dco_decode_opt_box_autoadd_bridge_mcp_form(dynamic raw);
+
+  @protected
   BridgeModelCatalogAccountDto?
   dco_decode_opt_box_autoadd_bridge_model_catalog_account_dto(dynamic raw);
 
@@ -7095,6 +7112,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeMcpExecutionLocation
   sse_decode_box_autoadd_bridge_mcp_execution_location(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeMcpForm sse_decode_box_autoadd_bridge_mcp_form(
     SseDeserializer deserializer,
   );
 
@@ -9273,6 +9295,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeComputerUseDetection sse_decode_bridge_computer_use_detection(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeConnectionModeDescriptor sse_decode_bridge_connection_mode_descriptor(
     SseDeserializer deserializer,
   );
@@ -9738,6 +9765,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeMcpDraft sse_decode_bridge_mcp_draft(SseDeserializer deserializer);
+
+  @protected
   BridgeMcpEffectiveSource sse_decode_bridge_mcp_effective_source(
     SseDeserializer deserializer,
   );
@@ -9746,6 +9776,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeMcpExecutionLocation sse_decode_bridge_mcp_execution_location(
     SseDeserializer deserializer,
   );
+
+  @protected
+  BridgeMcpForm sse_decode_bridge_mcp_form(SseDeserializer deserializer);
 
   @protected
   BridgeMcpScope sse_decode_bridge_mcp_scope(SseDeserializer deserializer);
@@ -12451,6 +12484,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeMcpForm? sse_decode_opt_box_autoadd_bridge_mcp_form(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeModelCatalogAccountDto?
   sse_decode_opt_box_autoadd_bridge_model_catalog_account_dto(
     SseDeserializer deserializer,
@@ -14441,6 +14479,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_mcp_execution_location(
     BridgeMcpExecutionLocation self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_mcp_form(
+    BridgeMcpForm self,
     SseSerializer serializer,
   );
 
@@ -16995,6 +17039,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_computer_use_detection(
+    BridgeComputerUseDetection self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_connection_mode_descriptor(
     BridgeConnectionModeDescriptor self,
     SseSerializer serializer,
@@ -17574,6 +17624,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_mcp_draft(
+    BridgeMcpDraft self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_mcp_effective_source(
     BridgeMcpEffectiveSource self,
     SseSerializer serializer,
@@ -17584,6 +17640,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     BridgeMcpExecutionLocation self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_bridge_mcp_form(BridgeMcpForm self, SseSerializer serializer);
 
   @protected
   void sse_encode_bridge_mcp_scope(
@@ -20786,6 +20845,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_mcp_execution_location(
     BridgeMcpExecutionLocation? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_mcp_form(
+    BridgeMcpForm? self,
     SseSerializer serializer,
   );
 

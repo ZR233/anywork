@@ -13,6 +13,155 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get mcpAdd => 'Add server';
+
+  @override
+  String get mcpSearch => 'Search servers';
+
+  @override
+  String get mcpNoResults => 'No matching servers';
+
+  @override
+  String get mcpHost => 'This computer';
+
+  @override
+  String get mcpLocal => 'Local command';
+
+  @override
+  String get mcpRemote => 'HTTP address';
+
+  @override
+  String get mcpBuiltin => 'Built-in';
+
+  @override
+  String get mcpCustom => 'Custom';
+
+  @override
+  String get mcpOverride => 'Override for SSH';
+
+  @override
+  String get mcpInherited => 'From this computer';
+
+  @override
+  String get mcpRestore => 'Restore inheritance';
+
+  @override
+  String get mcpDisableHere => 'Disable here';
+
+  @override
+  String get mcpDisabledHere => 'Disabled here';
+
+  @override
+  String get mcpDelete => 'Delete';
+
+  @override
+  String get mcpDeleteTitle => 'Delete this MCP configuration?';
+
+  @override
+  String get mcpRestoreTitle =>
+      'Remove the override and use this computer’s configuration?';
+
+  @override
+  String get mcpEdit => 'Edit server';
+
+  @override
+  String get mcpForm => 'Form';
+
+  @override
+  String get mcpId => 'Server ID';
+
+  @override
+  String get mcpCommand => 'Command or executable path';
+
+  @override
+  String get mcpArgs => 'Arguments, one per line';
+
+  @override
+  String get mcpAdvanced => 'Advanced';
+
+  @override
+  String get mcpEnv => 'Environment variables, one NAME=value per line';
+
+  @override
+  String get mcpHeaders => 'Headers, one Name=value per line';
+
+  @override
+  String get mcpToken => 'Token environment variable';
+
+  @override
+  String get mcpCwd => 'Working directory';
+
+  @override
+  String get mcpStartup => 'Startup mode';
+
+  @override
+  String get mcpStartupTimeout => 'Startup timeout (s)';
+
+  @override
+  String get mcpToolTimeout => 'Tool timeout (s)';
+
+  @override
+  String get mcpAllow => 'Allowed tools, one per line';
+
+  @override
+  String get mcpLimit => 'Only allow listed tools';
+
+  @override
+  String get mcpBlock => 'Blocked tools, one per line';
+
+  @override
+  String get mcpRequired => 'Require at session startup';
+
+  @override
+  String get mcpEnable => 'Enable server';
+
+  @override
+  String get mcpInvalidPair => 'Use a different name for each Name=value pair.';
+
+  @override
+  String get mcpInvalidNumber => 'Enter a positive whole number.';
+
+  @override
+  String get mcpComputer => 'Computer Use';
+
+  @override
+  String get mcpComputerDetail =>
+      'DeepSeek Harness can inspect apps and control the keyboard and pointer. You choose what to allow when prompted.';
+
+  @override
+  String get mcpComputerHint => 'Install DeepSeek Harness on Windows or macOS.';
+
+  @override
+  String get mcpUnsupported => 'Requires Windows or macOS';
+
+  @override
+  String get mcpNotFound => 'DeepSeek Harness not found';
+
+  @override
+  String get mcpDetect => 'Detect again';
+
+  @override
+  String get mcpDetecting => 'Checking DeepSeek Harness…';
+
+  @override
+  String get mcpChoose => 'Choose dsh…';
+
+  @override
+  String get mcpMissing => 'Setup needed';
+
+  @override
+  String get mcpInvalid => 'Invalid configuration';
+
+  @override
+  String get mcpRepair => 'Repair';
+
+  @override
+  String get mcpMore => 'More actions';
+
+  @override
+  String get mcpFailed => 'Connection failed';
+
+  @override
   String get networkDrive => 'Network drive';
 
   @override

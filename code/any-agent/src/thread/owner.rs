@@ -107,13 +107,8 @@ pub(super) struct Owner {
     pub(super) executions:
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
     pub(super) interaction_generation: u64,
-    pub(super) nested_interactions: std::collections::BTreeMap<
-        String,
-        (
-            super::tool_execution::ToolExecutionCompletion,
-            CancellationToken,
-        ),
-    >,
+    pub(super) nested_interactions:
+        std::collections::BTreeMap<String, (interactions::ParkedInteraction, CancellationToken)>,
     pub(super) interaction_wakes:
         futures::stream::FuturesUnordered<futures::future::BoxFuture<'static, ()>>,
     pub(super) nested_replies:
@@ -1159,6 +1154,15 @@ impl Owner {
             } => {
                 let result = self.report_tool_output_storage_fault(caller, executor, fault);
                 let _ = reply.send(result);
+            }
+            LoopEvent::LiveInteraction {
+                caller,
+                authority,
+                payload,
+                cancellation,
+                reply,
+            } => {
+                self.park_live_interaction(caller, authority, payload, cancellation, reply);
             }
             LoopEvent::RequestPermission {
                 caller,

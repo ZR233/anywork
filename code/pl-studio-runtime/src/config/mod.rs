@@ -93,6 +93,7 @@ pub use pl_tool::mcp::config::EffectiveMcpServerConfig;
 pub use pl_tool::mcp::config::McpServerConfig as StudioMcpServerEntry;
 pub use pl_tool::mcp::config::McpServerMutationPolicy;
 pub use pl_tool::mcp::config::McpServerSourceKind;
+pub use pl_tool::mcp::config::McpServerStartupMode;
 pub use pl_tool::mcp::config::McpServerStatusKind;
 pub use pl_tool::mcp::config::McpServerTransport;
 pub use pl_tool::mcp::config::validate_mcp_identifier;

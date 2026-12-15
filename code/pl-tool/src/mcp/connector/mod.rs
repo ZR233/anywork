@@ -20,6 +20,7 @@ use crate::mcp::config::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod consent;
 pub(crate) mod executor_http;
 mod observed_transport;
 mod stderr_capture;
@@ -48,6 +49,8 @@ type ToolListChangedSink =
 
 #[derive(Default)]
 pub(crate) struct ConnectionIdentity {
+    consent: consent::ConsentSlot,
+    desktop_home: std::sync::OnceLock<tempfile::TempDir>,
     ended: AtomicBool,
     close_error: std::sync::Mutex<Option<observed_transport::TransportError>>,
 }
@@ -88,7 +91,7 @@ impl McpConnector {
             .await
     }
 
-    pub(crate) async fn connect_cancellable(
+    pub async fn connect_cancellable(
         &self,
         request: McpConnectRequest,
         cancel: CancellationToken,
@@ -182,6 +185,14 @@ impl McpClientHandler {
 impl ClientHandler for McpClientHandler {
     fn get_info(&self) -> ClientConfig {
         self.info.clone()
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        context: rmcp::service::RequestContext<RoleClient>,
+    ) -> std::result::Result<ElicitResult, rmcp::ErrorData> {
+        Ok(self.identity.consent.answer(request, context.ct).await)
     }
 
     fn on_tool_list_changed(
@@ -385,7 +396,7 @@ impl ConnectedMcp {
             biased;
             result = &mut handle.rx => return result.map_err(|_| ServiceError::TransportClosed)?,
             () = cancellation.cancelled() => (cancelled(), "tool execution cancelled by owner"),
-            () = tokio::time::sleep_until(deadline) => (ServiceError::Timeout { timeout }, "request timeout"),
+            () = self.identity.consent.deadline(deadline) => (ServiceError::Timeout { timeout }, "request timeout"),
         };
         // The existing close budget also bounds notification delivery to a stalled peer.
         let cancel_deadline = deadline.min(tokio::time::Instant::now() + self.close_timeout);
@@ -426,9 +437,11 @@ impl ConnectedMcp {
 
     /// Whether the server declared the MCP resources capability during discovery.
     pub fn supports_resources(&self) -> bool {
-        self.peer
-            .peer_info()
-            .is_some_and(|info| info.capabilities.resources.is_some())
+        self.identity.desktop_home.get().is_none()
+            && self
+                .peer
+                .peer_info()
+                .is_some_and(|info| info.capabilities.resources.is_some())
     }
 
     pub async fn list_tools(&self) -> Result<Vec<Tool>> {
@@ -445,7 +458,31 @@ impl ConnectedMcp {
         // RMCP owns pagination and cache invalidation; clearing also prevents an older
         // in-flight response from repopulating the cache across this discovery boundary.
         self.peer.clear_response_cache().await;
-        self.peer.list_all_tools().await
+        let tools = self.peer.list_all_tools().await?;
+        if self.identity.desktop_home.get().is_some() {
+            use crate::mcp::config::{COMPUTER_USE_ID, COMPUTER_USE_TOOLS};
+            let version = self
+                .peer
+                .peer_info()
+                .and_then(|p| p.server_info.clone())
+                .filter(|info| info.name == COMPUTER_USE_ID && !info.version.trim().is_empty())
+                .ok_or_else(|| {
+                    ServiceError::McpError(rmcp::ErrorData::invalid_request(
+                        "Expected DeepSeek dsh_cua server identity",
+                        None,
+                    ))
+                })?
+                .version;
+            for name in COMPUTER_USE_TOOLS {
+                if !tools.iter().any(|tool| tool.name == name) {
+                    return Err(ServiceError::McpError(rmcp::ErrorData::invalid_request(
+                        format!("DeepSeek Harness {version} does not provide {name}"),
+                        None,
+                    )));
+                }
+            }
+        }
+        Ok(tools)
     }
 
     pub async fn call_tool(

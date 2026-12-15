@@ -931,6 +931,19 @@ impl ThreadCurrent {
         let pre_recovery_deliveries = next.deliveries.clone();
         let mut deliveries = next.deliveries.to_vec();
         let mut settled = Vec::with_capacity(unsettled.len());
+        // A live request cannot survive the RPC that was waiting for it.
+        // Reopening a checkpoint never transfers its authority to another call.
+        for interaction in next.interactions.values_mut() {
+            if interaction.request.id.starts_with("live-interaction:")
+                && interaction.state == interactions::InteractionState::Pending
+            {
+                interaction.revision = interaction
+                    .revision
+                    .checked_add(1)
+                    .ok_or(CurrentError::RevisionExhausted)?;
+                interaction.state = interactions::InteractionState::Cancelled;
+            }
+        }
         for mut task in unsettled {
             task.status = task::TaskStatus::Interrupted;
             task.revision = task

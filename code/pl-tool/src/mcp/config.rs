@@ -101,6 +101,7 @@ pub struct EffectiveMcpServerConfig {
 pub enum McpServerSourceKind {
     User,
     BuiltIn,
+    ComputerUse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +263,7 @@ impl McpServerSourceKind {
         match self {
             Self::User => "user",
             Self::BuiltIn => "builtIn",
+            Self::ComputerUse => "computerUse",
         }
     }
 }
@@ -325,3 +327,6 @@ fn is_true(value: &bool) -> bool {
 fn is_false(value: &bool) -> bool {
     !*value
 }
+
+pub const COMPUTER_USE_ID: &str = "dsh_cua";
+pub const COMPUTER_USE_TOOLS: [&str; 3] = ["cua_get_api_reference", "cua_run_code", "cua_reset"];
