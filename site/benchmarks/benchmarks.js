@@ -1,1139 +1,423 @@
-(() => {
-  "use strict";
+import { groupRuns, histories, metricValue, modelKey, observations, readIndex, series, taskKey } from "./history.js";
 
-  const INDEX_URL = "./data/index.json";
-  const REPO_COMMIT_BASE = "https://github.com/ZR233/anywork/commit/";
 
-  const SERIES_META = {
-    "anywork:B": { label: "Anywork B", color: "#514039", badge: "is-anywork-b" },
-    "anywork:C": { label: "Anywork C", color: "#9a6b38", badge: "is-anywork-c" },
-    "anywork:D": { label: "Anywork D", color: "#3e755a", badge: "is-anywork-d" },
-    "anywork:S": { label: "Anywork S · 单智能体", color: "#765189", badge: "is-anywork-s" },
-    "codex:A": { label: "Codex", color: "#49748b", badge: "is-codex" },
+
+const $ = selector => document.querySelector(selector);
+const esc = text => String(text).replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const number = value => value === null ? "—" : value.toLocaleString("en-US");
+const pct = value => value === null ? "—" : `${(value * 100).toFixed(1)}%`;
+const usd = value => value === null ? "—" : value > 0 && value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
+const date = run => run.recordedAt.slice(0, 16).replace("T", " ");
+const version = v => v.version ? `v${v.version.replace(/^v/, "")}` : "—";
+const url = run => `./data/runs/${encodeURIComponent(run.runId)}.json`;
+const taskLabel = id => ({
+  "snorkel-ai/posthog-feat-personhog-writer-add": "PostHog",
+  "abundant/ruby-rust-port": "RubyJournal",
+})[id] || id.split("/").at(-1);
+
+function duration(ms) {
+  if (ms === null) return "—";
+  const s = Math.round(ms / 1000);
+  if (s === 0 && ms > 0) return "<1 秒";
+  return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+}
+
+const metrics = {
+  reward: ["平均奖励", n => n.toFixed(3)],
+  cost: ["参考费用", usd],
+  time: ["平均耗时", duration],
+  cache: ["缓存命中率", pct],
+  tokens: ["Tokens", number],
+  delivery: ["通过率", pct],
+  inferences: ["推理次数", number],
+  toolCalls: ["工具调用", number],
+  toolErrorRate: ["工具错误率", pct],
+  redundantDiscoverCalls: ["重复发现", number],
+  discoverCostShare: ["发现费用占比", pct],
+  compactionCount: ["上下文压缩", number],
+};
+const columns = ["reward", "cost", "time", "cache", "tokens"];
+function format(key, value) {
+  return value === null ? "—" : metrics[key][1](value);
+}
+
+function cellText(key, stats) {
+  if (key === "cost" && stats.costs.referenceUsd === null && stats.costs.knownReferenceUsd !== null) {
+    return "部分 " + usd(Number(stats.costs.knownReferenceUsd));
+  }
+  return format(key, metricValue(stats, key));
+}
+
+function badge(key) {
+  const { color, name, role } = series[key];
+  return `<span class="badge" style="--series:${color}">
+    <i class="shape ${key}" aria-hidden="true"></i><span>${name}${role ? `<span class="role"> · ${role}</span>` : ""}</span></span>`;
+}
+
+function options(select, items, current = 0) {
+  select.replaceChildren(...items.map((text, i) => new Option(text, String(i))));
+  select.selectedIndex = current;
+}
+
+let taskGroups, modelGroups, runs, rows;
+let metric = "time";
+let taskId = "";
+let byVersion = false;
+let revision = 0;
+const details = new Map();
+let chart;
+
+async function fetchJSON(path) {
+  const response = await fetch(path, { cache: "no-cache" });
+  if (!response.ok) throw new Error(`无法读取报告（HTTP ${response.status}）`);
+  return response.json();
+}
+
+function detail(run) {
+  if (!details.has(run.runId)) {
+    const request = fetchJSON(url(run)).then(json => {
+      if (json.schemaVersion !== 1 || json.runId !== run.runId || json.planHash !== run.planHash) {
+        throw new Error("报告与索引不匹配");
+      }
+      return json;
+    }).catch(error => {
+      details.delete(run.runId);
+      throw error;
+    });
+    details.set(run.runId, request);
+  }
+  return details.get(run.runId);
+}
+
+function selectTasks() {
+  const selected = taskGroups[$("#tasks").selectedIndex];
+  modelGroups = groupRuns(selected, modelKey);
+  options($("#model"), modelGroups.map(([run]) => {
+    const model = run.model.replace(/^openai\//, "").replace(/^gpt-(.+)-astra$/, "GPT-$1 Astra");
+    const intensity = run.effort ? ` · ${run.effort}` : "";
+    const samples = run.attempts === 1 ? "" : ` · ${run.attempts} 次`;
+    return model + intensity + samples + (run.passThreshold === 1 ? "" : ` · ≥ ${run.passThreshold}`);
+  }));
+  selectModel();
+}
+
+function selectModel() {
+  runs = modelGroups[$("#model").selectedIndex];
+  const current = runs.at(-1);
+  const ids = current.taskIds;
+  $("#scope").textContent = `${current.suite} · ${ids.length} 道题`;
+  const picker = $("#task-picker");
+  picker.hidden = ids.length === 1;
+  picker.innerHTML = ["", ...ids].map(id =>
+    `<button data-value="${esc(id)}">${id ? esc(taskLabel(id)) : "全部测例"}</button>`).join("");
+  const pricing = [...new Set(runs.map(run => run.pricingTableVersion))].join("、");
+  $("#source").textContent = `${current.dataset || current.suite} · 每组每题 ${current.attempts} 次 · 通过阈值 ${current.passThreshold} · 参考价表 ${pricing || "未指定"} · 均为 UTC 时间。`;
+  selectTask("");
+}
+
+function toggle(container, value) {
+  for (const el of $(container).querySelectorAll("button")) {
+    el.setAttribute("aria-pressed", String(el.dataset.value === value));
+  }
+}
+
+async function selectTask(id) {
+  const request = ++revision;
+  taskId = id;
+  toggle("#task-picker", id);
+  $("#status").hidden = true;
+  $("#content").setAttribute("aria-busy", "true");
+  try {
+    const reports = id ? await Promise.all(runs.map(detail)) : runs;
+    if (request !== revision) return;
+    rows = observations(reports, id);
+    const groups = histories(rows, metric);
+    $("#legend").innerHTML = groups.map(g => badge(g.key)).join("");
+    const latest = groups.map(g => g.latest);
+    renderTable($("#latest"), latest, "最近实测");
+    const freshness = $("#freshness");
+    freshness.hidden = !latest.some(row => row.run.runId !== runs.at(-1).runId);
+    freshness.textContent = "各组显示各自最近一次实测，日期不同的结果不属于同轮对比。";
+    const filter = $("#filter");
+    filter.innerHTML = '<option value="">全部评测组</option>' +
+      groups.map(({ key }) => `<option value="${key}">${series[key].name}</option>`).join("");
+    renderHistory();
+    draw();
+  } catch (error) {
+    if (request !== revision) return;
+    rows = [];
+    chart?.clear();
+    for (const name of ["#latest", "#history", "#legend", "#hint", "#count", "#freshness"]) {
+      $(name).replaceChildren();
+    }
+    showError(error);
+  } finally {
+    if (request === revision) $("#content").removeAttribute("aria-busy");
+  }
+}
+
+function axisLabel(n) {
+  if (metric === "cost") return `$${n}`;
+  if (metric === "time") return n >= 60000 ? `${+(n / 60000).toFixed(1)} 分` : `${+(n / 1000).toFixed(1)} 秒`;
+  if (metrics[metric][1] === pct) return `${+(n * 100).toFixed(1)}%`;
+  if (metric === "tokens") return Intl.NumberFormat("en-US", { notation: "compact" }).format(n);
+  return String(n);
+}
+
+function draw() {
+  const groups = histories(rows, metric);
+  const label = metrics[metric][0];
+  const target = $("#trend");
+  if (!chart) {
+    chart = echarts.init(target, null, { renderer: "svg" });
+    new ResizeObserver(() => chart.resize()).observe(target);
+    chart.on("click", ({ value, seriesId }) => {
+      const row = rows.find(r => r.run.runId === value[0] && r.variant.variant === seriesId);
+      if (!row) return;
+      $("#filter").value = "";
+      renderHistory();
+      const button = document.getElementById(`history-${row.run.runId}-${seriesId}`);
+      button.click();
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: "center" });
+    });
+  }
+  const byId = new Map();
+  for (const row of rows) {
+    const id = row.run.runId;
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id).push(row);
+  }
+  const samples = groups.filter(g => g.points.some(([, n]) => n !== null));
+  const noData = samples.length === 0;
+  for (const [i, badge] of document.querySelectorAll("#legend .badge").entries()) {
+    const missing = !samples.includes(groups[i]);
+    badge.classList.toggle("missing", missing);
+    badge.title = missing ? "该组没有完整的" + label + "数据" : "";
+  }
+  const axis = [...byId.keys()];
+  const years = new Set(runs.map(r => r.recordedAt.slice(0, 4)));
+  const sameDay = new Set(runs.map(r => r.recordedAt.slice(0, 10))).size < runs.length;
+  const axisText = id => {
+    const list = byId.get(id);
+    const when = date(list[0].run);
+    if (!byVersion) {
+      const label = when.slice(years.size === 1 ? 5 : 0, 10).replaceAll("-", "/");
+      return sameDay ? label + "\n" + when.slice(-5) : label;
+    }
+    return [...new Set(list.map(({ variant: v }) =>
+      `${v.variant === "A" ? "Codex" : "Anywork"} ${version(v)}`))].join("\n");
   };
-
-  const state = {
-    runs: [],
-    detailCache: new Map(),
-    expandedKeys: new Set(),
-    suite: "all",
-    taskSet: "",
-    model: "all",
-    effort: "all",
-    axis: "time",
-    costBasis: "reference",
-    metric: "deliveryRate",
-    compareAnyworkKey: "",
-    compareCodexKey: "",
-    compareDim: "tokens",
-    diagVariant: "all",
+  const values = samples.flatMap(g => g.points.map(p => p[1])).filter(n => n !== null);
+  const ratio = metrics[metric][1] === pct || (metric === "reward" && values.every(n => n >= 0 && n <= 1));
+  const tooltip = params => {
+    const list = byId.get(params[0]?.axisValue);
+    if (!list) return "";
+    return `<strong>${date(list[0].run)} UTC</strong><br>${label}` +
+      list.map(({ variant, stats }) =>
+        `<br>${badge(variant.variant)} ${esc(version(variant))}　<b>${esc(cellText(metric, stats))}</b>`
+      ).join("") + "<br>点击实测点查看报告";
   };
+  chart.setOption({
+    animation: false,
+    textStyle: { fontFamily: getComputedStyle(target).fontFamily, color: "#54483e", fontSize: 12 },
+    tooltip: { trigger: "axis", confine: true, formatter: tooltip, axisPointer: { type: "line" } },
+    grid: { left: byVersion ? 42 : 10, right: 82, top: 20, bottom: 10, containLabel: true },
+    graphic: noData ? [{ type: "text", left: "center", top: "middle", style: { text: `暂无完整的${label}数据`, fill: "#6c5e53", fontSize: 15 } }] : [],
+    xAxis: {
+      show: !noData, type: "category", data: axis, boundaryGap: axis.length === 1,
+      axisLine: { lineStyle: { color: "#b8afa7" } },
+      axisTick: { alignWithLabel: true },
+      axisLabel: { formatter: axisText, color: "#665d54", hideOverlap: true, lineHeight: 17, margin: 12 },
+    },
+    yAxis: {
+      show: !noData, type: "value", splitNumber: 4, max: ratio ? 1 : undefined,
+      min: metric === "cache" && !noData
+        ? Math.max(0, Math.floor(Math.min(...values) * 20 - 1) / 20)
+        : undefined,
+      axisLabel: { formatter: axisLabel, margin: 12, hideOverlap: true },
+      splitLine: { lineStyle: { type: "dashed", color: "#dce1e5" } },
+    },
+    series: samples.map(({ key, points }) => {
+      const { name, color, symbol } = series[key];
+      return {
+        id: key, name, type: "line", symbol, showAllSymbol: true,
+        smooth: false, connectNulls: false, symbolSize: symbol === "diamond" ? 13 : 10,
+        lineStyle: { width: 2.5, color },
+        itemStyle: { color: "#fff", borderWidth: 3, borderColor: color },
+        labelLayout: { hideOverlap: true },
+        data: points.map(([id, n], i) => {
+          const overlap = byId.get(id).filter(r => metricValue(r.stats, metric) === n);
+          const offset = overlap.findIndex(r => r.variant.variant === key) - (overlap.length - 1) / 2;
+          return {
+            value: [id, n],
+            symbolOffset: [offset * 15, 0],
+            label: {
+              show: i === points.length - 1 && n !== null && axis.length <= 12,
+              position: "right",
+              color, fontWeight: 600, distance: 8,
+              formatter: () => metric === "tokens" ? axisLabel(n) : format(metric, n).replaceAll(" ", ""),
+            },
+          };
+        }),
+      };
+    }),
+  }, true);
+  target.setAttribute("aria-label", `${label}历史趋势，${axis.length} 轮，详见下方历史记录`);
+  const partial = metric === "cost" && rows.some(({ stats }) =>
+    stats.costs.referenceUsd === null && stats.costs.knownReferenceUsd !== null);
+  const ratesDiffer = metric === "cost" && new Set(runs.map(run => run.pricingTableVersion)).size > 1;
+  $("#hint").textContent = `${label} · 按实测时间排序，未测版本留空` +
+    (axis.length === 1 ? "。当前仅一轮，显示单点" : "") +
+    (partial ? "。费用不完整的记录仅在表中列出已知部分" : "") +
+    (ratesDiffer ? "。各轮参考价表不同，详见记录" : "");
+}
 
-  let trendChart = null;
-  let compareChart = null;
-  let compareRequest = 0;
-  let diagChart = null;
-
-  function seriesKey(entry) {
-    if (entry.variant === "A") {
-      return "codex:A";
-    }
-    return `anywork:${entry.variant}`;
+function renderTable(target, entries, caption) {
+  if (!entries.length) {
+    target.innerHTML = "<p>当前没有实测样本。</p>";
+    return;
   }
-
-  function seriesMeta(entry) {
-    const key = seriesKey(entry);
-    return (
-      SERIES_META[key] || {
-        label: `${entry.agent} ${entry.variant}`,
-        color: "#6c5e53",
-        badge: "is-codex",
-      }
-    );
-  }
-
-  function entryKey(run, variant) {
-    return `${run.runId}::${variant.variant}`;
-  }
-
-  function parseDecimal(value) {
-    if (value === null || value === undefined || value === "") {
-      return null;
-    }
-    const num = Number(value);
-    return Number.isFinite(num) ? num : null;
-  }
-
-  function getCostValue(costs, basis) {
-    // Only complete amounts are comparable in charts and deltas.
-    return parseDecimal(
-      basis === "standard" ? costs?.standardUsd ?? costs?.baselineReportedUsd : costs?.referenceUsd
-    );
-  }
-
-  function formatCost(costs, basis) {
-    const total = getCostValue(costs, basis);
-    if (total !== null) {
-      return formatUsd(total);
-    }
-    const known = parseDecimal(
-      basis === "standard" ? costs?.knownStandardUsd : costs?.knownReferenceUsd
-    );
-    return known === null ? "—" : `已知 ${formatUsd(known)}`;
-  }
-
-  function formatPct(value, digits = 1) {
-    if (typeof value !== "number" || !Number.isFinite(value)) {
-      return "—";
-    }
-    return `${(value * 100).toFixed(digits)}%`;
-  }
-
-  function formatUsd(value) {
-    if (value === null || value === undefined || !Number.isFinite(value)) {
-      return "—";
-    }
-    if (value === 0) {
-      return "$0";
-    }
-    if (value < 0.01) {
-      return `$${value.toFixed(4)}`;
-    }
-    return `$${value.toFixed(2)}`;
-  }
-
-  function formatDuration(ms) {
-    if (typeof ms !== "number" || !Number.isFinite(ms)) {
-      return "—";
-    }
-    const sec = ms / 1000;
-    if (sec < 60) {
-      return `${sec.toFixed(1)}s`;
-    }
-    const min = Math.floor(sec / 60);
-    const rem = Math.round(sec % 60);
-    return `${min}m ${rem}s`;
-  }
-
-  function formatTokens(n) {
-    if (typeof n !== "number" || !Number.isFinite(n)) {
-      return "—";
-    }
-    if (n >= 1_000_000) {
-      return `${(n / 1_000_000).toFixed(2)}M`;
-    }
-    if (n >= 1_000) {
-      return `${(n / 1_000).toFixed(1)}k`;
-    }
-    return String(Math.round(n));
-  }
-
-  function formatDateCompact(iso) {
-    if (typeof iso !== "string") {
-      return "—";
-    }
-    const match = /^\d{4}-(\d{2}-\d{2})T(\d{2}:\d{2})/.exec(iso);
-    return match ? `${match[1]} ${match[2]}` : iso;
-  }
-
-  function formatDateShort(iso) {
-    if (typeof iso !== "string") {
-      return "—";
-    }
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
-    return match ? `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}` : iso;
-  }
-
-  function formatVersionLabel(v) {
-    if (!v.version) {
-      return v.variant;
-    }
-    return v.variant === "A" ? v.version : `v${v.version.replace(/^v/, "")}`;
-  }
-
-  function escapeHtml(text) {
-    return String(text ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-  }
-
-  function flattenEntries(runs) {
-    const rows = [];
-    for (const run of runs) {
-      for (const variant of run.variants || []) {
-        rows.push({ run, variant, key: entryKey(run, variant) });
-      }
-    }
-    rows.sort((a, b) => a.run.recordedAt.localeCompare(b.run.recordedAt));
-    return rows;
-  }
-
-  function matchingRuns() {
-    return state.runs.filter((run) => {
-      if (state.suite !== "all" && run.suite !== state.suite) {
-        return false;
-      }
-      if (state.model !== "all" && run.model !== state.model) {
-        return false;
-      }
-      if (state.effort !== "all") {
-        const eff = run.effort || "default";
-        if (eff !== state.effort) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }
-
-  // A dev suite can change datasets. Keep comparisons on one exact set of tasks.
-  function taskSetKey(run) {
-    return JSON.stringify([run.dataset, [...run.taskIds].sort()]);
-  }
-
-  function filteredRuns() {
-    return matchingRuns().filter((run) => taskSetKey(run) === state.taskSet);
-  }
-
-  function syncTaskSets() {
-    const select = document.getElementById("tasks-select");
-    const groups = new Map();
-    // The index is ordered by recordedAt, oldest first.
-    for (const run of matchingRuns().reverse()) {
-      const key = taskSetKey(run);
-      if (!groups.has(key)) {
-        groups.set(key, run);
-      }
-    }
-    if (!groups.has(state.taskSet)) {
-      state.taskSet = groups.keys().next().value || "";
-    }
-    select.replaceChildren();
-    select.disabled = !groups.size;
-    for (const [key, run] of groups) {
-      const option = document.createElement("option");
-      option.value = key;
-      option.textContent = run.taskIds.length === 1
-        ? run.taskIds[0]
-        : `${run.dataset} · ${run.taskIds.length} 项`;
-      option.title = [run.dataset, ...run.taskIds].join(" · ");
-      select.appendChild(option);
-    }
-    select.value = state.taskSet;
-  }
-
-  function populateSelect(selectEl, options, currentValue, allLabel) {
-    const fragment = document.createDocumentFragment();
-    const allOpt = document.createElement("option");
-    allOpt.value = "all";
-    allOpt.textContent = allLabel;
-    fragment.appendChild(allOpt);
-    for (const item of options) {
-      const opt = document.createElement("option");
-      opt.value = item.value;
-      opt.textContent = item.label;
-      fragment.appendChild(opt);
-    }
-    selectEl.innerHTML = "";
-    selectEl.appendChild(fragment);
-    selectEl.value = options.some((o) => o.value === currentValue) ? currentValue : "all";
-  }
-
-  function syncToolbarOptions() {
-    const models = Array.from(new Set(state.runs.map((r) => r.model).filter(Boolean))).sort();
-    const efforts = Array.from(
-      new Set(state.runs.map((r) => r.effort || "default"))
-    ).sort();
-    populateSelect(
-      document.getElementById("model-select"),
-      models.map((m) => ({ value: m, label: m })),
-      state.model,
-      "全部"
-    );
-    populateSelect(
-      document.getElementById("effort-select"),
-      efforts.map((e) => ({ value: e, label: e })),
-      state.effort,
-      "全部"
-    );
-  }
-
-  function setDeltaBadge(container, deltaText, sentiment) {
-    container.innerHTML = "";
-    if (!deltaText) {
+  const headers = ["系列", "版本", "日期", ...columns.map(k => metrics[k][0]), "详情"];
+  target.innerHTML = `<div class="table-wrap"><table aria-label="${caption}">
+    <thead><tr>${headers.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead>
+    <tbody>${entries.map(({ run, variant: v, stats }, index) => {
+      const id = `${target.id}-${run.runId}-${v.variant}`;
+      return `<tr class="sample">
+        <th scope="row">${badge(v.variant)}</th>
+        <td>${esc(version(v))}</td>
+        <td><time title="${date(run)} UTC" datetime="${esc(run.recordedAt)}">${target.id === "history" ? date(run).slice(2) : run.recordedAt.slice(5, 10).replace("-", "/")}</time></td>
+        ${columns.map(k => `<td data-label="${metrics[k][0]}">${esc(cellText(k, stats))}</td>`).join("")}
+        <td><button class="expand" id="${id}" data-index="${index}" aria-expanded="false"
+          aria-label="${esc(`${series[v.variant].name} ${version(v)} ${date(run)} 详情`)}">›</button></td>
+      </tr>`;
+    }).join("")}</tbody></table></div>`;
+  target.onclick = async event => {
+    const button = event.target.closest(".sample")?.querySelector(".expand");
+    if (!button) return;
+    const tr = button.closest("tr");
+    if (button.getAttribute("aria-expanded") === "true") {
+      button.setAttribute("aria-expanded", "false");
+      tr.nextElementSibling.remove();
       return;
     }
-    const span = document.createElement("span");
-    span.className = `delta-badge ${sentiment}`;
-    span.textContent = deltaText;
-    container.appendChild(span);
-  }
-
-  function renderKpis(entries) {
-    const anyworkEntries = entries.filter((e) => e.variant.variant !== "A");
-    const latestAny = anyworkEntries[anyworkEntries.length - 1] || null;
-    // The same task can have independent runs with different models, effort or prices.
-    const pairedCodex = latestAny?.run.variants.find((v) => v.variant === "A");
-
-    const costLabelEl = document.getElementById("kpi-cost-label");
-    costLabelEl.textContent = state.costBasis === "standard" ? "Standard 费用" : "参考费用";
-
-    const anyDelivery = latestAny?.variant.deliveryRate ?? null;
-    const codexDelivery = pairedCodex?.deliveryRate ?? null;
-    document.getElementById("kpi-delivery").textContent = formatPct(anyDelivery);
-    if (anyDelivery !== null && codexDelivery !== null) {
-      const diff = (anyDelivery - codexDelivery) * 100;
-      const sign = diff > 0 ? "+" : "";
-      const cls = Math.abs(diff) < 0.05 ? "is-neu" : diff > 0 ? "is-pos" : "is-neg";
-      setDeltaBadge(
-        document.getElementById("kpi-delivery-delta"),
-        `vs Codex ${sign}${diff.toFixed(1)}pp`,
-        cls
-      );
-    } else {
-      setDeltaBadge(
-        document.getElementById("kpi-delivery-delta"),
-        latestAny ? `${formatVersionLabel(latestAny.variant)} ${latestAny.variant.variant}` : "",
-        "is-neu"
-      );
-    }
-
-    const anyCost = latestAny ? getCostValue(latestAny.variant.costs, state.costBasis) : null;
-    const codexCost = getCostValue(pairedCodex?.costs, state.costBasis);
-    document.getElementById("kpi-cost").textContent = formatCost(latestAny?.variant.costs, state.costBasis);
-    if (anyCost !== null && codexCost !== null && codexCost > 0) {
-      const pct = ((anyCost - codexCost) / codexCost) * 100;
-      const sign = pct > 0 ? "+" : "";
-      const cls = Math.abs(pct) < 0.5 ? "is-neu" : pct < 0 ? "is-pos" : "is-neg";
-      setDeltaBadge(
-        document.getElementById("kpi-cost-delta"),
-        `vs Codex ${sign}${pct.toFixed(1)}%`,
-        cls
-      );
-    } else {
-      setDeltaBadge(document.getElementById("kpi-cost-delta"), "", "is-neu");
-    }
-
-    const anyCache = latestAny?.variant.tokens?.cacheHitRate ?? null;
-    const codexCache = pairedCodex?.tokens?.cacheHitRate ?? null;
-    document.getElementById("kpi-cache").textContent = formatPct(anyCache);
-    if (anyCache !== null && codexCache !== null) {
-      const diff = (anyCache - codexCache) * 100;
-      const sign = diff > 0 ? "+" : "";
-      const cls = Math.abs(diff) < 0.05 ? "is-neu" : diff > 0 ? "is-pos" : "is-neg";
-      setDeltaBadge(
-        document.getElementById("kpi-cache-delta"),
-        `vs Codex ${sign}${diff.toFixed(1)}pp`,
-        cls
-      );
-    } else {
-      setDeltaBadge(document.getElementById("kpi-cache-delta"), "", "is-neu");
-    }
-
-    const anyLat = latestAny?.variant.latencyMs?.p50 ?? null;
-    const codexLat = pairedCodex?.latencyMs?.p50 ?? null;
-    document.getElementById("kpi-latency").textContent = formatDuration(anyLat);
-    if (anyLat !== null && codexLat !== null && codexLat > 0) {
-      const pct = ((anyLat - codexLat) / codexLat) * 100;
-      const sign = pct > 0 ? "+" : "";
-      const cls = Math.abs(pct) < 0.5 ? "is-neu" : pct < 0 ? "is-pos" : "is-neg";
-      setDeltaBadge(
-        document.getElementById("kpi-latency-delta"),
-        `vs Codex ${sign}${pct.toFixed(1)}%`,
-        cls
-      );
-    } else {
-      setDeltaBadge(document.getElementById("kpi-latency-delta"), "", "is-neu");
-    }
-  }
-
-  function metricValue(entry) {
-    const v = entry.variant;
-    switch (state.metric) {
-      case "deliveryRate":
-        return v.deliveryRate !== null ? +(v.deliveryRate * 100).toFixed(2) : null;
-      case "validRewardMean":
-        return v.validRewardMean !== null ? +v.validRewardMean.toFixed(4) : null;
-      case "cost": {
-        const val = getCostValue(v.costs, state.costBasis);
-        return val !== null ? +val.toFixed(4) : null;
-      }
-      case "cacheHitRate":
-        return v.tokens?.cacheHitRate !== null && v.tokens?.cacheHitRate !== undefined
-          ? +(v.tokens.cacheHitRate * 100).toFixed(2)
-          : null;
-      case "latencyP50":
-        return v.latencyMs?.p50 !== null && v.latencyMs?.p50 !== undefined
-          ? +(v.latencyMs.p50 / 1000).toFixed(1)
-          : null;
-      case "tokensTotal":
-        return v.tokens?.total ?? null;
-      default:
-        return null;
-    }
-  }
-
-  function metricAxisConfig() {
-    switch (state.metric) {
-      case "deliveryRate":
-        return { unit: "%", min: 0, max: 100, fmt: (v) => `${v}%` };
-      case "validRewardMean":
-        return { unit: "", min: 0, max: 1, fmt: (v) => String(v) };
-      case "cost":
-        return { unit: "USD", min: 0, max: null, fmt: (v) => `$${v}` };
-      case "cacheHitRate":
-        return { unit: "%", min: 0, max: 100, fmt: (v) => `${v}%` };
-      case "latencyP50":
-        return { unit: "s", min: 0, max: null, fmt: (v) => `${v}s` };
-      case "tokensTotal":
-        return { unit: "tok", min: 0, max: null, fmt: (v) => formatTokens(v) };
-      default:
-        return { unit: "", min: null, max: null, fmt: (v) => String(v) };
-    }
-  }
-
-  function renderTrendChart(runs, entries) {
-    const costHint = state.metric === "cost" ? " · 仅完整费用" : "";
-    document.getElementById("trend-count").textContent = `${runs.length} 次运行${costHint}`;
-    if (!trendChart) {
-      trendChart = window.echarts.init(document.getElementById("chart-trend"));
-    }
-
-    const axisCfg = metricAxisConfig();
-    const groups = new Map();
-    const xLabels = [];
-
-    if (state.axis === "version") {
-      // 按时间顺序排列每次运行点，横轴直接展示版本标签
-      const orderedRuns = [...runs].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
-      orderedRuns.forEach((run) => {
-        const versions = (run.variants || [])
-          .map((v) => `${v.variant === "A" ? "Codex" : "AW"} ${formatVersionLabel(v)}`)
-          .filter((v, idx, arr) => arr.indexOf(v) === idx)
-          .join(" / ");
-        xLabels.push(`${versions}\n${run.recordedAt.slice(5, 10)}`);
-      });
-      const runIndexMap = new Map(orderedRuns.map((r, i) => [r.runId, i]));
-      for (const entry of entries) {
-        const key = seriesKey(entry.variant);
-        if (!groups.has(key)) {
-          groups.set(key, {
-            meta: seriesMeta(entry.variant),
-            data: new Array(orderedRuns.length).fill(null),
-          });
-        }
-        const idx = runIndexMap.get(entry.run.runId);
-        groups.get(key).data[idx] = {
-          value: metricValue(entry),
-          entry,
-        };
-      }
-    } else {
-      for (const entry of entries) {
-        const key = seriesKey(entry.variant);
-        if (!groups.has(key)) {
-          groups.set(key, { meta: seriesMeta(entry.variant), data: [] });
-        }
-        groups.get(key).data.push({
-          value: [entry.run.recordedAt, metricValue(entry)],
-          entry,
-        });
-      }
-    }
-
-    const series = [];
-    for (const [key, group] of groups) {
-      const isCodex = key === "codex:A";
-      const showPointLabel = state.axis === "time" && runs.length <= 12;
-      series.push({
-        name: group.meta.label,
-        type: "line",
-        smooth: 0.15,
-        connectNulls: true,
-        symbol: "circle",
-        symbolSize: 8,
-        itemStyle: { color: group.meta.color, borderWidth: 2, borderColor: "#ffffff" },
-        lineStyle: { width: 2.5, color: group.meta.color },
-        labelLayout: { moveOverlap: "shiftY", hideOverlap: true },
-        label: {
-          show: showPointLabel,
-          position: isCodex ? "bottom" : "top",
-          distance: 7,
-          fontSize: 11,
-          fontFamily: "JetBrains Mono, monospace",
-          color: group.meta.color,
-          formatter: (params) => {
-            const entry = params.data?.entry;
-            return entry ? formatVersionLabel(entry.variant) : "";
-          },
-        },
-        data: group.data,
-      });
-    }
-
-    trendChart.setOption(
-      {
-        animationDuration: 320,
-        grid: { top: 48, right: 28, bottom: 56, left: 56 },
-        legend: {
-          top: 6,
-          left: 0,
-          icon: "circle",
-          itemWidth: 9,
-          itemHeight: 9,
-          itemGap: 16,
-          textStyle: { color: "#40362f", fontSize: 12 },
-        },
-        tooltip: {
-          trigger: "axis",
-          backgroundColor: "#ffffff",
-          borderColor: "#e4dcd0",
-          borderWidth: 1,
-          textStyle: { color: "#2c221c", fontSize: 12 },
-          formatter: (params) => {
-            if (!Array.isArray(params) || !params.length) {
-              return "";
-            }
-            const firstEntry = params.find((p) => p.data?.entry)?.data?.entry;
-            if (!firstEntry) {
-              return "";
-            }
-            const run = firstEntry.run;
-            const lines = [
-              `<div style="font-weight:700;margin-bottom:4px">${escapeHtml(formatDateShort(run.recordedAt))} · ${escapeHtml(run.suite)} · ${escapeHtml(run.model)}</div>`,
-            ];
-            for (const item of params) {
-              const e = item.data?.entry;
-              if (!e) {
-                continue;
-              }
-              const rawVal = Array.isArray(item.value) ? item.value[1] : item.value;
-              const formatted = rawVal === null || rawVal === undefined ? "—" : axisCfg.fmt(rawVal);
-              const ver = formatVersionLabel(e.variant);
-              const commit = e.variant.gitCommit ? ` (${e.variant.gitCommit.slice(0, 7)})` : "";
-              lines.push(
-                `<div style="display:flex;justify-content:space-between;gap:14px"><span>${item.marker}${escapeHtml(item.seriesName)} <code>${escapeHtml(ver)}${escapeHtml(commit)}</code></span><strong>${escapeHtml(formatted)}</strong></div>`
-              );
-            }
-            if (run.note) {
-              lines.push(
-                `<div style="margin-top:6px;padding-top:5px;border-top:1px solid #efe7dc;color:#6c5e53">${escapeHtml(run.note)}</div>`
-              );
-            }
-            return lines.join("");
-          },
-        },
-        xAxis:
-          state.axis === "version"
-            ? {
-                type: "category",
-                data: xLabels,
-                axisLine: { lineStyle: { color: "#cfc3b4" } },
-                axisLabel: { color: "#6c5e53", fontSize: 11 },
-              }
-            : {
-                type: "time",
-                axisLine: { lineStyle: { color: "#cfc3b4" } },
-                axisLabel: { color: "#6c5e53", fontSize: 11 },
-              },
-        yAxis: {
-          type: "value",
-          min: axisCfg.min,
-          max: axisCfg.max,
-          splitLine: { lineStyle: { color: "#efe7dc" } },
-          axisLabel: { color: "#6c5e53", fontSize: 11, formatter: axisCfg.fmt },
-        },
-        dataZoom: [
-          { type: "inside", xAxisIndex: 0 },
-          {
-            type: "slider",
-            xAxisIndex: 0,
-            height: 18,
-            bottom: 8,
-            borderColor: "#e4dcd0",
-            fillerColor: "rgba(81, 64, 57, 0.12)",
-            handleStyle: { color: "#514039" },
-            textStyle: { color: "#6c5e53", fontSize: 10 },
-          },
-        ],
-        series,
-      },
-      true
-    );
-  }
-
-  function syncCompareSelectors(entries) {
-    const anyEntries = entries.filter((e) => e.variant.variant !== "A").reverse();
-    const codexEntries = entries.filter((e) => e.variant.variant === "A").reverse();
-
-    const anySel = document.getElementById("compare-anywork-select");
-    const codexSel = document.getElementById("compare-codex-select");
-
-    const buildOpts = (sel, list, placeholder) => {
-      sel.innerHTML = "";
-      if (!list.length) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = placeholder;
-        sel.appendChild(opt);
-        return "";
-      }
-      for (const item of list) {
-        const opt = document.createElement("option");
-        opt.value = item.key;
-        opt.textContent = `${formatVersionLabel(item.variant)} ${item.variant.variant} · ${item.run.recordedAt.slice(5, 10)}`;
-        sel.appendChild(opt);
-      }
-      return list[0].key;
-    };
-
-    const defaultAny = buildOpts(anySel, anyEntries, "无 Anywork");
-    const defaultCodex = buildOpts(codexSel, codexEntries, "无 Codex");
-
-    // 若最新存在同 run 的配对（优先 A+B 框架对照，其次任意配对），默认自动对齐
-    if (!anyEntries.some((e) => e.key === state.compareAnyworkKey)) {
-      const pairedB = anyEntries.find(
-        (a) => a.variant.variant === "B" && codexEntries.some((c) => c.run.runId === a.run.runId)
-      );
-      const pairedAny =
-        pairedB ||
-        anyEntries.find((a) => codexEntries.some((c) => c.run.runId === a.run.runId));
-      state.compareAnyworkKey = pairedAny ? pairedAny.key : defaultAny;
-    }
-    if (!codexEntries.some((e) => e.key === state.compareCodexKey)) {
-      const selectedAny = anyEntries.find((e) => e.key === state.compareAnyworkKey);
-      const matchingCodex = selectedAny
-        ? codexEntries.find((c) => c.run.runId === selectedAny.run.runId)
-        : null;
-      state.compareCodexKey = matchingCodex ? matchingCodex.key : defaultCodex;
-    }
-    anySel.value = state.compareAnyworkKey;
-    codexSel.value = state.compareCodexKey;
-  }
-
-  async function fetchRunDetail(runId) {
-    if (state.detailCache.has(runId)) {
-      return state.detailCache.get(runId);
-    }
-    const resp = await fetch(`./data/runs/${encodeURIComponent(runId)}.json`);
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-    const detail = await resp.json();
-    state.detailCache.set(runId, detail);
-    return detail;
-  }
-
-  async function renderCompareChart(entries) {
-    const request = ++compareRequest;
-    if (!compareChart) {
-      compareChart = window.echarts.init(document.getElementById("chart-compare"));
-    }
-    const ciBadge = document.getElementById("compare-ci-badge");
-    const anyRef = entries.find((e) => e.key === state.compareAnyworkKey) || null;
-    const codexRef = entries.find((e) => e.key === state.compareCodexKey) || null;
-
-    if (!anyRef && !codexRef) {
-      ciBadge.hidden = true;
-      compareChart.clear();
-      return;
-    }
-
-    const [anyRun, codexRun] = await Promise.all([
-      anyRef ? fetchRunDetail(anyRef.run.runId) : Promise.resolve(null),
-      codexRef ? fetchRunDetail(codexRef.run.runId) : Promise.resolve(null),
-    ]);
-
-    if (request !== compareRequest) return;
-
-    const anyVariant = anyRun
-      ? anyRun.variants.find((v) => v.variant === anyRef.variant.variant)
-      : null;
-    const codexVariant = codexRun
-      ? codexRun.variants.find((v) => v.variant === codexRef.variant.variant)
-      : null;
-
-    // 若两者来自同一次配对运行且存在 bootstrap 区间，直接展示差值徽章
-    const paired =
-      anyRun && codexRun && anyRun.runId === codexRun.runId
-        ? (anyRun.pairedComparisons || []).find(
-            (c) => c.left === "A" && c.right === anyVariant?.variant
-          )
-        : null;
-    if (paired && paired.meanRewardDifference !== null) {
-      const diff = paired.meanRewardDifference;
-      const sign = diff > 0 ? "+" : "";
-      const lo = paired.interval95?.[0];
-      const hi = paired.interval95?.[1];
-      const ci =
-        lo !== null && hi !== null ? ` [${lo.toFixed(2)}, ${hi.toFixed(2)}]` : "";
-      ciBadge.textContent = `Δ ${sign}${diff.toFixed(2)}${ci}`;
-      ciBadge.className = `delta-badge ${diff > 0 ? "is-pos" : diff < 0 ? "is-neg" : "is-neu"}`;
-      ciBadge.hidden = false;
-    } else {
-      ciBadge.hidden = true;
-    }
-
-    const taskIds = Array.from(
-      new Set([
-        ...(anyVariant?.tasks || []).map((t) => t.taskId),
-        ...(codexVariant?.tasks || []).map((t) => t.taskId),
-      ])
-    );
-    const anyByTask = new Map((anyVariant?.tasks || []).map((t) => [t.taskId, t]));
-    const codexByTask = new Map((codexVariant?.tasks || []).map((t) => [t.taskId, t]));
-
-    const taskVal = (task) => {
-      if (!task) {
-        return null;
-      }
-      if (state.compareDim === "tokens") {
-        return task.tokens?.total ?? null;
-      }
-      if (state.compareDim === "cost") {
-        return getCostValue(task.costs, state.costBasis);
-      }
-      if (state.compareDim === "wallMs") {
-        return task.wallMsMean !== null && task.wallMsMean !== undefined
-          ? +(task.wallMsMean / 1000).toFixed(1)
-          : null;
-      }
-      return task.validRewardMean;
-    };
-
-    const yFmt =
-      state.compareDim === "tokens"
-        ? formatTokens
-        : state.compareDim === "cost"
-          ? (v) => `$${v}`
-          : state.compareDim === "wallMs"
-            ? (v) => `${v}s`
-            : (v) => String(v);
-
-    const series = [];
-    if (anyVariant) {
-      series.push({
-        name: `Anywork ${anyVariant.variant} ${formatVersionLabel(anyVariant)}`,
-        type: "bar",
-        barMaxWidth: 18,
-        itemStyle: {
-          color: seriesMeta(anyVariant).color,
-          borderRadius: [4, 4, 0, 0],
-        },
-        data: taskIds.map((id) => taskVal(anyByTask.get(id))),
-      });
-    }
-    if (codexVariant) {
-      series.push({
-        name: `Codex ${formatVersionLabel(codexVariant)}`,
-        type: "bar",
-        barMaxWidth: 18,
-        itemStyle: {
-          color: "#49748b",
-          borderRadius: [4, 4, 0, 0],
-        },
-        data: taskIds.map((id) => taskVal(codexByTask.get(id))),
-      });
-    }
-
-    compareChart.setOption(
-      {
-        animationDuration: 280,
-        grid: { top: 38, right: 16, bottom: 64, left: 50 },
-        legend: {
-          top: 2,
-          left: 0,
-          itemWidth: 10,
-          itemHeight: 10,
-          textStyle: { color: "#40362f", fontSize: 11.5 },
-        },
-        tooltip: {
-          trigger: "axis",
-          axisPointer: { type: "shadow" },
-          backgroundColor: "#ffffff",
-          borderColor: "#e4dcd0",
-          borderWidth: 1,
-          textStyle: { color: "#2c221c", fontSize: 12 },
-        },
-        xAxis: {
-          type: "category",
-          data: taskIds,
-          axisLine: { lineStyle: { color: "#cfc3b4" } },
-          axisLabel: {
-            color: "#6c5e53",
-            fontSize: 10.5,
-            interval: 0,
-            rotate: taskIds.length > 4 ? 18 : 0,
-            formatter: (v) => (v.length > 16 ? `${v.slice(0, 15)}…` : v),
-          },
-        },
-        yAxis: {
-          type: "value",
-          splitLine: { lineStyle: { color: "#efe7dc" } },
-          axisLabel: { color: "#6c5e53", fontSize: 11, formatter: yFmt },
-        },
-        series,
-      },
-      true
-    );
-  }
-
-  function renderDiagnosticsChart(entries) {
-    if (!diagChart) {
-      diagChart = window.echarts.init(document.getElementById("chart-diagnostics"));
-    }
-    const nativeEntries = entries.filter((e) => {
-      if (e.variant.variant === "A") {
-        return false;
-      }
-      if (state.diagVariant !== "all" && e.variant.variant !== state.diagVariant) {
-        return false;
-      }
-      return true;
-    });
-
-    const labels = nativeEntries.map(
-      (e) => `${formatVersionLabel(e.variant)} ${e.variant.variant}\n${e.run.recordedAt.slice(5, 10)}`
-    );
-    const discoverShare = nativeEntries.map((e) => {
-      const val = e.variant.diagnostics?.discoverCostShare;
-      return val !== null && val !== undefined ? +(val * 100).toFixed(1) : null;
-    });
-    const cacheRate = nativeEntries.map((e) => {
-      const val = e.variant.tokens?.cacheHitRate;
-      return val !== null && val !== undefined ? +(val * 100).toFixed(1) : null;
-    });
-    const redundant = nativeEntries.map(
-      (e) => e.variant.diagnostics?.redundantDiscoverCalls ?? null
-    );
-    const compactions = nativeEntries.map(
-      (e) => e.variant.diagnostics?.compactionCount ?? null
-    );
-
-    diagChart.setOption(
-      {
-        animationDuration: 280,
-        grid: { top: 42, right: 44, bottom: 44, left: 46 },
-        legend: {
-          top: 2,
-          left: 0,
-          itemWidth: 10,
-          itemHeight: 10,
-          textStyle: { color: "#40362f", fontSize: 11.5 },
-        },
-        tooltip: {
-          trigger: "axis",
-          backgroundColor: "#ffffff",
-          borderColor: "#e4dcd0",
-          borderWidth: 1,
-          textStyle: { color: "#2c221c", fontSize: 12 },
-        },
-        xAxis: {
-          type: "category",
-          data: labels,
-          axisLine: { lineStyle: { color: "#cfc3b4" } },
-          axisLabel: { color: "#6c5e53", fontSize: 10.5 },
-        },
-        yAxis: [
-          {
-            type: "value",
-            min: 0,
-            max: 100,
-            splitLine: { lineStyle: { color: "#efe7dc" } },
-            axisLabel: { color: "#6c5e53", fontSize: 11, formatter: "{value}%" },
-          },
-          {
-            type: "value",
-            min: 0,
-            minInterval: 1,
-            splitLine: { show: false },
-            axisLabel: { color: "#6c5e53", fontSize: 11 },
-          },
-        ],
-        series: [
-          {
-            name: "工具发现费用占比",
-            type: "line",
-            yAxisIndex: 0,
-            smooth: 0.15,
-            symbolSize: 7,
-            itemStyle: { color: "#b84b39" },
-            lineStyle: { width: 2.5, color: "#b84b39" },
-            data: discoverShare,
-          },
-          {
-            name: "缓存命中率",
-            type: "line",
-            yAxisIndex: 0,
-            smooth: 0.15,
-            symbolSize: 7,
-            itemStyle: { color: "#3e755a" },
-            lineStyle: { width: 2, type: "dashed", color: "#3e755a" },
-            data: cacheRate,
-          },
-          {
-            name: "重复发现",
-            type: "bar",
-            yAxisIndex: 1,
-            barMaxWidth: 16,
-            itemStyle: { color: "rgba(184, 75, 57, 0.28)", borderRadius: [4, 4, 0, 0] },
-            data: redundant,
-          },
-          {
-            name: "上下文压缩",
-            type: "bar",
-            yAxisIndex: 1,
-            barMaxWidth: 16,
-            itemStyle: { color: "rgba(81, 64, 57, 0.28)", borderRadius: [4, 4, 0, 0] },
-            data: compactions,
-          },
-        ],
-      },
-      true
-    );
-  }
-
-  function renderRunDetail(run, variant) {
-    const tasks = run.variants.find((v) => v.variant === variant)?.tasks || [];
-    if (!tasks.length) {
-      return '<div class="detail-inner">—</div>';
-    }
-    const rows = tasks
-      .map((t) => {
-        const share = t.diagnostics?.discoverCostShare;
-        const redundant = t.diagnostics?.redundantDiscoverCalls;
-        return `<tr>
-          <td class="task-id-cell">${escapeHtml(t.taskId)}</td>
-          <td class="num">${t.successes}/${t.scheduled}</td>
-          <td class="num">${t.validRewardMean !== null ? t.validRewardMean.toFixed(2) : "—"}</td>
-          <td class="num">${escapeHtml(formatCost(t.costs, "reference"))}</td>
-          <td class="num">${escapeHtml(t.diagnostics?.inferences ?? "—")}</td>
-          <td class="num">${escapeHtml(formatTokens(t.tokens?.total))}</td>
-          <td class="num">${escapeHtml(formatPct(t.tokens?.cacheHitRate))}</td>
-          <td class="num">${escapeHtml(formatPct(share))}</td>
-          <td class="num">${redundant !== null && redundant !== undefined ? redundant : "—"}</td>
-          <td class="num">${escapeHtml(formatDuration(t.wallMsMean))}</td>
-        </tr>`;
-      })
-      .join("");
-    return `<div class="detail-inner">
-      ${run.note ? `<p class="detail-note">${escapeHtml(run.note)}</p>` : ""}
-      ${run.pricingTableVersion ? `<div class="detail-rates">参考费率表 ${escapeHtml(run.pricingTableVersion)}</div>` : ""}
-      <table class="tasks-subtable">
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th class="num">通过</th>
-            <th class="num">奖励</th>
-            <th class="num">参考费用</th>
-            <th class="num">模型请求</th>
-            <th class="num">Token</th>
-            <th class="num">缓存命中</th>
-            <th class="num">工具发现占比</th>
-            <th class="num">重复发现</th>
-            <th class="num">耗时</th>
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>`;
-  }
-
-  function renderRunsTable(entries) {
-    const ordered = [...entries].reverse();
-    document.getElementById("runs-count").textContent = `${ordered.length}`;
-    const costTh = document.getElementById("table-cost-th");
-    if (costTh) {
-      costTh.textContent = state.costBasis === "standard" ? "Standard" : "参考费用";
-    }
-    const tbody = document.getElementById("runs-tbody");
-    tbody.innerHTML = "";
-
-    for (const entry of ordered) {
-      const { run, variant, key } = entry;
-      const meta = seriesMeta(variant);
-      const isExpanded = state.expandedKeys.has(key);
-      const tr = document.createElement("tr");
-      tr.className = `run-row${isExpanded ? " is-expanded" : ""}`;
-      tr.dataset.entryKey = key;
-
-      const commitHtml = variant.gitCommit
-        ? `<a class="commit-link" href="${REPO_COMMIT_BASE}${encodeURIComponent(variant.gitCommit)}" target="_blank" rel="noopener">${escapeHtml(variant.gitCommit.slice(0, 7))}</a>`
-        : "";
-      const suiteLabel =
-        run.taskSelection === "subset" ? `${run.suite}*` : run.suite;
-
-      tr.innerHTML = `
-        <td class="col-toggle"><span class="row-chevron" aria-hidden="true">▸</span></td>
-        <td title="${escapeHtml(formatDateShort(run.recordedAt))}">${escapeHtml(formatDateCompact(run.recordedAt))}</td>
-        <td><span class="suite-pill">${escapeHtml(suiteLabel)}</span></td>
-        <td><span class="agent-badge ${meta.badge}">${escapeHtml(meta.label)}</span></td>
-        <td class="version-cell">${escapeHtml(formatVersionLabel(variant))}${commitHtml}</td>
-        <td>${escapeHtml(run.model)}${run.effort ? `/${escapeHtml(run.effort)}` : ""}</td>
-        <td class="num">${escapeHtml(formatPct(variant.deliveryRate))}</td>
-        <td class="num">${escapeHtml(formatCost(variant.costs, state.costBasis))}</td>
-        <td class="num">${escapeHtml(formatPct(variant.tokens?.cacheHitRate))}</td>
-        <td class="num">${escapeHtml(formatDuration(variant.latencyMs?.p50))}</td>
-        <td class="num">${escapeHtml(formatPct(variant.diagnostics?.discoverCostShare))}</td>
-        <td class="note-cell" title="${escapeHtml(run.note || "")}">${escapeHtml(run.note || "—")}</td>
-      `;
-
-      tr.addEventListener("click", async (event) => {
-        if (event.target.closest("a")) {
-          return;
-        }
-        if (state.expandedKeys.has(key)) {
-          state.expandedKeys.delete(key);
-          renderRunsTable(entries);
-          return;
-        }
-        state.expandedKeys.add(key);
-        renderRunsTable(entries);
-        try {
-          const detail = await fetchRunDetail(run.runId);
-          const detailCell = tbody.querySelector(`tr[data-detail-for="${CSS.escape(key)}"] td`);
-          if (detailCell) {
-            detailCell.innerHTML = renderRunDetail(detail, variant.variant);
-          }
-        } catch {
-          const detailCell = tbody.querySelector(`tr[data-detail-for="${CSS.escape(key)}"] td`);
-          if (detailCell) {
-            detailCell.innerHTML = '<div class="detail-inner">加载失败</div>';
-          }
-        }
-      });
-
-      tbody.appendChild(tr);
-
-      if (isExpanded) {
-        const detailTr = document.createElement("tr");
-        detailTr.className = "detail-row";
-        detailTr.dataset.detailFor = key;
-        const cached = state.detailCache.get(run.runId);
-        const content = cached
-          ? renderRunDetail(cached, variant.variant)
-          : '<div class="detail-inner">…</div>';
-        detailTr.innerHTML = `<td colspan="12">${content}</td>`;
-        tbody.appendChild(detailTr);
-      }
-    }
-  }
-
-  function renderAll() {
-    const emptyEl = document.getElementById("empty-state");
-    const contentEl = document.getElementById("bench-content");
-    if (!state.runs.length) {
-      emptyEl.hidden = false;
-      contentEl.hidden = true;
-      return;
-    }
-    emptyEl.hidden = true;
-    contentEl.hidden = false;
-
-    syncTaskSets();
-    const runs = filteredRuns();
-    const entries = flattenEntries(runs);
-    renderKpis(entries);
-    renderTrendChart(runs, entries);
-    syncCompareSelectors(entries);
-    renderCompareChart(entries);
-    renderDiagnosticsChart(entries);
-    renderRunsTable(entries);
-  }
-
-  function bindSegmented(containerId, attr, onChange) {
-    const container = document.getElementById(containerId);
-    container.addEventListener("click", (event) => {
-      const btn = event.target.closest("button.seg-btn");
-      if (!btn) {
-        return;
-      }
-      container.querySelectorAll("button.seg-btn").forEach((el) => {
-        const active = el === btn;
-        el.classList.toggle("is-active", active);
-        if (el.getAttribute("role") === "tab") {
-          el.setAttribute("aria-selected", active ? "true" : "false");
-        }
-      });
-      onChange(btn.getAttribute(attr));
-    });
-  }
-
-  function initEvents() {
-    bindSegmented("suite-segmented", "data-suite", (val) => {
-      state.suite = val;
-      renderAll();
-    });
-    bindSegmented("axis-segmented", "data-axis", (val) => {
-      state.axis = val;
-      renderAll();
-    });
-    bindSegmented("cost-segmented", "data-cost", (val) => {
-      state.costBasis = val;
-      renderAll();
-    });
-    bindSegmented("metric-segmented", "data-metric", (val) => {
-      state.metric = val;
-      renderAll();
-    });
-    bindSegmented("compare-dim-segmented", "data-dim", (val) => {
-      state.compareDim = val;
-      renderCompareChart(flattenEntries(filteredRuns()));
-    });
-    bindSegmented("diag-variant-segmented", "data-variant", (val) => {
-      state.diagVariant = val;
-      renderDiagnosticsChart(flattenEntries(filteredRuns()));
-    });
-
-    document.getElementById("tasks-select").addEventListener("change", (event) => {
-      state.taskSet = event.target.value;
-      renderAll();
-    });
-    document.getElementById("model-select").addEventListener("change", (event) => {
-      state.model = event.target.value;
-      renderAll();
-    });
-    document.getElementById("effort-select").addEventListener("change", (event) => {
-      state.effort = event.target.value;
-      renderAll();
-    });
-    document.getElementById("compare-anywork-select").addEventListener("change", (event) => {
-      state.compareAnyworkKey = event.target.value;
-      renderCompareChart(flattenEntries(filteredRuns()));
-    });
-    document.getElementById("compare-codex-select").addEventListener("change", (event) => {
-      state.compareCodexKey = event.target.value;
-      renderCompareChart(flattenEntries(filteredRuns()));
-    });
-
-    window.addEventListener("resize", () => {
-      trendChart?.resize();
-      compareChart?.resize();
-      diagChart?.resize();
-    });
-  }
-
-  async function bootstrap() {
-    initEvents();
+    button.setAttribute("aria-expanded", "true");
+    const row = document.createElement("tr");
+    row.className = "extra";
+    const cell = row.insertCell();
+    cell.colSpan = headers.length;
+    cell.textContent = "正在读取明细…";
+    tr.after(row);
+    const entry = entries[button.dataset.index];
     try {
-      const resp = await fetch(INDEX_URL, { cache: "no-cache" });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      const payload = await resp.json();
-      state.runs = Array.isArray(payload.runs) ? payload.runs : [];
-    } catch {
-      state.runs = [];
+      const full = await detail(entry.run);
+      cell.innerHTML = description(entry, full);
+    } catch (error) {
+      cell.textContent = `明细加载失败，可收起后重试。${error.message}`;
     }
-    syncToolbarOptions();
-    renderAll();
-  }
+  };
+}
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bootstrap);
-  } else {
-    bootstrap();
+function description({ variant: v, stats }, run) {
+  const { diagnostics: d, costs, tokens } = stats;
+  const commit = v.gitCommit && /^[0-9a-f]{7,40}$/i.test(v.gitCommit)
+    ? `<a href="https://github.com/ZR233/anywork/commit/${v.gitCommit}">${v.gitCommit.slice(0, 8)}</a>` : "";
+  const tasks = run.variants.find(item => item.variant === v.variant).tasks;
+  const checks = tasks.map(task =>
+    `<li><b>${esc(taskLabel(task.taskId))}</b>
+      <span>奖励 ${format("reward", task.validRewardMean)}</span>
+      <span>${task.successes}/${task.scheduled} 通过</span>
+      <span>${esc(cellText("cost", task))}</span>
+      <span>${esc(duration(task.wallMsMean))}</span>
+      <span>缓存 ${pct(task.tokens.cacheHitRate)}</span>
+    </li>`).join("");
+  const comparisons = run.pairedComparisons
+    .filter(p => (p.left === v.variant || p.right === v.variant) && p.meanRewardDifference !== null)
+    .map(p => `${p.right} − ${p.left} 奖励差 ${p.meanRewardDifference.toFixed(3)}（${p.nTasks} 题${p.stableConclusionAllowed && p.interval95 ? "，95% 区间 " + p.interval95.map(n => n.toFixed(3)).join(" ~ ") : "，仅供参考"}）`);
+  const info = [
+    ["有效 / 调度", `${stats.valid} / ${stats.scheduled}`],
+    ["通过率", pct(stats.deliveryRate)], ["超时", stats.timeouts],
+    ["推理", number(d.inferences)], ["工具调用", number(d.toolCalls)], ["工具错误率", pct(d.toolErrorRate)],
+    ["重复发现", number(d.redundantDiscoverCalls)], ["发现费用占比", pct(d.discoverCostShare)],
+    ["上下文压缩", number(d.compactionCount)], ["输入", number(tokens.input)],
+    ["缓存输入", number(tokens.cachedInput)], ["输出", number(tokens.output)],
+  ];
+  if (costs.referenceUsd === null && costs.knownReferenceUsd !== null) {
+    info.push(["已知参考费用（部分）", usd(Number(costs.knownReferenceUsd))]);
   }
-})();
+  for (const [label, key] of [["标准费用", "standardUsd"], ["实际费用", "actualUsd"], ["基线自报", "baselineReportedUsd"]]) {
+    if (costs[key] !== null) info.push([label, usd(Number(costs[key]))]);
+  }
+  return `<div class="details">
+    <div class="links"><b>${date(run)} UTC</b>${commit}<span>${esc(run.model)} · ${esc(run.effort || "默认")}</span>
+      <span>参考价表 ${esc(run.pricingTableVersion || "—")}</span><a href="${url(run)}" target="_blank" rel="noopener">原始 JSON ↗</a></div>
+    <dl>${info.map(([name, value]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>
+    <ul>${checks}</ul>
+    ${comparisons.length ? `<p>同轮全部测例　${esc(comparisons.join("　"))}</p>` : ""}
+    ${run.note ? `<p>${esc(run.note)}</p>` : ""}
+  </div>`;
+}
+
+function renderHistory() {
+  const key = $("#filter").value;
+  const selection = rows.filter(row => !key || row.variant.variant === key).reverse();
+  $("#count").textContent = `${selection.length} 条`;
+  renderTable($("#history"), selection, "历史记录");
+}
+
+function showError(error) {
+  $("#status").hidden = false;
+  $("#status").textContent = `加载失败。${error.message}`;
+}
+
+async function start() {
+  const all = readIndex(await fetchJSON("./data/index.json"));
+  if (!all.length) {
+    $("#status").textContent = "暂无评测记录";
+    return;
+  }
+  taskGroups = groupRuns(all, taskKey);
+  options($("#tasks"), taskGroups.map(([run]) => {
+    const ids = run.taskIds;
+    const name = ids.length <= 3 ? ids.map(taskLabel).join(" + ") : `${run.dataset} · ${ids.length} 题`;
+    const label = run.suite === "dev" ? name : `${run.suite} · ${name}`;
+    const repeated = taskGroups.some(([other]) => other !== run && other.suite === run.suite &&
+      other.taskIds.length === ids.length && other.taskIds.every(id => ids.includes(id)));
+    return repeated ? `${label} · ${run.dataset}` : label;
+  }));
+  $("#tasks").onchange = selectTasks;
+  $("#model").onchange = selectModel;
+  $("#filter").onchange = renderHistory;
+  $("#task-picker").onclick = event => {
+    const button = event.target.closest("button");
+    if (button) selectTask(button.dataset.value);
+  };
+  $("#metrics").onclick = event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    metric = button.dataset.value;
+    toggle("#metrics", metric);
+    $("#diagnostics").value = "";
+    draw();
+  };
+  $("#diagnostics").innerHTML = '<option value="">更多指标</option>' +
+    Object.entries(metrics).filter(([k]) => !columns.includes(k))
+      .map(([k, [name]]) => `<option value="${k}">${name}</option>`).join("");
+  $("#diagnostics").onchange = event => {
+    metric = event.target.value || "time";
+    toggle("#metrics", metric);
+    draw();
+  };
+  $("#axis").onclick = event => {
+    byVersion = !byVersion;
+    event.target.setAttribute("aria-pressed", String(byVersion));
+    event.target.textContent = byVersion ? "按日期标注" : "按版本标注";
+    draw();
+  };
+  $(".filters").hidden = false;
+  $("#content").hidden = false;
+  selectTasks();
+}
+
+start().catch(showError);

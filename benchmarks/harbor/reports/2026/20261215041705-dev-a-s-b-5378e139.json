@@ -1,0 +1,495 @@
+{
+  "schemaVersion": 1,
+  "runId": "5378e139-562b-4d00-ba28-b544f13700e2",
+  "recordedAt": "2026-12-15T04:17:05Z",
+  "suite": "dev",
+  "taskSelection": "canonical",
+  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2 + abundant/swe-marathon@2",
+  "planHash": "559254970b4dcef68ef44e37ce32482c35193b89f67a5487dd9d1240f64a7f3a",
+  "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
+  "attempts": 1,
+  "passThreshold": 1.0,
+  "model": "openai/gpt-6.3-astra",
+  "effort": "low",
+  "pricingTableVersion": "2026-12-14",
+  "note": "A 为 Codex，S 为单智能体，B 为平衡模式，两题各派一名 Astra high 执行者。PostHog 三组均通过 5/7 个行为用例，B 的辅助风格评分缺项，不影响主奖励。RubyJournal 的 A/S/B 分别通过 22/20/22 个功能门，测试通过数为 265/262/265。B 有 9 次失败请求缺少用量，合计已知参考费用 $11.04，总额未知。部分调用缺缓存明细。单机 4 核、16 GiB，本地 Docker 分阶段评测，PostHog 使用 DeepSeek Flash 裁判。",
+  "taskIds": [
+    "snorkel-ai/posthog-feat-personhog-writer-add",
+    "abundant/ruby-rust-port"
+  ],
+  "variants": [
+    {
+      "variant": "A",
+      "agent": "codex",
+      "version": "0.177.4",
+      "gitCommit": null,
+      "mode": null,
+      "connectionMode": "baseline",
+      "planned": 2,
+      "scheduled": 2,
+      "valid": 2,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 0.5,
+      "validRewardMean": 0.5,
+      "latencyMs": {
+        "n": 1,
+        "p50": 1136693.0,
+        "p95": 1136693.0
+      },
+      "tokens": {
+        "input": 7979493,
+        "cachedInput": 7815800,
+        "cacheWrite": 0,
+        "output": 45917,
+        "reasoning": 3144,
+        "total": 8025410,
+        "cacheHitRate": 0.9794857893853657
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "6.272544",
+        "knownReferenceUsd": "6.272544",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 112,
+        "toolCalls": 110,
+        "toolErrorCalls": null,
+        "toolErrorRate": null,
+        "discoverToolsCalls": null,
+        "discoverListCalls": null,
+        "discoverDetailsCalls": null,
+        "redundantDiscoverCalls": null,
+        "discoverOnlyInferences": null,
+        "discoverOnlyInferenceRatio": null,
+        "discoverCostShare": null,
+        "discoverThenRunCodePairs": null,
+        "runCodeCalls": null,
+        "compactionCount": null
+      },
+      "tasks": [
+        {
+          "taskId": "snorkel-ai/posthog-feat-personhog-writer-add",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 0,
+          "wallMsMean": 604862,
+          "tokens": {
+            "input": 774750,
+            "cachedInput": 739863,
+            "cacheWrite": 0,
+            "output": 9260,
+            "reasoning": 542,
+            "total": 784010,
+            "cacheHitRate": 0.9549699903194578
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "0.9454412",
+            "knownReferenceUsd": "0.9454412",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 28,
+            "toolCalls": 27,
+            "toolErrorCalls": null,
+            "toolErrorRate": null,
+            "discoverToolsCalls": null,
+            "discoverListCalls": null,
+            "discoverDetailsCalls": null,
+            "redundantDiscoverCalls": null,
+            "discoverOnlyInferences": null,
+            "discoverOnlyInferenceRatio": null,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": null,
+            "runCodeCalls": null,
+            "compactionCount": null
+          }
+        },
+        {
+          "taskId": "abundant/ruby-rust-port",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 1136693,
+          "tokens": {
+            "input": 7204743,
+            "cachedInput": 7075937,
+            "cacheWrite": 0,
+            "output": 36657,
+            "reasoning": 2602,
+            "total": 7241400,
+            "cacheHitRate": 0.9821220548741294
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "5.3271028",
+            "knownReferenceUsd": "5.3271028",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 84,
+            "toolCalls": 83,
+            "toolErrorCalls": null,
+            "toolErrorRate": null,
+            "discoverToolsCalls": null,
+            "discoverListCalls": null,
+            "discoverDetailsCalls": null,
+            "redundantDiscoverCalls": null,
+            "discoverOnlyInferences": null,
+            "discoverOnlyInferenceRatio": null,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": null,
+            "runCodeCalls": null,
+            "compactionCount": null
+          }
+        }
+      ]
+    },
+    {
+      "variant": "S",
+      "agent": "anywork",
+      "version": "6.95.0",
+      "gitCommit": "24e931d37f628e0c064af9915b26923067852d99",
+      "mode": "mode.auto",
+      "connectionMode": "profile",
+      "planned": 2,
+      "scheduled": 2,
+      "valid": 2,
+      "invalid": 0,
+      "successes": 0,
+      "timeouts": 0,
+      "deliveryRate": 0.0,
+      "validRewardMean": 0.0,
+      "latencyMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "tokens": {
+        "input": 3261278,
+        "cachedInput": null,
+        "cacheWrite": null,
+        "output": 30011,
+        "reasoning": null,
+        "total": 3291289,
+        "cacheHitRate": null
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": "4.9764788",
+        "knownReferenceUsd": "4.9764788",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 77,
+        "toolCalls": 147,
+        "toolErrorCalls": 5,
+        "toolErrorRate": 0.034013605442176874,
+        "discoverToolsCalls": 7,
+        "discoverListCalls": 5,
+        "discoverDetailsCalls": 2,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 7,
+        "discoverOnlyInferenceRatio": 0.10454545454545454,
+        "discoverCostShare": 0.06859950920618725,
+        "discoverThenRunCodePairs": 5,
+        "runCodeCalls": 67,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "snorkel-ai/posthog-feat-personhog-writer-add",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 0,
+          "wallMsMean": 261463,
+          "tokens": {
+            "input": 469017,
+            "cachedInput": null,
+            "cacheWrite": null,
+            "output": 7310,
+            "reasoning": null,
+            "total": 476327,
+            "cacheHitRate": null
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "1.1796172",
+            "knownReferenceUsd": "1.1796172",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 22,
+            "toolCalls": 42,
+            "toolErrorCalls": 2,
+            "toolErrorRate": 0.047619047619047616,
+            "discoverToolsCalls": 3,
+            "discoverListCalls": 2,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 3,
+            "discoverOnlyInferenceRatio": 0.13636363636363635,
+            "discoverCostShare": 0.10005381406781794,
+            "discoverThenRunCodePairs": 3,
+            "runCodeCalls": 18,
+            "compactionCount": 0
+          }
+        },
+        {
+          "taskId": "abundant/ruby-rust-port",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 0,
+          "wallMsMean": 666095,
+          "tokens": {
+            "input": 2792261,
+            "cachedInput": null,
+            "cacheWrite": null,
+            "output": 22701,
+            "reasoning": null,
+            "total": 2814962,
+            "cacheHitRate": null
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "3.7968616",
+            "knownReferenceUsd": "3.7968616",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 55,
+            "toolCalls": 105,
+            "toolErrorCalls": 3,
+            "toolErrorRate": 0.02857142857142857,
+            "discoverToolsCalls": 4,
+            "discoverListCalls": 3,
+            "discoverDetailsCalls": 1,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 4,
+            "discoverOnlyInferenceRatio": 0.07272727272727272,
+            "discoverCostShare": 0.037145204344556565,
+            "discoverThenRunCodePairs": 2,
+            "runCodeCalls": 49,
+            "compactionCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "variant": "B",
+      "agent": "anywork",
+      "version": "6.95.0",
+      "gitCommit": "24e931d37f628e0c064af9915b26923067852d99",
+      "mode": "mode.auto",
+      "connectionMode": "profile",
+      "planned": 2,
+      "scheduled": 2,
+      "valid": 2,
+      "invalid": 0,
+      "successes": 1,
+      "timeouts": 0,
+      "deliveryRate": 0.5,
+      "validRewardMean": 0.5,
+      "latencyMs": {
+        "n": 1,
+        "p50": 1816024.0,
+        "p95": 1816024.0
+      },
+      "tokens": {
+        "input": null,
+        "cachedInput": null,
+        "cacheWrite": null,
+        "output": null,
+        "reasoning": null,
+        "total": null,
+        "cacheHitRate": null
+      },
+      "costs": {
+        "standardUsd": null,
+        "knownStandardUsd": null,
+        "actualUsd": null,
+        "knownActualUsd": null,
+        "referenceUsd": null,
+        "knownReferenceUsd": "11.0372024",
+        "baselineReportedUsd": null
+      },
+      "diagnostics": {
+        "inferences": 134,
+        "toolCalls": 239,
+        "toolErrorCalls": 9,
+        "toolErrorRate": 0.03765690376569038,
+        "discoverToolsCalls": 9,
+        "discoverListCalls": 3,
+        "discoverDetailsCalls": 6,
+        "redundantDiscoverCalls": 0,
+        "discoverOnlyInferences": 5,
+        "discoverOnlyInferenceRatio": 0.13692307692307693,
+        "discoverCostShare": 0.147085178653115,
+        "discoverThenRunCodePairs": 4,
+        "runCodeCalls": 110,
+        "compactionCount": 0
+      },
+      "tasks": [
+        {
+          "taskId": "snorkel-ai/posthog-feat-personhog-writer-add",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 0,
+          "deliveryRate": 0.0,
+          "validRewardMean": 0.0,
+          "timeouts": 0,
+          "wallMsMean": 1026671,
+          "tokens": {
+            "input": 3357238,
+            "cachedInput": null,
+            "cacheWrite": null,
+            "output": 26791,
+            "reasoning": null,
+            "total": 3384029,
+            "cacheHitRate": null
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": "4.905496",
+            "knownReferenceUsd": "4.905496",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 62,
+            "toolCalls": 121,
+            "toolErrorCalls": 7,
+            "toolErrorRate": 0.05785123966942149,
+            "discoverToolsCalls": 4,
+            "discoverListCalls": 1,
+            "discoverDetailsCalls": 3,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 2,
+            "discoverOnlyInferenceRatio": 0.15384615384615385,
+            "discoverCostShare": 0.147085178653115,
+            "discoverThenRunCodePairs": 2,
+            "runCodeCalls": 55,
+            "compactionCount": 0
+          }
+        },
+        {
+          "taskId": "abundant/ruby-rust-port",
+          "scheduled": 1,
+          "valid": 1,
+          "successes": 1,
+          "deliveryRate": 1.0,
+          "validRewardMean": 1.0,
+          "timeouts": 0,
+          "wallMsMean": 1816024,
+          "tokens": {
+            "input": null,
+            "cachedInput": null,
+            "cacheWrite": null,
+            "output": null,
+            "reasoning": null,
+            "total": null,
+            "cacheHitRate": null
+          },
+          "costs": {
+            "standardUsd": null,
+            "knownStandardUsd": null,
+            "actualUsd": null,
+            "knownActualUsd": null,
+            "referenceUsd": null,
+            "knownReferenceUsd": "6.1317064",
+            "baselineReportedUsd": null
+          },
+          "diagnostics": {
+            "inferences": 72,
+            "toolCalls": 118,
+            "toolErrorCalls": 2,
+            "toolErrorRate": 0.01694915254237288,
+            "discoverToolsCalls": 5,
+            "discoverListCalls": 2,
+            "discoverDetailsCalls": 3,
+            "redundantDiscoverCalls": 0,
+            "discoverOnlyInferences": 3,
+            "discoverOnlyInferenceRatio": 0.12,
+            "discoverCostShare": null,
+            "discoverThenRunCodePairs": 2,
+            "runCodeCalls": 55,
+            "compactionCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "pairedComparisons": [
+    {
+      "left": "A",
+      "right": "B",
+      "nTasks": 2,
+      "missingPairs": 0,
+      "meanRewardDifference": 0.0,
+      "interval95": [
+        0.0,
+        0.0
+      ],
+      "stableConclusionAllowed": false
+    },
+    {
+      "left": "S",
+      "right": "B",
+      "nTasks": 2,
+      "missingPairs": 0,
+      "meanRewardDifference": 0.5,
+      "interval95": [
+        0.0,
+        1.0
+      ],
+      "stableConclusionAllowed": false
+    },
+    {
+      "left": "A",
+      "right": "S",
+      "nTasks": 2,
+      "missingPairs": 0,
+      "meanRewardDifference": -0.5,
+      "interval95": [
+        -1.0,
+        0.0
+      ],
+      "stableConclusionAllowed": false
+    }
+  ]
+}

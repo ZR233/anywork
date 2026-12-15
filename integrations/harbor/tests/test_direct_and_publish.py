@@ -545,3 +545,23 @@ def test_publish_sanitized_history_report_and_site_build_end_to_end(tmp_path):
         (pages_out / "benchmarks/data/runs/bench-run-20261211.json").read_text(encoding="utf-8")
     )
     assert len(detail["variants"][0]["tasks"]) == 1
+
+    # 未通过也有耗时。按实际调度量加权，不能用成功任务 P50 或各题均值的平均代替。
+    run = copy.deepcopy(payload)
+    run["taskIds"].append("task-beta")
+    for row in run["variants"]:
+        alpha = row["tasks"][0]
+        alpha.update(scheduled=1, wallMsMean=100)
+        row["tasks"].append({**alpha, "taskId": "task-beta", "scheduled": 3,
+                             "wallMsMean": 500, "successes": 0})
+        row.update(scheduled=4, planned=4)
+    written.write_text(json.dumps(run), encoding="utf-8")
+    site_build.assemble_benchmarks_data(reports_root, pages_out)
+    data = json.loads((pages_out / "benchmarks/data/index.json").read_text(encoding="utf-8"))
+    assert data["runs"][0]["variants"][0]["wallMsMean"] == 400
+
+    # 同一份 schema 约束发布器和页面构建，包括嵌套指标。
+    del run["variants"][0]["tasks"][0]["tokens"]["cacheHitRate"]
+    written.write_text(json.dumps(run), encoding="utf-8")
+    with pytest.raises(ValueError, match="tokens"):
+        site_build.assemble_benchmarks_data(reports_root, pages_out)

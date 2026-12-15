@@ -99,7 +99,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --api-key-env OPENAI_API_KEY --api responses \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
   --model openai/gpt-5.4 --effort low \
-  --variants A B --baseline-version 0.172.0 \
+  --variants A B --baseline-version 0.177.4 \
   --cost-stop-usd 20 --cost-stop-basis reference \
   --output target/harbor/direct-plan
 
@@ -107,7 +107,7 @@ uv run --project integrations/harbor anywk-bench prepare \
 uv run --project integrations/harbor anywk-bench prepare \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
   --model openai/gpt-5.4 --effort low \
-  --variants A --baseline-version 0.172.0 \
+  --variants A --baseline-version 0.177.4 \
   --codex-auth-file ~/.codex/auth.json \
   --cost-stop-usd 20 --cost-stop-basis reference \
   --output target/harbor/codex-only-plan
@@ -129,7 +129,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
   --task-id snorkel-ai/posthog-feat-personhog-writer-add \
   --reward-key reward --attempts 1 \
-  --variants A B --baseline-version 0.172.0 \
+  --variants A B --baseline-version 0.177.4 \
   --pricing-file benchmarks/harbor/pricing/reference-rates.json \
   --cost-stop-usd 5 --cost-stop-basis reference --output target/harbor/deepseek-plan
 uv run --project integrations/harbor anywk-bench run \
@@ -185,6 +185,10 @@ uv run --project integrations/harbor anywk-bench-publish \
 ```
 
 默认输出到 `benchmarks/harbor/reports/<YYYY>/<timestamp>-<suite>-<variants>-<id>.json`（一运行一文件，无合并冲突，自动拒绝包含本机路径或凭据的字段）。提交该文件到 `main` 后，GitHub Pages 工作流会自动运行 `python3 site/build.py --out target/pages` 聚合并更新 `/benchmarks/` 可视化页面。
+
+页面只读取当前 v1 历史报告。报告按套件、数据集、测例集合、主模型、推理强度、尝试数和通过阈值分组。首次对照可用 `--variants A S B --baseline-version 0.177.4`，后续单独发布 `--variants S B` 或单组即可。每组只连接自己的实测点，版本号相同的不同运行也会保留。最近实测按组显示日期，只有同轮共同有效的任务才计算配对奖励差。
+
+本地构建先在 Python 虚拟环境中执行 `python3 -m pip install -r site/requirements.txt`，再执行 `python3 site/build.py --out target/pages`。可用 Node.js 22.7 及以上执行 `node --test site/benchmarks/history.test.mjs` 检查缺测、分组和未知值。
 
 版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线单费用保留在 `baselineReportedCostUsd`，不按当前目录重新计价。其类别未经证明时 Standard/Actual 均未知，不进入主费用指标，也会触发未知费用停止投放。
 
