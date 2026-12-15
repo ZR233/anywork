@@ -13,6 +13,7 @@ const version = v => v.version ? `v${v.version.replace(/^v/, "")}` : "—";
 const url = run => `./data/runs/${encodeURIComponent(run.runId)}.json`;
 const taskLabel = id => ({
   "snorkel-ai/posthog-feat-personhog-writer-add": "PostHog",
+  "abundant/wasm-simd": "Wasm SIMD",
   "abundant/ruby-rust-port": "RubyJournal",
 })[id] || id.split("/").at(-1);
 

@@ -147,7 +147,25 @@ uv run --project integrations/harbor anywk-bench-summary \
 | 任务 | 数据集 | 解题 / 验题 | 语言服务入口 |
 | --- | --- | ---: | --- |
 | `snorkel-ai/posthog-feat-personhog-writer-add` | Senior SWE-Bench v2026.06.2 | 7200 / 1800 | `/repo/posthog/rust/Cargo.toml` |
-| `abundant/ruby-rust-port` | SWE-Marathon 修订 2 | 36000 / 7200 | `/app/rj-rust/Cargo.toml` |
+| `abundant/wasm-simd` | SWE-Marathon 修订 2 | 18000 / 1200 | `/app/interpreter/Cargo.toml` |
+
+Wasm SIMD 的解题工作目录是 `/app`。可用原题提供的 `spec-test` 逐文件检查 MVP 和 SIMD 断言，按输出中的失败数和行号定位问题。骨架在断言失败时也可能返回退出码 0，需检查每份摘要。以下命令仅使用解题镜像内的文件，不依赖验题阶段的 `/tests` 目录。
+
+```sh
+cargo build --release --manifest-path /app/interpreter/Cargo.toml || exit 1
+status=0
+for suite in /app/spec_json/*.json /app/spec_json/simd/*.json; do
+  echo "$suite"
+  result=$(/app/interpreter/target/release/wasm-interp spec-test "$suite") || status=1
+  printf '%s\n' "$result" | tail -n 1 | grep -E '^passed: [1-9][0-9]* failed: 0 skipped: 0 total: [1-9][0-9]*$' || {
+    printf '%s\n' "$result"
+    status=1
+  }
+done
+exit "$status"
+```
+
+公开测试用于开发反馈，最终成绩由原版验题器给出。历史 RubyJournal 记录保留在原任务集合中，不与新题合并比较。
 
 S 额外传入 `--no-subagents` 并核对只有一个根线程。B 可自行选择直接实现、只读探索、并行实施或审查。两者使用相同的主模型、技能和工具环境，题面没有分工提示。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对所有原生组的后续请求生效。
 
