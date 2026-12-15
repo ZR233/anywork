@@ -16,17 +16,23 @@ use std::sync::Arc;
 
 pub struct ThreadMcpTool<H> {
     authorization: any_agent::tool::opaque::ToolAuthorization,
+    computer_use: bool,
     inner: pl_tool_mcp::tool::McpTool<McpTurnLease, DomainMediaHost<H>>,
 }
 
 impl<H: ToolMediaHost> ThreadMcpTool<H> {
     pub fn new(lease: McpTurnLease, tool_id: &str, media: Arc<H>) -> Result<Self, ToolError> {
         let authorization = lease.authorization();
+        let computer_use = lease
+            .tools()
+            .iter()
+            .any(|t| t.exposed_name == tool_id && t.computer_use);
         let inner =
             pl_tool_mcp::tool::McpTool::new(lease, tool_id, Arc::new(DomainMediaHost(media)))
                 .map_err(|error| map_error(error, |content| content))?;
         Ok(Self {
             authorization,
+            computer_use,
             inner,
         })
     }
@@ -36,9 +42,15 @@ impl<H: ToolMediaHost> ThreadMcpTool<H> {
         prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
         let authorization = self.authorization.clone();
-        prepared
+        let computer_use = self.computer_use;
+        let registration = prepared
             .attach(pl_agent_tool::ToolHandle::new(self))
-            .with_authorization(authorization)
+            .with_authorization(authorization);
+        if computer_use {
+            registration.with_interactions()
+        } else {
+            registration
+        }
     }
 }
 
@@ -69,7 +81,7 @@ impl<H: ToolMediaHost> Tool for ThreadMcpTool<H> {
         let input = any_agent::binding::json_input_text(&input)
             .map_err(ToolError::new)?
             .to_owned();
-        let context = mcp_context(&context)?;
+        let context = (mcp_context(&context)?, context.tasks);
         self.inner
             .execute(input, context)
             .await

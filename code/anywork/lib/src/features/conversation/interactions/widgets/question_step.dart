@@ -13,6 +13,7 @@ class QuestionStep extends StatelessWidget {
     required this.question,
     required this.questionKey,
     this.isFirstQuestion = false,
+    this.singleChoice = false,
     this.firstOptionKey,
     this.controller,
     this.selected = const {},
@@ -24,6 +25,7 @@ class QuestionStep extends StatelessWidget {
   final UserQuestionView question;
   final String questionKey;
   final bool isFirstQuestion;
+  final bool singleChoice;
   final GlobalKey? firstOptionKey;
   final TextEditingController? controller;
   final Set<String> selected;
@@ -102,13 +104,27 @@ class QuestionStep extends StatelessWidget {
                 key: optionIndex == 0 && isFirstQuestion
                     ? firstOptionKey
                     : null,
-                child: _QuestionOptionRow(
-                  option: option,
-                  selected: selected.contains(option.label),
-                  onChanged: changeOption == null
-                      ? null
-                      : (value) => changeOption(option.label, value),
-                ),
+                child: singleChoice
+                    ? ListTile(
+                        selected: selected.contains(option.label),
+                        leading: Icon(
+                          selected.contains(option.label)
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                        ),
+                        title: Text(option.label),
+                        enabled: enabled,
+                        onTap: changeOption == null
+                            ? null
+                            : () => changeOption(option.label, true),
+                      )
+                    : _QuestionOptionRow(
+                        option: option,
+                        selected: selected.contains(option.label),
+                        onChanged: changeOption == null
+                            ? null
+                            : (value) => changeOption(option.label, value),
+                      ),
               ),
             ),
         ],

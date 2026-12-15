@@ -605,6 +605,9 @@ pub(crate) struct ExecutionAuthority {
     execution: ExecutionMode,
 }
 impl ExecutionAuthority {
+    pub(crate) fn may_request_interaction(&self) -> bool {
+        self.capabilities.request_interaction
+    }
     pub(crate) fn may_call_nested(&self) -> bool {
         self.capabilities.call_nested
     }

@@ -51,10 +51,12 @@ pub use file_display::{
     DesktopAction, DesktopFileRequest, DesktopFileResult, DisplayDownloadOutcome,
     DisplayDownloadRequest,
 };
+mod computer_use;
 pub(crate) mod latest_observation;
 mod lifecycle;
 pub(in crate::studio) mod lsp;
 mod mcp_api;
+pub use computer_use::ComputerUseDetection;
 mod mode_definitions;
 mod model_catalog;
 mod observation_lifecycle;

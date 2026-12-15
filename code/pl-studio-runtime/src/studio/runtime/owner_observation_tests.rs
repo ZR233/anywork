@@ -111,6 +111,7 @@ async fn closing_mcp_catalog_observation_preserves_execution_authority() -> Resu
         temp.path(),
         temp.path(),
         None,
+        false,
     )?;
     let authority_updates = runtime
         .config_runtime

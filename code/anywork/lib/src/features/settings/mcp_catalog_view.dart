@@ -1,0 +1,461 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/theme/studio_tokens.dart';
+import '../../domain/models/studio_models.dart';
+import '../../l10n/studio_l10n.dart';
+import '../../shared/studio_driver_keys.dart';
+import '../../shared/studio_messages.dart';
+import 'settings_layout.dart';
+import 'settings_feedback.dart';
+import 'settings_resource_row.dart';
+
+class McpCatalogView extends StatefulWidget {
+  const McpCatalogView({
+    super.key,
+    required this.scope,
+    required this.entries,
+    required this.diagnostics,
+    required this.aliases,
+    required this.ready,
+    this.observation,
+    this.error,
+    this.busy = false,
+    this.detecting = false,
+    this.detection,
+    required this.onScope,
+    required this.onAdd,
+    required this.onRefresh,
+    required this.onRepair,
+    required this.onDelete,
+    required this.onDetect,
+    required this.onChoose,
+    required this.onToggle,
+    required this.onEdit,
+    required this.onDisable,
+  });
+  final McpScope scope;
+  final List<McpCatalogEntry> entries;
+  final List<McpDocumentDiagnostic> diagnostics;
+  final List<String> aliases;
+  final bool ready, busy, detecting;
+  final Widget? observation;
+  final String? error;
+  final ComputerUseDetection? detection;
+  final ValueChanged<McpScope> onScope;
+  final VoidCallback onAdd, onRefresh, onDetect, onChoose;
+  final ValueChanged<McpDocumentRef> onRepair;
+  final void Function(McpDocumentRef, String, bool) onDelete;
+  final void Function(McpCatalogEntry, bool) onToggle, onEdit;
+  final ValueChanged<McpCatalogEntry> onDisable;
+  @override
+  State<McpCatalogView> createState() => _McpCatalogViewState();
+}
+
+class _McpCatalogViewState extends State<McpCatalogView> {
+  String _query = '';
+  bool _expanded = false;
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final host = widget.scope is HostMcpScope;
+    bool matches(String value) => value.toLowerCase().contains(_query);
+    final entries = widget.entries.where(
+      (e) => e.configStatus != McpConfigStatusKind.invalidDocument,
+    );
+    final computer = entries
+        .where((e) => e.builtIn && e.id == 'dsh_cua')
+        .firstOrNull;
+    final showComputer =
+        host &&
+        !entries.any((e) => e.id == 'dsh_cua' && !e.builtIn) &&
+        matches('DeepSeek Harness dsh_cua Computer Use ${l.mcpComputer}');
+    final other = entries.where(
+      (e) =>
+          e != computer &&
+          matches('${e.id} ${e.endpointSummary ?? ''} ${e.transport ?? ''}'),
+    );
+    final custom = other.where((e) => !e.builtIn);
+    final builtin = other.where((e) => e.builtIn);
+    final invalid = widget.diagnostics.where(
+      (e) => matches('${e.document.relativePath} ${e.code}: ${e.message}'),
+    );
+    return SettingsPane(
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l.settingsMcpTitle,
+                  style: context.text.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: StudioDriverKeys.mcpRefresh,
+                tooltip: l.settingsMcpRefresh,
+                icon: const Icon(Icons.refresh, size: 20),
+                onPressed: widget.busy ? null : widget.onRefresh,
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                key: const ValueKey('mcp-create-document'),
+                onPressed: widget.busy ? null : widget.onAdd,
+                icon: const Icon(Icons.add, size: 18),
+                label: Text(l.mcpAdd),
+              ),
+            ],
+          ),
+          ?widget.observation,
+        ],
+      ),
+      toolbar: LayoutBuilder(
+        builder: (context, constraints) => Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('mcp-search'),
+                onChanged: (text) =>
+                    setState(() => _query = text.trim().toLowerCase()),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: l.mcpSearch,
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (widget.aliases.isNotEmpty) ...[
+              const SizedBox(width: 12),
+              SizedBox(
+                width: (constraints.maxWidth * .4).clamp(0.0, 210.0),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<McpScope>(
+                    key: const ValueKey('mcp-scope-selector'),
+                    value: widget.scope,
+                    isExpanded: true,
+                    items: [
+                      DropdownMenuItem(
+                        value: const HostMcpScope(),
+                        child: Text(l.mcpHost, overflow: TextOverflow.ellipsis),
+                      ),
+                      for (final server in widget.aliases)
+                        DropdownMenuItem(
+                          value: SshMcpScope(sshAlias: server),
+                          child: Text(
+                            'SSH · $server',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: widget.busy
+                        ? null
+                        : (next) {
+                            if (next != null) widget.onScope(next);
+                          },
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      children: [
+        if (widget.error != null) SettingsInlineError(message: widget.error!),
+        if (invalid.isNotEmpty) ...[
+          _heading(l.mcpInvalid),
+          for (final issue in invalid)
+            SettingsResourceRow(
+              key: ValueKey('mcp-diagnostic-${issue.document.relativePath}'),
+              title: issue.document.relativePath,
+              icon: Icons.warning_amber_outlined,
+              actions: [
+                TextButton(
+                  onPressed: () => widget.onRepair(issue.document),
+                  child: Text(l.mcpRepair),
+                ),
+                IconButton(
+                  tooltip: l.mcpDelete,
+                  onPressed: () => widget.onDelete(
+                    issue.document,
+                    issue.document.relativePath,
+                    false,
+                  ),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ],
+              children: [
+                StudioDiagnosticText(
+                  '${issue.code}: ${issue.message}',
+                  copyable: true,
+                  style: context.text.bodySmall?.copyWith(
+                    color: context.colors.error,
+                  ),
+                ),
+              ],
+            ),
+        ],
+        if (showComputer || builtin.isNotEmpty) ...[
+          _heading(l.mcpBuiltin),
+          SettingsGroup(
+            children: [
+              if (showComputer) _computerRow(computer),
+              for (final entry in builtin) _serverRow(entry),
+            ],
+          ),
+        ],
+        if (custom.isNotEmpty) ...[
+          _heading(l.mcpCustom),
+          SettingsGroup(
+            children: [for (final entry in custom) _serverRow(entry)],
+          ),
+        ],
+        if (!showComputer && other.isEmpty && invalid.isEmpty && widget.ready)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 36),
+            child: Center(
+              child: Text(
+                _query.isEmpty ? l.settingsMcpEmptyTitle : l.mcpNoResults,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _heading(String label) => Padding(
+    padding: const EdgeInsets.fromLTRB(0, 16, 0, 6),
+    child: Text(
+      label,
+      style: context.text.labelLarge?.copyWith(
+        color: context.colors.primary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+
+  Widget _computerRow(McpCatalogEntry? entry) {
+    final l = context.l10n;
+    final status = widget.detection?.status;
+    final supported = status != ComputerUseStatus.unsupported;
+    final subtitle = widget.detecting
+        ? l.mcpDetecting
+        : switch (status) {
+            ComputerUseStatus.unsupported => l.mcpUnsupported,
+            ComputerUseStatus.failed => l.mcpFailed,
+            ComputerUseStatus.notFound => l.mcpNotFound,
+            _ => [
+              'DeepSeek Harness',
+              ?(widget.detection?.version ?? entry?.message),
+            ].join(' · '),
+          };
+    return ExpansionTile(
+      key: StudioDriverKeys.mcpServerRow('dsh_cua'),
+      onExpansionChanged: (expanded) => setState(() => _expanded = expanded),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+      expandedAlignment: Alignment.centerLeft,
+      childrenPadding: const EdgeInsets.fromLTRB(40, 0, 8, 12),
+      shape: const Border(),
+      collapsedShape: const Border(),
+      leading: Icon(
+        Icons.desktop_windows_outlined,
+        color: entry?.enabled == true
+            ? context.colors.primary
+            : context.colors.onSurfaceVariant,
+      ),
+      title: Text(l.mcpComputer, style: context.text.titleSmall),
+      subtitle: Text(
+        subtitle,
+        style: context.text.bodySmall?.copyWith(
+          color: status == ComputerUseStatus.failed
+              ? context.colors.error
+              : context.colors.onSurfaceVariant,
+        ),
+      ),
+      trailing: entry == null
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _switch(entry, disabled: !supported || widget.detecting),
+                SizedBox(
+                  width: 40,
+                  child: Icon(
+                    _expanded ? Icons.expand_less : Icons.expand_more,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          entry == null ? l.mcpComputerHint : l.mcpComputerDetail,
+          style: context.text.bodyMedium,
+        ),
+        if (entry?.endpointSummary ?? widget.detection?.command
+            case final command?)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SelectableText(command, style: context.text.bodySmall),
+          ),
+        if (widget.detection?.error case final error?)
+          StudioDiagnosticText(
+            error,
+            copyable: true,
+            style: context.text.bodySmall?.copyWith(
+              color: context.colors.error,
+            ),
+          ),
+        if (supported)
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton.icon(
+                key: const ValueKey('mcp-detect'),
+                icon: const Icon(Icons.refresh, size: 18),
+                label: Text(l.mcpDetect),
+                onPressed: widget.detecting ? null : widget.onDetect,
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: Text(l.mcpChoose),
+                onPressed: widget.detecting ? null : widget.onChoose,
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _switch(McpCatalogEntry entry, {bool disabled = false}) =>
+      Switch.adaptive(
+        key: ValueKey('mcp-toggle-${entry.id}'),
+        value: entry.configStatus != McpConfigStatusKind.disabled,
+        onChanged: widget.busy || disabled
+            ? null
+            : (value) => widget.onToggle(entry, value),
+      );
+
+  Widget _serverRow(McpCatalogEntry entry) {
+    final l = context.l10n;
+    final doc = entry.document;
+    final inherited = entry.inheritedFromHost;
+    final tombstone =
+        entry.effectiveSource == McpEffectiveSource.sshDisabledTombstone;
+    final missing = entry.configStatus == McpConfigStatusKind.missingPrereq;
+    final message = entry.message ?? (missing ? l.mcpMissing : '');
+    final editable = !inherited && doc != null && doc.scope == widget.scope;
+    final restore = entry.canRestoreInheritance;
+    final summary = [
+      if (tombstone) l.mcpDisabledHere else if (inherited) l.mcpInherited,
+      if (!tombstone) ?entry.endpointSummary,
+    ].join(' · ');
+    return Column(
+      key: StudioDriverKeys.mcpServerRow(entry.id),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: editable && !tombstone
+              ? () => widget.onEdit(entry, false)
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+            child: Row(
+              children: [
+                Icon(
+                  entry.transport == 'streamableHttp'
+                      ? Icons.language_outlined
+                      : Icons.terminal_outlined,
+                  size: 21,
+                  color: context.colors.onSurfaceVariant,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        entry.id,
+                        style: context.text.titleSmall,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (summary.isNotEmpty)
+                        Text(
+                          summary,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.bodySmall?.copyWith(
+                            color: context.colors.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (editable && !tombstone) _switch(entry),
+                if (tombstone && editable)
+                  TextButton(
+                    key: ValueKey('mcp-delete-${entry.id}'),
+                    onPressed: () => widget.onDelete(doc, entry.id, true),
+                    child: Text(l.mcpRestore),
+                  )
+                else
+                  PopupMenuButton<String>(
+                    key: ValueKey('mcp-more-${entry.id}'),
+                    tooltip: l.mcpMore,
+                    onSelected: (value) => switch (value) {
+                      'edit' => widget.onEdit(entry, false),
+                      'override' => widget.onEdit(entry, true),
+                      'disable' => widget.onDisable(entry),
+                      _ => widget.onDelete(doc!, entry.id, restore),
+                    },
+                    itemBuilder: (_) => [
+                      if (editable)
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: Text(l.settingsEdit),
+                        ),
+                      if (inherited && entry.canOverrideInSsh)
+                        PopupMenuItem(
+                          value: 'override',
+                          child: Text(l.mcpOverride),
+                        ),
+                      if (inherited && entry.canDisableInSsh)
+                        PopupMenuItem(
+                          key: ValueKey('mcp-disable-${entry.id}'),
+                          value: 'disable',
+                          child: Text(l.mcpDisableHere),
+                        ),
+                      if (editable)
+                        PopupMenuItem(
+                          key: ValueKey('mcp-delete-${entry.id}'),
+                          value: 'delete',
+                          child: Text(restore ? l.mcpRestore : l.mcpDelete),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (message.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 38, bottom: 10),
+            child: StudioDiagnosticText(
+              message,
+              textKey: missing
+                  ? StudioDriverKeys.mcpServerError(entry.id)
+                  : null,
+              copyable: missing,
+              style: context.text.bodySmall?.copyWith(
+                color: missing
+                    ? context.colors.error
+                    : context.colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

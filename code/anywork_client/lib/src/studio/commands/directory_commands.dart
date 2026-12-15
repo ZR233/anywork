@@ -413,6 +413,33 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
         return _api.searchSkills(workspaceId, query, limit: limit);
       });
 
+  Future<ComputerUseDetection>? _computerUse;
+  bool _detecting = false;
+  Future<ComputerUseDetection> detectComputerUse({
+    String? command,
+    bool automatic = false,
+  }) {
+    if ((_detecting || automatic) && _computerUse != null) return _computerUse!;
+    _detecting = true;
+    return _computerUse = _lane
+        .run(
+          () => _api.detectComputerUse(command: command, automatic: automatic),
+        )
+        .catchError(
+          (Object error) => ComputerUseDetection(
+            ComputerUseStatus.failed,
+            error: error.toString(),
+          ),
+        )
+        .whenComplete(() => _detecting = false);
+  }
+
+  Future<McpDraft> mcpDocumentDraft(
+    McpScope scope,
+    String source, {
+    McpForm? edit,
+  }) => _lane.run(() => _api.mcpDocumentDraft(scope, source, edit: edit));
+
   Future<McpCatalogSnapshot> readMcpCatalog([
     McpScope scope = const McpScope.host(),
   ]) => _lane.run(() => _api.readMcpCatalog(scope));

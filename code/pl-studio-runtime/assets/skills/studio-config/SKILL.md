@@ -50,7 +50,7 @@ Gemini 的对象参数、单候选、输出上限及系统指令保留字段见
 和计费方式选择模板。按量 Key 查余额，M Plan／Token Plan Key 查订阅额度。该节也列出
 内置模型的默认自动压缩阈值和账号覆盖方式。
 
-When editing a Mode, Agent Profile or ACP account through Studio, open its current document before saving. Another editor can save a different document independently. If the same document changed, keep your draft and reopen the current version to reconcile the edits. A new document requires an unused ID. Ordinary settings switches and sidebar pins save individual changes. Saving an Agent Profile with the same effective contents preserves the file, including its comments. Repair malformed Profile TOML in the file before reloading settings. Reloading an MCP scope also applies its current configuration to open sessions in that scope.
+When editing a Mode, Agent Profile or ACP account through Studio, open its current document before saving. Another editor can save a different document independently. If the same document changed, keep your draft and reopen the current version to reconcile the edits. A new document requires an unused ID. Ordinary settings switches and sidebar pins save individual changes. Saving an Agent Profile with the same effective contents preserves the file, including its comments. Repair malformed Profile TOML in the file before reloading settings. Reloading an MCP scope also applies its current configuration to open sessions in that scope. On Windows and macOS the desktop app detects an installed DeepSeek Harness automatically. Manage Computer Use under Host MCP. Turn it off there to keep it off across restarts. See the [managed document and probe checks](references/mcp.md#deepseek-computer-use).
 
 ## Find the correct location
 
@@ -80,7 +80,7 @@ configuration are different locations:
 | Desktop diagnostic logging | Studio host process startup environment; no TOML key | [Diagnostic logging](references/main-config.md#desktop-diagnostic-logging) |
 | Noninteractive `anywk exec` | Default Studio home and saved accounts, optional `--no-user-config` direct provider parameters, runtime-only skill options and optional version-4 run export | [CLI execution](references/main-config.md#noninteractive-cli-execution) |
 | ACP definitions | `<studio-home>/acp/<id>.toml`, TOML schema 1 | [Main configuration](references/main-config.md#acp-accounts) |
-| MCP, including Dart MCP | `<studio-home>/mcp/host/<key>.toml` or `mcp/ssh/<ssh-key>/<key>.toml`, TOML schema 1; both directories are on the Studio host | [MCP formats and setup](references/mcp.md) |
+| MCP, including Dart MCP and DeepSeek Computer Use | `<studio-home>/mcp/host/<key>.toml` or `mcp/ssh/<ssh-key>/<key>.toml`, TOML schema 1; both directories are on the Studio host | [MCP formats and setup](references/mcp.md) |
 | Feishu connectors | `<studio-home>/data/bots/<id>/config.toml`, TOML schema 5; manage through the connector console | [Connector configuration](#feishu-connectors) |
 | Language servers | `<workspace>/.anywork/lsp/<id>.toml`, TOML schema 1; local defaults at `<studio-home>/lsp/host/<id>.toml` | [LSP formats and setup](references/lsp.md) |
 | User child Agent Profiles | `<studio-home>/agents/<id>.toml`, TOML schema 3 | [Profiles and work modes](references/agents-and-modes.md) |

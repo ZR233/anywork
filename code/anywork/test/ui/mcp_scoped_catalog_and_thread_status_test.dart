@@ -30,7 +30,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'McpTab manages Host and SSH single-file TOML catalogs without runtime probe actions',
+    'McpTab detects desktop, filters entries and toggles Host and SSH services',
     (tester) async {
       final transport = TestDemoStudioTransport(lspActivityLoop: false);
       await transport.saveSshServer(
@@ -83,6 +83,17 @@ void main() {
       expect(find.byKey(StudioDriverKeys.mcpServerRow('dart')), findsOneWidget);
       expect(find.byKey(StudioDriverKeys.mcpResetServer('dart')), findsNothing);
 
+      final desktop = find.byKey(StudioDriverKeys.mcpServerRow('dsh_cua'));
+      expect(desktop, findsOneWidget);
+      expect(find.byKey(const ValueKey('mcp-toggle-dsh_cua')), findsNothing);
+      await tester.tap(find.text('电脑操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('mcp-detect')));
+      await tester.pumpAndSettle();
+      expect(find.text('未找到 DeepSeek Harness'), findsOneWidget);
+      await tester.tap(find.text('电脑操作'));
+      await tester.pumpAndSettle();
+
       // Create a new Host MCP single-file TOML document.
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-create-document')),
@@ -93,8 +104,12 @@ void main() {
         'git_tools',
       );
       await tester.enterText(
-        find.byKey(const ValueKey<String>('mcp-create-toml-input')),
-        'id = "git_tools"\nkind = "server"\ntransport = "stdio"\ncommand = "uvx"\nargs = ["mcp-server-git"]\n',
+        find.byKey(const ValueKey('mcp-input-command')),
+        'uvx',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('mcp-input-args')),
+        'mcp-server-git',
       );
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-create-confirm')),
@@ -106,13 +121,27 @@ void main() {
         findsOneWidget,
       );
 
-      // Switch to SSH · gpu-box scope and disable remote_pg with a tombstone.
+      await tester.enterText(find.byKey(const ValueKey('mcp-search')), 'git');
+      await tester.pumpAndSettle();
+      expect(find.byKey(StudioDriverKeys.mcpServerRow('dart')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('mcp-toggle-git_tools')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const ValueKey('mcp-toggle-git_tools')))
+            .value,
+        isFalse,
+      );
+      await tester.enterText(find.byKey(const ValueKey('mcp-search')), '');
+      await tester.pumpAndSettle();
+      // Switch to SSH · gpu-box and create a server owned by that scope.
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-scope-selector')),
       );
       await tester.pumpAndSettle();
       await tester.tap(find.text('SSH · gpu-box').last);
       await tester.pumpAndSettle();
+      expect(desktop, findsNothing);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-create-document')),
@@ -123,8 +152,12 @@ void main() {
         'remote_pg',
       );
       await tester.enterText(
-        find.byKey(const ValueKey<String>('mcp-create-toml-input')),
-        'id = "remote_pg"\nkind = "server"\ntransport = "stdio"\ncommand = "uvx"\nargs = ["mcp-server-postgres"]\n',
+        find.byKey(const ValueKey('mcp-input-command')),
+        'uvx',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('mcp-input-args')),
+        'mcp-server-postgres',
       );
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-create-confirm')),
@@ -136,10 +169,8 @@ void main() {
         findsOneWidget,
       );
 
-      // Disable remote_pg in SSH scope -> becomes sshDisabledTombstone.
-      await tester.tap(
-        find.byKey(const ValueKey<String>('mcp-disable-remote_pg')),
-      );
+      // Disabling a scope-owned document must keep its command and arguments.
+      await tester.tap(find.byKey(const ValueKey('mcp-toggle-remote_pg')));
       await tester.pumpAndSettle();
       final sshSnapshot = container
           .read(
@@ -151,13 +182,18 @@ void main() {
       );
       expect(
         disabledEntry.effectiveSource,
-        McpEffectiveSource.sshDisabledTombstone,
+        McpEffectiveSource.sshOverrideServer,
       );
 
-      // Delete SSH tombstone document.
+      expect(disabledEntry.configStatus, McpConfigStatusKind.disabled);
+      await tester.tap(find.byKey(const ValueKey('mcp-more-remote_pg')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mcp-disable-remote_pg')), findsNothing);
       await tester.tap(
         find.byKey(const ValueKey<String>('mcp-delete-remote_pg')),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('mcp-delete-confirm')));
       await tester.pumpAndSettle();
       final afterDelete = container
           .read(

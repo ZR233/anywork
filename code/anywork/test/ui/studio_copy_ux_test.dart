@@ -11,7 +11,7 @@ import 'package:anywork/src/features/conversation/interactions/widgets/interacti
 import 'package:anywork/src/features/conversation/timeline/connectors/plan_detail_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/view_models/plan_document_view_model.dart';
 import 'package:anywork/src/features/settings/settings_lsp_tab.dart';
-import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
+import 'package:anywork/src/features/settings/mcp_catalog_view.dart';
 import 'package:anywork/src/features/settings/settings_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
@@ -230,44 +230,46 @@ void main() {
     const info = 'Disabled by config';
     const scope = HostMcpScope();
     await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          settingsScopedMcpViewProvider((scope: scope, visible: false))
-              .overrideWithValue(
-                const SettingsMcpView(
-                  scope: scope,
-                  revision: 0,
-                  sync: DomainSyncStatus.ready,
-                  catalog: McpCatalogSnapshot(
-                    diagnostics: [
-                      McpDocumentDiagnostic(
-                        document: McpDocumentRef(
-                          scope: scope,
-                          relativePath: 'mcp/invalid.toml',
-                        ),
-                        code: 'invalid-toml',
-                        message: 'Invalid table',
-                      ),
-                    ],
-                    entries: [
-                      McpCatalogEntry(
-                        id: 'broken',
-                        configStatus: McpConfigStatusKind.missingPrereq,
-                        effectiveSource: McpEffectiveSource.hostServer,
-                        message: serverError,
-                      ),
-                      McpCatalogEntry(
-                        id: 'disabled',
-                        configStatus: McpConfigStatusKind.disabled,
-                        effectiveSource: McpEffectiveSource.hostServer,
-                        message: info,
-                      ),
-                    ],
-                  ),
-                ),
+      _app(
+        McpCatalogView(
+          scope: scope,
+          aliases: const [],
+          ready: true,
+          onScope: (_) {},
+          onAdd: () {},
+          onRefresh: () {},
+          onRepair: (_) {},
+          onDelete: (_, _, _) {},
+          onDetect: () {},
+          onChoose: () {},
+          onToggle: (_, _) {},
+          onEdit: (_, _) {},
+          onDisable: (_) {},
+          diagnostics: [
+            McpDocumentDiagnostic(
+              document: McpDocumentRef(
+                scope: scope,
+                relativePath: 'mcp/invalid.toml',
               ),
-        ],
-        child: _app(const McpTab(tabIndex: 4)),
+              code: 'invalid-toml',
+              message: 'Invalid table',
+            ),
+          ],
+          entries: [
+            McpCatalogEntry(
+              id: 'broken',
+              configStatus: McpConfigStatusKind.missingPrereq,
+              effectiveSource: McpEffectiveSource.hostServer,
+              message: serverError,
+            ),
+            McpCatalogEntry(
+              id: 'disabled',
+              configStatus: McpConfigStatusKind.disabled,
+              effectiveSource: McpEffectiveSource.hostServer,
+              message: info,
+            ),
+          ],
+        ),
       ),
     );
     await tester.pumpAndSettle();

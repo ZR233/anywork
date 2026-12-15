@@ -97,6 +97,7 @@ class _UserInputViewState extends State<UserInputView> {
     }
     final question = questions[index];
     final key = _questionKey(question, index);
+    final decision = question.id == 'mcp_decision';
     if (index == 0 && question.options.isNotEmpty) {
       _ensureFirstOptionVisible(key);
     }
@@ -131,12 +132,14 @@ class _UserInputViewState extends State<UserInputView> {
           firstOptionKey: _firstOptionKey,
           question: question,
           questionKey: key,
-          controller: _textControllers[key]!,
+          controller: decision ? null : _textControllers[key]!,
+          singleChoice: decision,
           selected: _selectedOptions[key] ?? <String>{},
           onOptionChanged: (label, selected) {
             setState(() {
               final values = _selectedOptions[key] ?? <String>{};
               if (selected) {
+                if (decision) values.clear();
                 values.add(label);
               } else {
                 values.remove(label);

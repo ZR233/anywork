@@ -1,16 +1,16 @@
 import 'dart:async';
 
+import 'package:anywork_client/studio_client.dart' show DirectoryCommands;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../presentation/providers/client_provider.dart';
-import '../../shared/mcp_display_labels.dart';
-import '../../shared/studio_driver_keys.dart';
-import '../../shared/studio_messages.dart';
-import 'settings_common.dart';
+import '../../platform/file_picking.dart';
+import 'mcp_catalog_view.dart';
+import 'mcp_editor.dart';
 import 'settings_scope.dart';
 import 'settings_views.dart';
 
@@ -28,11 +28,18 @@ class _McpTabState extends ConsumerState<McpTab> {
   McpScope _selectedScope = const HostMcpScope();
   List<SshServer> _sshServers = const [];
   String? _error;
+  bool _busy = false;
+  ComputerUseDetection? _detection;
+  bool _detecting = false;
+
+  DirectoryCommands get _commands =>
+      ref.read(anyworkClientProvider).directoryCommands;
 
   @override
   void initState() {
     super.initState();
     unawaited(_loadSshServers());
+    unawaited(_detect(automatic: true));
   }
 
   Future<void> _loadSshServers() async {
@@ -55,546 +62,200 @@ class _McpTabState extends ConsumerState<McpTab> {
     }
   }
 
+  Future<void> _detect({bool automatic = false, String? command}) async {
+    if (_detecting) return;
+    setState(() => _detecting = true);
+    final value = await _commands.detectComputerUse(
+      automatic: automatic,
+      command: command,
+    );
+    if (mounted) {
+      setState(() {
+        _detection = value;
+        _detecting = false;
+      });
+    }
+  }
+
+  Future<void> _run(Future<void> Function() operation) async {
+    if (_busy) return;
+    setState(() {
+      _error = null;
+      _busy = true;
+    });
+    try {
+      await operation();
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _edit({
+    McpCatalogEntry? entry,
+    McpDocumentRef? repair,
+    bool override = false,
+  }) async {
+    final scope = _selectedScope;
+    final document = repair ?? entry?.document;
+    final current = document == null || override
+        ? null
+        : await _commands.readMcpDocument(document);
+    if (!mounted) return;
+    // An SSH override starts empty. Never copy local args, headers or credentials to a remote host.
+    final initial = McpForm(
+      id: entry?.id ?? '',
+      kind: entry?.builtIn == true ? 'builtin' : 'server',
+      transport: entry?.transport ?? 'stdio',
+    );
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => McpEditor(
+        scope: scope,
+        current: current,
+        initial: initial,
+        repair: repair != null,
+        isOverride: override,
+        chooseExecutable: ref.read(executablePathPickerProvider),
+        convert: (source, edit) =>
+            _commands.mcpDocumentDraft(scope, source, edit: edit),
+        save: (draft) async {
+          if (current != null) {
+            await _commands.updateMcpDocument(
+              document: current.document,
+              expectedRevision: current.revision,
+              rawToml: draft.source,
+            );
+          } else {
+            await _commands.createMcpDocument(
+              scope: scope,
+              id: draft.form.id,
+              rawToml: draft.source,
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _toggle(McpCatalogEntry entry, bool enabled) async {
+    final document = entry.document!;
+    final current = await _commands.readMcpDocument(document);
+    final original = await _commands.mcpDocumentDraft(
+      document.scope,
+      current.rawToml,
+    );
+    final next = await _commands.mcpDocumentDraft(
+      document.scope,
+      current.rawToml,
+      edit: original.form.withEnabled(enabled),
+    );
+    await _commands.updateMcpDocument(
+      document: document,
+      expectedRevision: current.revision,
+      rawToml: next.source,
+    );
+  }
+
+  Future<void> _disableHere(McpCatalogEntry entry) async {
+    final scope = _selectedScope;
+    if (!entry.inheritedFromHost || !entry.canDisableInSsh) return;
+    final raw = await _commands.mcpDocumentDraft(
+      scope,
+      '',
+      edit: McpForm(id: entry.id, kind: 'disabled', enabled: false),
+    );
+    await _commands.createMcpDocument(
+      scope: scope,
+      id: entry.id,
+      rawToml: raw.source,
+    );
+  }
+
+  Future<void> _delete(
+    McpDocumentRef document,
+    String id, {
+    bool restore = false,
+  }) async {
+    final current = await _commands.readMcpDocument(document);
+    if (!mounted) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          restore ? context.l10n.mcpRestoreTitle : context.l10n.mcpDeleteTitle,
+        ),
+        content: Text(id),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.l10n.settingsCancel),
+          ),
+          FilledButton(
+            key: const ValueKey('mcp-delete-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              restore ? context.l10n.mcpRestore : context.l10n.mcpDelete,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true && mounted) {
+      await _commands.deleteMcpDocument(
+        document: document,
+        expectedRevision: current.revision,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
     final mcp = ref.watch(
       settingsScopedMcpViewProvider((scope: _selectedScope, visible: visible)),
     );
-    final entries = mcp.entries;
-    final diagnostics = mcp.diagnostics;
-
-    return SettingsPane(
-      header: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SettingsHeader(
-            title: context.l10n.settingsMcpTitle,
-            subtitle: context.l10n.settingsMcpSubtitle,
-            trailing: Wrap(
-              spacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (_sshServers.isNotEmpty)
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<McpScope>(
-                      key: const ValueKey<String>('mcp-scope-selector'),
-                      value: _selectedScope,
-                      isDense: true,
-                      items: [
-                        const DropdownMenuItem<McpScope>(
-                          value: HostMcpScope(),
-                          child: Text('Host'),
-                        ),
-                        for (final server in _sshServers)
-                          DropdownMenuItem<McpScope>(
-                            value: SshMcpScope(sshAlias: server.alias),
-                            child: Text('SSH · ${server.alias}'),
-                          ),
-                      ],
-                      onChanged: (next) {
-                        if (next == null) return;
-                        setState(() {
-                          _selectedScope = next;
-                          _error = null;
-                        });
-                      },
-                    ),
-                  ),
-                TextButton.icon(
-                  key: StudioDriverKeys.mcpRefresh,
-                  onPressed: () => unawaited(_run(_refresh)),
-                  icon: const Icon(Icons.refresh),
-                  label: Text(context.l10n.settingsMcpRefresh),
-                ),
-                FilledButton.tonalIcon(
-                  key: const ValueKey<String>('mcp-create-document'),
-                  onPressed: () => unawaited(_openCreateDialog()),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('TOML'),
-                ),
-              ],
-            ),
-          ),
-          if (visible)
-            SettingsObservationStatus<McpCatalogSnapshot>(
+    return McpCatalogView(
+      scope: _selectedScope,
+      entries: mcp.entries,
+      diagnostics: mcp.diagnostics,
+      ready: mcp.sync.isReady,
+      observation: visible
+          ? SettingsObservationStatus<McpCatalogSnapshot>(
               sync: mcp.sync,
               resourceKey: _selectedScope,
-            ),
-        ],
-      ),
-      children: [
-        const SizedBox(height: 16),
-        if (diagnostics.isNotEmpty) ...[
-          SettingsGroup(
-            children: [
-              for (final diagnostic in diagnostics)
-                SettingsResourceRow(
-                  key: ValueKey<String>(
-                    'mcp-diagnostic-${diagnostic.document.relativePath}',
-                  ),
-                  title: diagnostic.document.relativePath,
-                  icon: Icons.warning_amber_outlined,
-                  actions: [
-                    TextButton(
-                      onPressed: () => unawaited(
-                        _openEditDialog(
-                          diagnostic.document,
-                          title: diagnostic.document.relativePath,
-                        ),
-                      ),
-                      child: const Text('TOML'),
-                    ),
-                    TextButton(
-                      onPressed: () =>
-                          unawaited(_deleteDocumentByRef(diagnostic.document)),
-                      child: Icon(
-                        Icons.delete_outline,
-                        size: 18,
-                        color: context.colors.error,
-                      ),
-                    ),
-                  ],
-                  children: [
-                    StudioDiagnosticText(
-                      '${diagnostic.code}: ${diagnostic.message}',
-                      copyable: true,
-                      style: context.text.bodySmall?.copyWith(
-                        color: context.colors.error,
-                      ),
-                    ),
-                  ],
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (entries.isNotEmpty)
-          SettingsGroup(
-            children: [
-              for (final entry in entries)
-                _McpCatalogRow(
-                  entry: entry,
-                  onEditToml: entry.document == null
-                      ? null
-                      : () => unawaited(
-                          _openEditDialog(entry.document!, title: entry.id),
-                        ),
-                  onOverrideInSsh:
-                      entry.canOverrideInSsh && entry.document == null
-                      ? () => unawaited(_openOverrideDialog(entry))
-                      : null,
-                  onDisableInSsh: entry.canDisableInSsh
-                      ? () => unawaited(_disableInSsh(entry))
-                      : null,
-                  onDeleteOrRestore: entry.document != null
-                      ? () => unawaited(_deleteDocumentByRef(entry.document!))
-                      : null,
-                ),
-            ],
-          ),
-        if (entries.isEmpty && diagnostics.isEmpty)
-          SettingsEmptyMessage(
-            icon: Icons.hub_outlined,
-            title: context.l10n.settingsMcpEmptyTitle,
-            body: context.l10n.settingsMcpEmptyMessage,
-          ),
-        if (_error != null) SettingsInlineError(message: _error!),
-      ],
-    );
-  }
-
-  Future<void> _refresh() async {
-    await _loadSshServers();
-    await ref
-        .read(anyworkClientProvider)
-        .directoryCommands
-        .reloadMcpCatalog(_selectedScope);
-  }
-
-  Future<void> _run(Future<void> Function() operation) async {
-    try {
-      setState(() => _error = null);
-      await operation();
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    }
-  }
-
-  Future<void> _openCreateDialog() async {
-    final created = await showDialog<({String id, String rawToml})>(
-      context: context,
-      builder: (context) => const _McpCreateTomlDialog(),
-    );
-    if (created == null || created.id.isEmpty || !mounted) return;
-    await _run(
-      () => ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .createMcpDocument(
-            scope: _selectedScope,
-            id: created.id,
-            rawToml: created.rawToml,
-          ),
-    );
-  }
-
-  Future<void> _openOverrideDialog(McpCatalogEntry entry) async {
-    final template = entry.builtIn
-        ? 'id = "${entry.id}"\nkind = "builtin"\nbuiltin = "${entry.id}"\nenabled = true\n'
-        : 'id = "${entry.id}"\nkind = "server"\ntransport = "${entry.transport ?? 'stdio'}"\ncommand = "${entry.endpointSummary ?? entry.id}"\n';
-    final rawToml = await showDialog<String>(
-      context: context,
-      builder: (context) => _McpEditTomlDialog(
-        title: 'Override ${entry.id}',
-        initialToml: template,
-        fieldKey: ValueKey<String>('mcp-override-toml-${entry.id}'),
-        confirmKey: ValueKey<String>('mcp-override-confirm-${entry.id}'),
-      ),
-    );
-    if (rawToml == null || !mounted) return;
-    await _run(
-      () => ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .createMcpDocument(
-            scope: _selectedScope,
-            id: entry.id,
-            rawToml: rawToml,
-          ),
-    );
-  }
-
-  Future<void> _openEditDialog(
-    McpDocumentRef document, {
-    required String title,
-  }) async {
-    late final McpDocumentContent content;
-    try {
-      setState(() => _error = null);
-      content = await ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .readMcpDocument(document);
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-      return;
-    }
-    if (!mounted) return;
-    final updatedToml = await showDialog<String>(
-      context: context,
-      builder: (context) => _McpEditTomlDialog(
-        title: title,
-        initialToml: content.rawToml,
-        fieldKey: ValueKey<String>('mcp-edit-toml-${document.relativePath}'),
-        confirmKey: ValueKey<String>(
-          'mcp-edit-confirm-${document.relativePath}',
-        ),
-      ),
-    );
-    if (updatedToml == null || !mounted) return;
-    await _run(
-      () => ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .updateMcpDocument(
-            document: document,
-            expectedRevision: content.revision,
-            rawToml: updatedToml,
-          ),
-    );
-  }
-
-  Future<void> _disableInSsh(McpCatalogEntry entry) async {
-    final tombstoneToml = 'id = "${entry.id}"\nkind = "disabled"\n';
-    final existingDoc = entry.document;
-    if (existingDoc != null && existingDoc.scope == _selectedScope) {
-      await _run(() async {
-        final current = await ref
-            .read(anyworkClientProvider)
-            .directoryCommands
-            .readMcpDocument(existingDoc);
-        await ref
-            .read(anyworkClientProvider)
-            .directoryCommands
-            .updateMcpDocument(
-              document: existingDoc,
-              expectedRevision: current.revision,
-              rawToml: tombstoneToml,
-            );
-      });
-      return;
-    }
-    await _run(
-      () => ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .createMcpDocument(
-            scope: _selectedScope,
-            id: entry.id,
-            rawToml: tombstoneToml,
-          ),
-    );
-  }
-
-  Future<void> _deleteDocumentByRef(McpDocumentRef document) async {
-    await _run(() async {
-      final current = await ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .readMcpDocument(document);
-      await ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .deleteMcpDocument(
-            document: document,
-            expectedRevision: current.revision,
-          );
-    });
-  }
-}
-
-class _McpCatalogRow extends StatelessWidget {
-  const _McpCatalogRow({
-    required this.entry,
-    this.onEditToml,
-    this.onOverrideInSsh,
-    this.onDisableInSsh,
-    this.onDeleteOrRestore,
-  });
-
-  final McpCatalogEntry entry;
-  final VoidCallback? onEditToml;
-  final VoidCallback? onOverrideInSsh;
-  final VoidCallback? onDisableInSsh;
-  final VoidCallback? onDeleteOrRestore;
-
-  @override
-  Widget build(BuildContext context) {
-    final hasError =
-        entry.configStatus == McpConfigStatusKind.invalidDocument ||
-        entry.configStatus == McpConfigStatusKind.missingPrereq;
-    return SettingsResourceRow(
-      key: StudioDriverKeys.mcpServerRow(entry.id),
-      title: entry.id,
-      icon: Icons.hub_outlined,
-      actions: [
-        if (onEditToml != null)
-          TextButton(
-            key: ValueKey<String>('mcp-edit-${entry.id}'),
-            onPressed: onEditToml,
-            child: const Text('TOML'),
-          ),
-        if (onOverrideInSsh != null)
-          TextButton(
-            key: ValueKey<String>('mcp-override-${entry.id}'),
-            onPressed: onOverrideInSsh,
-            child: const Text('Override'),
-          ),
-        if (onDisableInSsh != null)
-          TextButton(
-            key: ValueKey<String>('mcp-disable-${entry.id}'),
-            onPressed: onDisableInSsh,
-            child: Text(context.l10n.settingsStateDisabled),
-          ),
-        if (onDeleteOrRestore != null)
-          IconButton(
-            key: ValueKey<String>('mcp-delete-${entry.id}'),
-            tooltip: entry.canRestoreInheritance ? 'Restore Host' : 'Delete',
-            onPressed: onDeleteOrRestore,
-            icon: Icon(
-              entry.canRestoreInheritance
-                  ? Icons.restore_outlined
-                  : Icons.delete_outline,
-              size: 18,
-            ),
-          ),
-      ],
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            if (entry.transport case final transport? when transport.isNotEmpty)
-              SettingsInfoPill(icon: Icons.hub_outlined, label: transport),
-            SettingsInfoPill(
-              icon: Icons.circle_outlined,
-              label: _mcpConfigStatusLabel(context, entry.configStatus),
-            ),
-            SettingsInfoPill(
-              icon: Icons.layers_outlined,
-              label: mcpSourceLabel(entry.effectiveSource),
-            ),
-            if (entry.executionLocation case final location?)
-              SettingsInfoPill(
-                icon: Icons.dns_outlined,
-                label: mcpLocationLabel(location),
-              ),
-          ],
-        ),
-        if (entry.endpointSummary case final summary?
-            when summary.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(
-            summary,
-            style: context.text.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
-        ],
-        if (entry.message case final message? when message.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          StudioDiagnosticText(
-            message,
-            textKey: StudioDriverKeys.mcpServerError(entry.id),
-            copyable: hasError,
-            style: context.text.bodySmall?.copyWith(
-              color: hasError
-                  ? context.colors.error
-                  : context.colors.onSurfaceVariant,
-            ),
-          ),
-        ],
-        const Divider(height: 24),
-      ],
-    );
-  }
-}
-
-String _mcpConfigStatusLabel(
-  BuildContext context,
-  McpConfigStatusKind status,
-) => switch (status) {
-  McpConfigStatusKind.enabled => context.l10n.settingsStateAvailable,
-  McpConfigStatusKind.disabled ||
-  McpConfigStatusKind.shadowedDisable => context.l10n.settingsStateDisabled,
-  McpConfigStatusKind.missingPrereq =>
-    context.l10n.settingsMcpStateMissingCredential,
-  McpConfigStatusKind.invalidDocument => context.l10n.settingsStateUnavailable,
-};
-
-class _McpCreateTomlDialog extends StatefulWidget {
-  const _McpCreateTomlDialog();
-
-  @override
-  State<_McpCreateTomlDialog> createState() => _McpCreateTomlDialogState();
-}
-
-class _McpCreateTomlDialogState extends State<_McpCreateTomlDialog> {
-  final TextEditingController _idController = TextEditingController();
-  final TextEditingController _tomlController = TextEditingController(
-    text: 'id = "example"\nkind = "server"\ntransport = "stdio"\ncommand = "npx"\nargs = ["-y", "@modelcontextprotocol/server-everything"]\n',
-  );
-
-  @override
-  void dispose() {
-    _idController.dispose();
-    _tomlController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('New MCP TOML'),
-      content: SizedBox(
-        width: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const ValueKey<String>('mcp-create-id-input'),
-              controller: _idController,
-              decoration: const InputDecoration(
-                labelText: 'Server ID',
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey<String>('mcp-create-toml-input'),
-              controller: _tomlController,
-              maxLines: 10,
-              decoration: const InputDecoration(
-                labelText: 'TOML',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(context.l10n.settingsCancel),
-        ),
-        FilledButton(
-          key: const ValueKey<String>('mcp-create-confirm'),
-          onPressed: () => Navigator.of(
-            context,
-          ).pop((id: _idController.text.trim(), rawToml: _tomlController.text)),
-          child: const Text('Save'),
-        ),
-      ],
-    );
-  }
-}
-
-class _McpEditTomlDialog extends StatefulWidget {
-  const _McpEditTomlDialog({
-    required this.title,
-    required this.initialToml,
-    required this.fieldKey,
-    required this.confirmKey,
-  });
-
-  final String title;
-  final String initialToml;
-  final Key fieldKey;
-  final Key confirmKey;
-
-  @override
-  State<_McpEditTomlDialog> createState() => _McpEditTomlDialogState();
-}
-
-class _McpEditTomlDialogState extends State<_McpEditTomlDialog> {
-  late final TextEditingController _tomlController = TextEditingController(
-    text: widget.initialToml,
-  );
-
-  @override
-  void dispose() {
-    _tomlController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(widget.title),
-      content: SizedBox(
-        width: 520,
-        child: TextField(
-          key: widget.fieldKey,
-          controller: _tomlController,
-          maxLines: 12,
-          decoration: const InputDecoration(
-            labelText: 'TOML',
-            border: OutlineInputBorder(),
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(context.l10n.settingsCancel),
-        ),
-        FilledButton(
-          key: widget.confirmKey,
-          onPressed: () => Navigator.of(context).pop(_tomlController.text),
-          child: const Text('Save'),
-        ),
-      ],
+            )
+          : null,
+      aliases: _sshServers.map((s) => s.alias).toList(),
+      busy: _busy,
+      error: _error,
+      detection: _detection,
+      detecting: _detecting,
+      onScope: (scope) => setState(() {
+        _selectedScope = scope;
+        _error = null;
+      }),
+      onRefresh: () => _run(() async {
+        await _loadSshServers();
+        if (mounted) await _commands.reloadMcpCatalog(_selectedScope);
+      }),
+      onAdd: () => _run(() => _edit()),
+      onRepair: (document) => _run(() => _edit(repair: document)),
+      onDelete: (document, id, restore) =>
+          _run(() => _delete(document, id, restore: restore)),
+      onDetect: () => _detect(),
+      onChoose: () => _run(() async {
+        final path = await ref.read(executablePathPickerProvider)();
+        if (path != null && mounted) {
+          await _detect(command: path);
+        }
+      }),
+      onToggle: (entry, value) => _run(() => _toggle(entry, value)),
+      onEdit: (entry, override) =>
+          _run(() => _edit(entry: entry, override: override)),
+      onDisable: (entry) => _run(() => _disableHere(entry)),
     );
   }
 }

@@ -432,6 +432,10 @@ impl StudioThreadFactory {
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_mcp", "starting");
             tools = tools.with_mcp(
                 self.prepare_thread_mcp(ThreadMcpPreparation {
+                    allow_computer_use: !self.services.non_interactive
+                        && thread_id == root_thread_id
+                        && config.runtime.tool_capabilities.ask_user
+                        && remote.is_none(),
                     thread_id,
                     lifetime,
                     project,

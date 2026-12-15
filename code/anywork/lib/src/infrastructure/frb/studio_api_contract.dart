@@ -2155,6 +2155,91 @@ class FrbStudioTransport
   }
 
   @override
+  Future<ComputerUseDetection> detectComputerUse({
+    String? command,
+    required bool automatic,
+  }) async {
+    await _ensureReady();
+    final value = await _bridgeCall(
+      () => frb.detectComputerUse(command: command, automatic: automatic),
+    );
+    return switch (value) {
+      frb.BridgeComputerUseDetection_Unsupported() =>
+        const ComputerUseDetection(ComputerUseStatus.unsupported),
+      frb.BridgeComputerUseDetection_NotFound() => const ComputerUseDetection(
+        ComputerUseStatus.notFound,
+      ),
+      frb.BridgeComputerUseDetection_Disabled() => const ComputerUseDetection(
+        ComputerUseStatus.disabled,
+      ),
+      frb.BridgeComputerUseDetection_Configured(
+        :final command,
+        :final version,
+      ) =>
+        ComputerUseDetection(
+          ComputerUseStatus.configured,
+          command: command,
+          version: version,
+        ),
+    };
+  }
+
+  @override
+  Future<McpDraft> mcpDocumentDraft(
+    McpScope scope,
+    String source, {
+    McpForm? edit,
+  }) async {
+    await _ensureReady();
+    final draft = await _bridgeCall(
+      () => frb.mcpDocumentDraft(
+        scope: _mcpScopeToFrb(scope),
+        source: source,
+        edit: edit == null
+            ? null
+            : frb.BridgeMcpForm(
+                id: edit.id,
+                kind: edit.kind,
+                enabled: edit.enabled,
+                required_: edit.required,
+                transport: edit.transport,
+                endpoint: edit.endpoint,
+                args: edit.args,
+                variables: edit.variables,
+                cwd: edit.cwd,
+                bearerTokenEnvVar: edit.bearerTokenEnvVar,
+                startupMode: edit.startupMode,
+                startupTimeout: edit.startupTimeout,
+                toolTimeout: edit.toolTimeout,
+                enabledTools: edit.enabledTools,
+                disabledTools: edit.disabledTools,
+              ),
+      ),
+    );
+    final form = draft.form;
+    return McpDraft(
+      source: draft.source,
+      form: McpForm(
+        id: form.id,
+        kind: form.kind,
+        enabled: form.enabled,
+        required: form.required_,
+        transport: form.transport,
+        endpoint: form.endpoint,
+        args: form.args,
+        variables: form.variables,
+        cwd: form.cwd,
+        bearerTokenEnvVar: form.bearerTokenEnvVar,
+        startupMode: form.startupMode,
+        startupTimeout: form.startupTimeout,
+        toolTimeout: form.toolTimeout,
+        enabledTools: form.enabledTools,
+        disabledTools: form.disabledTools,
+      ),
+    );
+  }
+
+  @override
   Future<McpCatalogSnapshot> readMcpCatalog(McpScope scope) async {
     await _ensureReady();
     return _mcpCatalogFromFrb(

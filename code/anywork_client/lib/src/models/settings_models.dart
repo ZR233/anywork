@@ -520,3 +520,74 @@ class DeepSeekWebSearchSettingsView {
     );
   }
 }
+
+enum ComputerUseStatus { unsupported, notFound, disabled, configured, failed }
+
+class ComputerUseDetection {
+  const ComputerUseDetection(
+    this.status, {
+    this.command,
+    this.version,
+    this.error,
+  });
+  final ComputerUseStatus status;
+  final String? command, version, error;
+}
+
+class McpDraft {
+  const McpDraft({required this.source, required this.form});
+  final String source;
+  final McpForm form;
+}
+
+class McpForm {
+  const McpForm({
+    this.id = '',
+    this.kind = 'server',
+    this.enabled = true,
+    this.required = false,
+    this.transport = 'stdio',
+    this.endpoint = '',
+    this.args = const [],
+    this.variables = const {},
+    this.cwd,
+    this.bearerTokenEnvVar,
+    this.startupMode = 'auto',
+    this.startupTimeout,
+    this.toolTimeout,
+    this.enabledTools,
+    this.disabledTools = const [],
+  });
+  final String id;
+  final String kind;
+  final bool enabled;
+  final bool required;
+  final String transport;
+  final String endpoint;
+  final List<String> args;
+  final Map<String, String> variables;
+  final String? cwd;
+  final String? bearerTokenEnvVar;
+  final String startupMode;
+  final String? startupTimeout;
+  final String? toolTimeout;
+  final List<String>? enabledTools;
+  final List<String> disabledTools;
+  McpForm withEnabled(bool enabled) => McpForm(
+    id: id,
+    kind: kind,
+    enabled: enabled,
+    required: required,
+    transport: transport,
+    endpoint: endpoint,
+    args: args,
+    variables: variables,
+    cwd: cwd,
+    bearerTokenEnvVar: bearerTokenEnvVar,
+    startupMode: startupMode,
+    startupTimeout: startupTimeout,
+    toolTimeout: toolTimeout,
+    enabledTools: enabledTools,
+    disabledTools: disabledTools,
+  );
+}

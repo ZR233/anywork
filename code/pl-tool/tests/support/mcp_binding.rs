@@ -496,3 +496,131 @@ async fn independent_resource_tools_execute_only_on_frozen_resource_assignments(
     );
     Ok(())
 }
+
+/// Exercise the stdio peer, frozen lease, live Thread, Lua and both protocol
+/// directions. This peer never connects to a real display.
+#[tokio::test]
+async fn computer_use_decisions_resume_one_call_and_return_unabridged_text() -> anyhow::Result<()> {
+    use any_agent::context::OpaquePayload;
+    use any_agent::thread::interactions::{InteractionResolution, InteractionResponse};
+    use pl_tool::mcp::config::{McpServerSourceKind, McpServerStartupMode};
+    let root = tempfile::tempdir()?;
+    let script = stdio::write_python_mcp_server(
+        root.path(),
+        "peer.py",
+        r#"import json,os,sys
+def send(**msg):
+    print(json.dumps(dict(jsonrpc="2.0",**msg)),flush=True)
+def ask(i,labels):
+    send(id=i,method="elicitation/create",params=dict(message="Consent "+str(i),requestedSchema={
+      "type":"object","properties":{"decision":{"title":"Decision","type":"string","enum":labels}},"required":["decision"]}))
+    reply=json.loads(sys.stdin.readline())
+    assert reply["id"]==i, reply
+    return reply["result"]
+assert os.path.samefile(os.getcwd(),os.environ["DSH_CUA_WORKSPACE"])
+assert os.path.samefile(os.path.dirname(os.getcwd()),os.environ["DSH_HOME"])
+for line in sys.stdin:
+    req=json.loads(line)
+    method=req.get("method")
+    if method=="initialize":
+        assert "form" in req["params"]["capabilities"]["elicitation"]
+        send(id=req["id"],result=dict(protocolVersion="2025-11-25",capabilities={"tools":{}},serverInfo=dict(name="dsh_cua",version="1")))
+    elif method=="tools/list":
+        assert ask(31,["Reject","Accept"])["action"]=="decline"
+        send(id=req["id"],result={"tools":[dict(name=name,inputSchema=dict(type="object",description="desktop")) for name in ("cua_run_code","cua_get_api_reference","cua_reset")]})
+    elif method=="tools/call":
+        with open(os.environ["MARKER"],"a") as f: f.write("invoked\n")
+        for i,chosen in [(32,"This session"),(33,"Reject")]:
+            answer=ask(i,["Reject","This session"])
+            assert answer["action"]=="accept" and answer["content"]==dict(decision=chosen),answer
+        send(id=req["id"],result={"content":[{"type":"text","text":"x"*16000},{"type":"text","text":"END"}]})
+"#,
+    );
+    let marker = root.path().join("calls");
+    let mut config = stdio::stdio_effective_config(
+        "dsh_cua",
+        &script,
+        vec![],
+        BTreeMap::from([("MARKER".into(), marker.to_string_lossy().into_owned())]),
+        None,
+        pl_tool::mcp::McpExecutionContext::Host,
+    );
+    config.source_kind = McpServerSourceKind::ComputerUse;
+    config.config.startup_mode = McpServerStartupMode::Initialize;
+    let runtime = McpRuntime::new(McpConnector::default()).handle();
+    runtime
+        .reconcile(BTreeMap::from([("dsh_cua".into(), config)]))
+        .await?;
+    let lease = published(&runtime, "desktop").await?;
+    let name = lease
+        .tools()
+        .iter()
+        .find(|t| t.raw_name == "cua_run_code")
+        .unwrap()
+        .exposed_name
+        .clone();
+    let tool = ThreadMcpTool::new(lease, &name, Arc::new(FailedArchive))?;
+    let declaration = prepare_registration(
+        "desktop.test",
+        tool.definition(),
+        ToolCallPolicy::DirectOnly,
+    )?;
+    let code = format!(
+        r#"local ok=pcall(mcp.call,{name:?},"{{}}","bad"); assert(not ok); local s=mcp.call({name:?},"{{}}","text"); assert(#s==16004); return s:sub(-3)"#
+    );
+    let thread = AgentHost::start(
+        "live-consent".into(),
+        DynModelSession::new(binding_host::Calls {
+            calls: [(pl_tool::lua::TOOL_RUN_CODE.into(), code)].into(),
+            requests: Default::default(),
+        }),
+    )?;
+    thread
+        .register_tools(binding_host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [tool.registration(declaration)],
+        ))
+        .await?;
+    let mut snapshots = thread.subscribe();
+    let answer = async {
+        let mut previous = String::new();
+        for (i, decision) in [(32, "This session"), (33, "Reject")] {
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                let Some(record) = snapshot
+                    .interactions
+                    .values()
+                    .find(|r| r.request.id != previous)
+                else {
+                    continue;
+                };
+                assert!(
+                    record
+                        .request
+                        .payload
+                        .content()
+                        .contains(&format!("Consent {i}"))
+                );
+                previous = record.request.id.clone();
+                thread.resolve_interaction(InteractionResolution {
+                    id:previous.clone(),expected_revision:record.revision,continuation:None,mutations:vec![],
+                    response:InteractionResponse{context:vec![],payload:OpaquePayload::new("pl.studio.user-answer",1,
+                        serde_json::json!({"answers":{"mcp_decision":{"answers":[decision]}}}).to_string())?},
+                }).await?;
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let (turn, answered) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(thread.run_turn(binding_host::turn("desktop")), answer)
+    })
+    .await?;
+    answered?;
+    turn?;
+    assert_model_completion(&thread, "END");
+    assert_eq!(std::fs::read_to_string(marker)?, "invoked\n");
+    thread.close().await?;
+    runtime.shutdown().await?;
+    Ok(())
+}

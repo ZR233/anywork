@@ -49,8 +49,23 @@ StartedService startedMcpService(ThreadMcpServerState server) => StartedService(
 String? startedMcpServiceDetail(BuildContext context, StartedService service) {
   final count = service.toolCount;
   final parts = <String>[
-    ?service.source,
-    ?service.location,
+    if (service.source case final source?)
+      switch (source) {
+        'builtin' => context.l10n.mcpBuiltin,
+        'inherited' || 'inherited builtin' => context.l10n.mcpInherited,
+        'host' => context.l10n.mcpCustom,
+        'ssh override' || 'ssh builtin' => 'SSH',
+        _ => source,
+      },
+    if (service.location case final location?)
+      switch (location) {
+        'host-local' => context.l10n.mcpHost,
+        'host-http' => 'HTTP',
+        _ =>
+          location
+              .replaceFirst('ssh-http:', 'HTTP · ')
+              .replaceFirst('ssh:', ''),
+      },
     if (count != null) context.l10n.statusMcpToolCount(count),
   ];
   return parts.isEmpty ? null : parts.join(' · ');
@@ -142,8 +157,12 @@ class StartedMcpSection extends StatelessWidget {
       for (final server in services)
         StartedServiceRow(
           key: StudioDriverKeys.mcpServerRow(server.id),
-          icon: Icons.hub_outlined,
-          name: server.name,
+          icon: server.id == 'dsh_cua' && server.source == 'builtin'
+              ? Icons.desktop_windows_outlined
+              : Icons.hub_outlined,
+          name: server.id == 'dsh_cua' && server.source == 'builtin'
+              ? context.l10n.mcpComputer
+              : server.name,
           detail: startedMcpServiceDetail(context, server),
           status: server.status,
           diagnostic: errors[mcpReconnectKey(server.id)] ?? server.diagnostic,

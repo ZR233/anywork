@@ -204,3 +204,44 @@ impl BuiltinMcpServerDefinition {
         }
     }
 }
+
+pub use pl_tool::mcp::config::{COMPUTER_USE_ID, COMPUTER_USE_TOOLS};
+
+/// Only a managed Host document can opt into desktop consent. A server with the same
+/// name, command or advertised tools never acquires this privilege.
+pub fn computer_use_config(
+    command: String,
+    enabled: bool,
+    version: &str,
+) -> EffectiveMcpServerConfig {
+    EffectiveMcpServerConfig {
+        id: COMPUTER_USE_ID.into(),
+        config: McpServerConfig {
+            enabled,
+            command: Some(command),
+            args: vec!["--profile".into(), "cua-mcp".into()],
+            startup_mode: McpServerStartupMode::Initialize,
+            startup_timeout_secs: Some(120),
+            tool_timeout_secs: Some(600),
+            enabled_tools: Some(COMPUTER_USE_TOOLS.map(String::from).into()),
+            env: BTreeMap::from([
+                ("DSH_CUA_CONSENT".into(), "elicit".into()),
+                ("DSH_PERMISSION_MODE".into(), "workspace-write".into()),
+            ]),
+            ..Default::default()
+        },
+        source_kind: McpServerSourceKind::ComputerUse,
+        source_label: "DeepSeek Computer Use".into(),
+        source_detail: Some(version.into()),
+        status_kind: if enabled {
+            McpServerStatusKind::Enabled
+        } else {
+            McpServerStatusKind::Disabled
+        },
+        status_message: Some(version.into()),
+        mutation_policy: McpServerMutationPolicy::LockedIdentity,
+        bearer_token: None,
+        tool_effect: Some(ToolEffect::Process),
+        execution_context: McpExecutionContext::Host,
+    }
+}

@@ -402,3 +402,35 @@ impl From<BridgeReconnectThreadMcpInput> for pl_studio_runtime::ReconnectThreadM
         }
     }
 }
+
+#[derive(Debug, Clone)]
+pub enum BridgeComputerUseDetection {
+    Unsupported,
+    NotFound,
+    Disabled,
+    Configured { command: String, version: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct BridgeMcpForm {
+    pub id: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub required: bool,
+    pub transport: String,
+    pub endpoint: String,
+    pub args: Vec<String>,
+    pub variables: std::collections::HashMap<String, String>,
+    pub cwd: Option<String>,
+    pub bearer_token_env_var: Option<String>,
+    pub startup_mode: String,
+    pub startup_timeout: Option<String>,
+    pub tool_timeout: Option<String>,
+    pub enabled_tools: Option<Vec<String>>,
+    pub disabled_tools: Vec<String>,
+}
+
+pub struct BridgeMcpDraft {
+    pub source: String,
+    pub form: BridgeMcpForm,
+}

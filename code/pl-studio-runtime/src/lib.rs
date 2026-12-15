@@ -45,6 +45,7 @@ pub use instruction::{
     AcpHostToolSlot, BackendKind, BuiltinRoleKey, ExplicitBaseOverride, InstructionCapabilities,
     InstructionCatalog, InstructionDocument, RoleGuidanceSlot, StandalonePurpose,
 };
+pub use studio::ComputerUseDetection;
 pub use studio::HostAttachmentAuthorization;
 pub use studio::StudioPaths;
 pub use studio::accounts;

@@ -364,6 +364,7 @@ impl RuntimeWorker {
                     server_id,
                     raw_name,
                     arguments,
+                    interaction,
                     cancellation,
                     reply,
                 } => {
@@ -374,7 +375,14 @@ impl RuntimeWorker {
                     if reply.is_closed() {
                         continue;
                     }
-                    self.spawn_tool_call(generation, server_id, raw_name, arguments, cancellation, reply);
+                    self.spawn_tool_call(
+                        generation,
+                        server_id,
+                        raw_name,
+                        arguments,
+                        (interaction.map(|tasks| *tasks), cancellation),
+                        reply,
+                    );
                 }
                 RuntimeCommand::ResourceQuery {
                     generation,

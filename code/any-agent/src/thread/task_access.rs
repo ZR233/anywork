@@ -248,6 +248,34 @@ pub struct NestedToolDeclaration {
     pub execution: crate::tool::opaque::ExecutionMode,
 }
 impl TaskAccess {
+    /// Ask while the invocation is running, without completing or replaying it.
+    /// Dropping this future withdraws the pending request.
+    ///
+    /// # Errors
+    /// The caller must still be running with the interaction capability.
+    pub async fn interact(
+        &self,
+        payload: OpaquePayload,
+    ) -> Result<interactions::InteractionResponse, ThreadError> {
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let cancellation = self.cancellation.child_token();
+        let _withdraw = cancellation.clone().drop_guard();
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::LiveInteraction {
+                caller: self.caller.clone(),
+                authority: self.executor.clone(),
+                payload,
+                cancellation,
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        let answer = response.await.map_err(|_| ThreadError::Closed)??;
+        self.validate_execution().await?;
+        Ok(answer)
+    }
+
     /// Owner-assigned identity of the invocation holding this capability.
     /// Reading it neither creates a task nor grants additional control permission.
     pub fn current_task_id(&self) -> &str {

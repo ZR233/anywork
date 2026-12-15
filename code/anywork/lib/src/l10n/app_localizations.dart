@@ -101,6 +101,300 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @mcpAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add server'**
+  String get mcpAdd;
+
+  /// No description provided for @mcpSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search servers'**
+  String get mcpSearch;
+
+  /// No description provided for @mcpNoResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching servers'**
+  String get mcpNoResults;
+
+  /// No description provided for @mcpHost.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer'**
+  String get mcpHost;
+
+  /// No description provided for @mcpLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Local command'**
+  String get mcpLocal;
+
+  /// No description provided for @mcpRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTP address'**
+  String get mcpRemote;
+
+  /// No description provided for @mcpBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get mcpBuiltin;
+
+  /// No description provided for @mcpCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get mcpCustom;
+
+  /// No description provided for @mcpOverride.
+  ///
+  /// In en, this message translates to:
+  /// **'Override for SSH'**
+  String get mcpOverride;
+
+  /// No description provided for @mcpInherited.
+  ///
+  /// In en, this message translates to:
+  /// **'From this computer'**
+  String get mcpInherited;
+
+  /// No description provided for @mcpRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore inheritance'**
+  String get mcpRestore;
+
+  /// No description provided for @mcpDisableHere.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable here'**
+  String get mcpDisableHere;
+
+  /// No description provided for @mcpDisabledHere.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled here'**
+  String get mcpDisabledHere;
+
+  /// No description provided for @mcpDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get mcpDelete;
+
+  /// No description provided for @mcpDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this MCP configuration?'**
+  String get mcpDeleteTitle;
+
+  /// No description provided for @mcpRestoreTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove the override and use this computer’s configuration?'**
+  String get mcpRestoreTitle;
+
+  /// No description provided for @mcpEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit server'**
+  String get mcpEdit;
+
+  /// No description provided for @mcpForm.
+  ///
+  /// In en, this message translates to:
+  /// **'Form'**
+  String get mcpForm;
+
+  /// No description provided for @mcpId.
+  ///
+  /// In en, this message translates to:
+  /// **'Server ID'**
+  String get mcpId;
+
+  /// No description provided for @mcpCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Command or executable path'**
+  String get mcpCommand;
+
+  /// No description provided for @mcpArgs.
+  ///
+  /// In en, this message translates to:
+  /// **'Arguments, one per line'**
+  String get mcpArgs;
+
+  /// No description provided for @mcpAdvanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced'**
+  String get mcpAdvanced;
+
+  /// No description provided for @mcpEnv.
+  ///
+  /// In en, this message translates to:
+  /// **'Environment variables, one NAME=value per line'**
+  String get mcpEnv;
+
+  /// No description provided for @mcpHeaders.
+  ///
+  /// In en, this message translates to:
+  /// **'Headers, one Name=value per line'**
+  String get mcpHeaders;
+
+  /// No description provided for @mcpToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Token environment variable'**
+  String get mcpToken;
+
+  /// No description provided for @mcpCwd.
+  ///
+  /// In en, this message translates to:
+  /// **'Working directory'**
+  String get mcpCwd;
+
+  /// No description provided for @mcpStartup.
+  ///
+  /// In en, this message translates to:
+  /// **'Startup mode'**
+  String get mcpStartup;
+
+  /// No description provided for @mcpStartupTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Startup timeout (s)'**
+  String get mcpStartupTimeout;
+
+  /// No description provided for @mcpToolTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Tool timeout (s)'**
+  String get mcpToolTimeout;
+
+  /// No description provided for @mcpAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed tools, one per line'**
+  String get mcpAllow;
+
+  /// No description provided for @mcpLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Only allow listed tools'**
+  String get mcpLimit;
+
+  /// No description provided for @mcpBlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked tools, one per line'**
+  String get mcpBlock;
+
+  /// No description provided for @mcpRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Require at session startup'**
+  String get mcpRequired;
+
+  /// No description provided for @mcpEnable.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable server'**
+  String get mcpEnable;
+
+  /// No description provided for @mcpInvalidPair.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a different name for each Name=value pair.'**
+  String get mcpInvalidPair;
+
+  /// No description provided for @mcpInvalidNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a positive whole number.'**
+  String get mcpInvalidNumber;
+
+  /// No description provided for @mcpComputer.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use'**
+  String get mcpComputer;
+
+  /// No description provided for @mcpComputerDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'DeepSeek Harness can inspect apps and control the keyboard and pointer. You choose what to allow when prompted.'**
+  String get mcpComputerDetail;
+
+  /// No description provided for @mcpComputerHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Install DeepSeek Harness on Windows or macOS.'**
+  String get mcpComputerHint;
+
+  /// No description provided for @mcpUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires Windows or macOS'**
+  String get mcpUnsupported;
+
+  /// No description provided for @mcpNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'DeepSeek Harness not found'**
+  String get mcpNotFound;
+
+  /// No description provided for @mcpDetect.
+  ///
+  /// In en, this message translates to:
+  /// **'Detect again'**
+  String get mcpDetect;
+
+  /// No description provided for @mcpDetecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking DeepSeek Harness…'**
+  String get mcpDetecting;
+
+  /// No description provided for @mcpChoose.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose dsh…'**
+  String get mcpChoose;
+
+  /// No description provided for @mcpMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup needed'**
+  String get mcpMissing;
+
+  /// No description provided for @mcpInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid configuration'**
+  String get mcpInvalid;
+
+  /// No description provided for @mcpRepair.
+  ///
+  /// In en, this message translates to:
+  /// **'Repair'**
+  String get mcpRepair;
+
+  /// No description provided for @mcpMore.
+  ///
+  /// In en, this message translates to:
+  /// **'More actions'**
+  String get mcpMore;
+
+  /// No description provided for @mcpFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection failed'**
+  String get mcpFailed;
+
   /// No description provided for @networkDrive.
   ///
   /// In en, this message translates to:

@@ -1578,7 +1578,8 @@ fn build_scoped_entry_and_server(
                 can_disable_in_ssh: matches!(scope, McpScope::Ssh { .. })
                     && (inherited_from_host || host_has_id),
                 can_restore_inheritance: matches!(scope, McpScope::Ssh { .. })
-                    && overridden_in_scope,
+                    && overridden_in_scope
+                    && host_has_id,
                 message: status_message,
             };
             let scoped = ScopedEffectiveMcpServer {
@@ -1592,22 +1593,35 @@ fn build_scoped_entry_and_server(
             };
             Ok(Some((entry, scoped)))
         }
-        McpFileSpecV1::Builtin {
-            enabled,
-            required,
-            builtin_id,
-            cwd,
-        } => {
-            let effective = build_builtin_effective_config(
-                builtin_id,
-                *enabled,
-                *required,
-                cwd.clone(),
-                models,
-            )
-            .ok_or_else(|| {
-                PureError::ConfigError(format!("unknown built-in MCP server '{builtin_id}'"))
-            })?;
+        spec => {
+            let effective = match spec {
+                McpFileSpecV1::ComputerUse {
+                    command,
+                    enabled,
+                    version,
+                } => {
+                    if !matches!(scope, McpScope::Host) {
+                        return Ok(None);
+                    }
+                    super::mcp::computer_use_config(command.clone(), *enabled, version)
+                }
+                McpFileSpecV1::Builtin {
+                    enabled,
+                    required,
+                    builtin_id,
+                    cwd,
+                } => build_builtin_effective_config(
+                    builtin_id,
+                    *enabled,
+                    *required,
+                    cwd.clone(),
+                    models,
+                )
+                .ok_or_else(|| {
+                    PureError::ConfigError(format!("unknown built-in MCP server '{builtin_id}'"))
+                })?,
+                _ => unreachable!("ordinary servers and tombstones handled above"),
+            };
             let effective_source = match (scope, inherited_from_host) {
                 (McpScope::Host, _) => McpEffectiveSource::HostBuiltin,
                 (McpScope::Ssh { .. }, true) => McpEffectiveSource::InheritedHostBuiltin,
@@ -1649,7 +1663,8 @@ fn build_scoped_entry_and_server(
                 can_override_in_ssh: matches!(scope, McpScope::Ssh { .. }) && inherited_from_host,
                 can_disable_in_ssh: matches!(scope, McpScope::Ssh { .. }),
                 can_restore_inheritance: matches!(scope, McpScope::Ssh { .. })
-                    && overridden_in_scope,
+                    && overridden_in_scope
+                    && host_has_id,
                 message,
             };
             let scoped = ScopedEffectiveMcpServer {

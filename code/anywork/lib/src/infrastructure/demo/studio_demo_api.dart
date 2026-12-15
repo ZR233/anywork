@@ -1303,8 +1303,7 @@ class DemoStudioTransport extends StudioTransport
     ): (
       id: 'dart',
       revision: 1,
-      rawToml:
-          'id = "dart"\nkind = "builtin"\nbuiltin = "dart"\nenabled = true\n',
+      rawToml: 'schema_version = 1\nid = "dart"\nkind = "server"\ntransport = "stdio"\ncommand = "dart"\nargs = ["mcp-server"]\nenabled = true\n',
     ),
   };
   final Map<String, int> _threadMcpGenerations = {};
@@ -6244,6 +6243,36 @@ class DemoStudioTransport extends StudioTransport
   }
 
   @override
+  Future<ComputerUseDetection> detectComputerUse({
+    String? command,
+    required bool automatic,
+  }) async => const ComputerUseDetection(ComputerUseStatus.notFound);
+
+  // The demo only round-trips drafts it created. TOML validation belongs to Rust.
+  final _demoForms = <String, McpForm>{};
+  @override
+  Future<McpDraft> mcpDocumentDraft(
+    McpScope scope,
+    String source, {
+    McpForm? edit,
+  }) async {
+    if (edit != null) {
+      final raw =
+          'schema_version = 1\nid = "${edit.id}"\nkind = "${edit.kind}"\n'
+          '${edit.kind == "disabled" ? "" : 'enabled = ${edit.enabled}\ntransport = "${edit.transport}"\n${edit.transport == "stdio" ? "command" : "url"} = "${edit.endpoint}"\n'}';
+      _demoForms[raw] = edit;
+      return McpDraft(source: raw, form: edit);
+    }
+    final form =
+        _demoForms[source] ??
+        (source.contains('id = "dart"')
+            ? const McpForm(id: 'dart', endpoint: 'dart', args: ['mcp-server'])
+            : null);
+    if (form == null) throw const FormatException('Unknown demo document');
+    return McpDraft(source: source, form: form);
+  }
+
+  @override
   Future<McpCatalogSnapshot> readMcpCatalog(McpScope scope) async =>
       _demoMcpCatalog(scope);
 
@@ -6881,9 +6910,11 @@ class DemoStudioTransport extends StudioTransport
           builtIn: builtIn,
           inheritedFromHost: false,
           overriddenInScope: scope is SshMcpScope,
-          canOverrideInSsh: scope is SshMcpScope,
-          canDisableInSsh: scope is SshMcpScope && !disabled,
-          canRestoreInheritance: scope is SshMcpScope,
+          canRestoreInheritance:
+              scope is SshMcpScope &&
+              _mcpDocuments.entries.any(
+                (doc) => doc.value.id == id && doc.key.scope is HostMcpScope,
+              ),
         ),
       );
     }

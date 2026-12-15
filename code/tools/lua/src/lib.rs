@@ -120,6 +120,15 @@ pub trait ToolHost: Send + Sync + 'static {
         arguments: String,
     ) -> impl Future<Output = Result<Option<serde_json::Value>, CallFailure>> + Send;
 
+    /// Request original MCP text blocks without changing structured result semantics.
+    fn call_mcp_text(
+        &self,
+        _name: String,
+        _arguments: String,
+    ) -> impl Future<Output = Result<Option<serde_json::Value>, CallFailure>> + Send {
+        std::future::ready(Err("MCP text output is unavailable on this host".into()))
+    }
+
     /// Publishes accepted print output without waiting for a host observer.
     fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
         None
@@ -263,7 +272,7 @@ For scripts, multiline commands or escapes, put the entire shell command in args
 
 Named raw arguments: enable with --! args=raw in the leading directives. After the Lua code, place --! arg NAME on its own line at column 1, followed by raw text. Access the text as args.NAME without Lua quoting or escaping. Names must be distinct ASCII Lua identifiers, not keywords; do not add trailing spaces. A separator consumes the preceding line break; add a blank line if that argument must end with a newline. The last argument extends to EOF. In argument text, add one backslash before a literal --! arg separator line (or before its existing leading backslashes). Arguments are strings; use json.encode/decode for dynamic JSON.
 
-The host provides tools, proc, json and mcp without require. Use mcp.call(name, json_text) for external MCP bindings, with json.encode for dynamic inputs and json.decode to read a non-nil result.
+The host provides tools, proc, json and mcp without require. Use mcp.call(name, json_text) for external MCP bindings, with json.encode for dynamic inputs and json.decode to read a non-nil structured result. Use mcp.call(name, json_text, "text") for the original text blocks joined with newlines (nil when absent). Images are retained in both modes.
 Use authorized tools for file and shell operations; the Lua VM has no io or os library. tools.exec returns a PID. With proc.wait and proc.ps, check status first: code is available on normal exit and signal when a terminating signal was observed. Absent optional fields are Lua nil; explicit JSON null (such as from json.decode or external tools) is the truthy userdata json.null, so check v == nil or v == json.null instead of relying only on `if not v` when JSON null is possible. A proc.wait observation timeout returns timedOut=true and does not stop the process.
 For parallel commands: local results = parallel({{function() return proc.wait(tools.exec{{command="cat a.txt"}}) end, function() return proc.wait(tools.exec{{command="cat b.txt"}}) end}}). Use results[1].stdout and results[2].stdout in the original order. Select the last 500 bytes with string.sub(r.stdout, -500) on ASCII output. Lua has no Python slice syntax. Use print or return for selected output. Multiple return values form an array with nil slots preserved as null. pcall can catch errors and expose observed output.
 For stdin, start the process with tools.exec{{command=..., interactive=true}}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
@@ -451,11 +460,12 @@ async fn run<H: ToolHost>(
             if is_mcp {
                 mcp_names.insert(binding.name.clone());
             }
-            let callback = lua.create_async_function(move |lua, value: Value| {
+            let callback = lua.create_async_function(move |lua, (value, text): (Value,Option<bool>)| {
                 let host = host.clone(); let gate = gate.clone(); let name = name.clone();
                 let permits = permits.clone(); let admission = admission.clone();
                 let forwarding = forwarding.clone();
                 async move {
+                    let text = kind == BindingKind::McpJson && text == Some(true);
                     let arguments = match kind {
                         BindingKind::JsonValue => {
                             let value = lua_to_json(value, raw)?;
@@ -490,19 +500,22 @@ async fn run<H: ToolHost>(
                     };
                     let _permit = permits.acquire().await.map_err(mlua::Error::external)?;
                     let index = forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).begin();
+                    let invoke = async {
+                        if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
+                        else if text { host.call_mcp_text(name.clone(), arguments).await }
+                        else { host.call(name.clone(), arguments).await }
+                    };
                     let result = if binding.parallel {
                         let _guard = gate.read().await;
-                        if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
-                        else { host.call(name.clone(), arguments).await }
+                        invoke.await
                     } else {
                         let _guard = gate.write().await;
-                        if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
-                        else { host.call(name.clone(), arguments).await }
+                        invoke.await
                     };
                     match result {
                         Ok(value) => {
                             let (lua_value, lua_view) = match value {
-                                Some(value) if kind == BindingKind::McpJson => {
+                                Some(value) if kind == BindingKind::McpJson && !text => {
                                     let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
                                     (Value::String(lua.create_string(&raw)?), Some(serde_json::Value::String(raw)))
                                 }
@@ -512,14 +525,14 @@ async fn run<H: ToolHost>(
                                 None => (Value::Nil, None),
                             };
                             if let Some(index) = index {
-                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, lua_view);
+                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, if text {None} else {lua_view});
                             }
                             Ok((true, lua_value))
                         }
                         Err(mut error) => {
                             let report =
                                 diagnostic::host_failure(&name, error.diagnostic.clone(), raw);
-                            if kind == BindingKind::McpJson && let Some(output) = &mut error.output {
+                            if kind == BindingKind::McpJson && !text && let Some(output) = &mut error.output {
                                 let raw = serde_json::to_string(output).map_err(mlua::Error::external)?;
                                 *output = serde_json::Value::String(raw);
                             }
@@ -564,7 +577,7 @@ async fn run<H: ToolHost>(
         })?)?;
         let mcp_wrap: Function = lua.load(
             r#"return function(handlers, native)
-                return function(name, payload)
+                return function(name, payload, mode)
                     if type(name) ~= "string" then
                         error("mcp.call requires a string tool name", 0)
                     end
@@ -578,7 +591,10 @@ async fn run<H: ToolHost>(
                     if type(payload) ~= "string" then
                         error("mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)", 0)
                     end
-                    local ok, value = fn(payload)
+                    if mode ~= nil and mode ~= "text" then
+                        error('mcp.call output mode must be "text" or omitted', 0)
+                    end
+                    local ok, value = fn(payload, mode == "text")
                     if not ok then error(value, 0) end
                     return value
                 end

@@ -8,6 +8,9 @@ use pl_agent_tool::typed::TypedTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+pub const MCP_DECISION_FORMAT: &str = "pl.tool.mcp-decision";
+pub const MCP_DECISION_ID: &str = "mcp_decision";
+
 pub const AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID: &str = "plan_confirmation";
 
 #[derive(Debug, Default)]
@@ -27,6 +30,12 @@ impl AskUserInput {
             return Err(ToolError::new(crate::tool_error(
                 "request_user_input",
                 "question ID `plan_confirmation` is reserved for plan_transition",
+            )));
+        }
+        if questions.iter().any(|q| q.id == MCP_DECISION_ID) {
+            return Err(ToolError::new(crate::tool_error(
+                "request_user_input",
+                "reserved MCP decision ID",
             )));
         }
         Ok(questions)

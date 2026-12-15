@@ -43,6 +43,7 @@ pub enum ResourceOperation {
 
 /// A host-owned frozen transport generation, not a runtime owner or authorization object.
 pub trait FrozenMcpLease: Clone + Send + Sync + 'static {
+    type Interaction: Send + 'static;
     type Error: Error + Send + Sync + 'static;
 
     fn generation(&self) -> u64;
@@ -53,6 +54,7 @@ pub trait FrozenMcpLease: Clone + Send + Sync + 'static {
         server_id: String,
         raw_name: String,
         arguments: Value,
+        interaction: Option<Self::Interaction>,
         cancellation: CancellationToken,
     ) -> impl Future<Output = Result<CallToolResult, Self::Error>> + Send;
     fn resource_query(
