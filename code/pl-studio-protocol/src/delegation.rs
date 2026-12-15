@@ -60,9 +60,6 @@ pub struct ListDelegationModelsRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelListItem {
-    pub account_id: String,
-    /// 账号展示名，用于区分同名模型。
-    pub account_name: String,
     pub model_id: String,
     pub display_name: String,
     /// 短简介：优先使用选模资料；该型号未收录资料时复用既有 `ModelDefinition` 描述并按
@@ -72,13 +69,15 @@ pub struct DelegationModelListItem {
     /// 任务适配参考标注。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_suitability: Vec<AgentTaskCategory>,
+    /// 内置选模资料中的适用限制，仅供比较，不改变模型准入。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     pub capabilities: ModelCapabilitiesDto,
     /// 该模型声明的 effort 候选；空表示没有 effort 参数。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    pub billing_kind: BillingKind,
     /// 当前公开 USD 参考单价。缺失为未知，零价仍显式返回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub official_usd_per_mtok: Option<ModelUsdRates>,
@@ -90,11 +89,25 @@ pub struct DelegationModelListItem {
     pub performance: Option<LocalModelPerformanceSummary>,
 }
 
+/// 仅包含通过筛选的模型。计费信息不包含账户私有费率或余额。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationAccountCandidates {
+    pub account_id: String,
+    pub account_name: String,
+    pub billing_kind: BillingKind,
+    pub billing_policy_explicit: bool,
+    /// 订阅超额是否按量；非订阅或规则未知时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metered_overage: Option<bool>,
+    pub models: Vec<DelegationModelListItem>,
+}
+
 /// 一次读取的完整合格候选目录。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationModelList {
-    pub models: Vec<DelegationModelListItem>,
+    pub accounts: Vec<DelegationAccountCandidates>,
     /// 本次读取的 canonical 模型目录快照 revision。
     pub catalog_revision: u64,
 }
@@ -115,7 +128,7 @@ pub struct GetDelegationModelRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetDelegationModelsRequest {
-    /// Copy distinct accountId/modelId pairs from list_delegation_models.models.
+    /// Copy distinct accountId/modelId pairs from each list_delegation_models account and its models.
     #[schemars(length(min = 1, max = DELEGATION_MODEL_DETAILS_MAX))]
     #[serde(deserialize_with = "deserialize_details_models")]
     pub models: Vec<GetDelegationModelRequest>,

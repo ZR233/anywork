@@ -39,7 +39,7 @@ impl DelegationModels {
                 )
             })
             .collect();
-        let mut models = Vec::new();
+        let mut accounts = Vec::new();
         for (account_id, account) in &snapshot.config.models.accounts {
             if filter
                 .account_id
@@ -48,7 +48,9 @@ impl DelegationModels {
             {
                 continue;
             }
-            let billing = account.billing_kind()?;
+            let policy = account.billing_policy()?;
+            let billing = policy.billing_kind();
+            let mut models = Vec::new();
             if filter.billing_kind.is_some_and(|kind| kind != billing) {
                 continue;
             }
@@ -77,8 +79,6 @@ impl DelegationModels {
                 let guide = account.model_selection_guide(model_id)?;
                 let (official, reference) = selection_prices(&entry, at);
                 models.push(DelegationModelListItem {
-                    account_id: account_id.to_string(),
-                    account_name: account.name.clone(),
                     model_id: model_id.clone(),
                     display_name: descriptor.display_name,
                     summary: guide
@@ -90,10 +90,19 @@ impl DelegationModels {
                     task_suitability: guide
                         .map(|value| value.task_suitability.to_vec())
                         .unwrap_or_default(),
+                    limitations: guide
+                        .map(|value| {
+                            value
+                                .limitations
+                                .iter()
+                                .copied()
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     context_window: entry.context.context_window,
                     capabilities: descriptor.capabilities,
                     reasoning_efforts: entry.model.supported_efforts(),
-                    billing_kind: billing,
                     official_usd_per_mtok: official.map(Into::into),
                     reference_usd_per_mtok: reference,
                     performance: performance
@@ -101,12 +110,30 @@ impl DelegationModels {
                         .and_then(|summary| performance_summary(updated_at, summary)),
                 });
             }
+            if models.is_empty() {
+                continue;
+            }
+            models.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+            accounts.push(crate::DelegationAccountCandidates {
+                account_id: account_id.to_string(),
+                account_name: account.name.clone(),
+                billing_kind: billing,
+                billing_policy_explicit: account.billing_policy.is_some(),
+                metered_overage: match policy {
+                    crate::BillingPolicy::Subscription {
+                        overage: crate::OveragePolicy::Metered(_),
+                    } => Some(true),
+                    crate::BillingPolicy::Subscription {
+                        overage: crate::OveragePolicy::Included,
+                    } => Some(false),
+                    _ => None,
+                },
+                models,
+            });
         }
-        models.sort_by(|left, right| {
-            (&left.account_id, &left.model_id).cmp(&(&right.account_id, &right.model_id))
-        });
+        accounts.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         Ok(DelegationModelList {
-            models,
+            accounts,
             catalog_revision: catalog.revision,
         })
     }
